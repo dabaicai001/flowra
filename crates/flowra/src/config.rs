@@ -1,0 +1,118 @@
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+const MAX_CONFIG_BYTES: u64 = 16 * 1024;
+const DEFAULT_MAX_PENDING: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Coordinator,
+    Worker,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Config {
+    role: Role,
+    pub node_id: String,
+    #[serde(default, deserialize_with = "explicit_limit")]
+    pub max_pending: Option<usize>,
+}
+
+// Only an omitted key selects the default. An explicit null is a configuration error.
+fn explicit_limit<'de, D>(input: D) -> Result<Option<usize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    usize::deserialize(input).map(Some)
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+impl Config {
+    pub fn load(role: Role, path: Option<&Path>) -> Result<Self, String> {
+        let mut config = match path {
+            Some(path) => Self::read(File::open(path).map_err(|e| format!("open config: {e}"))?)?,
+            None => Self {
+                role,
+                node_id: match role {
+                    Role::Coordinator => "coordinator-1",
+                    Role::Worker => "worker-1",
+                }
+                .into(),
+                max_pending: None,
+            },
+        };
+        if config.role != role {
+            return Err("config role does not match executable".into());
+        }
+        if !valid_id(&config.node_id) {
+            return Err(
+                "invalid node_id: expected 1-64 ASCII letters, digits, '.', '_' or '-'".into(),
+            );
+        }
+        match role {
+            Role::Coordinator => {
+                let limit = config.max_pending.get_or_insert(DEFAULT_MAX_PENDING);
+                if !(1..=65_536).contains(limit) {
+                    return Err("max_pending must be in 1..=65536".into());
+                }
+            }
+            Role::Worker if config.max_pending.is_some() => {
+                return Err("max_pending is coordinator-only".into());
+            }
+            Role::Worker => {}
+        }
+        Ok(config)
+    }
+
+    fn read(input: impl Read) -> Result<Self, String> {
+        let mut bytes = Vec::new();
+        input
+            .take(MAX_CONFIG_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("read config: {e}"))?;
+        if bytes.len() as u64 > MAX_CONFIG_BYTES {
+            return Err("config exceeds 16 KiB".into());
+        }
+        // Serde's full error can include user-supplied field names and values.
+        serde_json::from_slice(&bytes).map_err(|e| {
+            format!(
+                "invalid config at line {}, column {} (check role, node_id and max_pending)",
+                e.line(),
+                e.column()
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn id_limits() {
+        assert!(valid_id("demo_1.a-b"));
+        assert!(valid_id(&"a".repeat(64)));
+        for id in ["", "x y", "x\n", "表", &"a".repeat(65)] {
+            assert!(!valid_id(id));
+        }
+    }
+
+    #[test]
+    fn config_size_limit_includes_whitespace() {
+        let mut bytes = br#"{"role":"worker","node_id":"w"}"#.to_vec();
+        bytes.resize(MAX_CONFIG_BYTES as usize, b' ');
+        assert!(Config::read(&bytes[..]).is_ok());
+        bytes.push(b' ');
+        assert!(Config::read(&bytes[..]).is_err());
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "flowra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ctrlc = { version = "3.5", features = ["termination"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

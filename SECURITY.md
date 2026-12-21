@@ -1,6 +1,6 @@
 # 安全反馈 · Security
 
-Flowra 当前处于架构设计阶段。请勿向示例、截图和讨论中写入真实凭证或生产数据。
+Flowra 处于 0.1 开发阶段，当前版本仅供本地验证。请勿向示例、截图和讨论中写入真实凭证或生产数据。
 
 如发现安全问题，请使用仓库的 [Private vulnerability reporting](https://github.com/dabaicai001/flowra/security/advisories/new) 私下报告。如入口暂不可用，请在普通 Issue 中仅请求维护者提供私下联系渠道，不要公开漏洞细节。
 

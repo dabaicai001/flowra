@@ -1,0 +1,5 @@
+{
+  "role": "coordinator",
+  "node_id": "coordinator-1",
+  "max_pending": 1024
+}

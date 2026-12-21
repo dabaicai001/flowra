@@ -4,7 +4,21 @@
 
 ## 当前贡献范围
 
-当前以文档、交互设计、协议和架构讨论为主。欢迎提出具体业务场景，例如某张表没有主键、更新时更换了分组字段，或某个 Worker 因网络中断失去租约。
+0.1 已进入开发阶段。请先核对排期中的前置任务，提交时注明任务编号、验证结果和回退办法。欢迎提出具体业务场景，例如某张表没有主键、更新时更换了分组字段，或某个 Worker 因网络中断失去租约。
+
+## Rust 检查
+
+使用 stable 工具链和本机链接器，在仓库根目录运行以下命令。首次构建需要下载锁文件指定的依赖。
+
+```sh
+rustup component add rustfmt clippy
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo build --locked --workspace
+cargo test --locked --workspace
+```
+
+本地启动步骤见[首页](README.md)，进程测试的输入、输出与限制见 [F01 验证记录](docs/f01.md)。[构建工作流](.github/workflows/rust.yml)覆盖 Windows 和 Linux。
 
 ## 提交设计建议
 

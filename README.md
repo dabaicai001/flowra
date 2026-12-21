@@ -4,7 +4,26 @@
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **当前处于架构设计阶段。** 本分支仅发布项目文档和设计草案。以下是计划中的产品体验，尚无可部署版本。
+> **0.1 开发中 · F01** 已提供本地 Coordinator 和 Worker 进程、配置与等待队列。Worker 注册、任务执行、Studio 和 CDC 仍在计划中。当前仅供开发验证。
+
+## 本地试运行
+
+安装 Rust stable 和本机链接器。在仓库根目录打开两个终端，每个终端运行一条命令。
+
+```sh
+cargo run --locked --bin flowra-coordinator -- --config examples/coordinator.json --console
+cargo run --locked --bin flowra-worker -- --config examples/worker.json --console
+```
+
+在 Coordinator 终端依次输入以下命令。
+
+```text
+submit orders
+status orders
+health
+```
+
+前两条均返回 `Pending` 和 `no_available_worker`，第三条显示 `pending: 1`。在 Worker 终端输入 `health` 会看到 `registered: false`。两者尚未联网。分别输入 `shutdown` 或按 Ctrl+C 退出，内存队列随进程清空。详见 [F01 配置与验证](docs/f01.md)。
 
 ## 从一张订单表开始
 
