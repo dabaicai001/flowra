@@ -1,0 +1,254 @@
+mod server;
+mod tls;
+mod wire;
+mod worker;
+
+use crate::Role;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::runtime::{Builder, Runtime};
+use tokio::time::{Instant, timeout_at};
+
+const LEASE: Duration = Duration::from_secs(3);
+const HANDSHAKE: Duration = Duration::from_secs(3);
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Settings {
+    address: SocketAddr,
+    ca: PathBuf,
+    certificate: PathBuf,
+    key: PathBuf,
+    #[serde(default)]
+    workers: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Serialize)]
+struct Online {
+    instance: String,
+    session: String,
+    seq: u64,
+    #[serde(skip)]
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct State {
+    online: BTreeMap<String, Online>,
+    last_error: Option<&'static str>,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+fn identifier() -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| "randomness_unavailable")?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+async fn before<T>(deadline: Instant, op: impl Future<Output = Result<T>>) -> Result<T> {
+    let result = timeout_at(deadline, op).await.map_err(|_| "timeout")??;
+    if Instant::now() >= deadline {
+        return Err("timeout");
+    }
+    Ok(result)
+}
+
+// The connection owns its registration. Dropping an expired stream cannot
+// remove a replacement session with the same stable node ID.
+struct Lease {
+    state: Shared,
+    id: String,
+    session: String,
+}
+
+impl Lease {
+    fn register(
+        state: Shared,
+        id: String,
+        instance: String,
+        session: String,
+        expires: Instant,
+    ) -> Option<Self> {
+        {
+            let mut status = state.lock().unwrap();
+            let now = Instant::now();
+            if expires <= now || status.online.get(&id).is_some_and(|old| old.expires > now) {
+                return None;
+            }
+            status.online.insert(
+                id.clone(),
+                Online {
+                    instance,
+                    session: session.clone(),
+                    seq: 0,
+                    expires,
+                },
+            );
+        }
+        Some(Self { state, id, session })
+    }
+
+    fn renew(&self, seq: u64, expires: Instant) -> Result<()> {
+        let mut status = self.state.lock().unwrap();
+        let entry = status.online.get_mut(&self.id).ok_or("expired")?;
+        let now = Instant::now();
+        if entry.session != self.session
+            || now >= entry.expires
+            || now >= expires
+            || entry.seq.checked_add(1) != Some(seq)
+        {
+            return Err("invalid_heartbeat");
+        }
+        entry.seq = seq;
+        entry.expires = expires;
+        Ok(())
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap();
+        if state
+            .online
+            .get(&self.id)
+            .is_some_and(|s| s.session == self.session)
+        {
+            state.online.remove(&self.id);
+        }
+    }
+}
+
+pub(crate) struct Control {
+    _runtime: Runtime,
+    state: Shared,
+    pub address: SocketAddr,
+}
+
+impl Control {
+    pub fn start(role: Role, node: &str, settings: Settings, base: &Path) -> Result<Self> {
+        let mut address = settings.address;
+        if !address.ip().is_loopback() {
+            return Err("control.address must be loopback");
+        }
+        let credentials = tls::Credentials::load(base, &settings)?;
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|_| "cannot start control runtime")?;
+        let state = Shared::default();
+        match role {
+            Role::Coordinator => {
+                let (acceptor, pins) = credentials.server(base, &settings)?;
+                let listener = runtime
+                    .block_on(tokio::net::TcpListener::bind(address))
+                    .map_err(|_| "control bind failed")?;
+                address = listener
+                    .local_addr()
+                    .map_err(|_| "missing listener address")?;
+                runtime.spawn(server::serve(listener, acceptor, pins, state.clone()));
+            }
+            Role::Worker => {
+                if address.port() == 0 || !settings.workers.is_empty() {
+                    return Err("worker needs a nonzero port and no worker allowlist");
+                }
+                runtime.spawn(worker::connect(
+                    address,
+                    credentials.client()?,
+                    node.to_owned(),
+                    identifier()?,
+                    state.clone(),
+                ));
+            }
+        }
+        Ok(Self {
+            _runtime: runtime,
+            state,
+            address,
+        })
+    }
+
+    pub fn health(&self, role: Role, event: &mut Value) {
+        let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+        state.online.retain(|_, s| s.expires > now);
+        event["last_control_error"] = json!(state.last_error);
+        match role {
+            Role::Coordinator => event["workers"] = json!(state.online),
+            Role::Worker => {
+                event["registered"] = json!(!state.online.is_empty());
+                event["lease"] = json!(state.online.values().next());
+            }
+        }
+    }
+
+    pub fn has_workers(&self) -> bool {
+        let now = Instant::now();
+        self.state
+            .lock()
+            .unwrap()
+            .online
+            .values()
+            .any(|s| s.expires > now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stalled_reader_cannot_block_a_write_past_its_deadline() {
+        Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (mut writer, _stalled) = tokio::io::duplex(1);
+                let msg = wire::Message::Ack {
+                    session: "test".into(),
+                    seq: 1,
+                };
+                assert_eq!(
+                    before(
+                        Instant::now() + Duration::from_millis(30),
+                        wire::write(&mut writer, &msg)
+                    )
+                    .await,
+                    Err("timeout")
+                );
+            });
+    }
+
+    #[test]
+    fn old_session_cannot_renew_or_remove_replacement() {
+        let state = Shared::default();
+        let register = |session: &str| {
+            Lease::register(
+                state.clone(),
+                "a".into(),
+                "i".into(),
+                session.into(),
+                Instant::now() + LEASE,
+            )
+        };
+        let old = register("old").unwrap();
+        assert!(register("duplicate").is_none());
+        state.lock().unwrap().online.get_mut("a").unwrap().expires = Instant::now();
+        assert!(old.renew(1, Instant::now() + LEASE).is_err());
+        let current = register("new").unwrap();
+        assert!(old.renew(1, Instant::now() + LEASE).is_err());
+        drop(old);
+        current.renew(1, Instant::now() + LEASE).unwrap();
+        assert!(current.renew(1, Instant::now() + LEASE).is_err());
+        assert!(current.renew(3, Instant::now() + LEASE).is_err());
+        assert_eq!(state.lock().unwrap().online["a"].seq, 1);
+    }
+}

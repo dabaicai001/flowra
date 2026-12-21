@@ -83,4 +83,5 @@
 
 | 任务 | 状态 | 负责人 / 分支 | 验证证据或阻塞原因 | 下一步 |
 | --- | --- | --- | --- | --- |
-| F01 | 待验证 | Codex / `codex/f01-runtime` | [Windows 隔离构建及 7 项测试通过](f01.md)，远端 CI 未运行 | 核对 Windows 和 Linux CI 后验收，随后领取 F02 |
+| F01 | 已验收 | Codex / `codex/f01-runtime` | [本地验证](f01.md)及 [9bcc358 的 Windows、Ubuntu CI](https://github.com/dabaicai001/flowra/actions/runs/50808043891) 全部通过 | F02 |
+| F02 | 待验证 | Codex / `codex/f02-control` | [Windows 14 项、WSL Ubuntu 15 项测试通过](f02.md) | 核对远端 CI，验收后重估排期并领取 F03 |

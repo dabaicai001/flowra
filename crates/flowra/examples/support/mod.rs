@@ -1,0 +1,60 @@
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+};
+use serde_json::json;
+use std::fs::{self, DirBuilder, File};
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+// Isolated fixtures only. Never overwrite an existing directory or store the CA key.
+pub fn generate(dir: &Path, port: u16) -> Result<(), Box<dyn std::error::Error>> {
+    let builder = DirBuilder::new();
+    #[cfg(unix)]
+    let mut builder = builder;
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    let mut ca = CertificateParams::default();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    ca.distinguished_name
+        .push(DnType::CommonName, "Flowra development CA");
+    let ca_key = KeyPair::generate()?;
+    fs::write(dir.join("ca.der"), ca.self_signed(&ca_key)?.der())?;
+    let issuer = Issuer::new(ca, ca_key);
+
+    for name in ["coordinator", "worker-a", "worker-b"] {
+        let server = name == "coordinator";
+        let mut params = CertificateParams::new(vec!["localhost".to_owned()])?;
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.extended_key_usages.push(if server {
+            ExtendedKeyUsagePurpose::ServerAuth
+        } else {
+            ExtendedKeyUsagePurpose::ClientAuth
+        });
+        params.not_before = (SystemTime::now() - Duration::from_secs(60)).into();
+        params.not_after = (SystemTime::now() + Duration::from_secs(86400)).into();
+        let pair = KeyPair::generate()?;
+        let cert = params.signed_by(&pair, &issuer)?;
+        let certificate = format!("{name}.der");
+        let key = format!("{name}.key");
+        fs::write(dir.join(&certificate), cert.der())?;
+        File::create_new(dir.join(&key))?.write_all(&pair.serialize_der())?;
+        let mut config = json!({
+            "role": if server { "coordinator" } else { "worker" },
+            "node_id":name, "control":{
+                "address":format!("127.0.0.1:{port}"),
+                "ca":"ca.der", "certificate":certificate, "key":key
+            }
+        });
+        if server {
+            config["control"]["workers"] =
+                json!({"worker-a":"worker-a.der","worker-b":"worker-b.der"});
+        }
+        fs::write(
+            dir.join(format!("{name}.json")),
+            serde_json::to_vec_pretty(&config)?,
+        )?;
+    }
+    Ok(())
+}

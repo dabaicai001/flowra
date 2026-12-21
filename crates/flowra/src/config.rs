@@ -1,3 +1,4 @@
+use crate::control::Settings;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;
@@ -18,16 +19,20 @@ pub enum Role {
 pub(crate) struct Config {
     role: Role,
     pub node_id: String,
-    #[serde(default, deserialize_with = "explicit_limit")]
+    #[serde(default, deserialize_with = "explicit_value")]
     pub max_pending: Option<usize>,
+    #[serde(default, deserialize_with = "explicit_value")]
+    pub control: Option<Settings>,
+    #[serde(skip)]
+    pub base: std::path::PathBuf,
 }
 
 // Only an omitted key selects the default. An explicit null is a configuration error.
-fn explicit_limit<'de, D>(input: D) -> Result<Option<usize>, D::Error>
+fn explicit_value<'de, D, T: Deserialize<'de>>(input: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    usize::deserialize(input).map(Some)
+    T::deserialize(input).map(Some)
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -49,8 +54,13 @@ impl Config {
                 }
                 .into(),
                 max_pending: None,
+                control: None,
+                base: Default::default(),
             },
         };
+        if let Some(dir) = path.and_then(Path::parent) {
+            config.base = dir.to_owned();
+        }
         if config.role != role {
             return Err("config role does not match executable".into());
         }
@@ -86,7 +96,7 @@ impl Config {
         // Serde's full error can include user-supplied field names and values.
         serde_json::from_slice(&bytes).map_err(|e| {
             format!(
-                "invalid config at line {}, column {} (check role, node_id and max_pending)",
+                "invalid config at line {}, column {} (check role, node_id, max_pending and control)",
                 e.line(),
                 e.column()
             )

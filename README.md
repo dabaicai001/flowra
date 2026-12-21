@@ -4,26 +4,25 @@
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **0.1 开发中 · F01** 已提供本地 Coordinator 和 Worker 进程、配置与等待队列。Worker 注册、任务执行、Studio 和 CDC 仍在计划中。当前仅供开发验证。
+> **0.1 开发中 · F02** 本机可通过双向 TLS 注册 Worker，观察心跳、租约和重连。任务派发、Studio 和 CDC 仍在计划中。当前仅供开发验证。
 
 ## 本地试运行
 
-安装 Rust stable 和本机链接器。在仓库根目录打开两个终端，每个终端运行一条命令。
+准备 Rust stable、C/C++ 工具链和 CMake。在仓库根目录运行一次以下命令，在 `run/cluster` 生成一天有效的测试证书和配置。已有目录不会被覆盖。
 
 ```sh
-cargo run --locked --bin flowra-coordinator -- --config examples/coordinator.json --console
-cargo run --locked --bin flowra-worker -- --config examples/worker.json --console
+cargo run --locked --example dev_cluster
 ```
 
-在 Coordinator 终端依次输入以下命令。
+在三个终端中分别运行一条命令。
 
-```text
-submit orders
-status orders
-health
+```sh
+cargo run --locked --bin flowra-coordinator -- --config run/cluster/coordinator.json --console
+cargo run --locked --bin flowra-worker -- --config run/cluster/worker-a.json --console
+cargo run --locked --bin flowra-worker -- --config run/cluster/worker-b.json --console
 ```
 
-前两条均返回 `Pending` 和 `no_available_worker`，第三条显示 `pending: 1`。在 Worker 终端输入 `health` 会看到 `registered: false`。两者尚未联网。分别输入 `shutdown` 或按 Ctrl+C 退出，内存队列随进程清空。详见 [F01 配置与验证](docs/f01.md)。
+在 Coordinator 输入 `health`，确认 `workers` 中有两个节点，隔一秒再查可看到 `seq` 递增。输入 `submit orders` 会返回 `Pending` 和 `dispatch_unavailable`。关闭两个 Worker 后，输入 `status orders` 会看到 `no_available_worker`。用 `shutdown` 或 Ctrl+C 退出。详见 [F02 配置与排障](docs/f02.md)和[无网络的 F01 示例](docs/f01.md)。
 
 ## 从一张订单表开始
 

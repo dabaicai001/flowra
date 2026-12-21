@@ -7,6 +7,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "control/mod.rs"]
+mod control;
+#[path = "../examples/support/mod.rs"]
+mod support;
+
 const COORDINATOR: &str = env!("CARGO_BIN_EXE_flowra-coordinator");
 const WORKER: &str = env!("CARGO_BIN_EXE_flowra-worker");
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,6 +38,7 @@ impl Drop for TestConfig {
 struct Process {
     child: Child,
     events: Receiver<String>,
+    address: Option<String>,
 }
 
 impl Process {
@@ -56,8 +62,13 @@ impl Process {
                 }
             }
         });
-        let process = Self { child, events };
+        let mut process = Self {
+            child,
+            events,
+            address: None,
+        };
         let started = process.event();
+        process.address = started["control_address"].as_str().map(str::to_owned);
         let expected: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
         assert_eq!(started["event"], "started");
         assert_eq!(started["node_id"], expected["node_id"]);
