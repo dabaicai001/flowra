@@ -13,8 +13,14 @@ use tokio_rustls::rustls::{
     crypto::aws_lc_rs::default_provider, pki_types::PrivatePkcs8KeyDer, version::TLS13,
 };
 
+mod dispatch;
+
 fn cluster(dir: &Path) -> Process {
-    support::generate(dir, 0).unwrap();
+    start_cluster(dir, false)
+}
+
+fn start_cluster(dir: &Path, dispatch: bool) -> Process {
+    support::generate(dir, 0, dispatch).unwrap();
     let coordinator = Process::start(COORDINATOR, &dir.join("coordinator.json"), true);
     for node in ["coordinator", "worker-a", "worker-b"] {
         let file = dir.join(format!("{node}.json"));
@@ -212,7 +218,7 @@ fn worker_rejects_unknown_server_and_invalid_local_settings() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("cluster");
     let other = tmp.path().join("other");
-    support::generate(&other, 0).unwrap();
+    support::generate(&other, 0, false).unwrap();
     let mut server = cluster(&dir);
     let path = dir.join("worker-a.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -252,7 +258,7 @@ fn rejects_wrong_identity_version_stale_and_repeated_heartbeats() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("cluster");
     let other = tmp.path().join("other");
-    support::generate(&other, 0).unwrap();
+    support::generate(&other, 0, false).unwrap();
     let mut server = cluster(&dir);
     let address = server.address.clone().unwrap();
     let mut untrusted = peer(&address, &dir, &other);

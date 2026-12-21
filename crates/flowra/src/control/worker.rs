@@ -1,5 +1,6 @@
 use super::wire::{Message, Rejection, VERSION, read, write};
 use super::{HANDSHAKE, LEASE, Lease, Result, Shared, before};
+use crate::dispatch::{Executor, PROTOCOL, Resources};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -12,10 +13,20 @@ pub(super) async fn connect(
     id: String,
     instance: String,
     state: Shared,
+    resources: Option<Resources>,
 ) {
     let mut backoff = 100_u64;
     loop {
-        let result = session(address, &tls, &id, &instance, &state, &mut backoff).await;
+        let result = session(
+            address,
+            &tls,
+            &id,
+            &instance,
+            &state,
+            &mut backoff,
+            resources.as_ref(),
+        )
+        .await;
         state.lock().unwrap().last_error = result.err();
         let jitter = getrandom::u64().unwrap_or_default() % (backoff / 2);
         sleep(Duration::from_millis(backoff + jitter)).await;
@@ -30,6 +41,7 @@ async fn session(
     instance: &str,
     state: &Shared,
     backoff: &mut u64,
+    resources: Option<&Resources>,
 ) -> Result<()> {
     let deadline = Instant::now() + HANDSHAKE;
     let mut stream = before(deadline, async {
@@ -43,6 +55,11 @@ async fn session(
     .await?;
     // Start the local lease at send time so a late ACK cannot extend it.
     let mut sent = Instant::now();
+    let protocol = if resources.is_some() {
+        PROTOCOL
+    } else {
+        VERSION
+    };
     before(
         deadline,
         write(
@@ -50,18 +67,24 @@ async fn session(
             &Message::Register {
                 node_id: id.to_owned(),
                 instance: instance.to_owned(),
-                min_version: VERSION,
-                max_version: VERSION,
+                min_version: protocol,
+                max_version: protocol,
+                resources: resources.cloned(),
             },
         ),
     )
     .await?;
     let session = match before(deadline, read(&mut stream)).await? {
         Message::Registered {
-            version: VERSION,
+            version,
             session,
             lease_ms,
-        } if lease_ms == LEASE.as_millis() as u64 && crate::config::valid_id(&session) => session,
+        } if version == protocol
+            && lease_ms == LEASE.as_millis() as u64
+            && crate::config::valid_id(&session) =>
+        {
+            session
+        }
         Message::Rejected {
             reason: Rejection::AlreadyOnline,
         } => return Err("already_online"),
@@ -80,35 +103,58 @@ async fn session(
         instance.into(),
         session.clone(),
         expires,
+        resources.cloned(),
     )
     .ok_or("expired")?;
     state.lock().unwrap().last_error = None;
+    let mut executor = resources.cloned().map(Executor::new);
+    let interval = if executor.is_some() {
+        Duration::from_millis(200)
+    } else {
+        LEASE / 3
+    };
+    let mut results = vec![];
     for seq in 1..=u64::MAX {
-        sleep_until(sent + LEASE / 3).await;
+        sleep_until(sent + interval).await;
         sent = Instant::now();
         if sent >= expires {
             return Err("expired");
         }
-        before(
-            expires,
-            write(
-                &mut stream,
-                &Message::Heartbeat {
-                    session: session.clone(),
-                    seq,
-                },
-            ),
-        )
-        .await?;
-        match before(expires, read(&mut stream)).await? {
+        let request = if executor.is_some() {
+            Message::Poll {
+                session: session.clone(),
+                seq,
+                results: std::mem::take(&mut results),
+            }
+        } else {
+            Message::Heartbeat {
+                session: session.clone(),
+                seq,
+            }
+        };
+        before(expires, write(&mut stream, &request)).await?;
+        let reply = before(expires, read(&mut stream)).await?;
+        expires = sent + LEASE;
+        lease.renew(seq, expires)?;
+        match reply {
             Message::Ack {
                 session: ack,
                 seq: n,
-            } if ack == session && n == seq => {}
+            } if executor.is_none() && ack == session && n == seq => {}
+            Message::Batch {
+                session: ack,
+                seq: n,
+                orders,
+            } if ack == session && n == seq => {
+                let worker = executor.as_mut().ok_or("unexpected_batch")?;
+                worker.renew(expires);
+                results = worker.apply(orders)?;
+                let mut status = state.lock().unwrap();
+                let online = status.online.get_mut(id).ok_or("expired")?;
+                online.execution = Some(worker.health());
+            }
             _ => return Err("invalid_ack"),
         }
-        expires = sent + LEASE;
-        lease.renew(seq, expires)?;
         *backoff = 100;
     }
     Err("sequence_exhausted")

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 // Isolated fixtures only. Never overwrite an existing directory or store the CA key.
-pub fn generate(dir: &Path, port: u16) -> Result<(), Box<dyn std::error::Error>> {
+pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std::error::Error>> {
     let builder = DirBuilder::new();
     #[cfg(unix)]
     let mut builder = builder;
@@ -50,6 +50,14 @@ pub fn generate(dir: &Path, port: u16) -> Result<(), Box<dyn std::error::Error>>
         if server {
             config["control"]["workers"] =
                 json!({"worker-a":"worker-a.der","worker-b":"worker-b.der"});
+        }
+        if dispatch {
+            if server {
+                config["control"]["job_store"] = json!("jobs.sqlite");
+            } else {
+                let extra = if name == "worker-a" { "alpha" } else { "beta" };
+                config["control"]["resources"] = json!({"slots":2,"capabilities":["probe",extra]});
+            }
         }
         fs::write(
             dir.join(format!("{name}.json")),

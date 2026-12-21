@@ -4,6 +4,8 @@
 
 本文记录目标架构。控制面由 Coordinator 管理，数据面由独立的 Worker 执行。组件之间的消息、流量控制和故障隔离见 [Worker 通信设计](workers.md)。
 
+[F03 开发版本](f03.md)仅在本机以 SQLite 保存调度记录，Worker 运行计数任务。下文中的 PostgreSQL、共享快照与业务数据处理仍在计划中。
+
 ## 1. 从页面到执行
 
 ```mermaid
