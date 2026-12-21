@@ -4,7 +4,7 @@
 
 Flowra is an open-source Rust project for distributed stream processing and change data capture (CDC). The goal is to let people connect databases, preview transformations, start jobs and diagnose delays from a browser. Developers describe connectors and operators in code and metadata so that the same interface can present new plugins.
 
-**0.1 in development · F03** — Local workers register over mutual TLS. The coordinator matches capabilities and slots, dispatches batches of counter tasks and recovers job records after restart. This build is for local testing. User operators, Studio and CDC are planned.
+**0.1 in development · F03a** — Local workers register over mutual TLS. The coordinator matches pools, worker allowlists, labels, capabilities and declared slots, CPU and memory, dispatches batches of counter tasks and recovers job records after restart. CPU and memory are reservation limits rather than OS isolation. This build is for local testing. User operators, Studio and CDC are planned.
 
 ## Local smoke test
 
@@ -22,16 +22,23 @@ cargo run --locked --bin flowra-worker -- --config run/cluster/worker-a.json --c
 cargo run --locked --bin flowra-worker -- --config run/cluster/worker-b.json --console
 ```
 
-Enter `health` in the coordinator terminal and verify two workers with two slots each. Submit a job and wait about a second before checking its state.
+Enter `health` in the coordinator terminal and verify two workers with two slots each, plus their `pool`, `labels`, `cpuMillis` and `memoryMiB`. Submit a job and wait about a second before checking its state.
 
 ```text
 submit orders 3
 status orders
 ```
 
-Once the job is `Running`, check for two units on A and one on B. Enter `health` on each worker to inspect counters under `lease.execution.tasks`. Enter `cancel orders` on the coordinator and check for `Cancelled`. Exit with `shutdown` or Ctrl+C.
+Once the job is `Running`, check for two units on A and one on B. Enter `health` on each worker to inspect counters under `lease.execution.tasks` and the `capacity`, `reserved` and `free` balances under `lease.execution`. Enter `cancel orders` on the coordinator and check for `Cancelled`. Then try a scoped, sized job:
 
-Records persist in `run/cluster/jobs.sqlite`. Reusing an ID returns the original job. Choose a new ID for another run. See the [F03 configuration and recovery guide](docs/f03.md) for upgrading F02 configs, [TLS troubleshooting](docs/f02.md) and the [offline example](docs/f01.md).
+```text
+submit zoned 2 probe mode=required workers=worker-a labels=tier:dev unit=1,1000,1024
+status zoned
+```
+
+It starts only on A; `cancel zoned` releases the slots. Changing `mode` to `preferred` lets it run on B while A is offline, recording `fallback` on each assignment. See the [F03a guide](docs/f03a.md) for waiting reasons and `blocked` diagnostics. Exit with `shutdown` or Ctrl+C.
+
+Records persist in `run/cluster/jobs.sqlite`. Reusing an ID returns the original job, while changing its resources or scope returns `job_conflict`; choose a new ID for another run. See the [F03a configuration and recovery guide](docs/f03a.md) for upgrading F02 configs, [TLS troubleshooting](docs/f02.md) and the [offline example](docs/f01.md).
 
 ## Design priorities
 

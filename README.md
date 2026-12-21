@@ -4,7 +4,7 @@
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **0.1 开发中 · F03** 本机可通过双向 TLS 注册 Worker，按能力和空闲槽位批量派发计数任务，取消任务并在协调端重启后核对分配。当前仅供开发验证。真实算子、Studio 和 CDC 仍在计划中。
+> **0.1 开发中 · F03a** 本机可通过双向 TLS 注册 Worker，按资源池、节点名单、标签和声明的槽位、CPU、内存预留批量派发计数任务，取消任务并在协调端重启后核对分配。当前仅供开发验证，CPU、内存为预留账本上限，尚非操作系统级隔离。真实算子、Studio 和 CDC 仍在计划中。
 
 ## 本地试运行
 
@@ -22,16 +22,23 @@ cargo run --locked --bin flowra-worker -- --config run/cluster/worker-a.json --c
 cargo run --locked --bin flowra-worker -- --config run/cluster/worker-b.json --console
 ```
 
-在 Coordinator 输入 `health`，确认两个节点各有两个槽位。然后输入以下命令，等待约一秒再查询状态。
+在 Coordinator 输入 `health`，确认两个节点各有两个槽位，并显示 `pool`、`labels`、`cpuMillis` 和 `memoryMiB`。然后输入以下命令，等待约一秒再查询状态。
 
 ```text
 submit orders 3
 status orders
 ```
 
-进入 `Running` 后，分配列表应显示两个单元在 A，一个在 B。在两个 Worker 分别输入 `health`，观察 `lease.execution.tasks` 中的计数。回到 Coordinator 输入 `cancel orders`，再次查询直到 `Cancelled`。用 `shutdown` 或 Ctrl+C 退出。
+进入 `Running` 后，分配列表应显示两个单元在 A，一个在 B。在两个 Worker 分别输入 `health`，观察 `lease.execution.tasks` 中的计数和 `lease.execution` 的 `capacity`、`reserved`、`free`。回到 Coordinator 输入 `cancel orders`，再次查询直到 `Cancelled`。再试一个带范围与资源的作业：
 
-任务记录保存在 `run/cluster/jobs.sqlite`。重试同一 ID 会返回原任务，重新演练请换新 ID。已有 F02 配置需按 [F03 配置与恢复说明](docs/f03.md)升级。另见 [TLS 排障](docs/f02.md)和[无网络示例](docs/f01.md)。
+```text
+submit zoned 2 probe mode=required workers=worker-a labels=tier:dev unit=1,1000,1024
+status zoned
+```
+
+该作业只会在 A 上启动，`cancel zoned` 释放槽位。把 `mode` 改为 `preferred`，A 离线时会在 B 上运行并把 `fallback` 写进分配。等待原因和 `blocked` 缺口诊断见 [F03a 指南](docs/f03a.md)。用 `shutdown` 或 Ctrl+C 退出。
+
+任务记录保存在 `run/cluster/jobs.sqlite`。重试同一 ID 会返回原任务，改变资源或范围参数会返回 `job_conflict`，重新演练请换新 ID。已有 F02 配置需按 [F03a 配置与恢复说明](docs/f03a.md)升级。另见 [TLS 排障](docs/f02.md)和[无网络示例](docs/f01.md)。
 
 ## 从一张订单表开始
 

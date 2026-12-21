@@ -7,6 +7,7 @@ mod queue;
 use config::Config;
 pub use config::Role;
 use console::Command;
+use dispatch::{DEFAULT_POOL, Placement, UnitResources};
 use queue::PendingJobs;
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -118,13 +119,25 @@ fn start(role: Role) -> Result<(), String> {
             (cmd, Some(dispatch), _) => dispatch.command(&cmd)?,
             (Command::Health, _, Some(queue)) => json!({"event":"health", "pending":queue.len()}),
             (Command::Health, _, None) => json!({"event":"health", "registered":false}),
-            (Command::Submit(id, ..) | Command::Status(id) | Command::Cancel(id), _, None) => {
+            (Command::Submit(request), _, None) => {
+                json!({"event":"rejected", "reason":"coordinator_only", "job_id":request.id})
+            }
+            (Command::Status(id) | Command::Cancel(id), _, None) => {
                 json!({"event":"rejected", "reason":"coordinator_only", "job_id":id})
             }
-            (Command::Submit(id, 1, capability), _, Some(queue)) if capability == "probe" => {
-                queue.submit(&id, has_workers())
+            (Command::Submit(request), _, Some(queue)) => {
+                let legacy = request.units == 1
+                    && request.capability == "probe"
+                    && request.pool == DEFAULT_POOL
+                    && request.placement == Placement::default()
+                    && request.per_unit == UnitResources::default();
+                if legacy {
+                    queue.submit(&request.id, has_workers())
+                } else {
+                    json!({"event":"rejected","reason":"dispatch_unavailable","job_id":request.id})
+                }
             }
-            (Command::Submit(..) | Command::Cancel(_), _, Some(_)) => {
+            (Command::Cancel(_), _, Some(_)) => {
                 json!({"event":"rejected","reason":"dispatch_unavailable"})
             }
             (Command::Status(id), _, Some(queue)) => queue.status(&id, has_workers()),

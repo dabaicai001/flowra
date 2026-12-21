@@ -5,23 +5,163 @@ mod store;
 pub(crate) use executor::Executor;
 pub(crate) use scheduler::Scheduler;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_UNITS: u8 = 8;
-pub const PROTOCOL: u16 = 2;
+pub const PROTOCOL: u16 = 3;
+pub const DEFAULT_POOL: &str = "default";
+pub const MAX_CPU_MILLIS: u32 = 1_000_000;
+pub const MAX_MEMORY_MIB: u64 = 1_048_576;
+const MAX_LABELS: usize = 8;
+const MAX_WORKERS: usize = 64;
 
+/// Declared capacity of one Worker. `cpu_millis` is in millicores and
+/// `memory_mib` is in MiB. Both are reservation amounts for quota accounting.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Resources {
     pub slots: u8,
     pub capabilities: Vec<String>,
+    #[serde(default = "default_pool")]
+    pub pool: String,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(rename = "cpuMillis")]
+    pub cpu_millis: u32,
+    #[serde(rename = "memoryMiB")]
+    pub memory_mib: u64,
+}
+
+fn default_pool() -> String {
+    DEFAULT_POOL.to_owned()
+}
+
+fn valid_labels(labels: &BTreeMap<String, String>) -> bool {
+    labels.len() <= MAX_LABELS
+        && labels
+            .iter()
+            .all(|(key, value)| crate::config::valid_id(key) && crate::config::valid_id(value))
 }
 
 impl Resources {
     pub fn valid(&self) -> bool {
         (1..=MAX_UNITS).contains(&self.slots)
-            && (1..=8).contains(&self.capabilities.len())
+            && (1..=MAX_LABELS).contains(&self.capabilities.len())
             && self.capabilities.iter().all(|c| crate::config::valid_id(c))
+            && self.capabilities.iter().collect::<BTreeSet<_>>().len() == self.capabilities.len()
+            && crate::config::valid_id(&self.pool)
+            && valid_labels(&self.labels)
+            && self.cpu_millis > 0
+            && self.memory_mib > 0
+    }
+
+    pub fn capacity(&self) -> UnitResources {
+        UnitResources {
+            slots: self.slots.into(),
+            cpu_millis: self.cpu_millis,
+            memory_mib: self.memory_mib,
+        }
+    }
+}
+
+/// Amount reserved for one unit. Also used as the running resource balance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnitResources {
+    pub slots: u16,
+    #[serde(rename = "cpuMillis")]
+    pub cpu_millis: u32,
+    #[serde(rename = "memoryMiB")]
+    pub memory_mib: u64,
+}
+
+impl Default for UnitResources {
+    fn default() -> Self {
+        Self {
+            slots: 1,
+            cpu_millis: 1000,
+            memory_mib: 1024,
+        }
+    }
+}
+
+impl UnitResources {
+    pub const ZERO: Self = Self {
+        slots: 0,
+        cpu_millis: 0,
+        memory_mib: 0,
+    };
+
+    pub fn valid(&self) -> bool {
+        (1..=u16::from(MAX_UNITS)).contains(&self.slots)
+            && (1..=MAX_CPU_MILLIS).contains(&self.cpu_millis)
+            && (1..=MAX_MEMORY_MIB).contains(&self.memory_mib)
+    }
+
+    /// True when every amount fits into an available balance.
+    pub fn fits(&self, available: &Self) -> bool {
+        self.slots <= available.slots
+            && self.cpu_millis <= available.cpu_millis
+            && self.memory_mib <= available.memory_mib
+    }
+
+    pub fn checked_add(&self, other: &Self) -> Option<Self> {
+        Some(Self {
+            slots: self.slots.checked_add(other.slots)?,
+            cpu_millis: self.cpu_millis.checked_add(other.cpu_millis)?,
+            memory_mib: self.memory_mib.checked_add(other.memory_mib)?,
+        })
+    }
+
+    pub fn saturating_add(&self, other: &Self) -> Self {
+        Self {
+            slots: self.slots.saturating_add(other.slots),
+            cpu_millis: self.cpu_millis.saturating_add(other.cpu_millis),
+            memory_mib: self.memory_mib.saturating_add(other.memory_mib),
+        }
+    }
+
+    pub fn checked_sub(&self, other: &Self) -> Option<Self> {
+        Some(Self {
+            slots: self.slots.checked_sub(other.slots)?,
+            cpu_millis: self.cpu_millis.checked_sub(other.cpu_millis)?,
+            memory_mib: self.memory_mib.checked_sub(other.memory_mib)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlacementMode {
+    #[default]
+    Auto,
+    Required,
+    Preferred,
+}
+
+/// Node restriction for one job. Worker IDs are an allowlist in `required`
+/// mode and a preference in `preferred` mode. Labels are always a hard filter.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Placement {
+    #[serde(default)]
+    pub mode: PlacementMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worker_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+}
+
+impl Placement {
+    pub fn valid(&self) -> bool {
+        self.worker_ids.len() <= MAX_WORKERS
+            && self.worker_ids.iter().all(|c| crate::config::valid_id(c))
+            && self.worker_ids.iter().collect::<BTreeSet<_>>().len() == self.worker_ids.len()
+            && valid_labels(&self.labels)
+            && match self.mode {
+                PlacementMode::Auto => self.worker_ids.is_empty(),
+                PlacementMode::Required | PlacementMode::Preferred => !self.worker_ids.is_empty(),
+            }
     }
 }
 
@@ -43,7 +183,10 @@ pub struct Allocation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Reserve { capability: String },
+    Reserve {
+        capability: String,
+        resources: UnitResources,
+    },
     Start,
     Cancel,
 }
@@ -85,4 +228,122 @@ pub fn matches_batch(orders: &[Order], receipts: &[Receipt]) -> bool {
                         | (Action::Cancel, Outcome::Released)
                 )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worker(slots: u8, cpu: u32, memory: u64) -> Resources {
+        Resources {
+            slots,
+            capabilities: vec!["probe".into()],
+            pool: DEFAULT_POOL.into(),
+            labels: BTreeMap::from([("zone".into(), "east".into())]),
+            cpu_millis: cpu,
+            memory_mib: memory,
+        }
+    }
+
+    #[test]
+    fn resource_and_placement_limits_are_validated() {
+        assert!(worker(8, MAX_CPU_MILLIS, MAX_MEMORY_MIB).valid());
+        for broken in [
+            worker(0, 1000, 1024),
+            worker(9, 1000, 1024),
+            worker(1, 0, 1024),
+            worker(1, 1000, 0),
+            Resources {
+                capabilities: vec![],
+                ..worker(1, 1000, 1024)
+            },
+            Resources {
+                capabilities: vec!["x".into(), "x".into()],
+                ..worker(1, 1000, 1024)
+            },
+            Resources {
+                capabilities: vec!["bad cap".into()],
+                ..worker(1, 1000, 1024)
+            },
+            Resources {
+                pool: "bad pool".into(),
+                ..worker(1, 1000, 1024)
+            },
+            Resources {
+                labels: BTreeMap::from([("bad key".into(), "east".into())]),
+                ..worker(1, 1000, 1024)
+            },
+        ] {
+            assert!(!broken.valid(), "expected invalid: {broken:?}");
+        }
+        let unit = UnitResources::default();
+        assert!(unit.valid());
+        assert!(!UnitResources { slots: 0, ..unit }.valid());
+        assert!(
+            !UnitResources {
+                cpu_millis: 0,
+                ..unit
+            }
+            .valid()
+        );
+        assert!(
+            !UnitResources {
+                memory_mib: 0,
+                ..unit
+            }
+            .valid()
+        );
+        assert!(!UnitResources { slots: 9, ..unit }.valid());
+
+        assert!(Placement::default().valid());
+        assert!(
+            Placement {
+                mode: PlacementMode::Required,
+                worker_ids: vec!["worker-a".into()],
+                labels: BTreeMap::from([("zone".into(), "east".into())]),
+            }
+            .valid()
+        );
+        for broken in [
+            Placement {
+                mode: PlacementMode::Required,
+                ..Placement::default()
+            },
+            Placement {
+                mode: PlacementMode::Preferred,
+                ..Placement::default()
+            },
+            Placement {
+                mode: PlacementMode::Auto,
+                worker_ids: vec!["worker-a".into()],
+                ..Placement::default()
+            },
+            Placement {
+                mode: PlacementMode::Required,
+                worker_ids: vec!["worker-a".into(), "worker-a".into()],
+                ..Placement::default()
+            },
+            Placement {
+                mode: PlacementMode::Preferred,
+                worker_ids: vec!["bad id".into()],
+                ..Placement::default()
+            },
+        ] {
+            assert!(!broken.valid(), "expected invalid: {broken:?}");
+        }
+    }
+
+    #[test]
+    fn resource_arithmetic_refuses_to_underflow() {
+        let a = UnitResources::default();
+        let b = UnitResources {
+            slots: 2,
+            cpu_millis: 500,
+            memory_mib: 1024,
+        };
+        assert_eq!(a.checked_add(&b).unwrap().slots, 3);
+        assert!(a.checked_sub(&b).is_none());
+        assert!(b.fits(&a.checked_add(&b).unwrap()));
+        assert!(!b.fits(&a));
+    }
 }

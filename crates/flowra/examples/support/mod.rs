@@ -55,8 +55,19 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
             if server {
                 config["control"]["job_store"] = json!("jobs.sqlite");
             } else {
-                let extra = if name == "worker-a" { "alpha" } else { "beta" };
-                config["control"]["resources"] = json!({"slots":2,"capabilities":["probe",extra]});
+                let (extra, zone) = if name == "worker-a" {
+                    ("alpha", "east")
+                } else {
+                    ("beta", "west")
+                };
+                config["control"]["resources"] = json!({
+                    "slots": 2,
+                    "capabilities": ["probe", extra],
+                    "pool": "default",
+                    "labels": {"tier": "dev", "zone": zone},
+                    "cpuMillis": 2000,
+                    "memoryMiB": 2048
+                });
             }
         }
         fs::write(
