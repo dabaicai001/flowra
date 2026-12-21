@@ -28,7 +28,7 @@ pub(crate) struct Config {
 }
 
 // Only an omitted key selects the default. An explicit null is a configuration error.
-fn explicit_value<'de, D, T: Deserialize<'de>>(input: D) -> Result<Option<T>, D::Error>
+pub(crate) fn explicit_value<'de, D, T: Deserialize<'de>>(input: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {

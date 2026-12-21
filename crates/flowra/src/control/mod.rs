@@ -1,9 +1,12 @@
+mod dispatch;
 mod server;
 mod tls;
 mod wire;
 mod worker;
 
 use crate::Role;
+use crate::dispatch::{Resources, Scheduler};
+use dispatch::Dispatch;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -14,7 +17,7 @@ use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::{Instant, timeout_at};
 
-const LEASE: Duration = Duration::from_secs(3);
+pub(crate) const LEASE: Duration = Duration::from_secs(3);
 const HANDSHAKE: Duration = Duration::from_secs(3);
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -27,6 +30,10 @@ pub(crate) struct Settings {
     key: PathBuf,
     #[serde(default)]
     workers: BTreeMap<String, PathBuf>,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    job_store: Option<PathBuf>,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    resources: Option<Resources>,
 }
 
 #[derive(Serialize)]
@@ -34,6 +41,10 @@ struct Online {
     instance: String,
     session: String,
     seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resources: Option<Resources>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution: Option<Value>,
     #[serde(skip)]
     expires: Instant,
 }
@@ -46,7 +57,7 @@ struct State {
 
 type Shared = Arc<Mutex<State>>;
 
-fn identifier() -> Result<String> {
+pub(crate) fn identifier() -> Result<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| "randomness_unavailable")?;
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
@@ -75,6 +86,7 @@ impl Lease {
         instance: String,
         session: String,
         expires: Instant,
+        resources: Option<Resources>,
     ) -> Option<Self> {
         {
             let mut status = state.lock().unwrap();
@@ -88,6 +100,8 @@ impl Lease {
                     instance,
                     session: session.clone(),
                     seq: 0,
+                    resources,
+                    execution: None,
                     expires,
                 },
             );
@@ -129,10 +143,17 @@ pub(crate) struct Control {
     _runtime: Runtime,
     state: Shared,
     pub address: SocketAddr,
+    pub dispatch: Option<Dispatch>,
 }
 
 impl Control {
-    pub fn start(role: Role, node: &str, settings: Settings, base: &Path) -> Result<Self> {
+    pub fn start(
+        role: Role,
+        node: &str,
+        settings: Settings,
+        base: &Path,
+        limit: Option<usize>,
+    ) -> Result<Self> {
         let mut address = settings.address;
         if !address.ip().is_loopback() {
             return Err("control.address must be loopback");
@@ -144,8 +165,12 @@ impl Control {
             .build()
             .map_err(|_| "cannot start control runtime")?;
         let state = Shared::default();
+        let mut dispatch = None;
         match role {
             Role::Coordinator => {
+                if settings.resources.is_some() {
+                    return Err("resources are worker-only");
+                }
                 let (acceptor, pins) = credentials.server(base, &settings)?;
                 let listener = runtime
                     .block_on(tokio::net::TcpListener::bind(address))
@@ -153,9 +178,30 @@ impl Control {
                 address = listener
                     .local_addr()
                     .map_err(|_| "missing listener address")?;
-                runtime.spawn(server::serve(listener, acceptor, pins, state.clone()));
+                if let Some(path) = settings.job_store {
+                    if path.as_os_str().is_empty() || path == Path::new(":memory:") {
+                        return Err("job_store requires a file");
+                    }
+                    let scheduler =
+                        Scheduler::open(&base.join(path), limit.ok_or("missing job limit")?)?;
+                    let engine = Dispatch::new(state.clone(), scheduler);
+                    runtime.spawn(engine.clone().maintain());
+                    dispatch = Some(engine);
+                }
+                runtime.spawn(server::serve(
+                    listener,
+                    acceptor,
+                    pins,
+                    state.clone(),
+                    dispatch.clone(),
+                ));
             }
             Role::Worker => {
+                if settings.job_store.is_some()
+                    || settings.resources.as_ref().is_some_and(|r| !r.valid())
+                {
+                    return Err("invalid worker resources or job_store");
+                }
                 if address.port() == 0 || !settings.workers.is_empty() {
                     return Err("worker needs a nonzero port and no worker allowlist");
                 }
@@ -165,6 +211,7 @@ impl Control {
                     node.to_owned(),
                     identifier()?,
                     state.clone(),
+                    settings.resources,
                 ));
             }
         }
@@ -172,6 +219,7 @@ impl Control {
             _runtime: runtime,
             state,
             address,
+            dispatch,
         })
     }
 
@@ -237,6 +285,7 @@ mod tests {
                 "i".into(),
                 session.into(),
                 Instant::now() + LEASE,
+                None,
             )
         };
         let old = register("old").unwrap();

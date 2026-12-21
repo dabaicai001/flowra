@@ -1,0 +1,91 @@
+use super::{Result, Shared};
+use crate::console::Command;
+use crate::dispatch::{Node, Nodes, Order, Receipt, Scheduler};
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+use tokio::time::Instant;
+
+#[derive(Clone)]
+pub(crate) struct Dispatch {
+    state: Shared,
+    scheduler: Arc<Mutex<Option<Scheduler>>>,
+}
+
+impl Dispatch {
+    pub(super) fn new(state: Shared, scheduler: Scheduler) -> Self {
+        Self {
+            state,
+            scheduler: Arc::new(Mutex::new(Some(scheduler))),
+        }
+    }
+
+    // Snapshot sessions after acquiring the scheduler lock. Never hold the
+    // lease registry across SQLite operations or block Tokio's I/O threads.
+    fn run<T>(&self, operation: impl FnOnce(&mut Scheduler, &Nodes) -> Result<T>) -> Result<T> {
+        let mut guard = self.scheduler.lock().map_err(|_| "scheduler failed")?;
+        let scheduler = guard.as_mut().ok_or("job store unavailable")?;
+        let nodes = {
+            let state = self.state.lock().unwrap();
+            let now = Instant::now();
+            state
+                .online
+                .iter()
+                .filter(|(_, s)| s.expires > now)
+                .filter_map(|(id, s)| {
+                    Some((
+                        id.clone(),
+                        Node {
+                            session: s.session.clone(),
+                            resources: s.resources.clone()?,
+                        },
+                    ))
+                })
+                .collect()
+        };
+        let result = operation(scheduler, &nodes);
+        if result.is_err() {
+            // No commands may leave the coordinator after a failed commit.
+            *guard = None;
+        }
+        result
+    }
+
+    pub fn command(&self, cmd: &Command) -> Result<Value> {
+        self.run(|scheduler, nodes| scheduler.handle(cmd, nodes))
+    }
+
+    pub async fn poll(
+        &self,
+        id: String,
+        session: String,
+        results: Vec<Receipt>,
+    ) -> Result<Vec<Order>> {
+        let dispatch = self.clone();
+        tokio::task::spawn_blocking(move || {
+            dispatch
+                .run(|scheduler, nodes| {
+                    if nodes.get(&id).is_none_or(|n| n.session != session) {
+                        return Ok(None);
+                    }
+                    scheduler.poll(nodes, &id, &session, &results).map(Some)
+                })?
+                .ok_or("expired")
+        })
+        .await
+        .map_err(|_| "scheduler failed")?
+    }
+
+    pub async fn maintain(self) {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let dispatch = self.clone();
+            if !matches!(
+                tokio::task::spawn_blocking(move || dispatch.run(|s, n| s.tick(n, None))).await,
+                Ok(Ok(()))
+            ) {
+                self.state.lock().unwrap().last_error = Some("scheduler_failed");
+                break;
+            }
+        }
+    }
+}

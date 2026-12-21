@@ -1,3 +1,4 @@
+use crate::dispatch::{Order, Receipt, Resources};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -12,6 +13,8 @@ pub enum Message {
         instance: String,
         min_version: u16,
         max_version: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resources: Option<Resources>,
     },
     Registered {
         version: u16,
@@ -25,6 +28,16 @@ pub enum Message {
     Ack {
         session: String,
         seq: u64,
+    },
+    Poll {
+        session: String,
+        seq: u64,
+        results: Vec<Receipt>,
+    },
+    Batch {
+        session: String,
+        seq: u64,
+        orders: Vec<Order>,
     },
     Rejected {
         reason: Rejection,

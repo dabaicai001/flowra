@@ -87,3 +87,4 @@
 | --- | --- | --- | --- | --- |
 | F01 | 已验收 | Codex / `codex/f01-runtime` | [本地验证](f01.md)及 [9bcc358 的 Windows、Ubuntu CI](https://github.com/dabaicai001/flowra/actions/runs/50808043891) 全部通过 | F02 |
 | F02 | 已验收 | Codex / `codex/f02-control` | [Windows 14 项、WSL Ubuntu 15 项测试](f02.md)及 [d7dff36 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50810508513) 全部通过 | F03 资源槽、能力匹配与批量派发 |
+| F03 | 已验收 | Codex / `codex/f03-dispatch` | [Windows 22 项、WSL Ubuntu 23 项通过](f03.md)及 [a6a67e6 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50818447340) 全部通过 | F03a 作业资源池与严格、优先模式 |
