@@ -15,6 +15,7 @@ use tokio_rustls::rustls::{
 
 mod dispatch;
 mod resources;
+mod scheduling;
 
 fn cluster(dir: &Path) -> Process {
     start_cluster(dir, false)

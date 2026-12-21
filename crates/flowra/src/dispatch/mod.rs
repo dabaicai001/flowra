@@ -1,7 +1,9 @@
+mod algorithm;
 mod executor;
 mod scheduler;
 mod store;
 
+pub(crate) use algorithm::{AlgorithmRef, Candidate, Priority};
 pub(crate) use executor::Executor;
 pub(crate) use scheduler::Scheduler;
 use serde::{Deserialize, Serialize};

@@ -4,7 +4,7 @@
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **0.1 开发中 · F03a** 本机可通过双向 TLS 注册 Worker，按资源池、节点名单、标签和声明的槽位、CPU、内存预留批量派发计数任务，取消任务并在协调端重启后核对分配。当前仅供开发验证，CPU、内存为预留账本上限，尚非操作系统级隔离。真实算子、Studio 和 CDC 仍在计划中。
+> **0.1 开发中 · F03b** 本机可通过双向 TLS 注册 Worker，按资源池、节点名单、标签和声明的槽位、CPU、内存预留批量派发计数任务；作业按优先级排队并可选四种分配算法，取消任务并在协调端重启后核对分配。当前仅供开发验证，CPU、内存为预留账本上限，尚非操作系统级隔离。真实算子、Studio 和 CDC 仍在计划中。
 
 ## 本地试运行
 
@@ -36,9 +36,19 @@ submit zoned 2 probe mode=required workers=worker-a labels=tier:dev unit=1,1000,
 status zoned
 ```
 
-该作业只会在 A 上启动，`cancel zoned` 释放槽位。把 `mode` 改为 `preferred`，A 离线时会在 B 上运行并把 `fallback` 写进分配。等待原因和 `blocked` 缺口诊断见 [F03a 指南](docs/f03a.md)。用 `shutdown` 或 Ctrl+C 退出。
+该作业只会在 A 上启动，`cancel zoned` 释放槽位。把 `mode` 改为 `preferred`，A 离线时会在 B 上运行并把 `fallback` 写进分配。等待原因和 `blocked` 缺口诊断见 [F03a 指南](docs/f03a.md)。
 
-任务记录保存在 `run/cluster/jobs.sqlite`。重试同一 ID 会返回原任务，改变资源或范围参数会返回 `job_conflict`，重新演练请换新 ID。已有 F02 配置需按 [F03a 配置与恢复说明](docs/f03a.md)升级。另见 [TLS 排障](docs/f02.md)和[无网络示例](docs/f01.md)。
+优先级与分配算法按作业指定，默认 `priority=normal`、`algorithm=balanced@1`：
+
+```text
+submit urgent 1 probe priority=critical
+submit spreader 2 probe algorithm=spread
+submit rr 2 probe algorithm=round_robin
+```
+
+`critical` 不会抢占已运行的实例，只有取消或完成释放槽位后才轮到等待作业。`status` 同时显示原始 `priority`、实际 `effectivePriority` 和 `waitedMs`；等待每满 30 分钟自动提升一档，最多到 `high`。算法规则、版本拒绝与恢复行为见 [F03b 指南](docs/f03b.md)。用 `shutdown` 或 Ctrl+C 退出。
+
+任务记录保存在 `run/cluster/jobs.sqlite`。重试同一 ID 会返回原任务，改变资源、范围、优先级或算法参数会返回 `job_conflict`，重新演练请换新 ID。已有 F02 配置需按 [F03a 配置与恢复说明](docs/f03a.md)升级。另见 [TLS 排障](docs/f02.md)和[无网络示例](docs/f01.md)。
 
 ## 从一张订单表开始
 

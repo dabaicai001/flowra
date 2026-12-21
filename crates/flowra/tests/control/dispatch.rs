@@ -40,6 +40,7 @@ fn assert_same_record(mut actual: Value, expected: &Value) {
                 .unwrap()
                 .is_u64()
         );
+        event.as_object_mut().unwrap().remove("waitedMs");
     }
     assert_eq!(actual, record);
 }
@@ -217,7 +218,7 @@ fn partial_rejection_replans_only_the_rejected_unit() {
     assert_eq!(registered["version"], 3);
     let mut b = worker(&dir, "b");
     wait_health(&mut c, |v| v["workers"]["worker-b"].is_object());
-    let job = c.send("submit orders 2");
+    let job = c.send("submit orders 2 probe algorithm=pack");
     let mut seq = 0;
     let mut poll = |results: Value| {
         seq += 1;

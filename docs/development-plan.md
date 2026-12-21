@@ -21,7 +21,7 @@
 
 **优先看 W15 与 W31 两个验收点。** 远期是容量预估。每个里程碑重新估算，未通过的任务顺延，更新受影响周次和原因。不要通过删减故障验证赶进度。
 
-**F02 后首次复估（2026-12-21）。** F01、F02 原计划占 W01–W03，实际均在 W01 验收。F03 已可启动。按剩余 12 周工作量从 W02 起算，0.1 最早预计 W13 验收。当时尚无持久化、资源隔离和页面联调的工时样本。F03 与 F03a 随后补上了本地 SQLite 任务记录和资源预留账本，但仍没有操作系统级资源隔离、分配算法和页面联调样本；周次与原估算暂不调整，保留 W14–W15 作为集成与故障回归余量，0.2 及以后暂不提前。
+**F02 后首次复估（2026-12-21）。** F01、F02 原计划占 W01–W03，实际均在 W01 验收。F03 已可启动。按剩余 12 周工作量从 W02 起算，0.1 最早预计 W13 验收。当时尚无持久化、资源隔离和页面联调的工时样本。F03、F03a 与 F03b 随后补上了本地 SQLite 任务记录、资源预留账本、优先级和分配算法，但仍没有操作系统级资源隔离和页面联调样本；周次与原估算暂不调整，保留 W14–W15 作为集成与故障回归余量，0.2 及以后暂不提前。
 
 ## Agent 如何领取和交接
 
@@ -89,3 +89,4 @@
 | F02 | 已验收 | Codex / `codex/f02-control` | [Windows 14 项、WSL Ubuntu 15 项测试](f02.md)及 [d7dff36 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50810508513) 全部通过 | F03 资源槽、能力匹配与批量派发 |
 | F03 | 已验收 | Codex / `codex/f03-dispatch` | [Windows 22 项、WSL Ubuntu 23 项通过](f03.md)及 [a6a67e6 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50818447340) 全部通过 | F03a 作业资源池与严格、优先模式 |
 | F03a | 已验收 | Codex / `codex/f03a-resources` | [Windows 32 项、WSL Ubuntu 33 项通过](f03a.md)及 [7465299 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50820932288) 全部通过 | F03b 作业优先级与分配算法 |
+| F03b | 已验收 | Codex / `codex/f03b-priority-algorithms` | [Windows 43 项、WSL Ubuntu 44 项通过](f03b.md)及 [81014f2 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50823774107) 全部通过 | F04 Worker 间直接交换、有界缓冲与额度控制 |

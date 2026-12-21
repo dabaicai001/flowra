@@ -1,5 +1,7 @@
 use crate::config::valid_id;
-use crate::dispatch::{DEFAULT_POOL, MAX_UNITS, Placement, PlacementMode, UnitResources};
+use crate::dispatch::{
+    AlgorithmRef, DEFAULT_POOL, MAX_UNITS, Placement, PlacementMode, Priority, UnitResources,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
 use std::sync::mpsc::SyncSender;
@@ -16,6 +18,8 @@ pub(crate) struct Submit {
     pub pool: String,
     pub placement: Placement,
     pub per_unit: UnitResources,
+    pub priority: Priority,
+    pub algorithm: AlgorithmRef,
 }
 
 #[derive(Debug, PartialEq)]
@@ -89,6 +93,8 @@ fn parse_submit(id: &str, rest: &[&str]) -> Result<Submit, &'static str> {
     let mut workers: Option<Vec<String>> = None;
     let mut labels: Option<BTreeMap<String, String>> = None;
     let mut per_unit: Option<UnitResources> = None;
+    let mut priority: Option<Priority> = None;
+    let mut algorithm: Option<AlgorithmRef> = None;
     for token in options {
         let (key, value) = token.split_once('=').ok_or("invalid_option")?;
         match key {
@@ -142,6 +148,18 @@ fn parse_submit(id: &str, rest: &[&str]) -> Result<Submit, &'static str> {
                 }
                 per_unit = Some(parse_unit(value).ok_or("invalid_unit")?);
             }
+            "priority" => {
+                if priority.is_some() {
+                    return Err("invalid_option");
+                }
+                priority = Some(Priority::parse(value).ok_or("invalid_priority")?);
+            }
+            "algorithm" => {
+                if algorithm.is_some() {
+                    return Err("invalid_option");
+                }
+                algorithm = Some(AlgorithmRef::parse(value).ok_or("invalid_algorithm")?);
+            }
             _ => return Err("invalid_option"),
         }
     }
@@ -160,6 +178,8 @@ fn parse_submit(id: &str, rest: &[&str]) -> Result<Submit, &'static str> {
         pool: pool.unwrap_or_else(|| DEFAULT_POOL.to_owned()),
         placement,
         per_unit: per_unit.unwrap_or_default(),
+        priority: priority.unwrap_or_default(),
+        algorithm: algorithm.unwrap_or_default(),
     })
 }
 
@@ -251,6 +271,8 @@ mod tests {
         assert_eq!(request.units, 2);
         assert_eq!(request.capability, "probe");
         assert_eq!(request.pool, DEFAULT_POOL);
+        assert_eq!(request.priority, Priority::Normal);
+        assert_eq!(request.algorithm, AlgorithmRef::default());
         assert_eq!(request.placement.mode, PlacementMode::Required);
         assert_eq!(request.placement.worker_ids, ["worker-a", "worker-b"]);
         assert_eq!(
@@ -277,6 +299,22 @@ mod tests {
         assert_eq!(defaults.pool, DEFAULT_POOL);
         assert_eq!(defaults.placement, Placement::default());
         assert_eq!(defaults.per_unit, UnitResources::default());
+        assert_eq!(defaults.priority, Priority::Normal);
+        assert_eq!(defaults.algorithm, AlgorithmRef::default());
+
+        let Command::Submit(tuned) =
+            parse(b"submit tuned 1 probe priority=high algorithm=spread@1")
+        else {
+            panic!("expected submit");
+        };
+        assert_eq!(tuned.priority, Priority::High);
+        assert_eq!(
+            tuned.algorithm,
+            AlgorithmRef {
+                id: "spread".into(),
+                version: "1".into(),
+            }
+        );
 
         for (line, reason) in [
             ("submit orders 0", "invalid_units"),
@@ -297,6 +335,11 @@ mod tests {
             ),
             ("submit orders 1 probe unit=1,0,1024", "invalid_unit"),
             ("submit orders 1 probe pool=no/slash", "invalid_pool"),
+            ("submit orders 1 probe priority=urgent", "invalid_priority"),
+            (
+                "submit orders 1 probe algorithm=bad/id",
+                "invalid_algorithm",
+            ),
             ("submit orders 1 probe unknown=1", "invalid_option"),
             (
                 "submit orders 1 probe pool=default pool=again",
