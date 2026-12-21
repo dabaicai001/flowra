@@ -1,0 +1,7 @@
+{
+  "fields": [
+    { "key": "host", "label": "主机", "component": "text", "required": true },
+    { "key": "port", "label": "端口", "component": "number", "default": 3306 },
+    { "key": "credential", "label": "访问凭证", "component": "secret-ref", "required": true }
+  ]
+}
