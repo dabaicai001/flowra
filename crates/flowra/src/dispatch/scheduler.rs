@@ -1,7 +1,7 @@
 use super::store::Store;
 use super::{
-    Action, Allocation, MAX_UNITS, Node, Nodes, Order, Outcome, Placement, PlacementMode, Receipt,
-    UnitResources,
+    Action, AlgorithmRef, Allocation, Candidate, MAX_UNITS, Node, Nodes, Order, Outcome, Placement,
+    PlacementMode, Priority, Receipt, UnitResources,
 };
 use crate::config::valid_id;
 use crate::console::Command;
@@ -13,6 +13,13 @@ use std::path::Path;
 use tokio::time::{Duration, Instant};
 
 const DECISION_TIMEOUT: Duration = Duration::from_secs(4);
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Phase {
@@ -76,6 +83,14 @@ pub(super) struct Job {
     placement: Placement,
     #[serde(default)]
     per_unit: UnitResources,
+    #[serde(default)]
+    priority: Priority,
+    #[serde(default)]
+    algorithm: AlgorithmRef,
+    #[serde(default)]
+    enqueued_at_ms: u64,
+    #[serde(default)]
+    cursor: Option<String>,
     pub phase: Phase,
     assignments: Vec<Binding>,
     previous: Vec<Binding>,
@@ -94,6 +109,7 @@ impl Job {
             && valid_id(&self.pool)
             && self.placement.valid()
             && self.per_unit.valid()
+            && self.algorithm.valid()
             && (1..=MAX_UNITS).contains(&self.units)
             && self.generation > 0
             && self.assignments.len() <= self.units as usize
@@ -115,6 +131,14 @@ impl Job {
         self.deadline = None;
         self.wait = None;
         self.phase = phase;
+    }
+
+    fn waited_ms(&self, now_ms: u64) -> u64 {
+        now_ms.saturating_sub(self.enqueued_at_ms)
+    }
+
+    fn effective_priority(&self, now_ms: u64) -> Priority {
+        self.priority.promoted(self.waited_ms(now_ms))
     }
 
     fn apply(&mut self, worker: &str, session: &str, receipt: &Receipt) {
@@ -207,54 +231,75 @@ impl Job {
             && self.labels_match(node)
     }
 
-    /// Pick the lowest stable Worker ID that satisfies every hard constraint
-    /// and has room for one unit. F03b replaces this ordering with algorithms.
+    fn candidates<'a>(
+        &self,
+        unit: u8,
+        nodes: &'a Nodes,
+        free: &BTreeMap<String, UnitResources>,
+        additions: &[Binding],
+    ) -> Vec<(&'a String, &'a Node, Candidate)> {
+        nodes
+            .iter()
+            .filter_map(|(id, node)| {
+                if !self.hard_match(node)
+                    || self
+                        .rejected
+                        .iter()
+                        .any(|(rejected_unit, worker)| *rejected_unit == unit && worker == id)
+                {
+                    return None;
+                }
+                let remaining = free.get(id)?.checked_sub(&self.per_unit)?;
+                let job_units = self
+                    .assignments
+                    .iter()
+                    .chain(additions)
+                    .filter(|binding| &binding.worker == id)
+                    .count() as u32;
+                Some((
+                    id,
+                    node,
+                    Candidate {
+                        worker: id.clone(),
+                        capacity: node.resources.capacity(),
+                        remaining,
+                        job_units,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// Pick a Worker for one unit. Placement tiers are resolved before the
+    /// algorithm runs, so an algorithm can only reorder eligible candidates.
     fn select(
         &self,
         unit: u8,
         nodes: &Nodes,
         free: &BTreeMap<String, UnitResources>,
-    ) -> Option<Binding> {
-        let available = |id: &str, node: &Node| {
-            self.hard_match(node)
-                && !self
-                    .rejected
-                    .iter()
-                    .any(|(rejected_unit, worker)| *rejected_unit == unit && worker == id)
-                && free
-                    .get(id)
-                    .is_some_and(|balance| self.per_unit.fits(balance))
-        };
-        let binding = |id: &str, node: &Node, fallback: Option<&str>| Binding {
-            unit,
-            worker: id.to_owned(),
-            session: node.session.clone(),
-            stage: Stage::Requested,
-            fallback: fallback.map(str::to_owned),
-            fence: None,
-        };
-        let preferred = |id: &String| self.placement.worker_ids.contains(id);
-        match self.placement.mode {
-            PlacementMode::Auto => nodes
-                .iter()
-                .find(|(id, node)| available(id, node))
-                .map(|(id, node)| binding(id, node, None)),
-            PlacementMode::Required => nodes
-                .iter()
-                .find(|(id, node)| preferred(id) && available(id, node))
-                .map(|(id, node)| binding(id, node, None)),
+        additions: &[Binding],
+        cursor: &mut Option<String>,
+    ) -> Result<Option<Binding>, &'static str> {
+        let candidates = self.candidates(unit, nodes, free, additions);
+        let preferred = |id: &str| self.placement.worker_ids.iter().any(|worker| worker == id);
+        let (tier, fallback): (Vec<_>, Option<&str>) = match self.placement.mode {
+            PlacementMode::Auto => (candidates, None),
+            PlacementMode::Required => (
+                candidates
+                    .into_iter()
+                    .filter(|(id, _, _)| preferred(id.as_str()))
+                    .collect(),
+                None,
+            ),
             PlacementMode::Preferred => {
-                if let Some((id, node)) = nodes
-                    .iter()
-                    .find(|(id, node)| preferred(id) && available(id, node))
-                {
-                    Some(binding(id, node, None))
-                } else {
-                    let (id, node) = nodes
-                        .iter()
-                        .find(|(id, node)| !preferred(id) && available(id, node))?;
+                let (named, others): (Vec<_>, Vec<_>) = candidates
+                    .into_iter()
+                    .partition(|(id, _, _)| preferred(id.as_str()));
+                if !named.is_empty() {
+                    (named, None)
+                } else if !others.is_empty() {
                     let preferred_eligible = nodes.iter().any(|(id, node)| {
-                        preferred(id)
+                        preferred(id.as_str())
                             && self.hard_match(node)
                             && !self.rejected.iter().any(|(rejected_unit, worker)| {
                                 *rejected_unit == unit && worker == id
@@ -265,10 +310,39 @@ impl Job {
                     } else {
                         "preferred_unavailable"
                     };
-                    Some(binding(id, node, Some(reason)))
+                    (others, Some(reason))
+                } else {
+                    (Vec::new(), None)
                 }
             }
+        };
+        if tier.is_empty() {
+            return Ok(None);
         }
+        let snapshot: Vec<Candidate> = tier
+            .iter()
+            .map(|(_, _, candidate)| candidate.clone())
+            .collect();
+        let Some(choice) = self.algorithm.select(&snapshot, cursor.as_deref())? else {
+            return Ok(None);
+        };
+        let Some((id, node, _)) = tier
+            .iter()
+            .find(|(id, _, _)| id.as_str() == choice.as_str())
+        else {
+            return Err("algorithm_invalid_result");
+        };
+        if self.algorithm.id == "round_robin" {
+            *cursor = Some(choice);
+        }
+        Ok(Some(Binding {
+            unit,
+            worker: id.to_string(),
+            session: node.session.clone(),
+            stage: Stage::Requested,
+            fallback: fallback.map(str::to_owned),
+            fence: None,
+        }))
     }
 
     /// Describe the first hard filter that removed every online Worker, or
@@ -334,20 +408,26 @@ impl Job {
         }
     }
 
-    fn plan(&mut self, nodes: &Nodes, free: &mut BTreeMap<String, UnitResources>, now: Instant) {
+    fn plan(
+        &mut self,
+        nodes: &Nodes,
+        free: &mut BTreeMap<String, UnitResources>,
+        now: Instant,
+    ) -> Result<(), &'static str> {
         if !matches!(self.phase, Phase::Pending | Phase::Reserving) {
-            return;
+            return Ok(());
         }
         if self.assignments.len() == self.units as usize {
-            return;
+            return Ok(());
         }
+        let mut cursor = self.cursor.clone();
         let mut additions: Vec<Binding> = Vec::new();
         let mut complete = true;
         for unit in 0..self.units {
             if self.assignments.iter().any(|b| b.unit == unit) {
                 continue;
             }
-            let Some(binding) = self.select(unit, nodes, free) else {
+            let Some(binding) = self.select(unit, nodes, free, &additions, &mut cursor)? else {
                 complete = false;
                 break;
             };
@@ -365,8 +445,9 @@ impl Job {
             self.assignments.extend(additions);
             self.phase = Phase::Reserving;
             self.deadline.get_or_insert(now + DECISION_TIMEOUT);
+            self.cursor = cursor;
             self.wait = None;
-            return;
+            return Ok(());
         }
         // Do not reserve a partial group on initial placement.
         for binding in &additions {
@@ -377,6 +458,7 @@ impl Job {
         if self.phase == Phase::Pending {
             self.wait = Some(self.diagnose(nodes, free));
         }
+        Ok(())
     }
 
     fn orders(&self, worker: &str, session: &str, out: &mut Vec<Order>) {
@@ -404,10 +486,13 @@ impl Job {
         }
     }
 
-    fn event(&self) -> Value {
+    fn event(&self, now_ms: u64) -> Value {
         let mut event = json!({"event":"job","job_id":self.job_id,"run_id":self.run_id,"generation":self.generation,
             "state":self.phase,"capability":self.capability,"units":self.units,"pool":self.pool,
             "placement":self.placement,"perUnit":self.per_unit,
+            "priority":self.priority,"effectivePriority":self.effective_priority(now_ms),
+            "enqueuedAtMs":self.enqueued_at_ms,"waitedMs":self.waited_ms(now_ms),
+            "algorithm":self.algorithm,"cursor":self.cursor,
             "assignments":self.assignments,"previous":self.previous,"rejected":self.rejected});
         if self.phase == Phase::Pending
             && let Some(wait) = &self.wait
@@ -434,7 +519,14 @@ impl Scheduler {
         }
         let store = Store::open(path)?;
         let mut active = store.active(limit)?;
+        let now_ms = unix_ms().max(1);
         for job in &mut active {
+            // Records written before F03b had no queue timestamp. Start their
+            // wait clock when they are first loaded instead of at the epoch.
+            if job.enqueued_at_ms == 0 {
+                job.enqueued_at_ms = now_ms;
+                store.save(job)?;
+            }
             if matches!(
                 job.phase,
                 Phase::Running | Phase::Starting | Phase::Reserving
@@ -462,6 +554,7 @@ impl Scheduler {
         // returning any commands. On failure the dispatcher stops serving.
         let tx = self.store.transaction()?;
         let now = Instant::now();
+        let now_ms = unix_ms();
         let mut free: BTreeMap<String, UnitResources> = nodes
             .iter()
             .map(|(id, node)| (id.clone(), node.resources.capacity()))
@@ -490,9 +583,20 @@ impl Scheduler {
             }
         }
         self.active.retain(|job| job.phase != Phase::Cancelled);
-        for job in &mut self.active {
+        let mut order: Vec<usize> = (0..self.active.len()).collect();
+        order.sort_by(|&left, &right| {
+            let left_job = &self.active[left];
+            let right_job = &self.active[right];
+            right_job
+                .effective_priority(now_ms)
+                .cmp(&left_job.effective_priority(now_ms))
+                .then(left_job.enqueued_at_ms.cmp(&right_job.enqueued_at_ms))
+                .then(left_job.run_id.cmp(&right_job.run_id))
+        });
+        for index in order {
+            let job = &mut self.active[index];
             let count = job.assignments.len();
-            job.plan(nodes, &mut free, now);
+            job.plan(nodes, &mut free, now)?;
             if job.assignments.len() != count {
                 self.store.save(job)?;
             }
@@ -518,6 +622,7 @@ impl Scheduler {
 
     pub fn handle(&mut self, cmd: &Command, nodes: &Nodes) -> Result<Value, &'static str> {
         self.tick(nodes, None)?;
+        let now_ms = unix_ms();
         let id = match cmd {
             Command::Health => {
                 return Ok(json!({"event":"health","active":self.active.len(),
@@ -530,6 +635,8 @@ impl Scheduler {
                         || job.pool != request.pool
                         || job.placement != request.placement
                         || job.per_unit != request.per_unit
+                        || job.priority != request.priority
+                        || job.algorithm != request.algorithm
                     {
                         return Ok(rejected(&request.id, "job_conflict"));
                     }
@@ -537,7 +644,10 @@ impl Scheduler {
                         .active
                         .iter()
                         .find(|active| active.job_id == request.id)
-                        .map_or_else(|| job.event(), Job::event));
+                        .map_or_else(|| job.event(now_ms), |job| job.event(now_ms)));
+                }
+                if !request.algorithm.valid() {
+                    return Ok(rejected(&request.id, "unsupported_algorithm"));
                 }
                 if !(1..=MAX_UNITS).contains(&request.units)
                     || !valid_id(&request.capability)
@@ -559,6 +669,10 @@ impl Scheduler {
                     pool: request.pool.clone(),
                     placement: request.placement.clone(),
                     per_unit: request.per_unit,
+                    priority: request.priority,
+                    algorithm: request.algorithm.clone(),
+                    enqueued_at_ms: unix_ms().max(1),
+                    cursor: None,
                     phase: Phase::Pending,
                     assignments: vec![],
                     previous: vec![],
@@ -588,12 +702,12 @@ impl Scheduler {
             _ => return Err("invalid scheduler command"),
         };
         if let Some(job) = self.active.iter().find(|job| job.job_id == *id) {
-            return Ok(job.event());
+            return Ok(job.event(now_ms));
         }
         Ok(self
             .store
             .get(id)?
-            .map_or_else(|| rejected(id, "job_not_found"), |job| job.event()))
+            .map_or_else(|| rejected(id, "job_not_found"), |job| job.event(now_ms)))
     }
 }
 
@@ -650,6 +764,8 @@ mod tests {
             pool: "default".into(),
             placement: Placement::default(),
             per_unit: UnitResources::default(),
+            priority: Priority::Normal,
+            algorithm: AlgorithmRef::default(),
         }
     }
 
@@ -659,6 +775,49 @@ mod tests {
         let mut request = submit("job", 1, "probe");
         configure(&mut request);
         scheduler.handle(&Command::Submit(request), nodes).unwrap()
+    }
+
+    /// Cancel a one-Worker job and deliver its release receipts immediately.
+    fn release(scheduler: &mut Scheduler, nodes: &Nodes, id: &str) {
+        let job = scheduler
+            .active
+            .iter()
+            .find(|job| job.job_id == id)
+            .unwrap()
+            .clone();
+        let first = job.assignments.first().unwrap();
+        assert!(
+            job.assignments
+                .iter()
+                .all(|binding| binding.worker == first.worker && binding.session == first.session)
+        );
+        let receipts: Vec<_> = job
+            .assignments
+            .iter()
+            .map(|binding| Receipt {
+                allocation: Allocation {
+                    run_id: job.run_id.clone(),
+                    generation: job.generation,
+                    unit: binding.unit,
+                },
+                outcome: Outcome::Released,
+            })
+            .collect();
+        scheduler
+            .handle(&Command::Cancel(id.into()), nodes)
+            .unwrap();
+        scheduler
+            .tick(nodes, Some((&first.worker, &first.session, &receipts)))
+            .unwrap();
+    }
+
+    fn assigned(scheduler: &Scheduler, id: &str) -> Option<String> {
+        scheduler
+            .active
+            .iter()
+            .find(|job| job.job_id == id)
+            .and_then(|job| job.assignments.first())
+            .map(|binding| binding.worker.clone())
     }
 
     #[test]
@@ -756,9 +915,15 @@ mod tests {
         required.placement.mode = PlacementMode::Required;
         required.placement.labels = BTreeMap::from([("zone".into(), "east".into())]);
 
-        // Fill A first with a job that may use any Worker in the pool.
+        // Fill A first with a job that may use any Worker in the pool and
+        // explicitly packs both units onto one Worker.
+        let mut filler_request = submit("filled", 2, "probe");
+        filler_request.algorithm = AlgorithmRef {
+            id: "pack".into(),
+            version: "1".into(),
+        };
         let filled = scheduler
-            .handle(&Command::Submit(submit("filled", 2, "probe")), &nodes)
+            .handle(&Command::Submit(filler_request), &nodes)
             .unwrap();
         assert_eq!(filled["assignments"][0]["worker"], "a");
         let fallback = scheduler
@@ -891,6 +1056,223 @@ mod tests {
         assert_eq!(
             fallback["assignments"][0]["fallback"],
             "preferred_unavailable"
+        );
+    }
+
+    #[test]
+    fn priority_orders_queue_and_waiting_promotion_beats_a_new_normal_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 16).unwrap();
+        let nodes = nodes(&[("a", 1, 2000, 2048, "default", &["probe"], &[])]);
+        scheduler
+            .handle(&Command::Submit(submit("blocker", 1, "probe")), &nodes)
+            .unwrap();
+        let mut low = submit("low", 1, "probe");
+        low.priority = Priority::Low;
+        let normal = submit("normal", 1, "probe");
+        let mut high = submit("high", 1, "probe");
+        high.priority = Priority::High;
+        let mut critical = submit("critical", 1, "probe");
+        critical.priority = Priority::Critical;
+        for request in [low, normal, high, critical] {
+            scheduler.handle(&Command::Submit(request), &nodes).unwrap();
+        }
+        for id in ["low", "normal", "high", "critical"] {
+            assert_eq!(assigned(&scheduler, id), None);
+        }
+
+        // FIFO is not the order: critical was submitted last but runs first.
+        release(&mut scheduler, &nodes, "blocker");
+        assert_eq!(assigned(&scheduler, "critical").as_deref(), Some("a"));
+        for id in ["low", "normal", "high"] {
+            assert_eq!(assigned(&scheduler, id), None);
+        }
+        release(&mut scheduler, &nodes, "critical");
+        assert_eq!(assigned(&scheduler, "high").as_deref(), Some("a"));
+        release(&mut scheduler, &nodes, "high");
+        assert_eq!(assigned(&scheduler, "normal").as_deref(), Some("a"));
+        release(&mut scheduler, &nodes, "normal");
+        assert_eq!(assigned(&scheduler, "low").as_deref(), Some("a"));
+        release(&mut scheduler, &nodes, "low");
+
+        // A low-priority job with a persisted hour of waiting is effectively
+        // high and is placed before a freshly submitted normal job.
+        scheduler
+            .handle(&Command::Submit(submit("blocker2", 1, "probe")), &nodes)
+            .unwrap();
+        let mut aged = submit("aged", 1, "probe");
+        aged.priority = Priority::Low;
+        scheduler.handle(&Command::Submit(aged), &nodes).unwrap();
+        let index = scheduler
+            .active
+            .iter()
+            .position(|job| job.job_id == "aged")
+            .unwrap();
+        let enqueued = unix_ms() - 3_600_000 - 5_000;
+        scheduler.active[index].enqueued_at_ms = enqueued;
+        scheduler
+            .handle(&Command::Submit(submit("fresh", 1, "probe")), &nodes)
+            .unwrap();
+        let aged_status = scheduler
+            .handle(&Command::Status("aged".into()), &nodes)
+            .unwrap();
+        assert_eq!(aged_status["priority"], "low");
+        assert_eq!(aged_status["effectivePriority"], "high");
+        assert_eq!(aged_status["enqueuedAtMs"], enqueued);
+        assert!(aged_status["waitedMs"].as_u64().unwrap() >= 3_600_000);
+        release(&mut scheduler, &nodes, "blocker2");
+        assert_eq!(assigned(&scheduler, "aged").as_deref(), Some("a"));
+        assert_eq!(assigned(&scheduler, "fresh"), None);
+        release(&mut scheduler, &nodes, "aged");
+        assert_eq!(assigned(&scheduler, "fresh").as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn same_priority_uses_enqueue_time_then_run_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 16).unwrap();
+        let nodes = nodes(&[("a", 1, 2000, 2048, "default", &["probe"], &[])]);
+        scheduler
+            .handle(&Command::Submit(submit("blocker", 1, "probe")), &nodes)
+            .unwrap();
+        scheduler
+            .handle(&Command::Submit(submit("later", 1, "probe")), &nodes)
+            .unwrap();
+        scheduler
+            .handle(&Command::Submit(submit("earlier", 1, "probe")), &nodes)
+            .unwrap();
+        let now = unix_ms();
+        for (id, enqueued) in [("later", now - 1000), ("earlier", now - 2000)] {
+            let index = scheduler
+                .active
+                .iter()
+                .position(|job| job.job_id == id)
+                .unwrap();
+            scheduler.active[index].enqueued_at_ms = enqueued;
+        }
+        release(&mut scheduler, &nodes, "blocker");
+        assert_eq!(assigned(&scheduler, "earlier").as_deref(), Some("a"));
+        assert_eq!(assigned(&scheduler, "later"), None);
+        release(&mut scheduler, &nodes, "earlier");
+        assert_eq!(assigned(&scheduler, "later").as_deref(), Some("a"));
+        release(&mut scheduler, &nodes, "later");
+
+        // Equal enqueue timestamps fall back to the smaller run ID even when
+        // that job was submitted second.
+        scheduler
+            .handle(&Command::Submit(submit("blocker2", 1, "probe")), &nodes)
+            .unwrap();
+        scheduler
+            .handle(&Command::Submit(submit("tie-z", 1, "probe")), &nodes)
+            .unwrap();
+        scheduler
+            .handle(&Command::Submit(submit("tie-a", 1, "probe")), &nodes)
+            .unwrap();
+        let now = unix_ms();
+        for (id, run_id) in [("tie-z", "f".repeat(32)), ("tie-a", "0".repeat(32))] {
+            let index = scheduler
+                .active
+                .iter()
+                .position(|job| job.job_id == id)
+                .unwrap();
+            scheduler.active[index].enqueued_at_ms = now;
+            scheduler.active[index].run_id = run_id;
+        }
+        release(&mut scheduler, &nodes, "blocker2");
+        assert_eq!(assigned(&scheduler, "tie-a").as_deref(), Some("a"));
+        assert_eq!(assigned(&scheduler, "tie-z"), None);
+    }
+
+    #[test]
+    fn round_robin_cursor_survives_a_recovery_generation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 16).unwrap();
+        let nodes = nodes(&[
+            ("a", 2, 4000, 4096, "default", &["probe"], &[]),
+            ("b", 2, 4000, 4096, "default", &["probe"], &[]),
+        ]);
+        let mut request = submit("rr", 1, "probe");
+        request.algorithm = AlgorithmRef {
+            id: "round_robin".into(),
+            version: "1".into(),
+        };
+        let value = scheduler.handle(&Command::Submit(request), &nodes).unwrap();
+        assert_eq!(value["assignments"][0]["worker"], "a");
+        assert_eq!(value["cursor"], "a");
+        assert_eq!(value["algorithm"]["id"], "round_robin");
+        assert_eq!(value["algorithm"]["version"], "1");
+
+        // Force the reservation to time out, then let Worker a release it.
+        scheduler.active[0].deadline = Some(Instant::now());
+        scheduler.tick(&nodes, None).unwrap();
+        assert_eq!(scheduler.active[0].phase, Phase::Recovering);
+        let job = scheduler.active[0].clone();
+        let receipt = Receipt {
+            allocation: Allocation {
+                run_id: job.run_id.clone(),
+                generation: job.generation,
+                unit: 0,
+            },
+            outcome: Outcome::Released,
+        };
+        let released = scheduler
+            .poll(&nodes, "a", "session-a", &[receipt])
+            .unwrap();
+        assert!(released.is_empty(), "the retry belongs to the next Worker");
+        let retry = scheduler.poll(&nodes, "b", "session-b", &[]).unwrap();
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].allocation.generation, 2);
+        assert!(matches!(retry[0].action, Action::Reserve { .. }));
+        let recovered = scheduler
+            .handle(&Command::Status("rr".into()), &nodes)
+            .unwrap();
+        assert_eq!(recovered["generation"], 2);
+        assert_eq!(recovered["assignments"][0]["worker"], "b");
+        assert_eq!(recovered["cursor"], "b");
+
+        for (id, version) in [("legacy", "1"), ("spread", "0")] {
+            let mut bad = submit("bad", 1, "probe");
+            bad.algorithm = AlgorithmRef {
+                id: id.into(),
+                version: version.into(),
+            };
+            assert_eq!(
+                scheduler.handle(&Command::Submit(bad), &nodes).unwrap()["reason"],
+                "unsupported_algorithm"
+            );
+        }
+    }
+
+    #[test]
+    fn spread_counts_units_planned_in_the_same_round() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 8).unwrap();
+        let nodes = nodes(&[
+            ("a", 4, 4000, 4096, "default", &["probe"], &[]),
+            ("b", 5, 5000, 5120, "default", &["probe"], &[]),
+        ]);
+        let mut request = submit("spread", 4, "probe");
+        request.algorithm = AlgorithmRef {
+            id: "spread".into(),
+            version: "1".into(),
+        };
+        let value = scheduler.handle(&Command::Submit(request), &nodes).unwrap();
+        let assignments = value["assignments"].as_array().unwrap();
+        assert_eq!(assignments.len(), 4);
+        assert_eq!(
+            assignments
+                .iter()
+                .filter(|assignment| assignment["worker"] == "a")
+                .count(),
+            2,
+            "spread must count units added earlier in the same planning round"
+        );
+        assert_eq!(
+            assignments
+                .iter()
+                .filter(|assignment| assignment["worker"] == "b")
+                .count(),
+            2
         );
     }
 

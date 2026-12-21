@@ -7,7 +7,7 @@ mod queue;
 use config::Config;
 pub use config::Role;
 use console::Command;
-use dispatch::{DEFAULT_POOL, Placement, UnitResources};
+use dispatch::{AlgorithmRef, DEFAULT_POOL, Placement, Priority, UnitResources};
 use queue::PendingJobs;
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -130,7 +130,9 @@ fn start(role: Role) -> Result<(), String> {
                     && request.capability == "probe"
                     && request.pool == DEFAULT_POOL
                     && request.placement == Placement::default()
-                    && request.per_unit == UnitResources::default();
+                    && request.per_unit == UnitResources::default()
+                    && request.priority == Priority::Normal
+                    && request.algorithm == AlgorithmRef::default();
                 if legacy {
                     queue.submit(&request.id, has_workers())
                 } else {

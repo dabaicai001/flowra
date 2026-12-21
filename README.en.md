@@ -4,7 +4,7 @@
 
 Flowra is an open-source Rust project for distributed stream processing and change data capture (CDC). The goal is to let people connect databases, preview transformations, start jobs and diagnose delays from a browser. Developers describe connectors and operators in code and metadata so that the same interface can present new plugins.
 
-**0.1 in development · F03a** — Local workers register over mutual TLS. The coordinator matches pools, worker allowlists, labels, capabilities and declared slots, CPU and memory, dispatches batches of counter tasks and recovers job records after restart. CPU and memory are reservation limits rather than OS isolation. This build is for local testing. User operators, Studio and CDC are planned.
+**0.1 in development · F03b** — Local workers register over mutual TLS. The coordinator matches pools, worker allowlists, labels, capabilities and declared slots, CPU and memory, queues jobs by priority, offers four placement algorithms, dispatches batches of counter tasks and recovers job records after restart. CPU and memory are reservation limits rather than OS isolation. This build is for local testing. User operators, Studio and CDC are planned.
 
 ## Local smoke test
 
@@ -36,9 +36,19 @@ submit zoned 2 probe mode=required workers=worker-a labels=tier:dev unit=1,1000,
 status zoned
 ```
 
-It starts only on A; `cancel zoned` releases the slots. Changing `mode` to `preferred` lets it run on B while A is offline, recording `fallback` on each assignment. See the [F03a guide](docs/f03a.md) for waiting reasons and `blocked` diagnostics. Exit with `shutdown` or Ctrl+C.
+It starts only on A; `cancel zoned` releases the slots. Changing `mode` to `preferred` lets it run on B while A is offline, recording `fallback` on each assignment. See the [F03a guide](docs/f03a.md) for waiting reasons and `blocked` diagnostics.
 
-Records persist in `run/cluster/jobs.sqlite`. Reusing an ID returns the original job, while changing its resources or scope returns `job_conflict`; choose a new ID for another run. See the [F03a configuration and recovery guide](docs/f03a.md) for upgrading F02 configs, [TLS troubleshooting](docs/f02.md) and the [offline example](docs/f01.md).
+Priority and placement algorithm are per-job options; defaults are `priority=normal` and `algorithm=balanced@1`:
+
+```text
+submit urgent 1 probe priority=critical
+submit spreader 2 probe algorithm=spread
+submit rr 2 probe algorithm=round_robin
+```
+
+`critical` never preempts a running instance; only a cancel or completion frees a slot for waiting jobs. `status` shows the original `priority`, the actual `effectivePriority` and `waitedMs`; waiting promotes one level every 30 minutes up to `high`. See the [F03b guide](docs/f03b.md) for algorithm rules, version rejection and recovery. Exit with `shutdown` or Ctrl+C.
+
+Records persist in `run/cluster/jobs.sqlite`. Reusing an ID returns the original job, while changing its resources, scope, priority or algorithm returns `job_conflict`; choose a new ID for another run. See the [F03a configuration and recovery guide](docs/f03a.md) for upgrading F02 configs, [TLS troubleshooting](docs/f02.md) and the [offline example](docs/f01.md).
 
 ## Design priorities
 
