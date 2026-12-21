@@ -89,4 +89,4 @@
 | F02 | 已验收 | Codex / `codex/f02-control` | [Windows 14 项、WSL Ubuntu 15 项测试](f02.md)及 [d7dff36 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50810508513) 全部通过 | F03 资源槽、能力匹配与批量派发 |
 | F03 | 已验收 | Codex / `codex/f03-dispatch` | [Windows 22 项、WSL Ubuntu 23 项通过](f03.md)及 [a6a67e6 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50818447340) 全部通过 | F03a 作业资源池与严格、优先模式 |
 | F03a | 已验收 | Codex / `codex/f03a-resources` | [Windows 32 项、WSL Ubuntu 33 项通过](f03a.md)及 [7465299 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50820932288) 全部通过 | F03b 作业优先级与分配算法 |
-| F03b | 待验证 | Codex / `codex/f03b-priority-algorithms` | [双平台格式、Clippy、构建与测试记录](f03b.md) | 核对双平台 CI，验收后领取 F04 |
+| F03b | 已验收 | Codex / `codex/f03b-priority-algorithms` | [Windows 43 项、WSL Ubuntu 44 项通过](f03b.md)及 [81014f2 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50823774107) 全部通过 | F04 Worker 间直接交换、有界缓冲与额度控制 |
