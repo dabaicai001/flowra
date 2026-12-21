@@ -7,8 +7,15 @@ publish = false
 
 [dependencies]
 ctrlc = { version = "3.5", features = ["termination"] }
+getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+tempfile = "3"
 
 [lints]
 workspace = true

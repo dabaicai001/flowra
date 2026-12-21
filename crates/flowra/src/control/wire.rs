@@ -1,0 +1,70 @@
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+pub const VERSION: u16 = 1;
+const MAX_FRAME: usize = 4096;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Message {
+    Register {
+        node_id: String,
+        instance: String,
+        min_version: u16,
+        max_version: u16,
+    },
+    Registered {
+        version: u16,
+        session: String,
+        lease_ms: u64,
+    },
+    Heartbeat {
+        session: String,
+        seq: u64,
+    },
+    Ack {
+        session: String,
+        seq: u64,
+    },
+    Rejected {
+        reason: Rejection,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rejection {
+    IdentityMismatch,
+    IncompatibleVersion,
+    AlreadyOnline,
+    InvalidHeartbeat,
+    InvalidMessage,
+}
+
+pub async fn read(stream: &mut (impl AsyncRead + Unpin)) -> Result<Message, &'static str> {
+    let len = stream.read_u32().await.map_err(|_| "disconnected")? as usize;
+    if !(1..=MAX_FRAME).contains(&len) {
+        return Err("invalid_length");
+    }
+    let mut bytes = vec![0; len];
+    stream
+        .read_exact(&mut bytes)
+        .await
+        .map_err(|_| "truncated_frame")?;
+    serde_json::from_slice(&bytes).map_err(|_| "invalid_message")
+}
+
+pub async fn write(
+    stream: &mut (impl AsyncWrite + Unpin),
+    message: &Message,
+) -> Result<(), &'static str> {
+    let mut frame = vec![0; 4];
+    serde_json::to_writer(&mut frame, message).map_err(|_| "invalid_message")?;
+    let len = frame.len() - 4;
+    if len > MAX_FRAME {
+        return Err("invalid_length");
+    }
+    frame[..4].copy_from_slice(&(len as u32).to_be_bytes());
+    stream.write_all(&frame).await.map_err(|_| "disconnected")?;
+    stream.flush().await.map_err(|_| "disconnected")
+}

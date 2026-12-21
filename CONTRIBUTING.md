@@ -8,7 +8,7 @@
 
 ## Rust 检查
 
-使用 stable 工具链和本机链接器，在仓库根目录运行以下命令。首次构建需要下载锁文件指定的依赖。
+准备 Rust stable、C/C++ 工具链和 CMake，后两者用于构建 TLS 的原生依赖。在仓库根目录运行以下命令。首次构建需要下载锁文件指定的依赖。
 
 ```sh
 rustup component add rustfmt clippy
@@ -18,7 +18,7 @@ cargo build --locked --workspace
 cargo test --locked --workspace
 ```
 
-本地启动步骤见[首页](README.md)，进程测试的输入、输出与限制见 [F01 验证记录](docs/f01.md)。[构建工作流](.github/workflows/rust.yml)覆盖 Windows 和 Linux。
+本地启动步骤见[首页](README.md)，进程测试的输入、输出与限制见 [F01 验证记录](docs/f01.md)和 [F02 控制连接](docs/f02.md)。[构建工作流](.github/workflows/rust.yml)覆盖 Windows 和 Linux。
 
 ## 提交设计建议
 

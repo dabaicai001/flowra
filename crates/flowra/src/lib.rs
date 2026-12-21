@@ -1,5 +1,6 @@
 mod config;
 mod console;
+mod control;
 mod queue;
 
 use config::Config;
@@ -71,6 +72,10 @@ fn start(role: Role) -> Result<(), String> {
         return Ok(());
     };
     let mut jobs = config.max_pending.map(PendingJobs::new);
+    let control = config
+        .control
+        .map(|settings| control::Control::start(role, &config.node_id, settings, &config.base))
+        .transpose()?;
     let rx = commands(console)?;
     let log = |mut event: Value| -> Result<(), String> {
         event["role"] = json!(role);
@@ -86,19 +91,34 @@ fn start(role: Role) -> Result<(), String> {
             .and_then(|_| out.flush())
             .map_err(|e| format!("write log: {e}"))
     };
-    log(json!({"event":"started", "console":console, "max_pending":config.max_pending}))?;
+    log(
+        json!({"event":"started", "console":console, "max_pending":config.max_pending,
+        "control_address":control.as_ref().map(|c| c.address)}),
+    )?;
     for command in rx {
+        let has_workers = || control.as_ref().is_some_and(control::Control::has_workers);
         let response = match (command, &mut jobs) {
-            (Command::Stop(reason), _) => return log(json!({"event":"stopped", "reason":reason})),
+            (Command::Stop(reason), _) => {
+                drop(control);
+                return log(json!({"event":"stopped", "reason":reason}));
+            }
             (Command::ReadError, _) => return Err("console read failed".into()),
             (Command::Invalid(reason), _) => json!({"event":"rejected", "reason":reason}),
-            (Command::Health, Some(queue)) => json!({"event":"health", "pending":queue.len()}),
-            (Command::Health, None) => json!({"event":"health", "registered":false}),
+            (Command::Health, jobs) => {
+                let mut event = match jobs {
+                    Some(queue) => json!({"event":"health", "pending":queue.len()}),
+                    None => json!({"event":"health", "registered":false}),
+                };
+                if let Some(connection) = &control {
+                    connection.health(role, &mut event);
+                }
+                event
+            }
             (Command::Submit(id) | Command::Status(id), None) => {
                 json!({"event":"rejected", "reason":"coordinator_only", "job_id":id})
             }
-            (Command::Submit(id), Some(queue)) => queue.submit(&id),
-            (Command::Status(id), Some(queue)) => queue.status(&id),
+            (Command::Submit(id), Some(queue)) => queue.submit(&id, has_workers()),
+            (Command::Status(id), Some(queue)) => queue.status(&id, has_workers()),
         };
         log(response)?;
     }
