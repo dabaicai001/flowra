@@ -1,10 +1,10 @@
 # Flowra · 流萤
 
-[English](README.en.md) · [架构设计](docs/architecture.md) · [Worker 快速入门](docs/workers.md) · [插件开发](docs/plugins.md) · [路线图](docs/roadmap.md) · [参与贡献](CONTRIBUTING.md)
+[English](README.en.md) · [架构设计](docs/architecture.md) · [Worker 通信](docs/workers.md) · [插件开发](docs/plugins.md) · [开发排期](docs/development-plan.md) · [参与贡献](CONTRIBUTING.md)
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **当前阶段 · Worker 调度与插件契约原型。** 独立 Worker 可以注册插件能力、接收描述任务并返回页面所需的 JSON。Web 工作台、可执行插件、数据库同步和流计算运行时仍在开发计划中。请勿用于生产数据。
+> **当前处于架构设计阶段。** 本分支仅发布项目文档和设计草案。以下是计划中的产品体验，尚无可部署版本。
 
 ## 从一张订单表开始
 
@@ -28,46 +28,17 @@ flowchart LR
 - **扩展路径** · 数据源、CDC、算子和输出端使用统一的元数据协议。普通扩展无需为每个插件单写页面。
 - **部署目标** · 从首版起采用 Coordinator + 独立 Worker。任务只在 Worker 上执行；没有匹配的 Worker 时等待资源。
 
-## 现在可以试什么
-
-安装 [Rust stable](https://rustup.rs/) 及本机编译工具后，在仓库根目录运行。以下示例使用测试描述文件，无需数据库、Node.js 或账号。
-
-```sh
-git clone https://github.com/dabaicai001/flowra.git
-cd flowra
-cargo run --locked -p flowra -- inspect examples/plugins/mysql
-cargo run --locked -p flowra -- inspect examples/plugins/mask
-cargo test --workspace --locked
-```
-
-第一个示例输出 `placement = "connections"`，表单包含主机、端口和凭证引用。第二个输出 `placement = "operators"`，表单包含字段选择器、保留字符数和掩码。修改 [schema.json](examples/plugins/mask/schema.json) 中的 `suffix` 默认值并重新运行，即可看到变化。检查失败时工具返回非零退出码。
-
-### 启动独立 Worker
-
-在终端 A 的仓库根目录启动 Coordinator。示例协议没有认证或加密，仅限隔离的开发环境，切勿暴露到公网。
-
-```sh
-cargo run --locked -p flowra -- coordinator 127.0.0.1:7800 org.example.mask@0.1.0
-```
-
-在终端 B 依次启动两个 Worker。第一个没有所需插件，第二个接收任务并返回脱敏算子的配置描述。协调端输出包含 `worker-b` 的 JSON 后退出。两端可分布在受信测试网络的不同主机，详见 [Worker 协议与部署](docs/workers.md)。
-
-```sh
-cargo run --locked -p flowra -- worker 127.0.0.1:7800 worker-a examples/plugins/mysql
-cargo run --locked -p flowra -- worker 127.0.0.1:7800 worker-b examples/plugins/mask
-```
-
-## 阅读与开发
+## 文档导航
 
 | 想了解什么 | 入口 |
 | --- | --- |
 | 模块边界、部署和数据流 | [系统架构](docs/architecture.md) |
+| Worker 注册、批量调度、连接复用与流量控制 | [通信协议](docs/workers.md) |
 | 向导、画布与异常处理 | [Studio 交互](docs/studio.md) |
 | 使新插件出现在页面中 | [插件契约与扩展设计](docs/plugins.md) |
 | 乱序、变更、恢复与数据一致性 | [流计算与 CDC](docs/streaming-cdc.md) |
 | 当前进展与验收标准 | [路线图](docs/roadmap.md) |
-| 开发环境与提交检查 | [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [AI 协作规约](AGENTS.md) |
-
-源代码从 [元数据契约](crates/flowra-plugin-api/src/lib.rs)、[检查工具](crates/flowra/src/main.rs) 和 [示例](examples/plugins) 开始阅读。
+| 开发 Agent 的任务顺序、依赖和工期 | [开发排期](docs/development-plan.md) |
+| 贡献与协作规范 | [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [AI 协作规约](AGENTS.md) |
 
 [MIT License](LICENSE) · Flowra Contributors

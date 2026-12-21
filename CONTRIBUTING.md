@@ -1,22 +1,16 @@
 # 参与 Flowra
 
-欢迎提交中文或英文 Issue 和 Pull Request。先阅读[当前里程碑](docs/roadmap.md)，再按工作范围阅读[架构](docs/architecture.md)、[插件](docs/plugins.md)或[流计算与 CDC](docs/streaming-cdc.md)。安全问题请按[私下报告流程](SECURITY.md)处理。
+欢迎提交中文或英文 Issue 和 Pull Request。先阅读[当前里程碑](docs/roadmap.md)，核对[开发排期](docs/development-plan.md)，再按工作范围阅读[架构](docs/architecture.md)、[插件](docs/plugins.md)或[流计算与 CDC](docs/streaming-cdc.md)。安全问题请按[私下报告流程](SECURITY.md)处理。
 
-## 本地环境
+## 当前贡献范围
 
-安装 Rust stable、对应平台的链接工具及 rustfmt、Clippy。工作区使用 Rust 2024 edition。当前测试无需外部数据库。
+当前以文档、交互设计、协议和架构讨论为主。欢迎提出具体业务场景，例如某张表没有主键、更新时更换了分组字段，或某个 Worker 因网络中断失去租约。
 
-```sh
-rustup component add rustfmt clippy
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --workspace --locked
-cargo run --locked -p flowra -- inspect examples/plugins/mask
-```
+## 提交设计建议
 
-## 提交前
+1. 说明用户目标、输入、正常流程和可观察结果。
+2. 列出失败场景、恢复路径和受影响模块。涉及接口时说明版本、错误返回和权限边界。
+3. 同步受影响的图表、示例和验收条件。产品定位、交付阶段或设计入口变化时更新中英文 README。
+4. 检查 Markdown 相对链接、表格和术语。使用虚构的表名、地址和样本，不要提交真实数据与凭证。
 
-- 每个改动说明目标、验证方法和已知限制。保持 README 的可用功能与实际实现一致。
-- 改动插件协议时更新示例和测试，覆盖成功、非法输入和旧配置处理。新增连接器时写明支持的变更类型、重放能力及故障边界。
-- 涉及计算语义时给出输入事件、预期输出和重启位置。页面变更附带脱敏截图或可复现步骤。
-- 涉及依赖更新时提交对应的 `Cargo.lock`。不要提交真实数据、凭证、构建产物或本机配置。
+性能建议请写明测量条件与预期指标，区分设计目标与实测数据。

@@ -1,7 +1,0 @@
-{
-  "fields": [
-    { "key": "column", "label": "脱敏字段", "component": "column-select", "required": true },
-    { "key": "suffix", "label": "保留末尾字符数", "component": "number", "default": 4 },
-    { "key": "mask", "label": "替换字符", "component": "text", "default": "*" }
-  ]
-}

@@ -1,12 +1,12 @@
 # 插件契约与扩展设计
 
-[项目首页](../README.md) · [架构](architecture.md) · [Studio](studio.md) · [契约测试](../crates/flowra-plugin-api/tests/catalog.rs)
+[项目首页](../README.md) · [架构](architecture.md) · [Studio](studio.md)
 
-目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。本文前两节是当前可运行的元数据协议，其余章节为设计草案。
+目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。以下字段和示例是协议设计草案。
 
-## 1. 试做一个表单
+## 1. 从描述到表单
 
-复制 [字段脱敏示例](../examples/plugins/mask) 到本地 `examples/plugins/custom`，编辑 `plugin.toml`。
+以清理字段首尾空白的算子为例。插件通过 `plugin.toml` 描述身份和分类。
 
 ```toml
 [plugin]
@@ -19,7 +19,7 @@ description = "选择需要清理首尾空白的字段。"
 sdk_version = 1
 ```
 
-替换同目录的 `schema.json` 内容。
+同目录的 `schema.json` 描述表单。
 
 ```json
 {
@@ -30,9 +30,15 @@ sdk_version = 1
 }
 ```
 
-在根目录运行 `cargo run --locked -p flowra -- inspect examples/plugins/custom`。标准输出是 `{plugin, placement, form}`。本例的 `placement` 为 `operators`，`form.fields` 保持声明顺序。将两个字段的 `key` 改成同一个值再运行，预期工具以非零状态退出，并指出冲突字段。
+Hub 计划返回 `{plugin, placement, form}`。本例的 `placement` 为 `operators`，`form.fields` 保持声明顺序。用户打开“数据清洗 → 规范字段”，页面应依次展示上游字段选择器和默认值为 `clean_name` 的文本框。两个字段的 `key` 重复时，注册阶段应指出冲突并拒绝启用。
 
-目前检查器只解析本地可信描述。示例不含计算代码，不连接数据库，不构成插件包安装器。不要把生产凭证写入示例、错误输出或默认值。
+数据源沿用相同的结构。例如一个 MySQL 插件声明 `type = "source"`，Hub 将其放入 `connections`。页面按下表生成连接参数。
+
+| 字段键 | 显示名 | 组件 | 默认值 |
+| --- | --- | --- | --- |
+| `host` | 主机 | `text` | 无，必填 |
+| `port` | 端口 | `number` | 3306 |
+| `credential` | 访问凭证 | `secret-ref` | 无，必填 |
 
 ## 2. 描述协议草案 v1
 
@@ -54,7 +60,7 @@ sdk_version = 1
 | `column-select` | 字符串 | 从上游模式选择列 |
 | `secret-ref` | 禁止设置具体默认值 | 从凭证库选择有权使用的引用 |
 
-当前只验证描述结构。业务范围如端口上限、列是否存在、凭证访问权限需要在后续服务端实例校验中落实。
+注册时验证描述结构。服务端在配置实例时另行校验端口范围、所选列和凭证访问权限。
 
 ## 3. 从代码到页面的计划路径
 

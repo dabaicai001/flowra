@@ -1,8 +1,0 @@
-[plugin]
-id = "org.example.mysql"
-name = "MySQL 连接示例"
-version = "0.1.0"
-type = "source"
-category = "关系数据库"
-description = "演示如何声明数据源连接表单，仅引用凭证。"
-sdk_version = 1
