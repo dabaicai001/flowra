@@ -1,4 +1,4 @@
-use super::{Action, Allocation, MAX_UNITS, Order, Outcome, Receipt, Resources};
+use super::{Action, Allocation, MAX_UNITS, Order, Outcome, Receipt, Resources, UnitResources};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
@@ -14,6 +14,7 @@ const MAX_RELEASED: usize = 4096;
 
 struct Slot {
     capability: String,
+    amount: UnitResources,
     ticks: Arc<AtomicU64>,
     task: Option<JoinHandle<()>>,
 }
@@ -56,10 +57,17 @@ impl Executor {
             return Err("session_history_full");
         }
         if orders.len() > MAX_UNITS as usize
-            || orders.iter().any(|o| {
-                o.allocation.unit >= MAX_UNITS
-                    || o.allocation.generation == 0
-                    || !crate::config::valid_id(&o.allocation.run_id)
+            || orders.iter().any(|order| {
+                order.allocation.unit >= MAX_UNITS
+                    || order.allocation.generation == 0
+                    || !crate::config::valid_id(&order.allocation.run_id)
+                    || matches!(
+                        &order.action,
+                        Action::Reserve {
+                            capability,
+                            resources,
+                        } if !crate::config::valid_id(capability) || !resources.valid()
+                    )
             })
         {
             return Err("invalid_batch");
@@ -68,7 +76,10 @@ impl Executor {
             .into_iter()
             .map(|Order { allocation, action }| {
                 let outcome = match action {
-                    Action::Reserve { capability } => self.reserve(&allocation, capability),
+                    Action::Reserve {
+                        capability,
+                        resources,
+                    } => self.reserve(&allocation, capability, resources),
                     Action::Start => self.start(&allocation),
                     Action::Cancel => {
                         self.slots.remove(&allocation);
@@ -84,9 +95,22 @@ impl Executor {
             .collect())
     }
 
-    fn reserve(&mut self, id: &Allocation, capability: String) -> Outcome {
+    fn reserved(&self) -> UnitResources {
+        self.slots
+            .values()
+            .try_fold(UnitResources::ZERO, |total, slot| {
+                total.checked_add(&slot.amount)
+            })
+            .unwrap_or(UnitResources {
+                slots: u16::MAX,
+                cpu_millis: u32::MAX,
+                memory_mib: u64::MAX,
+            })
+    }
+
+    fn reserve(&mut self, id: &Allocation, capability: String, amount: UnitResources) -> Outcome {
         if let Some(slot) = self.slots.get(id) {
-            return if slot.capability == capability {
+            return if slot.capability == capability && slot.amount == amount {
                 Outcome::Reserved
             } else {
                 Outcome::Rejected
@@ -102,10 +126,19 @@ impl Executor {
         {
             return Outcome::Rejected;
         }
+        let available = self
+            .resources
+            .capacity()
+            .checked_sub(&self.reserved())
+            .unwrap_or(UnitResources::ZERO);
+        if !amount.fits(&available) {
+            return Outcome::Rejected;
+        }
         self.slots.insert(
             id.clone(),
             Slot {
                 capability,
+                amount,
                 ticks: Arc::default(),
                 task: None,
             },
@@ -135,18 +168,48 @@ impl Executor {
     }
 
     pub fn health(&self) -> Value {
-        let tasks:Vec<_> = self.slots.iter().map(|(id,slot)| {
-            json!({
-                "allocation":id, "running":slot.task.is_some(), "ticks":slot.ticks.load(Ordering::Relaxed)
+        let capacity = self.resources.capacity();
+        let reserved = self.reserved();
+        let free = capacity
+            .checked_sub(&reserved)
+            .unwrap_or(UnitResources::ZERO);
+        let tasks: Vec<_> = self
+            .slots
+            .iter()
+            .map(|(id, slot)| {
+                json!({
+                    "allocation": id,
+                    "running": slot.task.is_some(),
+                    "ticks": slot.ticks.load(Ordering::Relaxed),
+                    "resources": slot.amount,
+                })
             })
-        }).collect();
-        json!({"starts":self.starts,"tasks":tasks,"free":self.resources.slots as usize - tasks.len()})
+            .collect();
+        json!({
+            "starts": self.starts,
+            "tasks": tasks,
+            "capacity": capacity,
+            "reserved": reserved,
+            "free": free,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    fn resources(slots: u8, cpu_millis: u32, memory_mib: u64) -> Resources {
+        Resources {
+            slots,
+            capabilities: vec!["probe".into()],
+            pool: "default".into(),
+            labels: BTreeMap::new(),
+            cpu_millis,
+            memory_mib,
+        }
+    }
 
     #[test]
     fn duplicate_commands_and_stale_cancel_do_not_change_slot_ownership() {
@@ -155,10 +218,7 @@ mod tests {
             .build()
             .unwrap();
         let _guard = rt.enter();
-        let mut worker = Executor::new(Resources {
-            slots: 1,
-            capabilities: vec!["probe".into()],
-        });
+        let mut worker = Executor::new(resources(1, 2000, 2048));
         let command = |unit, generation, action| Order {
             allocation: Allocation {
                 run_id: "r".into(),
@@ -169,6 +229,7 @@ mod tests {
         };
         let reserve = Action::Reserve {
             capability: "probe".into(),
+            resources: UnitResources::default(),
         };
         let replies = worker
             .apply(vec![
@@ -202,7 +263,7 @@ mod tests {
             ])
             .unwrap();
         assert_eq!(worker.starts, 2);
-        assert_eq!(worker.health()["free"], 0);
+        assert_eq!(worker.health()["free"]["slots"], 0);
         assert_eq!(
             worker.apply(vec![command(0, 1, Action::Start)]).unwrap()[0].outcome,
             Outcome::Failed
@@ -215,6 +276,7 @@ mod tests {
                     1,
                     Action::Reserve {
                         capability: "probe".into(),
+                        resources: UnitResources::default(),
                     },
                 ),
                 command(0, 1, Action::Start),
@@ -223,5 +285,76 @@ mod tests {
         assert_eq!(replay[0].outcome, Outcome::Rejected);
         assert_eq!(replay[1].outcome, Outcome::Failed);
         assert_eq!(worker.starts, 2);
+    }
+
+    #[test]
+    fn local_quota_rejects_overcommit_and_conflicting_replays() {
+        let mut worker = Executor::new(resources(2, 3000, 2048));
+        let heavy = UnitResources {
+            slots: 1,
+            cpu_millis: 2000,
+            memory_mib: 1024,
+        };
+        let second = UnitResources {
+            slots: 1,
+            cpu_millis: 1500,
+            memory_mib: 1024,
+        };
+        let order = |unit, resources| Order {
+            allocation: Allocation {
+                run_id: "r".into(),
+                generation: 1,
+                unit,
+            },
+            action: Action::Reserve {
+                capability: "probe".into(),
+                resources,
+            },
+        };
+        let first = worker.apply(vec![order(0, heavy)]).unwrap();
+        assert_eq!(first[0].outcome, Outcome::Reserved);
+        // Slots and memory would still fit, but CPU would exceed the limit.
+        let too_much = worker.apply(vec![order(1, second)]).unwrap();
+        assert_eq!(too_much[0].outcome, Outcome::Rejected);
+        assert_eq!(worker.health()["reserved"]["cpuMillis"], 2000);
+        assert_eq!(worker.health()["free"]["cpuMillis"], 1000);
+        // A different request for the same allocation is not a duplicate.
+        let conflicting = worker
+            .apply(vec![order(
+                0,
+                UnitResources {
+                    memory_mib: 512,
+                    ..heavy
+                },
+            )])
+            .unwrap();
+        assert_eq!(conflicting[0].outcome, Outcome::Rejected);
+        let duplicate = worker
+            .apply(vec![order(0, heavy), order(0, heavy)])
+            .unwrap();
+        assert!(duplicate.iter().all(|r| r.outcome == Outcome::Reserved));
+        assert_eq!(worker.health()["reserved"], json!(heavy));
+        assert_eq!(worker.health()["tasks"].as_array().unwrap().len(), 1);
+
+        let release = worker
+            .apply(vec![Order {
+                allocation: Allocation {
+                    run_id: "r".into(),
+                    generation: 1,
+                    unit: 0,
+                },
+                action: Action::Cancel,
+            }])
+            .unwrap();
+        assert_eq!(release[0].outcome, Outcome::Released);
+        assert_eq!(worker.health()["reserved"], json!(UnitResources::ZERO));
+        assert_eq!(
+            worker.health()["free"],
+            json!(resources(2, 3000, 2048).capacity())
+        );
+        assert_eq!(
+            worker.apply(vec![order(1, second)]).unwrap()[0].outcome,
+            Outcome::Reserved
+        );
     }
 }

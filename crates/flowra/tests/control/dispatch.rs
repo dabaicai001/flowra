@@ -71,18 +71,18 @@ fn batches_are_idempotent_and_capacity_returns_after_cancel() {
     );
     assert_eq!(c.send("cancel unavailable")["state"], "Cancelled");
     let pending = c.send("submit needs-three 3");
-    assert_eq!(pending["reason"], "insufficient_slots");
+    assert_eq!(pending["reason"], "insufficient_resources");
     assert_eq!(pending["assignments"], json!([]));
     c.send("submit second 2 beta");
     wait_state(&mut c, "second", "Running");
     assert_eq!(execution(&mut a)["starts"], 2);
-    assert_eq!(execution(&mut b)["free"], 0);
+    assert_eq!(execution(&mut b)["free"]["slots"], 0);
     assert_eq!(c.send("cancel first")["state"], "Cancelling");
     c.send("cancel first");
     let stopped = wait_state(&mut c, "first", "Cancelled");
     assert_same_record(c.send("cancel first"), &stopped);
     assert_same_record(c.send("submit first 2"), &stopped);
-    assert_eq!(execution(&mut a)["free"], 2);
+    assert_eq!(execution(&mut a)["free"]["slots"], 2);
     assert_eq!(c.send("status needs-three")["state"], "Pending");
     c.send("cancel second");
     let third = wait_state(&mut c, "needs-three", "Running");
@@ -110,8 +110,8 @@ fn batches_are_idempotent_and_capacity_returns_after_cancel() {
     );
     c.send("cancel needs-three");
     wait_state(&mut c, "needs-three", "Cancelled");
-    assert_eq!(execution(&mut a)["free"], 2);
-    assert_eq!(execution(&mut b)["free"], 2);
+    assert_eq!(execution(&mut a)["free"]["slots"], 2);
+    assert_eq!(execution(&mut b)["free"]["slots"], 2);
     a.stop("shutdown");
     b.stop("shutdown");
     c.stop("shutdown");
@@ -154,7 +154,7 @@ fn restart_preserves_identity_and_fences_old_assignments() {
     a.child.kill().unwrap();
     a.child.wait().unwrap();
     wait_state(&mut c, "orders", "Recovering");
-    wait_health(&mut b, |v| v["lease"]["execution"]["free"] == 2);
+    wait_health(&mut b, |v| v["lease"]["execution"]["free"]["slots"] == 2);
     let restarted = worker(&dir, "a");
     let next = wait_state(&mut c, "orders", "Running");
     assert_eq!(next["generation"], 3);
@@ -165,8 +165,9 @@ fn restart_preserves_identity_and_fences_old_assignments() {
 }
 
 fn registration() -> Value {
-    json!({"type":"register","node_id":"worker-a","min_version":2,"max_version":2,
-        "instance":"fixture","resources":{"slots":2,"capabilities":["probe"]}})
+    json!({"type":"register","node_id":"worker-a","min_version":3,"max_version":3,
+        "instance":"fixture","resources":{"slots":2,"capabilities":["probe"],"pool":"default",
+        "labels":{},"cpuMillis":2000,"memoryMiB":2048}})
 }
 
 #[test]
@@ -190,6 +191,13 @@ fn resource_protocol_cannot_fall_back_to_heartbeat_only() {
         exchange(&mut peer(&address, &dir, &dir), bad)["reason"],
         "invalid_message"
     );
+    let mut v2 = registration();
+    v2["min_version"] = json!(2);
+    v2["max_version"] = json!(2);
+    assert_eq!(
+        exchange(&mut peer(&address, &dir, &dir), v2)["reason"],
+        "incompatible_version"
+    );
     let mut legacy = peer(&address, &dir, &dir);
     assert_eq!(
         exchange(&mut legacy, super::register("worker-a", 1))["version"],
@@ -206,7 +214,7 @@ fn partial_rejection_replans_only_the_rejected_unit() {
     let mut c = start_cluster(&dir, true);
     let mut a = peer(c.address.as_ref().unwrap(), &dir, &dir);
     let registered = exchange(&mut a, registration());
-    assert_eq!(registered["version"], 2);
+    assert_eq!(registered["version"], 3);
     let mut b = worker(&dir, "b");
     wait_health(&mut c, |v| v["workers"]["worker-b"].is_object());
     let job = c.send("submit orders 2");
@@ -288,7 +296,7 @@ fn missing_receipt_closes_the_session_and_cancellation_survives_restart() {
     let cancelled = wait_state(&mut c, "interrupted", "Cancelled");
     assert_eq!(cancelled["generation"], 1);
     assert_eq!(execution(&mut a)["starts"], 0);
-    assert_eq!(execution(&mut a)["free"], 2);
+    assert_eq!(execution(&mut a)["free"]["slots"], 2);
     a.stop("shutdown");
     c.stop("shutdown");
 }
