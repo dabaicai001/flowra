@@ -11,6 +11,8 @@
 //! [`stream`] submodules; they are deterministic engine building blocks that
 //! later milestones connect to Workers, snapshots and connectors.
 
+pub mod barrier;
+pub mod checkpoint;
 pub mod key;
 pub mod state;
 pub mod stream;

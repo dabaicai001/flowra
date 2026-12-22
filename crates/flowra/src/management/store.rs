@@ -1,4 +1,5 @@
 use crate::plan::CompiledPlan;
+use crate::plan::checkpoint::CheckpointCoordinator;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use std::path::Path;
@@ -8,6 +9,7 @@ const APPLICATION_ID: i64 = 1_179_406_170;
 
 pub(crate) struct Store {
     db: Connection,
+    checkpoints: Option<CheckpointCoordinator>,
 }
 
 #[derive(Debug)]
@@ -73,7 +75,18 @@ pub(crate) struct NewConfirmation<'a> {
 }
 
 impl Store {
+    #[cfg(test)]
     pub fn open(path: &Path) -> Result<Self, &'static str> {
+        Self::open_with_checkpoints(path, None)
+    }
+
+    /// Open the management store. The Coordinator also opens the shared
+    /// checkpoint directory; Workers pass `None` and reject checkpoint
+    /// operations as `coordinator_only`.
+    pub fn open_with_checkpoints(
+        path: &Path,
+        checkpoint_dir: Option<&Path>,
+    ) -> Result<Self, &'static str> {
         let db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -218,7 +231,22 @@ impl Store {
             (3, APPLICATION_ID) => {}
             _ => return Err("unsupported management store version"),
         }
-        Ok(Self { db })
+        let checkpoints = match checkpoint_dir {
+            Some(directory) => Some(
+                CheckpointCoordinator::open(directory)
+                    .map_err(|_| "cannot open checkpoint store")?,
+            ),
+            None => None,
+        };
+        Ok(Self { db, checkpoints })
+    }
+
+    pub fn checkpoints(&self) -> Option<&CheckpointCoordinator> {
+        self.checkpoints.as_ref()
+    }
+
+    pub fn checkpoints_mut(&mut self) -> Option<&mut CheckpointCoordinator> {
+        self.checkpoints.as_mut()
     }
 
     pub fn find_request(

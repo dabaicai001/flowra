@@ -8,6 +8,8 @@
 
 **F08 · 计划校验、任务版本、分片与状态（已验收：本地验证与 Windows/Ubuntu/Studio CI 通过）** 在 Coordinator 的同一管理 API/CLI 增加 `plans.validate`、`plans.publish`、`plans.shards`，发布固定插件版本与摘要、规范化配置、调度与分片、状态 schema 版本的不可变任务版本；拖动画布不改变状态身份。Rust 引擎库 `flowra::plan` 交付规范键编码、确定性键组/单元分片、键控状态、算子状态、事件时间定时器、严格快照编解码与内置算子的有界参考执行；非法图与不兼容变更模式在发布前被拦截。状态引擎尚未接入 Worker 调度、真实连接器或持久快照（F09 起），0.2 仍不授权发布。详见 [F08 指南](docs/f08.md) 与[验收摘要](docs/evidence/f08/acceptance.json)。
 
+**F09 · 多输入屏障、共享快照、持久提交决议、恢复与写入隔离（本地验证通过；远端 CI 记录待首次推送后核对）** Coordinator 管理 API/CLI 增加 `checkpoints.open/start/snapshot/prepare/resolve/recover/ackOutput` 与 `checkpointRun`/`checkpoint`/`snapshot` 资源：检查点固定到已发布计划版本，operator 上传严格 `flowra-state@1` 状态快照到共享 `checkpoints/` 目录（内容寻址 SHA-256、原子写入、中断临时文件清理），全部参与者准备且快照校验通过后原子记录 `commit` 决议与确定性清单，输出句柄按 `prepared→commit_pending→committed/aborted` 管理并可幂等确认。`recover` 原子递增执行代次并隔离旧代次写入：无提交决议时回滚到最后已提交检查点的位点/状态/句柄，已有决议时返回 `pendingOutputs` 由新代次幂等提交，绝不回滚已提交输出。Rust 库 `flowra::plan::barrier::BarrierAligner` 提供多输入屏障对齐与有界暂存；真实跨进程测试在快照阶段、决议前后强制终止 Coordinator 进程并核对位点、状态与输出句柄。真实连接器、目标写入、Worker 流任务调度与页面仍未交付，0.2 不授权发布。详见 [F09 指南](docs/f09.md) 与[验收摘要](docs/evidence/f09/acceptance.json)。
+
 ## 本地试运行
 
 完整组件拓扑、配置字段、停止/备份/升级与回退步骤见[部署与运行手册](docs/deployment.md)；常见启动、TLS、等待原因、插件与权限故障见[排障手册](docs/troubleshooting.md)；0.1 全链路复核结果与截图见 [F07 验收记录](docs/f07.md)。
@@ -116,6 +118,26 @@ flowra invoke plans.shards --json <<< '{"keys":[{"order_id":1},{"order_id":10}],
 
 校验拒绝环路、缺失字段、未知/禁用插件与不兼容的变更模式：例如把 `retract` 或 `upsert` 变更直接接到只追加目标或 F05 `transform` 会被拦截，需接入支持撤回的算子或显式编码算子 `flowra.changelog-encode`。F08 同时交付 Rust 库 `flowra::plan` 中的键编码与确定性分片、键控状态、算子状态、事件时间定时器、严格快照编解码及内置算子的有界参考执行；真实连接器、流作业调度、共享快照与提交恢复仍是后续 F09–F14 的目标。详见 [F08 指南](docs/f08.md)。
 
+### 检查点、共享快照与恢复（F09）
+
+Coordinator 的 `management.checkpointDir`（默认 `checkpoints`，相对配置目录）保存共享检查点库 `checkpoints.sqlite` 与内容寻址的 `snapshots/<sha256>.json`。管理 API/CLI 新增 `checkpointRun`、`checkpoint`、`snapshot` 资源与七个管理员写操作；先发布任务版本，再打开运行、开始检查点、上传算子状态快照、上报三类准备证据、记录提交决议，最后确认输出句柄：
+
+```sh
+flowra invoke plans.publish --request-id f09-plan --json < plan.json
+flowra invoke checkpoints.open --request-id f09-open --json <<< '{"runId":"orders-run","planId":"orders-summary@1","participants":[{"id":"src","kind":"source"},{"id":"agg","kind":"operator"},{"id":"out","kind":"sink"}]}'
+flowra invoke checkpoints.start --request-id f09-start --json <<< '{"runId":"orders-run","generation":1}'
+flowra invoke checkpoints.snapshot --request-id f09-snap --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"agg","state":{"encoding":"flowra-state@1","scope":null,"watermark":0,"nextTimerSeq":0,"keyedValues":[],"keyedLists":[],"keyedMaps":[],"operatorLists":[],"timers":[]}}'
+flowra invoke checkpoints.prepare --request-id f09-prep-src --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"src","position":{"pos":1234}}'
+flowra invoke checkpoints.prepare --request-id f09-prep-agg --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"agg","snapshotDigest":"<snapshotId>"}'
+flowra invoke checkpoints.prepare --request-id f09-prep-out --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"out","outputHandle":{"txn":"txn-01"}}'
+flowra invoke checkpoints.resolve --request-id f09-resolve --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1}'
+flowra invoke checkpoints.ackOutput --request-id f09-ack --json <<< '{"runId":"orders-run","generation":1,"handleId":"orders-run:1:out","outcome":"committed"}'
+flowra resources get checkpoint orders-run@1 --json
+flowra invoke checkpoints.recover --request-id f09-recover --json <<< '{"runId":"orders-run"}'
+```
+
+没有提交决议时 `recover` 回滚到最后已提交检查点的位点、快照状态与输出句柄并中止未提交句柄；已有提交决议时返回 `action=commit_pending` 与 `pendingOutputs`，由新代次幂等完成确认，不能回退造成重复输出。旧代次对 `start/snapshot/prepare/resolve/ackOutput` 全部返回 `stale_generation`。viewer 可读取运行/检查点/快照但不能写入；Worker 返回 `coordinator_only`。真实连接器、目标端写入和 Worker 流作业执行仍待 F10–F14。完整语义、上限与回退见 [F09 指南](docs/f09.md)。
+
 ### 用 Studio 编辑节点与预览
 
 在 Coordinator 与 Worker 运行时，另开终端启动本地 Studio（只监听回环地址；默认身份 `admin`，令牌只保留在服务端；这是本地开发服务，没有登录或远程访问）：
@@ -183,6 +205,7 @@ flowchart LR
 | 启动失败、离线、等待原因、插件与页面排障 | [排障手册](docs/troubleshooting.md) |
 | 0.1 全链路集成验收证据与已知边界 | [F07 验收记录](docs/f07.md) |
 | 计划校验、不可变任务版本、分片、状态与定时器（0.2 首项） | [F08 指南](docs/f08.md) |
+| 多输入屏障、共享快照、持久提交决议、恢复与写入隔离（0.2 第二项） | [F09 指南](docs/f09.md) |
 | 贡献与协作规范 | [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [AI 协作规约](AGENTS.md) |
 
 [MIT License](LICENSE) · Flowra Contributors

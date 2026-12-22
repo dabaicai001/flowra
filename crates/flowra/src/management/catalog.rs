@@ -95,6 +95,27 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
         filters: &["taskId"],
         schema: plan_schema,
     },
+    ResourceSpec {
+        kind: "checkpointRun",
+        title: "检查点运行",
+        description: "F09 检查点协议中的流运行：固定到已发布任务版本与摘要，声明源、算子和输出端参与者，记录当前执行代次、活动检查点与最近提交的检查点。列表返回摘要，get 返回完整状态；只在 Coordinator 可读。",
+        filters: &[],
+        schema: checkpoint_run_schema,
+    },
+    ResourceSpec {
+        kind: "checkpoint",
+        title: "检查点与提交决议",
+        description: "一次屏障检查点的准备报告、共享快照、输出句柄与持久提交决议。id 为 runId@checkpointId；列表可按 runId 与派生 state 过滤，get 返回完整准备报告与清单。只在 Coordinator 可读。",
+        filters: &["runId", "state"],
+        schema: checkpoint_schema,
+    },
+    ResourceSpec {
+        kind: "snapshot",
+        title: "共享状态快照",
+        description: "共享检查点目录中按 SHA-256 内容寻址的严格 flowra-state@1 状态快照。列表返回摘要与引用计数，get 返回经过摘要校验的完整状态；资源 id 为 64 位十六进制摘要。只在 Coordinator 可读。",
+        filters: &[],
+        schema: snapshot_schema,
+    },
 ];
 
 pub(crate) const OPERATIONS: &[OperationSpec] = &[
@@ -267,6 +288,76 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         dry_run: false,
         input: shards_schema,
         output: shards_output_schema,
+    },
+    OperationSpec {
+        id: "checkpoints.open",
+        title: "打开检查点运行",
+        description: "把 runId 固定到一个已发布的不可变任务版本（planId）及参与者列表（source/operator/sink）。相同 runId 与相同计划/参与者重复调用返回现有运行 created=false；不同则 run_conflict。不会执行连接器或算子。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: checkpoint_open_schema,
+        output: checkpoint_run_schema,
+    },
+    OperationSpec {
+        id: "checkpoints.start",
+        title: "开始检查点屏障",
+        description: "为运行在当前代次开始下一个检查点（准备阶段）。同一运行已有未决检查点返回 checkpoint_in_progress；已有未确认的提交输出句柄返回 outputs_pending；旧代次返回 stale_generation。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: checkpoint_start_schema,
+        output: checkpoint_schema,
+    },
+    OperationSpec {
+        id: "checkpoints.snapshot",
+        title: "上传算子状态快照",
+        description: "为准备中的检查点原子写入一个严格 flowra-state@1 状态快照到共享目录（内容寻址 SHA-256，先临时文件+同步+重命名，再写元数据）。相同参与者/检查点重复上传相同内容幂等，不同内容 snapshot_conflict；旧代次 stale_generation。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: checkpoint_snapshot_schema,
+        output: snapshot_schema,
+    },
+    OperationSpec {
+        id: "checkpoints.prepare",
+        title: "上报检查点准备",
+        description: "参与者持久化准备证据：source 上报不超过上限的位点位置，operator 引用已上传快照摘要，sink 注册绑定运行的输出句柄。重复相同内容幂等（alreadyPrepared=true），不同内容 prepare_conflict；检查点关闭或代次失效被拒。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: checkpoint_prepare_schema,
+        output: checkpoint_schema,
+    },
+    OperationSpec {
+        id: "checkpoints.resolve",
+        title: "记录提交决议",
+        description: "仅在全部声明参与者都已准备、每个算子快照文件经 SHA-256 校验且清单未超限后，于单个 SQLite 事务中原子记录 commit 决议、清单摘要并把输出句柄置为 commit_pending。缺参与者 checkpoint_incomplete；重复调用幂等 created=false。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: checkpoint_resolve_schema,
+        output: checkpoint_schema,
+    },
+    OperationSpec {
+        id: "checkpoints.recover",
+        title: "隔离旧代次并恢复检查点运行",
+        description: "在单个事务中把执行代次加一并隔离所有旧代次写入，中止未提交检查点及其已准备的输出句柄。无提交决议时回滚到最后已提交检查点（或初始空状态）；已有提交决议时永不回滚，返回必须幂等完成的 pendingOutputs。返回恢复点位置、快照摘要、输出句柄与清理的临时文件数。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: checkpoint_recover_schema,
+        output: checkpoint_recovery_schema,
+    },
+    OperationSpec {
+        id: "checkpoints.ackOutput",
+        title: "确认输出句柄已提交",
+        description: "输出端在当前执行代次确认某个绑定输出句柄已提交；仅对已有持久 commit 决议的检查点有效，重复确认幂等（alreadyAcknowledged=true）。未决/已中止句柄 handle_not_committable；旧代次 stale_generation。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: checkpoint_ack_schema,
+        output: output_handle_schema,
     },
 ];
 
@@ -880,6 +971,252 @@ fn shards_output_schema() -> Value {
                 "keyGroup":{"type":"integer","minimum":0,"maximum":1023},
                 "unit":{"type":"integer","minimum":0,"maximum":7}
             }), &["index","keyGroup","unit"])}
+        }
+    })
+}
+
+fn checkpoint_participant_schema() -> Value {
+    object(
+        json!({
+            "id": string_property("参与者稳定 ID，1-64 位 ASCII 字母、数字、'.'、'_' 或 '-'。"),
+            "kind": {"type":"string","enum":["source","operator","sink"],"description":"source 准备位点；operator 准备状态快照；sink 注册输出事务句柄。"}
+        }),
+        &["id", "kind"],
+    )
+}
+
+fn output_handle_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["handleId","participantId","checkpointId","generation","state","descriptor","updatedAtMs"],
+        "properties":{
+            "handleId":{"type":"string","description":"稳定句柄 ID：{runId}:{checkpointId}:{participantId}。"},
+            "participantId":{"type":"string"},
+            "checkpointId":{"type":"integer","minimum":1},
+            "generation":{"type":"integer","minimum":1,"description":"句柄所属检查点的执行代次。"},
+            "state":{"type":"string","enum":["prepared","commit_pending","committed","aborted"],"description":"prepared 尚无决议；commit_pending 决议已提交待确认；committed 已确认；aborted 由恢复中止。"},
+            "descriptor":{"type":"object","additionalProperties":true,"description":"sink 上报的有界输出事务句柄描述，最多 2048 字节 JSON。"},
+            "updatedAtMs":{"type":"integer"},
+            "alreadyAcknowledged":{"type":"boolean","description":"仅 checkpoints.ackOutput：true 表示幂等重放。"},
+            "acknowledgedByGeneration":{"type":"integer","description":"仅 checkpoints.ackOutput：执行确认的当前代次；恢复后的新代次可确认旧代次未决句柄。"}
+        }
+    })
+}
+
+fn checkpoint_run_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "description":"已固定到任务版本与参与者的检查点运行。列表返回摘要；get 额外返回 participants、activeCheckpoint 与 pendingOutputHandles；open 额外返回 created。",
+        "required":[
+            "runId","taskId","planId","planDigest","stateIdentity","stateEncoding","sharding",
+            "currentGeneration","lastCommittedCheckpoint","state","checkpointCount","createdAtMs","updatedAtMs"
+        ],
+        "properties":{
+            "runId":{"type":"string"},
+            "taskId":{"type":"string"},
+            "planId":{"type":"string"},
+            "planDigest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "stateIdentity":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "stateEncoding":{"type":"string","const":"flowra-state@1"},
+            "sharding":sharding_schema(),
+            "currentGeneration":{"type":"integer","minimum":1,"description":"仅当前代次可写；recover 使其递增并隔离旧代次。"},
+            "lastCommittedCheckpoint":{"type":["integer","null"],"description":"最近有持久 commit 决议的检查点编号；尚无则为 null。"},
+            "state":{"type":"string","enum":["Ready","Preparing","Prepared","Committing"],"description":"派生状态：活动检查点准备中/全部准备完成，或有 commit_pending 输出句柄待确认，否则 Ready。"},
+            "checkpointCount":{"type":"integer","minimum":0},
+            "createdAtMs":{"type":"integer"},
+            "updatedAtMs":{"type":"integer"},
+            "participants":{"type":"array","items":checkpoint_participant_schema(),"description":"仅详情：按 ID 排序的声明参与者。"},
+            "activeCheckpoint":{"type":["integer","null"],"description":"仅详情：正在准备的最新检查点编号。"},
+            "pendingOutputHandles":{"type":"integer","minimum":0,"description":"仅详情：状态为 commit_pending 的输出句柄数。"},
+            "created":{"type":"boolean","description":"仅 checkpoints.open：true 为新建，false 为幂等返回已有运行。"}
+        }
+    })
+}
+
+fn checkpoint_report_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["participantId","kind","preparedAtMs"],
+        "properties":{
+            "participantId":{"type":"string"},
+            "kind":{"type":"string","enum":["source","operator","sink"]},
+            "preparedAtMs":{"type":"integer"},
+            "position":{"description":"source 准备报告持久化的有界 JSON 位点（最多 2048 字节）。"},
+            "snapshotDigest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"operator 准备报告引用的共享快照摘要。"},
+            "handleId":{"type":"string","description":"sink 准备报告绑定的输出句柄 ID。"},
+            "outputHandle":{"type":"object","additionalProperties":true,"description":"sink 注册的有界输出事务句柄描述。"}
+        }
+    })
+}
+
+fn checkpoint_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "description":"检查点准备与提交决议。列表返回摘要；get 返回 reports、manifest 与 outputHandles。start/prepare/resolve 返回同样字段并附带 created 或 alreadyPrepared。",
+        "required":[
+            "runId","checkpointId","generation","state","preparedParticipants","totalParticipants",
+            "pendingParticipants","decision","manifestDigest","createdAtMs","decidedAtMs"
+        ],
+        "properties":{
+            "runId":{"type":"string"},
+            "checkpointId":{"type":"integer","minimum":1},
+            "generation":{"type":"integer","minimum":1},
+            "state":{"type":"string","enum":["preparing","prepared","committed","aborted"],"description":"prepared 派生自 preparing 且全部参与者已有报告；committed 表示持久提交决议已记录。"},
+            "decision":{"type":["string","null"],"enum":["commit","abort",null],"description":"持久提交决议：提交或恢复中止；尚未决议为 null。"},
+            "preparedParticipants":{"type":"integer","minimum":0},
+            "totalParticipants":{"type":"integer","minimum":1},
+            "pendingParticipants":{"type":"array","items":{"type":"string"},"description":"尚未上报准备的参与者 ID，按声明顺序。"},
+            "manifestDigest":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$","description":"已提交清单规范化 JSON 的 SHA-256；未提交为 null。"},
+            "createdAtMs":{"type":"integer"},
+            "decidedAtMs":{"type":["integer","null"]},
+            "participants":{"type":"array","items":object(json!({
+                "id":{"type":"string"},
+                "kind":{"type":"string","enum":["source","operator","sink"]},
+                "status":{"type":"string","enum":["pending","prepared"]}
+            }), &["id","kind","status"]),"description":"仅详情：全部声明参与者及准备状态。"},
+            "reports":{"type":"array","items":checkpoint_report_schema(),"description":"仅详情：已持久化的准备报告。"},
+            "manifest":{"type":["object","null"],"additionalProperties":true,"description":"仅详情：持久提交清单，含任务版本、代次、位点、快照摘要与输出句柄；未提交为 null。"},
+            "outputHandles":{"type":"array","items":output_handle_schema(),"description":"仅详情：本检查点的输出句柄及状态。"},
+            "created":{"type":"boolean","description":"仅 checkpoints.resolve：true 为本次记录决议，false 为返回已持久化决议。"},
+            "alreadyPrepared":{"type":"boolean","description":"仅 checkpoints.prepare：true 为重复相同准备报告，未改变状态。"}
+        }
+    })
+}
+
+fn snapshot_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["snapshotId","digest","sizeBytes","stateEncoding","createdAtMs","referenceCount"],
+        "description":"共享目录中按 SHA-256 内容寻址的算子状态快照元数据；resources get snapshot 额外返回经过摘要校验的 state。checkpoints.snapshot 额外返回 created（是否新增上传关联）。列表项可能不含 state/created。",
+        "properties":{
+            "snapshotId":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"内容摘要，同时是 snapshot 资源 ID。"},
+            "digest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"规范化 flowra-state@1 快照字节的 SHA-256。"},
+            "sizeBytes":{"type":"integer","minimum":0,"description":"快照 JSON 字节数，最大 262144。"},
+            "stateEncoding":{"type":"string","const":"flowra-state@1"},
+            "createdAtMs":{"type":"integer"},
+            "referenceCount":{"type":"integer","minimum":0,"description":"引用该内容寻址快照的上传关联数（跨运行/检查点共享）。"},
+            "state":{"type":"object","additionalProperties":true,"description":"仅 resources get snapshot：严格校验后的完整状态快照（键控/算子状态、水位线与定时器）。"},
+            "created":{"type":"boolean","description":"仅 checkpoints.snapshot：true 表示本次写入了新的上传关联，false 为幂等重放。"}
+        }
+    })
+}
+
+fn checkpoint_open_schema() -> Value {
+    object(
+        json!({
+            "runId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$","description":"检查点运行稳定 ID；相同内容重复打开幂等，不同固定信息返回 run_conflict。"},
+            "planId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}@[1-9][0-9]*$","description":"已发布不可变任务版本，如 orders@1；固定其摘要、状态身份、编码与分片。"},
+            "participants":{"type":"array","minItems":1,"maxItems":16,"items":checkpoint_participant_schema(),"description":"声明的参与者，ID 不得重复；按 source/operator/sink 分别准备不同证据。"}
+        }),
+        &["runId", "planId", "participants"],
+    )
+}
+
+fn checkpoint_generation_property() -> Value {
+    json!({"type":"integer","minimum":1,"description":"必须是当前执行代次；旧代次返回 stale_generation，未来代次返回 generation_mismatch。"})
+}
+
+fn checkpoint_start_schema() -> Value {
+    object(
+        json!({
+            "runId":{"type":"string"},
+            "generation":checkpoint_generation_property()
+        }),
+        &["runId", "generation"],
+    )
+}
+
+fn checkpoint_snapshot_schema() -> Value {
+    object(
+        json!({
+            "runId":{"type":"string"},
+            "generation":checkpoint_generation_property(),
+            "checkpointId":{"type":"integer","minimum":1,"description":"进行中的检查点编号。"},
+            "participantId":{"type":"string","description":"声明为 operator 的参与者 ID。"},
+            "state":{"type":"object","additionalProperties":true,"description":"严格 flowra-state@1 状态快照，含 encoding/scope/watermark/nextTimerSeq 及键控/算子状态和定时器；序列化后不超过 262144 字节。"}
+        }),
+        &[
+            "runId",
+            "generation",
+            "checkpointId",
+            "participantId",
+            "state",
+        ],
+    )
+}
+
+fn checkpoint_prepare_schema() -> Value {
+    object(
+        json!({
+            "runId":{"type":"string"},
+            "generation":checkpoint_generation_property(),
+            "checkpointId":{"type":"integer","minimum":1},
+            "participantId":{"type":"string","description":"声明参与者 ID。"},
+            "position":{"description":"source 必填且仅 source 可给：非 null、最多 2048 字节 JSON 的可重放源位置。"},
+            "snapshotDigest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"operator 必填且仅 operator 可给：本检查点已上传快照摘要。"},
+            "outputHandle":{"type":"object","additionalProperties":true,"description":"sink 必填且仅 sink 可给：非空描述对象，最多 2048 字节 JSON。"}
+        }),
+        &["runId", "generation", "checkpointId", "participantId"],
+    )
+}
+
+fn checkpoint_resolve_schema() -> Value {
+    object(
+        json!({
+            "runId":{"type":"string"},
+            "generation":checkpoint_generation_property(),
+            "checkpointId":{"type":"integer","minimum":1,"description":"准备中的检查点编号；全部参与者已准备后才能提交决议。"}
+        }),
+        &["runId", "generation", "checkpointId"],
+    )
+}
+
+fn checkpoint_recover_schema() -> Value {
+    object(
+        json!({
+            "runId":{"type":"string","description":"要隔离并恢复的检查点运行。"}
+        }),
+        &["runId"],
+    )
+}
+
+fn checkpoint_ack_schema() -> Value {
+    object(
+        json!({
+            "runId":{"type":"string"},
+            "generation":{"type":"integer","minimum":1,"description":"当前执行代次；旧代次即使持有效句柄也无法确认。"},
+            "handleId":{"type":"string","description":"checkpoint 详情或恢复计划的 outputHandles/pendingOutputs 中的 handleId。"},
+            "outcome":{"type":"string","enum":["committed"],"description":"仅确认已提交；未提交写入由 recover 中止。"}
+        }),
+        &["runId", "generation", "handleId", "outcome"],
+    )
+}
+
+fn checkpoint_recovery_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":[
+            "runId","previousGeneration","generation","action","abortedCheckpointId",
+            "restore","pendingOutputs","abortedHandles","orphanTempFilesRemoved"
+        ],
+        "description":"checkpoints.recover 的结果。action=commit_pending 表示已有提交决议、必须幂等完成 pendingOutputs；rollback 表示中止未提交检查点并恢复上一已提交检查点；clean 表示无待恢复决议。",
+        "properties":{
+            "runId":{"type":"string"},
+            "previousGeneration":{"type":"integer","minimum":1},
+            "generation":{"type":"integer","minimum":1,"description":"新代次；旧代次的所有写入从此被拒。"},
+            "action":{"type":"string","enum":["rollback","commit_pending","clean"]},
+            "abortedCheckpointId":{"type":["integer","null"],"description":"本次恢复中止的未提交检查点；无则为 null。"},
+            "restore":object(json!({
+                "checkpointId":{"type":"integer","minimum":0,"description":"恢复点检查点编号；0 表示无已提交检查点的初始空状态。"},
+                "manifestDigest":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$"},
+                "positions":{"type":"array","items":object(json!({"participantId":{"type":"string"},"position":{}}), &["participantId","position"]),"description":"恢复点清单中的源位点。"},
+                "snapshots":{"type":"array","items":object(json!({"participantId":{"type":"string"},"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"sizeBytes":{"type":"integer","minimum":0}}), &["participantId","digest","sizeBytes"]),"description":"恢复点清单中的算子快照摘要；字节已校验存在且匹配摘要，完整状态用 resources get snapshot 读取。"},
+                "outputHandles":{"type":"array","items":output_handle_schema(),"description":"恢复点检查点的输出句柄及当前状态。"},
+                "manifest":{"type":["object","null"],"additionalProperties":true,"description":"已验证的恢复清单完整内容。"}
+            }), &["checkpointId","manifestDigest","positions","snapshots","outputHandles","manifest"]),
+            "pendingOutputs":{"type":"array","items":output_handle_schema(),"description":"尚未确认的 commit_pending 输出句柄；必须由当前或更新代次幂等提交并 ackOutput，不能回滚。"},
+            "abortedHandles":{"type":"array","items":output_handle_schema(),"description":"本次恢复中止的 prepared 输出句柄。"},
+            "orphanTempFilesRemoved":{"type":"integer","minimum":0,"description":"清理的中断快照上传临时文件数。"}
         }
     })
 }

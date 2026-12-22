@@ -187,6 +187,7 @@ flowra --config run\cluster\coordinator.json --identity viewer plugins list --js
   "management": {
     "address": "127.0.0.1:0",
     "store": "management.sqlite",
+    "checkpointDir": "checkpoints",
     "confirmationTtlMs": 60000,
     "identities": {
       "admin": { "role": "admin", "tokenFile": "admin.token" },
@@ -197,7 +198,8 @@ flowra --config run\cluster\coordinator.json --identity viewer plugins list --js
 ```
 
 - `address` 必须是回环地址；写端口 `0` 时实际地址写入发现文件。
-- `store` 为本地 SQLite 文件（默认 `management.sqlite`），集中保存幂等请求、操作记录、审计事件、确认令牌、草稿与 F08 的计划版本；不要与 `job_store` 混用同一文件。F08 首次启动会把管理库 schema 从版本 1/2 迁移到版本 3（仅新增 `plans` 表）。
+- `store` 为本地 SQLite 文件（默认 `management.sqlite`），集中保存幂等请求、操作记录、审计事件、确认令牌、草稿与 F08 的计划版本；不要与 `job_store` 混用同一文件。F08 首次启动会把管理库 schema 从版本 1/2 迁移到版本 3（仅新增 `plans` 表）。F09 不改管理库 schema。
+- `checkpointDir` 可选，默认 `checkpoints`（相对配置文件所在目录解析；必须是非空、非 `:memory:`、最多 8 级路径的文件路径），仅供 Coordinator 使用：目录内为 F09 共享检查点库 `checkpoints.sqlite`（schema v1）与 `snapshots/<sha256>.json` 状态快照及临时上传文件。该目录是本地开发用共享存储模拟，不能放到不可靠或不受保护的共享盘；Worker 忽略它，所有检查点操作经 Coordinator 管理 API 完成。备份/恢复与回退须连同此目录一起处理，旧二进制不读取它。
 - `identities` 1–8 个、至少一个 `admin`；名称与 `node_id` 规则一致。`tokenFile` 是普通文件（拒绝符号链接），内容为 16–256 个 ASCII 图形字符，不含引号或反斜杠，文件不超过 4 KiB。令牌只用于**本地开发管理**，不能放进日志、截图或版本库。
 - `discovery` 可选，相对文件名；默认 `<node_id>.management.json`。文件由进程以临时文件+重命名发布，包含实际 `address`、`nodeId`、`role`、`pid`、`startedAtMs`，不含令牌；CLI/Studio 依它连接管理 API。
 - `confirmationTtlMs` 默认 60000，范围 10–3,600,000；目前仅 `process.shutdown` 声明需要确认。
@@ -230,12 +232,12 @@ flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
 0.1 的持久状态就是本地文件，没有远程元数据库、迁移工具或自动备份。下面的操作仅适用于开发/验收环境：
 
 1. **停写**：正常停止 Studio、所有 Worker、Coordinator。不要在运行中复制 SQLite。
-2. **备份**：复制整个 `run/cluster` 目录（配置、证书/令牌、`plugins/`、`jobs.sqlite`、`management.sqlite` 及发现文件）；备份包含明文令牌与开发私钥，按秘密妥善保管且不提交。
+2. **备份**：复制整个 `run/cluster` 目录（配置、证书/令牌、`plugins/`、`jobs.sqlite`、`management.sqlite`、F09 `checkpoints/` 检查点库与快照目录及发现文件）；备份包含明文令牌与开发私钥，按秘密妥善保管且不提交。
 3. **升级**：用同一版本、同一次构建的二进制替换 Coordinator 与全部 Worker；不要混用不同控制协议版本（F05 插件协议为 v5，F04 数据通道要求对应证书用途与对端配置）。启动后检查健康、节点注册与插件摘要，再验证一个小作业。替换二进制前保留旧版本及原数据备份。
-4. **回退**：停止全部进程，切回旧二进制并使用与其匹配的备份数据。**不要假定旧版本能直接读新数据库**：管理库 schema、`jobs.sqlite` 的作业记录以及草稿/策略字段均可能在里程碑间变化；F05a/F06/F06a/F08 的文档记录了不兼容情况。特别是 F08 把管理库升级到 schema 版本 3（新增 `plans` 表）后，F07 及更早二进制会以 `unsupported management store version` 拒绝启动；回退前必须恢复升级前的管理库备份，不要手工改版本号。最稳妥的方式是恢复升级前的完整 `run/cluster` 备份；若只是回退插件，停写后恢复 `plugins/` 与相应数据库备份并重启/`reload`。
+4. **回退**：停止全部进程，切回旧二进制并使用与其匹配的备份数据。**不要假定旧版本能直接读新数据库**：管理库 schema、`jobs.sqlite` 的作业记录以及草稿/策略字段均可能在里程碑间变化；F05a/F06/F06a/F08/F09 的文档记录了不兼容情况。特别是 F08 把管理库升级到 schema 版本 3（新增 `plans` 表）后，F07 及更早二进制会以 `unsupported management store version` 拒绝启动；回退前必须恢复升级前的管理库备份，不要手工改版本号。F09 保持管理库 schema 3，但其 `management.checkpointDir` 是新增可选字段：F08 二进制会拒绝配置中显式写出的 `checkpointDir`，回退到 F08 前需停止 Coordinator 并从配置移除该字段（使用原配置备份即可）；`checkpoints/` 目录不被 F08 读取，若要保留 F09 检查点或之后再次前进，请与配置一起备份/保留该目录，不要手工改版本号或删除快照。最稳妥的方式是恢复升级前的完整 `run/cluster` 备份；若只是回退插件，停写后恢复 `plugins/` 与相应数据库备份并重启/`reload`。
 5. **重新生成证书**：开发证书一天有效。过期后停止集群，保留/备份数据，将旧凭据目录移走并重新生成同一拓扑的新 `run/cluster`；不要只替换单个节点的证书而让其他节点继续信任旧 CA。作业/管理库是否沿用取决于二进制版本兼容性，不能默认跨集群复用。
 
-生产级升级、备份恢复和密钥轮换属于后续里程碑；详见 [F05a 回退说明](f05a.md#6-限制回退与下一步)、[F06 持久化说明](f06.md#持久化兼容与回退)、[F06a 回退](f06a.md#复现与回退) 与 [F08 边界与回退](f08.md#边界未验证项与交接)。
+生产级升级、备份恢复和密钥轮换属于后续里程碑；详见 [F05a 回退说明](f05a.md#6-限制回退与下一步)、[F06 持久化说明](f06.md#持久化兼容与回退)、[F06a 回退](f06a.md#复现与回退)、[F08 边界与回退](f08.md#边界未验证项与交接) 与 [F09 边界与回退](f09.md#边界未验证项与交接)。
 
 ## 7. 部署验收清单
 

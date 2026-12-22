@@ -8,6 +8,8 @@ Flowra is an open-source Rust project for distributed stream processing and chan
 
 **F08 · plan validation, task versions, sharding and state (accepted: local verification and Windows/Ubuntu/Studio CI passed)** — The same Coordinator management API and `flowra` CLI now expose `plans.validate`, `plans.publish` and `plans.shards`. Publishing creates immutable task versions that pin plugin versions and digests, normalized configuration, scheduling, sharding and state schema versions; dragging nodes on a canvas does not change state identity. The Rust engine library `flowra::plan` provides canonical key encoding, deterministic key-group/unit assignment, keyed and operator state, event-time timers, strict snapshot encoding/decoding and a bounded deterministic reference runner for the built-in operators. Invalid graphs and unsupported change modes are rejected before publishing. State is not yet connected to Worker scheduling, real connectors or persistent snapshots (F09 onward), and 0.2 does not authorize a release. See the [F08 guide](docs/f08.md) (Chinese) and the [acceptance summary](docs/evidence/f08/acceptance.json).
 
+**F09 · multi-input barriers, shared snapshots, durable commit decisions, recovery and write fencing (local verification passed; remote CI to be checked after the first push)** — The Coordinator management API and `flowra` CLI add `checkpoints.open/start/snapshot/prepare/resolve/recover/ackOutput` and `checkpointRun`/`checkpoint`/`snapshot` resources. A checkpointed run pins a published plan version; operators upload strict `flowra-state@1` snapshots into the shared `checkpoints/` directory (content-addressed SHA-256, atomic write, interrupted temp-file cleanup). Once every participant has prepared and snapshot bytes are verified, `resolve` atomically records a `commit` decision and deterministic manifest; output handles move `prepared → commit_pending → committed/aborted` and are acknowledged idempotently. `recover` atomically advances the execution generation and fences old writers: without a commit decision it rolls back to the last committed checkpoint's positions, state snapshots and output handles; with a durable decision it returns `pendingOutputs` for idempotent completion by the new generation and never rolls committed output back. The Rust library `flowra::plan::barrier::BarrierAligner` aligns multiple inputs with bounded held records. Real cross-process tests kill the Coordinator during snapshot upload, before the decision and after the decision, then verify positions, state and handles. Real connectors, target writes, Worker stream scheduling and UI remain unfinished; 0.2 does not authorize a release. See the [F09 guide](docs/f09.md) (Chinese) and the [acceptance summary](docs/evidence/f09/acceptance.json).
+
 ## Local smoke test
 
 The complete component topology, configuration reference, stop/backup/upgrade/rollback steps and symptom-to-fix tables are in the Chinese [deployment and operations manual](docs/deployment.md) and [troubleshooting manual](docs/troubleshooting.md). The [F07 acceptance record](docs/f07.md) lists the 0.1 evidence and known limits.
@@ -116,6 +118,24 @@ flowra invoke plans.shards --json <<< '{"keys":[{"order_id":1},{"order_id":10}],
 ```
 
 Validation rejects cycles, missing fields, unknown or disabled plugins and incompatible change modes: `retract` or `upsert` changes connected directly to an append-only target or an F05 `transform` are blocked; use an operator that supports withdrawals or the explicit `flowra.changelog-encode` operator. F08 also delivers Rust library `flowra::plan` with canonical key encoding and deterministic sharding, keyed state, operator state, event-time timers, strict snapshot encode/decode and a bounded deterministic reference runner for the built-in operators. Real connectors, streaming job scheduling, shared snapshots and commit recovery remain goals of F09–F14. See the [F08 guide](docs/f08.md) (Chinese).
+
+### Checkpoints, shared snapshots and recovery (F09)
+
+Coordinator `management.checkpointDir` (default `checkpoints`, relative to the config directory) stores the shared checkpoint database `checkpoints.sqlite` and content-addressed `snapshots/<sha256>.json` state snapshots. The management API and `flowra` CLI add the `checkpointRun`, `checkpoint` and `snapshot` resources plus seven admin write operations:
+
+```sh
+flowra invoke checkpoints.open --request-id f09-open --json <<< '{"runId":"orders-run","planId":"orders-summary@1","participants":[{"id":"src","kind":"source"},{"id":"agg","kind":"operator"},{"id":"out","kind":"sink"}]}'
+flowra invoke checkpoints.start --request-id f09-start --json <<< '{"runId":"orders-run","generation":1}'
+flowra invoke checkpoints.snapshot --request-id f09-snap --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"agg","state":{"encoding":"flowra-state@1","scope":null,"watermark":0,"nextTimerSeq":0,"keyedValues":[],"keyedLists":[],"keyedMaps":[],"operatorLists":[],"timers":[]}}'
+flowra invoke checkpoints.prepare --request-id f09-prep-src --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"src","position":{"pos":1234}}'
+flowra invoke checkpoints.prepare --request-id f09-prep-out --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"out","outputHandle":{"txn":"txn-01"}}'
+flowra invoke checkpoints.resolve --request-id f09-resolve --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1}'
+flowra invoke checkpoints.ackOutput --request-id f09-ack --json <<< '{"runId":"orders-run","generation":1,"handleId":"orders-run:1:out","outcome":"committed"}'
+flowra resources get checkpoint orders-run@1 --json
+flowra invoke checkpoints.recover --request-id f09-recover --json <<< '{"runId":"orders-run"}'
+```
+
+Without a durable commit decision `recover` rolls back to the last committed checkpoint's positions, snapshot state and output handles and aborts uncommitted handles. With a committed decision it returns `action=commit_pending` and `pendingOutputs` that the new generation must acknowledge idempotently. Old generations receive `stale_generation` on `start/snapshot/prepare/resolve/ackOutput`. Viewers can read runs, checkpoints and snapshots but cannot write; Workers return `coordinator_only`. Real connectors, target writes and Worker stream execution remain F10–F14. See the [F09 guide](docs/f09.md) (Chinese) for semantics, bounds and rollback.
 
 ### Edit nodes and preview in Studio
 

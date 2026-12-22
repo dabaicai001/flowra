@@ -2,7 +2,7 @@
 
 [排期](development-plan.md) · [架构](architecture.md) · [插件契约](plugins.md) · [Studio](studio.md)
 
-**同一身份、同一版本、同一环境下，人能在 Flowra 查看什么，AI 就能读取什么。人能完成什么操作，AI 就能完成什么操作，并核对结果。** 这条要求适用于整个产品及后续扩展，覆盖 Studio、管理 API、本地控制台、部署运维工具和插件暴露的能力。**F05a 已交付本机管理 API、统一能力目录与非交互 `flowra` JSON CLI，并补齐 F01–F05 已有能力**（[F05a 实现与取证](f05a.md)、[机器可读覆盖清单](ai-coverage.json)）；现有 `--console` 继续作为开发调试入口。**F06 已把本地 Studio 的插件目录、动态表单、草稿保存/重开、受限只读预览和集群节点列表接入同一管理服务**（[F06 实现与取证](f06.md)），新增 `draft` 资源与 `drafts.save`、`jobs.preview` 操作；[F06a](f06a.md) 加入草稿运行策略、调度试算和队列。**F07 已在全新隔离环境按同一清单逐项实测 AI 读写覆盖、viewer 权限、真实效果与 Studio 双向一致性**（[F07 验收](f07.md)）：39/39 可读项、19/19 动作映射、8/8 资源、13/13 操作。**F08 已交付计划校验、不可变任务版本、内置流算子契约与确定性分片**（[F08](f08.md)）：新增 `plan`、`operator` 资源与 `plans.validate`、`plans.publish`、`plans.shards` 操作，清单扩展为 47 条可读项与 22 条动作映射（10 资源类型、16 操作），viewer 可校验/试算、仅管理员可发布。真实连接器和后续动作按各自里程碑接入，未实现的不声明支持。
+**同一身份、同一版本、同一环境下，人能在 Flowra 查看什么，AI 就能读取什么。人能完成什么操作，AI 就能完成什么操作，并核对结果。** 这条要求适用于整个产品及后续扩展，覆盖 Studio、管理 API、本地控制台、部署运维工具和插件暴露的能力。**F05a 已交付本机管理 API、统一能力目录与非交互 `flowra` JSON CLI，并补齐 F01–F05 已有能力**（[F05a 实现与取证](f05a.md)、[机器可读覆盖清单](ai-coverage.json)）；现有 `--console` 继续作为开发调试入口。**F06 已把本地 Studio 的插件目录、动态表单、草稿保存/重开、受限只读预览和集群节点列表接入同一管理服务**（[F06 实现与取证](f06.md)），新增 `draft` 资源与 `drafts.save`、`jobs.preview` 操作；[F06a](f06a.md) 加入草稿运行策略、调度试算和队列。**F07 已在全新隔离环境按同一清单逐项实测 AI 读写覆盖、viewer 权限、真实效果与 Studio 双向一致性**（[F07 验收](f07.md)）：39/39 可读项、19/19 动作映射、8/8 资源、13/13 操作。**F08 已交付计划校验、不可变任务版本、内置流算子契约与确定性分片**（[F08](f08.md)）：新增 `plan`、`operator` 资源与 `plans.validate`、`plans.publish`、`plans.shards` 操作，清单扩展为 47 条可读项与 22 条动作映射（10 资源类型、16 操作），viewer 可校验/试算、仅管理员可发布。**F09 已交付检查点协议层**（[F09](f09.md)）：新增 `checkpointRun`、`checkpoint`、`snapshot` 资源与 `checkpoints.open/start/snapshot/prepare/resolve/recover/ackOutput` 七个管理员写操作，清单扩展为 **53 条可读项与 29 条动作映射**（13 资源类型、23 操作）；viewer 可读取运行/检查点/共享快照，全部写操作与快照字节仅在当前执行代次被接受，Worker 返回 `coordinator_only`。真实连接器和后续动作按各自里程碑接入，未实现的不声明支持。
 
 AI 应能从一个入口自行找到资源、字段含义、关联对象和可用动作，获取当前值与历史，规划修改、执行、观察进度、处理失败、验证效果。不能要求 AI 预先知道资源 ID、解析界面文案、模拟点击、直接改库或依赖某款模型。Studio 仍是面向人的主要入口。
 
@@ -90,6 +90,26 @@ flowra invoke plans.shards --json <<< '{"keys":[{"order_id":1},{"order_id":10}],
 - `plans.shards` 返回规范化 `sharding` 与 `assignments:[{index,keyGroup,unit}]`；只接受 null、布尔、i64、字符串、数组与字符串键对象，拒绝浮点/超出 i64 的整数（`invalid_key /keys/{i}`）。相同键、键组数、并行度在任何进程返回相同结果；不读不写状态。
 - `resources list plan` 摘要含 `planId`、`taskId`、`version`、`name`、`digest`、`stateIdentity`、`stateSchemaVersion`、`sharding`、`nodeCount`、`publishedAtMs`、`publishedBy`，按任务 ID 升序、任务内版本降序分页，可按 `taskId` 过滤；`resources get plan <taskId>@<version>` 返回完整不可变版本（列表/详情无 `created`）。不存在的版本为 `resource_not_found`，缺少 `@` 为 `invalid_resource_id`。计划版本保存在 Coordinator 管理库（schema v3），重启后仍可读取。状态引擎、定时器与内置算子参考执行是 Rust 库能力，不经管理 API 执行，详见 [F08](f08.md)。
 
+### F09 检查点、共享快照与恢复
+
+`capabilities` 新增 `checkpointDefaults`（`format="flowra-checkpoint@1"`、`stateEncoding="flowra-state@1"`、共享目录内的 `checkpoints.sqlite`/`snapshots` 与参与者、快照、位点、输出句柄、清单上限）。新增资源 `checkpointRun`（列表/`get <runId>`）、`checkpoint`（列表可按 `runId` 与派生 `state` 过滤，`get <runId>@<checkpointId>`）和 `snapshot`（列表摘要、`get <digest>` 返回经 SHA-256 校验的完整状态）。新增管理员操作 `checkpoints.open/start/snapshot/prepare/resolve/recover/ackOutput`，全部要求在 Coordinator、不支持 `--dry-run` 且需要 `requestId`；Worker 返回 `coordinator_only`，viewer 只读资源、写操作被拒。
+
+```sh
+flowra invoke checkpoints.open --request-id open-1 --json <<< '{"runId":"orders-run","planId":"orders-summary@1","participants":[{"id":"src","kind":"source"},{"id":"agg","kind":"operator"},{"id":"out","kind":"sink"}]}'
+flowra invoke checkpoints.start --request-id start-1 --json <<< '{"runId":"orders-run","generation":1}'
+flowra invoke checkpoints.snapshot --request-id snap-1 --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"agg","state":{"encoding":"flowra-state@1","scope":null,"watermark":100,"nextTimerSeq":0,"keyedValues":[],"keyedLists":[],"keyedMaps":[],"operatorLists":[],"timers":[]}}'
+flowra invoke checkpoints.prepare --request-id prep-src-1 --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"src","position":{"pos":1234}}'
+flowra invoke checkpoints.prepare --request-id prep-agg-1 --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"agg","snapshotDigest":"<快照摘要>"}'
+flowra invoke checkpoints.prepare --request-id prep-out-1 --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1,"participantId":"out","outputHandle":{"txn":"txn-01"}}'
+flowra invoke checkpoints.resolve --request-id resolve-1 --json <<< '{"runId":"orders-run","generation":1,"checkpointId":1}'
+flowra invoke checkpoints.ackOutput --request-id ack-1 --json <<< '{"runId":"orders-run","generation":1,"handleId":"orders-run:1:out","outcome":"committed"}'
+flowra invoke checkpoints.recover --request-id recover-1 --json <<< '{"runId":"orders-run"}'
+flowra resources get checkpoint orders-run@1 --json
+flowra resources get snapshot <digest> --json
+```
+
+- `checkpoints.open` 只接受已发布 `planId`，固定计划的 `digest`、`stateIdentity`、`stateEncoding`、`sharding` 与参与者；相同内容重复打开 `created=false`，不同内容 `run_conflict`。`checkpoints.start` 在当前代次创建下一个 `checkpointId`；未决检查点存在返回 `checkpoint_in_progress`，`commit_pending` 句柄未确认返回 `outputs_pending`。`checkpoints.snapshot` 仅 operator 可上传严格 `flowra-state@1` 文档（≤256 KiB），内容寻址共享、相同内容重试幂等、不同内容 `snapshot_conflict`；`checkpoints.prepare` 按参与者类型只接受 `position`、`snapshotDigest` 或 `outputHandle` 之一，重复相同内容 `alreadyPrepared=true`，不同内容 `prepare_conflict`。`checkpoints.resolve` 在全部准备且快照经长度/SHA-256 校验后原子写入 `commit` 决议、清单与 `commit_pending` 句柄，重复调用 `created=false`。`checkpoints.ackOutput` 仅接受已有提交决议的句柄，幂等返回 `alreadyAcknowledged`。`checkpoints.recover` 在事务中递增代次，未提交检查点回滚到最后已提交位点/快照并中止其句柄（`action=rollback`），已有提交决议时返回 `action=commit_pending` 与 `pendingOutputs`，不回滚。旧代次对五条写路径（start/snapshot/prepare/resolve/ackOutput）一律 `stale_generation`（`kind=conflict`、`retryable=false`）；完整字段、错误码与边界见 [F09](f09.md)。多输入屏障对齐器是 Rust 库能力 `flowra::plan::barrier`，未接入 Worker 流任务执行。
+
 当前 `flowra` 默认读取 `run/cluster/coordinator.json`（可用 `--config PATH` 或 `FLOWRA_CONFIG` 覆盖），默认身份 `admin`（`--identity NAME`，或 `FLOWRA_IDENTITY`）；有效身份与令牌文件在进程配置的 `management` 中定义。`--json` 可出现在任意位置，标准输出始终为一个 JSON 对象，日志走标准错误；`capabilities`、`capabilities describe`、`resources list/get`、`invoke`、`operations status`、`events list`、`plugins list/show`、`jobs validate/submit`、`runs status/cancel`、`config validate` 均已提供。`--dry-run` 对写操作只返回预览；需要确认的 `process.shutdown` 还返回一次性 `confirmation.token` 和 `expiresAtMs`，真正执行时用 `--confirm TOKEN`，令牌绑定身份、操作、输入指纹和过期时间。实现响应在 `apiVersion/requestId/ok/result` 或 `error` 之外，invoke 还带 `executionId`，幂等重放带 `replayed: true`。
 
 - 发现接口按调用者权限返回支持的操作、参数模式、资源池、Worker 和算法版本。插件列表返回授权可见的版本、摘要和字段约束，读取描述不执行代码。新增插件不要求修改 CLI。
@@ -116,7 +136,7 @@ flowra invoke plans.shards --json <<< '{"keys":[{"order_id":1},{"order_id":10}],
 
 ## 验收
 
-**每个版本都要提供完整覆盖清单。** 独立盘点页面、控制台、管理接口、运维工具和插件的所有可读内容与动作，逐项映射到资源类型、操作 ID、输入输出模式、权限、确认要求和自动化用例。对照清单与能力目录做双向检查，避免只用目录验证自身。分别计算可读项和可执行项的覆盖率，二者均须达到 100%。缺少映射、字段、实际调用或结果核对时不得验收。新增、变更、废弃操作同步更新清单与兼容性测试。[覆盖清单](ai-coverage.json) 当前覆盖 F01–F06a 与 F08 的 **47 条可读项与 22 条动作映射**（目录侧 10/10 资源类型、16/16 操作，字段根与 schema 双向核对）；删除任一映射或翻转确认标志会使 `management::tests::coverage_manifest_matches_catalog_both_ways_and_deletion_fails` 失败。F05a 的原始 29/16 条目与说明见 [f05a.md](f05a.md)；F06 的草稿、受限预览、Studio 表单/节点与错误定位条目及证据见 [f06.md](f06.md)。**F07 已用真实环境验收脚本逐项标记其范围内 39/19 全部清单 ID、8/8 资源与 13/13 操作并核对运行时响应字段、权限和实际效果**（F07 脚本按 F01–F07 条目范围计数，后续里程碑新增目录项不改变 0.1 验收结论）；F08 新增的 8 条可读映射与 3 条动作映射由 `control::plan::*` 六个跨进程测试调用真实 Coordinator 与 CLI 核对，范围与已知限制见 [F08](f08.md)。
+**每个版本都要提供完整覆盖清单。** 独立盘点页面、控制台、管理接口、运维工具和插件的所有可读内容与动作，逐项映射到资源类型、操作 ID、输入输出模式、权限、确认要求和自动化用例。对照清单与能力目录做双向检查，避免只用目录验证自身。分别计算可读项和可执行项的覆盖率，二者均须达到 100%。缺少映射、字段、实际调用或结果核对时不得验收。新增、变更、废弃操作同步更新清单与兼容性测试。[覆盖清单](ai-coverage.json) 当前覆盖 F01–F06a、F08 与 F09 的 **53 条可读项与 29 条动作映射**（目录侧 13/13 资源类型、23/23 操作，字段根与 schema 双向核对）；删除任一映射或翻转确认标志会使 `management::tests::coverage_manifest_matches_catalog_both_ways_and_deletion_fails` 失败。F05a 的原始 29/16 条目与说明见 [f05a.md](f05a.md)；F06 的草稿、受限预览、Studio 表单/节点与错误定位条目及证据见 [f06.md](f06.md)。**F07 已用真实环境验收脚本逐项标记其范围内 39/19 全部清单 ID、8/8 资源与 13/13 操作并核对运行时响应字段、权限和实际效果**（F07 脚本按 F01–F07 条目范围计数，后续里程碑新增目录项不改变 0.1 验收结论）；F08 新增的 8 条可读映射与 3 条动作映射由 `control::plan::*` 六个跨进程测试调用真实 Coordinator 与 CLI 核对，范围与已知限制见 [F08](f08.md)；F09 新增的 6 条可读映射与 7 条动作映射由 `control::checkpoint::*` 五个跨进程测试（含真实 Coordinator 进程终止/重启）调用 CLI 核对，范围与已知限制见 [F09](f09.md)。
 
 在隔离环境中用脚本从能力发现开始，逐次启动 CLI，解析退出码和 JSON，核对服务端与实际 Worker 状态。**F07 已用 `npm --prefix studio-e2e run f07` 完成 0.1 的双向对照**（同一 admin/viewer 身份经 CLI、Studio HTTP 与真实 Chromium 页面核对草稿、目录、队列、预览与权限，见 [F07](f07.md)）；后续里程碑继续沿用该方式。以下用例之外，每个模块都要覆盖自己的正常、边界、错误和恢复路径。
 

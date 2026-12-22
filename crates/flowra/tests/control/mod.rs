@@ -14,6 +14,7 @@ use tokio_rustls::rustls::{
 };
 
 mod api;
+mod checkpoint;
 mod dispatch;
 mod plan;
 mod plugin;

@@ -1,0 +1,1344 @@
+use super::*;
+use crate::plan::key::ShardingSpec;
+use serde_json::json;
+use tempfile::TempDir;
+
+struct Fixture {
+    _tmp: TempDir,
+    coordinator: CheckpointCoordinator,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let coordinator = CheckpointCoordinator::open(tmp.path().join("checkpoints")).unwrap();
+        Self {
+            _tmp: tmp,
+            coordinator,
+        }
+    }
+
+    fn reopen(&mut self) {
+        let root = self.coordinator.root().to_path_buf();
+        let fresh = CheckpointCoordinator::open(root).unwrap();
+        self.coordinator = fresh;
+    }
+}
+
+fn participants() -> Vec<Participant> {
+    vec![
+        Participant {
+            id: "src".into(),
+            kind: ParticipantKind::Source,
+        },
+        Participant {
+            id: "agg".into(),
+            kind: ParticipantKind::Operator,
+        },
+        Participant {
+            id: "out".into(),
+            kind: ParticipantKind::Sink,
+        },
+    ]
+}
+
+fn open_spec(run_id: &str) -> OpenRun {
+    OpenRun {
+        run_id: run_id.into(),
+        task_id: "orders".into(),
+        plan_id: "orders@1".into(),
+        plan_digest: "a".repeat(64),
+        state_identity: "b".repeat(64),
+        state_encoding: STATE_ENCODING.into(),
+        sharding: ShardingSpec::default_spec(),
+        participants: participants(),
+    }
+}
+
+fn state_snapshot(sum: i64, watermark: Option<i64>) -> Value {
+    let mut store = StateStore::new();
+    store
+        .keyed_put("orders/agg", &json!(["east"]), "sum", json!(sum))
+        .unwrap();
+    if let Some(watermark) = watermark {
+        store.advance_watermark(watermark).unwrap();
+    }
+    store.snapshot()
+}
+
+fn open_run(coordinator: &mut CheckpointCoordinator, run_id: &str) {
+    let (_, created) = coordinator.open_run(open_spec(run_id), 1).unwrap();
+    assert!(created);
+}
+
+fn upload(
+    coordinator: &mut CheckpointCoordinator,
+    run_id: &str,
+    generation: u64,
+    cp: u64,
+    participant: &str,
+    state: Value,
+) -> String {
+    let (value, _) = coordinator
+        .upload_snapshot(
+            SnapshotUpload {
+                run_id: run_id.into(),
+                generation,
+                checkpoint_id: cp,
+                participant_id: participant.into(),
+                state,
+            },
+            10,
+        )
+        .unwrap();
+    value["digest"].as_str().unwrap().to_owned()
+}
+
+fn prepare_all(
+    coordinator: &mut CheckpointCoordinator,
+    run_id: &str,
+    generation: u64,
+    cp: u64,
+    sum: i64,
+    position: &Value,
+    handle: &Value,
+) -> String {
+    let digest = upload(
+        coordinator,
+        run_id,
+        generation,
+        cp,
+        "agg",
+        state_snapshot(sum, Some(sum)),
+    );
+    coordinator
+        .prepare_source(run_id, generation, cp, "src", position.clone(), 20)
+        .unwrap();
+    coordinator
+        .prepare_operator(run_id, generation, cp, "agg", &digest, 20)
+        .unwrap();
+    coordinator
+        .prepare_sink(run_id, generation, cp, "out", handle.clone(), 20)
+        .unwrap();
+    digest
+}
+
+fn error_code<T>(result: Result<T, EngineError>) -> &'static str {
+    result.err().expect("expected an error").code
+}
+
+#[test]
+fn run_lifecycle_persists_positions_snapshots_handles_and_deterministic_decision() {
+    let mut fx = Fixture::new();
+    open_run(&mut fx.coordinator, "orders-run");
+    let (run, created) = fx.coordinator.open_run(open_spec("orders-run"), 5).unwrap();
+    assert!(!created);
+    assert_eq!(run["runId"], "orders-run");
+    assert_eq!(run["planId"], "orders@1");
+    assert_eq!(run["planDigest"], "a".repeat(64));
+    assert_eq!(run["stateIdentity"], "b".repeat(64));
+    assert_eq!(run["currentGeneration"], 1);
+    assert_eq!(run["state"], "Ready");
+    assert_eq!(run["participants"].as_array().unwrap().len(), 3);
+    // A different pinned plan or participant set conflicts.
+    let mut other = open_spec("orders-run");
+    other.plan_digest = "c".repeat(64);
+    assert_eq!(
+        error_code(fx.coordinator.open_run(other, 6).map(|_| ())),
+        "run_conflict"
+    );
+    let mut other = open_spec("orders-run");
+    other.participants.pop();
+    assert_eq!(
+        error_code(fx.coordinator.open_run(other, 6).map(|_| ())),
+        "run_conflict"
+    );
+
+    let started = fx
+        .coordinator
+        .start_checkpoint("orders-run", 1, 10)
+        .unwrap();
+    assert_eq!(started["checkpointId"], 1);
+    assert_eq!(started["state"], "preparing");
+    assert_eq!(started["totalParticipants"], 3);
+    assert_eq!(started["preparedParticipants"], 0);
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .start_checkpoint("orders-run", 1, 11)
+                .map(|_| ())
+        ),
+        "checkpoint_in_progress"
+    );
+    // Resolving before every participant prepared records no decision.
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .resolve_checkpoint("orders-run", 1, 1, 12)
+                .map(|_| ())
+        ),
+        "checkpoint_incomplete"
+    );
+    assert_eq!(
+        fx.coordinator.checkpoint_detail("orders-run", 1).unwrap()["manifest"],
+        Value::Null
+    );
+
+    let state = state_snapshot(100, Some(100));
+    let digest = upload(
+        &mut fx.coordinator,
+        "orders-run",
+        1,
+        1,
+        "agg",
+        state.clone(),
+    );
+    let on_disk = fs::read(
+        fx.coordinator
+            .snapshot_directory()
+            .join(format!("{digest}.json")),
+    )
+    .unwrap();
+    assert_eq!(sha256_hex(&on_disk), digest);
+    assert_eq!(
+        fx.coordinator.snapshot_detail(&digest).unwrap()["state"],
+        state
+    );
+    let checkpoint = &fx.coordinator.checkpoint_detail("orders-run", 1).unwrap();
+    assert_eq!(checkpoint["preparedParticipants"], 0);
+    assert_eq!(checkpoint["reports"].as_array().unwrap().len(), 0);
+    assert_eq!(checkpoint["participants"][1]["status"], "pending");
+
+    let prepared = fx
+        .coordinator
+        .prepare_source(
+            "orders-run",
+            1,
+            1,
+            "src",
+            json!({"binlog": "mysql-bin.000003", "pos": 512}),
+            13,
+        )
+        .unwrap();
+    assert_eq!(prepared["preparedParticipants"], 1);
+    assert_eq!(prepared["alreadyPrepared"], false);
+    let again = fx
+        .coordinator
+        .prepare_source(
+            "orders-run",
+            1,
+            1,
+            "src",
+            json!({"binlog": "mysql-bin.000003", "pos": 512}),
+            14,
+        )
+        .unwrap();
+    assert_eq!(again["alreadyPrepared"], true);
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_source(
+                    "orders-run",
+                    1,
+                    1,
+                    "src",
+                    json!({"binlog": "mysql-bin.000003", "pos": 513}),
+                    15
+                )
+                .map(|_| ())
+        ),
+        "prepare_conflict"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_operator("orders-run", 1, 1, "agg", &"f".repeat(64), 15)
+                .map(|_| ())
+        ),
+        "snapshot_not_uploaded"
+    );
+    fx.coordinator
+        .prepare_operator("orders-run", 1, 1, "agg", &digest, 15)
+        .unwrap();
+    let pending_handle = json!({"target": "qm-events", "transaction": "tx-0001"});
+    let prepared = fx
+        .coordinator
+        .prepare_sink("orders-run", 1, 1, "out", pending_handle.clone(), 16)
+        .unwrap();
+    assert_eq!(prepared["state"], "prepared");
+    assert_eq!(prepared["preparedParticipants"], 3);
+    assert_eq!(prepared["pendingParticipants"], json!([]));
+    let handle_id = prepared["outputHandles"][0]["handleId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(handle_id, "orders-run:1:out");
+    assert_eq!(prepared["outputHandles"][0]["state"], "prepared");
+    assert_eq!(prepared["outputHandles"][0]["descriptor"], pending_handle);
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .ack_output("orders-run", 1, &handle_id, "committed", 17)
+                .map(|_| ())
+        ),
+        "handle_not_committable"
+    );
+    let run = fx.coordinator.run_detail("orders-run").unwrap();
+    assert_eq!(run["state"], "Prepared");
+    assert_eq!(run["activeCheckpoint"], 1);
+
+    let (resolved, created) = fx
+        .coordinator
+        .resolve_checkpoint("orders-run", 1, 1, 20)
+        .unwrap();
+    assert!(created);
+    assert_eq!(resolved["state"], "committed");
+    assert_eq!(resolved["decision"], "commit");
+    assert_eq!(resolved["created"], true);
+    let manifest_digest = resolved["manifestDigest"].as_str().unwrap().to_owned();
+    assert!(is_digest(&manifest_digest));
+    assert_eq!(resolved["manifest"]["format"], CHECKPOINT_FORMAT);
+    assert_eq!(resolved["manifest"]["runId"], "orders-run");
+    assert_eq!(resolved["manifest"]["positions"][0]["participantId"], "src");
+    assert_eq!(
+        resolved["manifest"]["positions"][0]["position"],
+        json!({"binlog": "mysql-bin.000003", "pos": 512})
+    );
+    assert_eq!(resolved["manifest"]["snapshots"][0]["digest"], digest);
+    assert_eq!(
+        resolved["manifest"]["outputHandles"][0]["handleId"],
+        handle_id
+    );
+    assert_eq!(resolved["outputHandles"][0]["state"], "commit_pending");
+    let (again, created) = fx
+        .coordinator
+        .resolve_checkpoint("orders-run", 1, 1, 21)
+        .unwrap();
+    assert!(!created);
+    assert_eq!(again["created"], false);
+    assert_eq!(again["manifestDigest"], manifest_digest);
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .start_checkpoint("orders-run", 1, 22)
+                .map(|_| ())
+        ),
+        "outputs_pending"
+    );
+    let run = fx.coordinator.run_detail("orders-run").unwrap();
+    assert_eq!(run["state"], "Committing");
+    assert_eq!(run["lastCommittedCheckpoint"], 1);
+    assert_eq!(run["pendingOutputHandles"], 1);
+
+    let acknowledged = fx
+        .coordinator
+        .ack_output("orders-run", 1, &handle_id, "committed", 23)
+        .unwrap();
+    assert_eq!(acknowledged["state"], "committed");
+    assert_eq!(acknowledged["alreadyAcknowledged"], false);
+    assert_eq!(acknowledged["acknowledgedByGeneration"], 1);
+    let repeated = fx
+        .coordinator
+        .ack_output("orders-run", 1, &handle_id, "committed", 24)
+        .unwrap();
+    assert_eq!(repeated["alreadyAcknowledged"], true);
+    assert_eq!(repeated["state"], "committed");
+    let run = fx.coordinator.run_detail("orders-run").unwrap();
+    assert_eq!(run["state"], "Ready");
+    assert_eq!(run["lastCommittedCheckpoint"], 1);
+    assert_eq!(run["pendingOutputHandles"], 0);
+
+    // A second checkpoint reuses the content-addressed shared blob when the
+    // operator state is unchanged; the blob is stored once with two references.
+    let next = fx
+        .coordinator
+        .start_checkpoint("orders-run", 1, 30)
+        .unwrap();
+    assert_eq!(next["checkpointId"], 2);
+    let (meta, created) = fx
+        .coordinator
+        .upload_snapshot(
+            SnapshotUpload {
+                run_id: "orders-run".into(),
+                generation: 1,
+                checkpoint_id: 2,
+                participant_id: "agg".into(),
+                state: state.clone(),
+            },
+            31,
+        )
+        .unwrap();
+    assert!(created);
+    assert_eq!(meta["digest"], digest);
+    let (snapshots, more) = fx.coordinator.list_snapshots(10, 0).unwrap();
+    assert!(!more);
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0]["referenceCount"], 2);
+
+    // Everything survives reopening the shared store.
+    fx.reopen();
+    let run = fx.coordinator.run_detail("orders-run").unwrap();
+    assert_eq!(run["lastCommittedCheckpoint"], 1);
+    assert_eq!(run["currentGeneration"], 1);
+    let checkpoints = fx
+        .coordinator
+        .list_checkpoints(Some("orders-run"), None, 10, 0)
+        .unwrap()
+        .0;
+    assert_eq!(checkpoints.len(), 2);
+    assert_eq!(checkpoints[0]["checkpointId"], 2);
+    assert_eq!(checkpoints[0]["state"], "preparing");
+    assert_eq!(checkpoints[1]["state"], "committed");
+    assert_eq!(checkpoints[1]["manifestDigest"], manifest_digest);
+    let detail = fx.coordinator.checkpoint_detail("orders-run", 1).unwrap();
+    let reports = detail["reports"].as_array().unwrap();
+    let source = reports
+        .iter()
+        .find(|report| report["kind"] == "source")
+        .unwrap();
+    assert_eq!(
+        source["position"],
+        json!({"binlog": "mysql-bin.000003", "pos": 512})
+    );
+    let operator = reports
+        .iter()
+        .find(|report| report["kind"] == "operator")
+        .unwrap();
+    assert_eq!(operator["snapshotDigest"], digest);
+    assert_eq!(detail["outputHandles"][0]["state"], "committed");
+}
+
+#[test]
+fn stale_generation_cannot_write_and_rollback_restores_last_committed_checkpoint() {
+    let mut fx = Fixture::new();
+    open_run(&mut fx.coordinator, "orders-run");
+    // Checkpoint 1 commits and its output is acknowledged.
+    fx.coordinator
+        .start_checkpoint("orders-run", 1, 10)
+        .unwrap();
+    let digest1 = prepare_all(
+        &mut fx.coordinator,
+        "orders-run",
+        1,
+        1,
+        100,
+        &json!({"pos": 100}),
+        &json!({"tx": "tx-1"}),
+    );
+    fx.coordinator
+        .resolve_checkpoint("orders-run", 1, 1, 11)
+        .unwrap();
+    fx.coordinator
+        .ack_output("orders-run", 1, "orders-run:1:out", "committed", 12)
+        .unwrap();
+
+    // Checkpoint 2 is started and its snapshot is uploaded, but the process is
+    // interrupted (leader killed) during the snapshot/prepare phase.
+    fx.coordinator
+        .start_checkpoint("orders-run", 1, 20)
+        .unwrap();
+    let digest2 = upload(
+        &mut fx.coordinator,
+        "orders-run",
+        1,
+        2,
+        "agg",
+        state_snapshot(900, Some(900)),
+    );
+    assert_ne!(digest1, digest2);
+    let detail = fx.coordinator.checkpoint_detail("orders-run", 2).unwrap();
+    assert_eq!(detail["state"], "preparing");
+    assert_eq!(detail["preparedParticipants"], 0);
+
+    // Reopen the store as a restarted Coordinator would.
+    fx.reopen();
+    // Simulate an interrupted snapshot upload left on shared storage.
+    let temp_file = fx
+        .coordinator
+        .snapshot_directory()
+        .join(".tmp-crash-upload");
+    fs::write(&temp_file, b"{\"partial\":").unwrap();
+    // Leftover temporary upload is invisible to reads before recovery too.
+    let (snapshots, _) = fx.coordinator.list_snapshots(10, 0).unwrap();
+    assert_eq!(snapshots.len(), 2);
+    assert!(
+        !snapshots
+            .iter()
+            .any(|item| item["digest"] == digest2 && item["referenceCount"] == 0)
+    );
+
+    let recovery = fx.coordinator.recover("orders-run", 30).unwrap();
+    assert_eq!(recovery["previousGeneration"], 1);
+    assert_eq!(recovery["generation"], 2);
+    assert_eq!(recovery["action"], "rollback");
+    assert_eq!(recovery["abortedCheckpointId"], 2);
+    assert_eq!(recovery["pendingOutputs"], json!([]));
+    assert_eq!(recovery["restore"]["checkpointId"], 1);
+    assert_eq!(
+        recovery["restore"]["manifestDigest"],
+        sha256_manifest_digest(&fx.coordinator, "orders-run", 1)
+    );
+    assert_eq!(
+        recovery["restore"]["positions"],
+        json!([{"participantId": "src", "position": {"pos": 100}}])
+    );
+    assert_eq!(recovery["restore"]["snapshots"][0]["digest"], digest1);
+    assert_eq!(
+        recovery["restore"]["outputHandles"][0]["state"],
+        "committed"
+    );
+    assert_eq!(recovery["orphanTempFilesRemoved"], 1);
+    assert!(!temp_file.exists());
+    assert_eq!(
+        fx.coordinator.snapshot_detail(&digest1).unwrap()["state"],
+        state_snapshot(100, Some(100))
+    );
+    let aborted = fx.coordinator.checkpoint_detail("orders-run", 2).unwrap();
+    assert_eq!(aborted["state"], "aborted");
+    assert_eq!(aborted["decision"], "abort");
+    assert_eq!(aborted["manifest"], Value::Null);
+    let run = fx.coordinator.run_detail("orders-run").unwrap();
+    assert_eq!(run["currentGeneration"], 2);
+    assert_eq!(run["lastCommittedCheckpoint"], 1);
+    assert_eq!(run["state"], "Ready");
+
+    // Every write path fenced the old generation.
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .start_checkpoint("orders-run", 1, 31)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .upload_snapshot(
+                    SnapshotUpload {
+                        run_id: "orders-run".into(),
+                        generation: 1,
+                        checkpoint_id: 2,
+                        participant_id: "agg".into(),
+                        state: state_snapshot(1, None),
+                    },
+                    31,
+                )
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_source("orders-run", 1, 2, "src", json!({"pos": 101}), 31)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .resolve_checkpoint("orders-run", 1, 2, 31)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .ack_output("orders-run", 1, "orders-run:1:out", "committed", 31)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .ack_output("orders-run", 1, "orders-run:2:out", "committed", 31)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    // A future generation is not accepted either.
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .start_checkpoint("orders-run", 3, 31)
+                .map(|_| ())
+        ),
+        "generation_mismatch"
+    );
+    // The stale upload did not create a visible snapshot row.
+    let before = fx.coordinator.list_snapshots(10, 0).unwrap().0.len();
+    assert_eq!(before, 2);
+    assert_eq!(
+        fx.coordinator.checkpoint_detail("orders-run", 2).unwrap()["state"],
+        "aborted"
+    );
+
+    // The new generation can start checkpoint 3 from the restored checkpoint.
+    let started = fx
+        .coordinator
+        .start_checkpoint("orders-run", 2, 40)
+        .unwrap();
+    assert_eq!(started["checkpointId"], 3);
+    assert_eq!(started["generation"], 2);
+    let digest3 = prepare_all(
+        &mut fx.coordinator,
+        "orders-run",
+        2,
+        3,
+        150,
+        &json!({"pos": 150}),
+        &json!({"tx": "tx-3"}),
+    );
+    let (resolved, created) = fx
+        .coordinator
+        .resolve_checkpoint("orders-run", 2, 3, 41)
+        .unwrap();
+    assert!(created);
+    assert_eq!(resolved["state"], "committed");
+    assert_eq!(resolved["manifest"]["generation"], 2);
+    assert_eq!(resolved["manifest"]["snapshots"][0]["digest"], digest3);
+}
+
+fn sha256_manifest_digest(coordinator: &CheckpointCoordinator, run_id: &str, cp: u64) -> String {
+    coordinator.checkpoint_detail(run_id, cp).unwrap()["manifestDigest"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn prepared_but_undecided_checkpoint_rolls_back_after_process_termination() {
+    let mut fx = Fixture::new();
+    open_run(&mut fx.coordinator, "orders-run");
+    // Checkpoint 1 commits.
+    fx.coordinator
+        .start_checkpoint("orders-run", 1, 10)
+        .unwrap();
+    prepare_all(
+        &mut fx.coordinator,
+        "orders-run",
+        1,
+        1,
+        100,
+        &json!({"pos": 100}),
+        &json!({"tx": "tx-1"}),
+    );
+    fx.coordinator
+        .resolve_checkpoint("orders-run", 1, 1, 11)
+        .unwrap();
+    fx.coordinator
+        .ack_output("orders-run", 1, "orders-run:1:out", "committed", 12)
+        .unwrap();
+
+    // Checkpoint 2: every participant prepared, but the process dies before
+    // the durable commit decision is recorded.
+    fx.coordinator
+        .start_checkpoint("orders-run", 1, 20)
+        .unwrap();
+    let digest2 = prepare_all(
+        &mut fx.coordinator,
+        "orders-run",
+        1,
+        2,
+        900,
+        &json!({"pos": 900}),
+        &json!({"tx": "tx-2"}),
+    );
+    let detail = fx.coordinator.checkpoint_detail("orders-run", 2).unwrap();
+    assert_eq!(detail["state"], "prepared");
+    assert_eq!(detail["decision"], Value::Null);
+    assert_eq!(detail["outputHandles"][0]["state"], "prepared");
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .ack_output("orders-run", 1, "orders-run:2:out", "committed", 21)
+                .map(|_| ())
+        ),
+        "handle_not_committable"
+    );
+    fx.reopen();
+    let recovery = fx.coordinator.recover("orders-run", 30).unwrap();
+    assert_eq!(recovery["action"], "rollback");
+    assert_eq!(recovery["generation"], 2);
+    assert_eq!(recovery["abortedCheckpointId"], 2);
+    assert_eq!(
+        recovery["abortedHandles"][0]["handleId"],
+        "orders-run:2:out"
+    );
+    assert_eq!(recovery["abortedHandles"][0]["state"], "aborted");
+    assert_eq!(recovery["pendingOutputs"], json!([]));
+    assert_eq!(recovery["restore"]["checkpointId"], 1);
+    assert_eq!(
+        recovery["restore"]["positions"],
+        json!([{"participantId": "src", "position": {"pos": 100}}])
+    );
+    assert_eq!(
+        recovery["restore"]["snapshots"][0]["digest"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_ne!(recovery["restore"]["snapshots"][0]["digest"], digest2);
+    let aborted = fx.coordinator.checkpoint_detail("orders-run", 2).unwrap();
+    assert_eq!(aborted["state"], "aborted");
+    assert_eq!(aborted["outputHandles"][0]["state"], "aborted");
+    // The aborted checkpoint cannot be resolved or committed later.
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .resolve_checkpoint("orders-run", 1, 2, 31)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .resolve_checkpoint("orders-run", 2, 2, 31)
+                .map(|_| ())
+        ),
+        "checkpoint_aborted"
+    );
+}
+
+#[test]
+fn committed_decision_is_never_rolled_back_and_pending_outputs_complete_idempotently() {
+    let mut fx = Fixture::new();
+    open_run(&mut fx.coordinator, "orders-run");
+    fx.coordinator
+        .start_checkpoint("orders-run", 1, 10)
+        .unwrap();
+    let digest1 = prepare_all(
+        &mut fx.coordinator,
+        "orders-run",
+        1,
+        1,
+        100,
+        &json!({"pos": 100}),
+        &json!({"tx": "tx-1"}),
+    );
+    fx.coordinator
+        .resolve_checkpoint("orders-run", 1, 1, 11)
+        .unwrap();
+    fx.coordinator
+        .ack_output("orders-run", 1, "orders-run:1:out", "committed", 12)
+        .unwrap();
+
+    // Checkpoint 2 has a durable commit decision, then the Coordinator dies
+    // before the sink acknowledges the output handle.
+    fx.coordinator
+        .start_checkpoint("orders-run", 1, 20)
+        .unwrap();
+    let digest2 = prepare_all(
+        &mut fx.coordinator,
+        "orders-run",
+        1,
+        2,
+        250,
+        &json!({"pos": 250}),
+        &json!({"tx": "tx-2"}),
+    );
+    let (resolved, created) = fx
+        .coordinator
+        .resolve_checkpoint("orders-run", 1, 2, 21)
+        .unwrap();
+    assert!(created);
+    let decision_digest = resolved["manifestDigest"].as_str().unwrap().to_owned();
+    assert_eq!(resolved["outputHandles"][0]["state"], "commit_pending");
+    // Simulate lost resolve response: a retry with the same generation returns
+    // the exact same decision and does not allocate another manifest.
+    let (retried, created) = fx
+        .coordinator
+        .resolve_checkpoint("orders-run", 1, 2, 22)
+        .unwrap();
+    assert!(!created);
+    assert_eq!(retried["manifestDigest"], decision_digest);
+    fx.reopen();
+
+    let recovery = fx.coordinator.recover("orders-run", 30).unwrap();
+    assert_eq!(recovery["action"], "commit_pending");
+    assert_eq!(recovery["previousGeneration"], 1);
+    assert_eq!(recovery["generation"], 2);
+    assert_eq!(recovery["abortedCheckpointId"], Value::Null);
+    assert_eq!(recovery["restore"]["checkpointId"], 2);
+    assert_eq!(recovery["restore"]["manifestDigest"], decision_digest);
+    assert_eq!(
+        recovery["restore"]["positions"],
+        json!([{"participantId": "src", "position": {"pos": 250}}])
+    );
+    assert_eq!(recovery["restore"]["snapshots"][0]["digest"], digest2);
+    assert_eq!(recovery["pendingOutputs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        recovery["pendingOutputs"][0]["handleId"],
+        "orders-run:2:out"
+    );
+    assert_eq!(recovery["pendingOutputs"][0]["state"], "commit_pending");
+    assert_eq!(
+        recovery["restore"]["outputHandles"][0]["state"],
+        "commit_pending"
+    );
+    assert_eq!(
+        recovery["restore"]["snapshots"][0]["digest"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_ne!(digest1, digest2);
+    assert_eq!(
+        fx.coordinator.snapshot_detail(&digest2).unwrap()["state"],
+        state_snapshot(250, Some(250))
+    );
+
+    // The old generation cannot acknowledge the pending handle; a new
+    // checkpoint also waits until recovery finishes the pending output.
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .ack_output("orders-run", 1, "orders-run:2:out", "committed", 31)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .start_checkpoint("orders-run", 2, 31)
+                .map(|_| ())
+        ),
+        "outputs_pending"
+    );
+    let acked = fx
+        .coordinator
+        .ack_output("orders-run", 2, "orders-run:2:out", "committed", 32)
+        .unwrap();
+    assert_eq!(acked["state"], "committed");
+    assert_eq!(acked["alreadyAcknowledged"], false);
+    assert_eq!(acked["acknowledgedByGeneration"], 2);
+    let repeated = fx
+        .coordinator
+        .ack_output("orders-run", 2, "orders-run:2:out", "committed", 33)
+        .unwrap();
+    assert_eq!(repeated["alreadyAcknowledged"], true);
+    assert_eq!(repeated["state"], "committed");
+    let run = fx.coordinator.run_detail("orders-run").unwrap();
+    assert_eq!(run["state"], "Ready");
+    assert_eq!(run["currentGeneration"], 2);
+    assert_eq!(run["lastCommittedCheckpoint"], 2);
+    // A second recovery after completion is clean and keeps the same restore.
+    let clean = fx.coordinator.recover("orders-run", 40).unwrap();
+    assert_eq!(clean["action"], "clean");
+    assert_eq!(clean["generation"], 3);
+    assert_eq!(clean["restore"]["checkpointId"], 2);
+    assert_eq!(clean["pendingOutputs"], json!([]));
+    // Generation 2 is now fenced too.
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .ack_output("orders-run", 2, "orders-run:2:out", "committed", 41)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    let next = fx
+        .coordinator
+        .start_checkpoint("orders-run", 3, 42)
+        .unwrap();
+    assert_eq!(next["checkpointId"], 3);
+}
+
+#[test]
+fn interrupted_snapshot_upload_corruption_and_invalid_snapshots_fail_closed() {
+    let mut fx = Fixture::new();
+    open_run(&mut fx.coordinator, "orders-run");
+    fx.coordinator
+        .start_checkpoint("orders-run", 1, 10)
+        .unwrap();
+
+    // Invalid state documents are rejected before anything is stored.
+    let mut wrong_encoding = state_snapshot(1, None);
+    wrong_encoding["encoding"] = json!("flowra-state@2");
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .upload_snapshot(
+                    SnapshotUpload {
+                        run_id: "orders-run".into(),
+                        generation: 1,
+                        checkpoint_id: 1,
+                        participant_id: "agg".into(),
+                        state: wrong_encoding,
+                    },
+                    11,
+                )
+                .map(|_| ())
+        ),
+        "unsupported_state_encoding"
+    );
+    let mut unknown_field = state_snapshot(1, None);
+    unknown_field["extra"] = json!(true);
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .upload_snapshot(
+                    SnapshotUpload {
+                        run_id: "orders-run".into(),
+                        generation: 1,
+                        checkpoint_id: 1,
+                        participant_id: "agg".into(),
+                        state: unknown_field,
+                    },
+                    11,
+                )
+                .map(|_| ())
+        ),
+        "invalid_snapshot"
+    );
+    // Oversized snapshots are rejected and not visible.
+    let mut big = StateStore::new();
+    let mut index = 0;
+    loop {
+        let value = json!("x".repeat(60 * 1024));
+        let result = big.keyed_put("orders/agg", &json!(["k", index]), "blob", value);
+        if result.is_err() {
+            break;
+        }
+        index += 1;
+        if index >= 8 {
+            break;
+        }
+    }
+    // Six 60 KiB values exceed the 256 KiB snapshot bound while each value is
+    // independently within the state value bound.
+    assert!(serde_json::to_vec(&big.snapshot()).unwrap().len() > MAX_SNAPSHOT_BYTES);
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .upload_snapshot(
+                    SnapshotUpload {
+                        run_id: "orders-run".into(),
+                        generation: 1,
+                        checkpoint_id: 1,
+                        participant_id: "agg".into(),
+                        state: big.snapshot(),
+                    },
+                    11,
+                )
+                .map(|_| ())
+        ),
+        "snapshot_too_large"
+    );
+    assert_eq!(fx.coordinator.list_snapshots(10, 0).unwrap().0.len(), 0);
+
+    // Wrong participant kind, unknown participant and unknown checkpoint fail.
+    let state = state_snapshot(5, None);
+    for (participant_id, code) in [
+        ("src", "participant_kind_mismatch"),
+        ("nobody", "unknown_participant"),
+    ] {
+        assert_eq!(
+            error_code(
+                fx.coordinator
+                    .upload_snapshot(
+                        SnapshotUpload {
+                            run_id: "orders-run".into(),
+                            generation: 1,
+                            checkpoint_id: 1,
+                            participant_id: participant_id.into(),
+                            state: state.clone(),
+                        },
+                        11,
+                    )
+                    .map(|_| ())
+            ),
+            code
+        );
+    }
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .upload_snapshot(
+                    SnapshotUpload {
+                        run_id: "orders-run".into(),
+                        generation: 1,
+                        checkpoint_id: 99,
+                        participant_id: "agg".into(),
+                        state: state.clone(),
+                    },
+                    11,
+                )
+                .map(|_| ())
+        ),
+        "checkpoint_not_found"
+    );
+    let digest = upload(
+        &mut fx.coordinator,
+        "orders-run",
+        1,
+        1,
+        "agg",
+        state.clone(),
+    );
+    // Re-uploading identical bytes is idempotent; different bytes conflict.
+    let (meta, created) = fx
+        .coordinator
+        .upload_snapshot(
+            SnapshotUpload {
+                run_id: "orders-run".into(),
+                generation: 1,
+                checkpoint_id: 1,
+                participant_id: "agg".into(),
+                state: state.clone(),
+            },
+            12,
+        )
+        .unwrap();
+    assert!(!created);
+    assert_eq!(meta["digest"], digest);
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .upload_snapshot(
+                    SnapshotUpload {
+                        run_id: "orders-run".into(),
+                        generation: 1,
+                        checkpoint_id: 1,
+                        participant_id: "agg".into(),
+                        state: state_snapshot(6, None),
+                    },
+                    12,
+                )
+                .map(|_| ())
+        ),
+        "snapshot_conflict"
+    );
+
+    // A crash during upload can leave a temporary file behind; it is neither
+    // listed nor accepted as a snapshot, and recovery removes it.
+    let temp_file = fx.coordinator.snapshot_directory().join(".tmp-interrupted");
+    fs::write(&temp_file, b"{\"encoding\":\"flowra-state@1\"").unwrap();
+    assert_eq!(fx.coordinator.list_snapshots(10, 0).unwrap().0.len(), 1);
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .snapshot_detail(".tmp-interrupted")
+                .map(|_| ())
+        ),
+        "invalid_snapshot_id"
+    );
+
+    // Prepare reports then corrupt the shared blob on disk: resolve must fail
+    // closed without recording a decision.
+    fx.coordinator
+        .prepare_source("orders-run", 1, 1, "src", json!({"pos": 1}), 13)
+        .unwrap();
+    fx.coordinator
+        .prepare_operator("orders-run", 1, 1, "agg", &digest, 13)
+        .unwrap();
+    fx.coordinator
+        .prepare_sink("orders-run", 1, 1, "out", json!({"tx": "tx"}), 13)
+        .unwrap();
+    let blob_path = fx
+        .coordinator
+        .snapshot_directory()
+        .join(format!("{digest}.json"));
+    let original = fs::read(&blob_path).unwrap();
+    fs::write(&blob_path, b"{}").unwrap();
+    assert_eq!(
+        error_code(fx.coordinator.snapshot_detail(&digest).map(|_| ())),
+        "snapshot_corrupt"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .resolve_checkpoint("orders-run", 1, 1, 14)
+                .map(|_| ())
+        ),
+        "snapshot_corrupt"
+    );
+    assert_eq!(
+        fx.coordinator.checkpoint_detail("orders-run", 1).unwrap()["decision"],
+        Value::Null
+    );
+    fs::write(&blob_path, &original).unwrap();
+    // Deleting the blob after prepare also blocks the decision.
+    fs::remove_file(&blob_path).unwrap();
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .resolve_checkpoint("orders-run", 1, 1, 15)
+                .map(|_| ())
+        ),
+        "snapshot_missing"
+    );
+    fs::write(&blob_path, &original).unwrap();
+    let (resolved, created) = fx
+        .coordinator
+        .resolve_checkpoint("orders-run", 1, 1, 16)
+        .unwrap();
+    assert!(created);
+    assert_eq!(resolved["state"], "committed");
+    // Recovery after successful commit should not be blocked by a stray temp.
+    let recovery = fx.coordinator.recover("orders-run", 20).unwrap();
+    assert_eq!(recovery["orphanTempFilesRemoved"], 1);
+    assert!(!temp_file.exists());
+}
+
+#[test]
+fn inputs_are_strict_bounded_and_participant_kinds_are_enforced() {
+    let mut fx = Fixture::new();
+    // Invalid declarations do not create runs.
+    for (mutate, code) in [
+        (
+            Box::new(|spec: &mut OpenRun| spec.run_id = "bad id".into())
+                as Box<dyn Fn(&mut OpenRun)>,
+            "invalid_run_id",
+        ),
+        (
+            Box::new(|spec: &mut OpenRun| spec.plan_digest = "xyz".into()),
+            "invalid_plan_digest",
+        ),
+        (
+            Box::new(|spec: &mut OpenRun| spec.state_identity = "short".into()),
+            "invalid_state_identity",
+        ),
+        (
+            Box::new(|spec: &mut OpenRun| spec.state_encoding = "flowra-state@9".into()),
+            "unsupported_state_encoding",
+        ),
+        (
+            Box::new(|spec: &mut OpenRun| spec.participants.clear()),
+            "invalid_participants",
+        ),
+        (
+            Box::new(|spec: &mut OpenRun| spec.participants.push(spec.participants[0].clone())),
+            "invalid_participants",
+        ),
+        (
+            Box::new(|spec: &mut OpenRun| spec.participants[0].id = "bad id".into()),
+            "invalid_participant",
+        ),
+        (
+            Box::new(|spec: &mut OpenRun| spec.sharding.units = 0),
+            "invalid_sharding",
+        ),
+    ] {
+        let mut spec = open_spec("bad-run");
+        mutate(&mut spec);
+        assert_eq!(
+            error_code(fx.coordinator.open_run(spec, 1).map(|_| ())),
+            code
+        );
+    }
+    assert!(fx.coordinator.list_runs(10, 0).unwrap().0.is_empty());
+    open_run(&mut fx.coordinator, "orders-run");
+    assert_eq!(
+        error_code(fx.coordinator.start_checkpoint("missing", 1, 1).map(|_| ())),
+        "run_not_found"
+    );
+    assert_eq!(
+        error_code(fx.coordinator.start_checkpoint("bad id", 1, 1).map(|_| ())),
+        "invalid_run_id"
+    );
+    fx.coordinator
+        .start_checkpoint("orders-run", 1, 10)
+        .unwrap();
+    let digest = upload(
+        &mut fx.coordinator,
+        "orders-run",
+        1,
+        1,
+        "agg",
+        state_snapshot(1, None),
+    );
+
+    // Source prep must be a bounded, non-null JSON position from a source.
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_source("orders-run", 1, 1, "src", Value::Null, 11)
+                .map(|_| ())
+        ),
+        "invalid_position"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_source(
+                    "orders-run",
+                    1,
+                    1,
+                    "src",
+                    json!("x".repeat(MAX_POSITION_BYTES)),
+                    11
+                )
+                .map(|_| ())
+        ),
+        "invalid_position"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_source("orders-run", 1, 1, "agg", json!({"pos": 1}), 11)
+                .map(|_| ())
+        ),
+        "participant_kind_mismatch"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_source("orders-run", 1, 1, "nobody", json!({"pos": 1}), 11)
+                .map(|_| ())
+        ),
+        "unknown_participant"
+    );
+    // Operator report needs an uploaded digest of the right shape.
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_operator("orders-run", 1, 1, "agg", "not-a-digest", 11)
+                .map(|_| ())
+        ),
+        "invalid_snapshot_digest"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_operator("orders-run", 1, 1, "agg", &"f".repeat(64), 11)
+                .map(|_| ())
+        ),
+        "snapshot_not_uploaded"
+    );
+    fx.coordinator
+        .prepare_source("orders-run", 1, 1, "src", json!({"pos": 1}), 11)
+        .unwrap();
+    fx.coordinator
+        .prepare_operator("orders-run", 1, 1, "agg", &digest, 11)
+        .unwrap();
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_sink("orders-run", 1, 1, "out", json!("not-an-object"), 11)
+                .map(|_| ())
+        ),
+        "invalid_output_handle"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_sink(
+                    "orders-run",
+                    1,
+                    1,
+                    "out",
+                    json!({"blob": "x".repeat(MAX_OUTPUT_HANDLE_BYTES)}),
+                    11
+                )
+                .map(|_| ())
+        ),
+        "invalid_output_handle"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .prepare_sink("orders-run", 1, 1, "src", json!({"tx": "t"}), 11)
+                .map(|_| ())
+        ),
+        "participant_kind_mismatch"
+    );
+    fx.coordinator
+        .prepare_sink("orders-run", 1, 1, "out", json!({"tx": "t"}), 11)
+        .unwrap();
+    let (resolved, created) = fx
+        .coordinator
+        .resolve_checkpoint("orders-run", 1, 1, 12)
+        .unwrap();
+    assert!(created);
+    assert_eq!(resolved["state"], "committed");
+    // Unknown handle, wrong outcome, and non-committed handles are rejected.
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .ack_output("orders-run", 1, "missing", "committed", 13)
+                .map(|_| ())
+        ),
+        "handle_not_found"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .ack_output("orders-run", 1, "orders-run:1:out", "aborted", 13)
+                .map(|_| ())
+        ),
+        "invalid_outcome"
+    );
+    assert_eq!(
+        error_code(
+            fx.coordinator
+                .ack_output("orders-run", 1, "bad\x01handle", "committed", 13)
+                .map(|_| ())
+        ),
+        "invalid_handle_id"
+    );
+    // Filters, paging and read errors.
+    let (items, more) = fx
+        .coordinator
+        .list_checkpoints(None, Some("committed"), 10, 0)
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(!more);
+    assert_eq!(
+        error_code(fx.coordinator.list_checkpoints(None, Some("bogus"), 10, 0)),
+        "invalid_state_filter"
+    );
+    assert_eq!(
+        error_code(fx.coordinator.run_detail("missing")),
+        "run_not_found"
+    );
+    assert_eq!(
+        error_code(fx.coordinator.checkpoint_detail("orders-run", 9)),
+        "checkpoint_not_found"
+    );
+    assert_eq!(
+        error_code(fx.coordinator.snapshot_detail(&"0".repeat(64))),
+        "snapshot_not_found"
+    );
+    let (runs, more) = fx.coordinator.list_runs(10, 0).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert!(!more);
+    assert_eq!(runs[0]["checkpointCount"], 1);
+}
+
+#[test]
+fn storage_errors_and_unsupported_store_versions_are_explicit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("checkpoints");
+    drop(CheckpointCoordinator::open(&root).unwrap());
+    // Reopening a valid schema works.
+    let coordinator = CheckpointCoordinator::open(&root).unwrap();
+    drop(coordinator);
+    // Bump the store user_version to simulate a future incompatible format.
+    let db = Connection::open(root.join(CHECKPOINT_STORE_FILE)).unwrap();
+    db.execute_batch("PRAGMA user_version=99;").unwrap();
+    drop(db);
+    assert_eq!(
+        error_code(CheckpointCoordinator::open(&root).map(|_| ())),
+        "storage_error"
+    );
+    // A non-empty unknown database is never overwritten.
+    let other = tmp.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    let db = Connection::open(other.join(CHECKPOINT_STORE_FILE)).unwrap();
+    db.execute_batch("CREATE TABLE surprise(value INTEGER);")
+        .unwrap();
+    drop(db);
+    assert_eq!(
+        error_code(CheckpointCoordinator::open(&other).map(|_| ())),
+        "storage_error"
+    );
+}
