@@ -12,7 +12,7 @@
 flowchart TB
     subgraph clients["入口"]
         UI["Studio / Vue + TypeScript"]
-        CLI["AI 与自动化 CLI"]
+        CLI["AI 与自动化 CLI / 可选 MCP"]
     end
     subgraph control["控制面"]
         API["管理 API / Axum"]
@@ -29,6 +29,7 @@ flowchart TB
     end
     UI --> API
     CLI --> API
+    CLI --> Local["本地初始化、启停与离线诊断"]
     API --> Catalog --> Planner
     API --> Planner --> Coord
     API --> Meta
@@ -41,7 +42,7 @@ flowchart TB
     Coord --> Store
 ```
 
-Studio 和计划中的 [AI 操作 CLI](ai-cli.md) 共用管理 API、授权、校验与审计。数据记录直接在执行节点之间传输。服务端推送聚合指标和受限预览，浏览器不参与持续的数据交换。
+Studio 和计划中的 [AI 操作 CLI](ai-cli.md) 共用管理 API、授权、校验与审计。按产品全量能力建立可发现的资源和动作目录，覆盖在线管理、插件扩展和受权的本地生命周期接口。数据记录直接在执行节点之间传输。服务端推送聚合指标和受限预览，浏览器不参与持续的数据交换。
 
 | 组件 | 职责 | 边界 |
 | --- | --- | --- |
