@@ -1,0 +1,6 @@
+[env]
+# The process integration binary starts several Coordinator/Worker/CLI
+# processes per test. Bounding libtest threads keeps the full suite inside
+# CI runner CPU/event-loop budgets, so a child process event is not delayed
+# past the per-process startup timeout by unrelated parallel clusters.
+RUST_TEST_THREADS = "4"
