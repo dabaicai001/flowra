@@ -4,6 +4,8 @@
 
 **0.1 开发已从 F01 启动。** 实际进展见文末任务记录。排期不授权发布。路线图定义每个版本交付什么，本表供开发 Agent 按依赖选择任务、安排验证和交接。
 
+**0.1 本地集成验收（2026-12-22，待远端 CI 复核）。** F01–F07 本地验收已通过，0.1 规划的本地开发范围（集群、调度、直传、插件 SDK/目录、AI 入口、Studio 与运行设置）通过 [F07 验收](f07.md)：全新隔离集群中 39/39 可读项、19/19 动作映射与 8/8 资源、13/13 操作实测，并覆盖竞争、断连重连和资源释放。0.1 仍只是本地开发版，不授权发布；待推送后的 Windows/Ubuntu/Studio CI 复核后标记 F07 已验收，下一可领取任务为 **F08 · W18–19**。
+
 ## 排期依据
 
 按一个主要开发 Agent 顺序推进、每周 5 个工作日估算。W01 为启动后的第一个工作周，周次包含实现、联调、验证和缺陷修复。两周任务建议前 6 天开发，后 4 天用于集成、故障演练、回归和交接。实际耗时按环境和验收结果调整，不按周次自动放行。
@@ -101,4 +103,5 @@
 | F05 | 已验收 | Codex / `codex/f05-plugin-sdk` | [本地验证](f05.md)：48 项单元、26 项进程、6 项示例与 2 项 SDK 测试，格式与 Clippy 通过；[`2e1efed` 的 Windows、Ubuntu CI](https://github.com/dabaicai001/flowra/actions/runs/50956541386) 全部通过 | F05a 统一 AI 能力目录与非交互 JSON CLI |
 | F05a | 已验收 | Codex / `codex/f05a-ai-cli` | [本地验证](f05a.md)与[覆盖清单](ai-coverage.json)：54 项 `flowra` 单元、33 项进程测试（含 7 项真实 CLI/管理 API）、6 项示例和 2 项 SDK 测试；格式与严格 Clippy 通过；29 条可读项/16 条动作映射双向及字段 schema 核对通过；[`90f7c8e` 的 Windows、Ubuntu CI](https://github.com/dabaicai001/flowra/actions/runs/50966972759) 全部通过 | F06 Studio 节点列表、动态表单与受限预览 |
 | F06 | 已验收 | Codex / `codex/f06-studio-forms` | [本地验证](f06.md)与[覆盖清单](ai-coverage.json)：57 项库单元、36 项进程测试、6 项示例与 2 项 SDK 测试，共 101 项通过；格式与严格 Clippy 通过；35 条可读项/18 条动作映射，目录 8/8 资源、12/12 操作；真实浏览器 E2E 与 7 张 Material You 设计语言截屏通过；[规范](studio.md)与 [AGENTS](../AGENTS.md) 已写入 Material You 令牌/组件规则，覆盖三套种子色及持久化切换；[`2a34dfe` 的 Windows、Ubuntu Rust CI 与 Studio 浏览器 CI](https://github.com/dabaicai001/flowra/actions/runs/50987476420) 全部通过；PR #12 发现 F04 数据 PIN 用例缺少双 Worker 注册同步，[`126d0b6` 修复后定向 20 轮与两次重复 CI 六项检查全部通过](https://github.com/dabaicai001/flowra/actions/runs/50990007454) | F06a 作业运行设置、分配预览、策略回显、队列和等待原因 |
-| F06a | 已验收 | Codex / `codex/f06a-studio-scheduling` | [本地验证与交接](f06a.md)及[覆盖清单](ai-coverage.json)。Windows 102 项 Rust 测试、双 Worker 浏览器 15 个截图场景、策略回显、分配、只读权限、队列和恢复通过。[`afaa591` 的 Windows、Ubuntu 与 Studio CI](https://github.com/dabaicai001/flowra/actions/runs/50994335484) 全部通过。 | F07 · 0.1 集成验收与部署排障 |
+| F06a | 已验收 | Codex / `codex/f06a-studio-scheduling` | [本地验证与交接](f06a.md)及[覆盖清单](ai-coverage.json)。Windows 102 项 Rust 测试、双 Worker 浏览器 15 个截图场景、策略回显、分配、只读权限、队列和恢复通过。[`afaa591` 的 Windows、Ubuntu 与 Studio CI](https://github.com/dabaicai001/flowra/actions/runs/50994335484) 全部通过。 | F07 · 0.1 集成验收与部署排障（已完成，见下一行） |
+| F07 | 待验证（本地通过；远端 CI 待复核） | Codex / `codex/f07-integration-acceptance` | [验收记录](f07.md)、[部署手册](deployment.md)、[排障手册](troubleshooting.md)、[验收摘要与截图](evidence/f07/acceptance.json)。本地 Windows：1 Coordinator + 2 Worker + Studio 真实 Chromium；39/39 可读项、19/19 动作映射、8/8 资源、13/13 操作、47 项附加检查；竞争下放行 critical→high→normal→low、非抢占、严格/优先约束、断连重连、四算法预测=实测、队列 25+2 分页、直传指标、token 不泄露；`cargo fmt`、严格 Clippy、`cargo test --locked --workspace` 102 项与 F06a 浏览器回归通过。 | 推送后等待 Windows/Ubuntu/Studio CI；通过后标记已验收并解锁 F08 · W18–19 |

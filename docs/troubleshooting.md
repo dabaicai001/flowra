@@ -1,0 +1,147 @@
+# Flowra 0.1 排障手册
+
+[项目首页](../README.md) · [部署与运行手册](deployment.md) · [开发排期](development-plan.md) · [F07 验收记录](f07.md) · [AI CLI](ai-cli.md)
+
+本手册面向 Flowra 0.1 本地开发部署（F01–F07）。排障时先保留现场：**不要删除或覆盖 `jobs.sqlite`、`management.sqlite`、`plugins/`、令牌或证书**；先确认症状属于哪一层，再用只读健康命令核对状态。仅开发/验收环境可使用本手册命令，不要把真实数据或凭证用于复现。
+
+## 1. 一次收集最小现场
+
+```sh
+flowra --config run/cluster/coordinator.json config validate --json
+flowra --config run/cluster/coordinator.json resources list process --json
+flowra --config run/cluster/coordinator.json invoke process.health --json
+flowra --config run/cluster/coordinator.json resources list node --json
+flowra --config run/cluster/worker-a.json resources list node --json
+flowra --config run/cluster/coordinator.json resources list plugin --json
+flowra --config run/cluster/coordinator.json resources get job JOB_ID --json
+flowra --config run/cluster/coordinator.json resources list operation --limit 50 --json
+flowra --config run/cluster/coordinator.json events list --limit 50 --json
+```
+
+CLI 失败时标准输出仍是单个 JSON；把 `error.code/kind/retryable/path/details` 与退出码一起看。`--json` 可放在任意位置，退出码约定：0 成功（含合法 `Pending`）、2 输入/配置错误、3 无权限或确认问题、4 离线/超时/不可用、1 其他失败（冲突/不存在/存储）。原始进程日志/控制台事件走标准输出，CLI 日志走标准错误；**不要粘贴令牌、私钥、业务原文或完整运行目录**。上报时只保留脱敏错误码、时间、角色、节点 ID 与必要日志摘要。
+
+## 2. 先判断哪一层不可用
+
+| 现象 | 先查 | 常见原因 / 下一步 |
+| --- | --- | --- |
+| 可执行文件直接退出，输出 `{"event":"error",...}` | 进程标准错误里的 `reason`、配置合法性 | 见第 3 节。配置解析失败不回退默认值；修好再重启 |
+| CLI 返回退出码 4、`error.code=service_unavailable` | `error.details.nodeId/role/discovery`；对应进程是否仍活着；发现文件是否存在且属于当前进程 | 进程未启动/已退出、管理段未配置、`--config` 指错文件、崩溃留下过期发现文件或端口被其他程序占用。详见第 5 节 |
+| CLI 正常，但 `resources list node` 缺少某 Worker | 该 Worker 进程日志与 `resources list process` 中 `health.registered`、`last_control_error` | 启动参数/证书/ID/协议或租约问题，见第 4 节 |
+| Worker 在线，作业一直 `Pending` | `state/reason/blocked/assignments`、`jobs.queue`、Worker `execution.free/reserved` | 调度约束或资源不足，按第 6 节等待原因处理；不要绕过调度改库 |
+| 插件已安装但预览/插件作业等待或失败 | `resources list node` 的 `resources.plugins` 摘要、作业 `plugin/error`、目录列表 | Worker 快照尚未 `reload`、版本/摘要不匹配、字段错误或产物损坏，见第 7 节 |
+| 浏览器显示“Studio 离线”或错误横幅 | Studio 进程/Port、`GET /api/v1/studio`、Coordinator 管理 API | Studio 可独立存活；Coordinator 离线时页面只展示错误和重试，见第 8 节 |
+| 直传作业不 Running 或指标空 | 进程内 `exchange.error`、节点交换对端/端口、`exchangePeers` | 见第 9 节；先取消作业再改配置，不热改证书 |
+
+## 3. 启动、配置与端口错误
+
+先运行 `flowra --config <对应配置> config validate --json`（完全离线，不连接服务）。合法时退出 0，`result.valid=true` 并给出 `config.nodeId/role/controlConfigured/managementConfigured`；非法时退出 2，`error.code=invalid_config`。`management_not_configured` 说明配置缺少 `management` 段，只可做本地校验。
+
+| 错误 / 现象 | 含义与处置 |
+| --- | --- |
+| `config_not_found` / `cannot read config file` | `--config` 路径错误或相对当前目录不存在；改用绝对路径 |
+| `invalid config at line X, column Y (check role, node_id, max_pending and control)` | JSON 语法错、未知字段、类型不符或显式 `null`。配置 ≤16 KiB，未知字段被拒；定位行列并修正，不靠删字段猜 |
+| `config role does not match executable` | 拿 `flowra-worker` 读了 `coordinator.json`，或反之。使用各自身份的配置 |
+| `invalid node_id: expected 1-64 ASCII letters, digits, '.', '_' or '-'` | `node_id` 不满足规则；同时检查 `control.workers` 与证书绑定 ID |
+| `max_pending must be in 1..=65536` / `max_pending is coordinator-only` | 仅 Coordinator 可设排队上限；Worker 删除该字段 |
+| `control.address must be loopback` / `management.address must be loopback` | 只支持 IPv4 回环；改为 `127.0.0.1:…`，不要监听 `0.0.0.0` 或对外网卡 |
+| `worker needs a nonzero port and no worker allowlist` / `control bind failed` | Worker 的 `control.address` 必须是 Coordinator 已监听的非零端口；Coordinator 端口冲突时更换 `coordinator.control.address` 并同步改所有 Worker 的 `control.address` |
+| `resources are worker-only` / `invalid worker resources or job_store` / `worker resources invalid` | 只有 Worker 有 `resources`；槽位 1–8、CPU/内存为正、能力/标签/池名合法。Coordinator 不写 `resources` 或 `exchange` |
+| `plugins requires a directory` / `plugins require resources` / `plugins require plugin capability` | `control.plugins` 必须是目录而非 `:memory:`/空；Worker 同时要有 `resources` 与 `plugin` 能力；确保 Coordinator 和 Worker 就目录解析到同一实际路径 |
+| `management.identities needs at least one admin`、`token for identity X is invalid`、`cannot open token file for identity X` | 至少一个 admin；令牌文件是 ≤4 KiB 普通文件（非符号链接），内容为 16–256 个 ASCII 图形字符，不含引号/反斜杠。检查路径相对配置目录与权限 |
+| `management.store requires a file`、`management.confirmationTtlMs must be in 10..=3600000` | 管理存储用文件路径与 `jobs.sqlite` 分开；确认 TTL 在范围内 |
+| `flowra-studio` 输出 `{"event":"error","role":"studio","reason":"bind_failed"...}` | Studio 端口被占用/无权限；用 `--listen 127.0.0.1:<空闲端口>`。`unknown option`/`--listen must be a loopback address`/`invalid Studio identity` 分别修参数、地址与身份名 |
+| 进程 `started` 事件没有 `control_address` 或没有管理监听 | 检查对应配置是否省略了 `control`/`management`；0.1 正常完整部署二者均应配置。忽略 `control` 会回到 F01 无调度模式（见第 6 节 `dispatch_unavailable`） |
+| 第二天启动全部 TLS 失败 | 开发证书只有一天有效期（生成时 `now-60s` 到 `now+24h`）。停集群并备份后重新生成隔离目录，不能只换单边文件 |
+
+配置修改只在重启对应进程后生效；静态 `resources`、证书和 `control.plugins` 不是热配置。不要同时编辑运行中的 SQLite 或手改节点身份来绕过约束。
+
+## 4. Worker 注册、心跳与重连
+
+以 Coordinator 的 `resources list node`（或 `invoke process.health`）看在线节点；以 Worker 自己的 `flowra --config worker-a.json resources list node --json` 看 `lease` 和 `execution`。Worker 退出或失联后，Coordinator 在租约到期（约 3 秒）后移除节点；正常 `reload`、重启或断线重连通常得到新 `session`，下一次心跳 `seq` 重新增长。客户端应看当前快照而不是缓存旧 session。
+
+| Worker `health.registered=false` 时 `last_control_error` | 排查 |
+| --- | --- |
+| `connect_failed` | Coordinator 未监听/`control.address` 写错或端口无进程；先查 Coordinator `started` 事件中的 `control_address` |
+| `tls_rejected` | CA/服务端名称/有效期/用途不匹配：Coordinator 服务名 `localhost`；Worker 证书由同一套生成器签发且用途适合；过期重新生成整套凭据 |
+| `identity_mismatch` | `node_id` 与 `coordinator.control.workers` 里该证书的绑定 ID 不一致，或拿错证书文件 |
+| `already_online` | 同一 `node_id` 已有健康会话（重复启动同配置）。先停重复进程；不要让两个进程共用 ID/证书 |
+| `incompatible_version` / `registration_failed` | 混用了不同协议版本/构建的 Coordinator 与 Worker，或帧不符合当前协议；全部进程换用同一版本并核对配置 |
+| `expired` / `invalid_heartbeat` / `invalid_ack` / `timeout` | 心跳/确认丢失、进程暂停或会话被替换。查机器阻塞与网络；重启该 Worker，让它用新 session 重新注册。旧 session/旧代次不会继续有效 |
+| `disconnected` / `reload_requested` | 常见于 `reload` 或主动断开后过渡期；等待几秒确认是否重新出现并更新插件摘要。若一直不恢复，按上表查后续实际错误 |
+
+Coordinator 的 `health.last_control_error` 只保留最近一次控制错误摘要；`workers` 是当前在线租约。`reload` 由管理员在目标 Worker 上调用 `invoke process.reload` 或控制台 `reload`，**只影响该 Worker**；不要用重启 Coordinator 来刷新插件目录。
+
+## 5. 管理 API、身份与幂等
+
+- **`service_unavailable`（退出 4，`retryable=true`）**：对应进程离线或发现文件缺失/过期。`error.details` 含 `nodeId/role/discovery`。先确认进程还在运行（看终端/日志），再用生成时的 `--config` 绝对路径；每个进程有自己的 `<node_id>.management.json`。如果进程已死而文件残留，确认没有同 ID 新进程后移除陈旧发现文件并重启；**不要手动伪造发现文件**。若 `error.code=management_not_configured`，给该进程配置 `management` 段。
+- **`timeout`（退出 4）**：服务在 `--timeout-ms`（1–600000，默认 10000）内未响应。检查进程是否卡顿/资源耗尽；可临时增大超时定位，但不能把超时当成功或自动重复非幂等写。响应丢失后使用**原 `--request-id`** 重试，服务端会重放原结果（`replayed:true`、同 `executionId`/`runId`）；同键不同内容返回 `request_conflict`（退出 1），换新键才能表达新操作。
+- **`unauthorized`（原始管理协议）**：令牌错误或缺失；核对 `--identity` 名称、`management.identities` 配置和令牌文件，不改写正常令牌。CLI 报告 `unknown_identity`（退出 2）时是配置里没有该身份名。
+- **`permission_denied`（退出 3）**：`viewer` 不能执行任何写操作（安装/启停插件、重载/关闭、提交/取消/预览、草稿保存）；这是服务端权限执行，不是按钮故障。用合法 admin 身份，或保持只读查看。不要在页面/SDK 侧绕过重试。
+- **`confirmation_required` / `confirmation_invalid` / `confirmation_expired`（退出 3）**：`process.shutdown` 必须先用 `--dry-run` 取得绑定身份、输入、操作且未过期的令牌，再用 `--confirm TOKEN`；同输入但身份/操作不符、重复消耗、过期都失败。默认 TTL 60 秒。确认令牌与幂等 `requestId` 分开：确认只在首次真执行前消费，重放同 requestId 不要求再确认；`operations status` 不会返回令牌原文。
+- **`unknown_resource_type` / `unknown_filter` / `resource_not_found`**：分别查 `capabilities` 的资源/过滤键、`resources list` 的稳定 ID；已取消/已结束任务仍在作业记录中；未创建成功的提交本来就不会有作业。
+- **`draft_conflict`（退出 1）**：草稿已被另一会话更新，`expectedRevision` 过期。Studio 会显示“重新加载草稿”；先读回最新修订再合并保存，不要绕过版本覆盖。`request_conflict` 是同一请求键不同内容；换新键。
+- **审计里看不到失败的写操作**：先确认调用到了服务端（离线/身份解析错误在客户端发生，不产生服务端事件）；成功/失败的操作记录和审计分别查 `resources list operation` 与 `events list`。`viewer` 被拒会在 `events` 留下 `outcome=denied`、`detail=permission_denied`；重放是 `replayed`；干跑是 `dry_run`。
+
+## 6. 调度等待、资源与不回退规则
+
+提交后先读 `resources get job <id>` 或 `runs status --run-id <run_id>` 的 `state`、`reason`、`blocked`、`assignments`、`perUnit`、`algorithm`、`priority/effectivePriority`、`plugin`；待排队列表用 `invoke jobs.queue`（每页最多 25，游标为不透明偏移字符串，空/非法游标返回 `invalid_cursor`）。合法等待不是失败，不要重复提交新作业绕过资源约束。
+
+| `reason`（或 fallback） | 说明与处理 |
+| --- | --- |
+| `no_available_worker` | 当前没有在线 Worker；或旧式无控制连接模式根本没有调度器。启动/恢复 Worker，或检查配置 |
+| `dispatch_unavailable` | Coordinator 没有调度器（省略 `control`/`job_store` 的 F01 兼容模式），或对 Worker 请求了仅 Coordinator 的执行操作。完整 0.1 部署需 Coordinator 配置 `control` + `job_store` + `plugins` |
+| `pool_unavailable` | 有在线 Worker，但不在作业指定 `pool`。核对 `resources.pool` 与作业 `pool` |
+| `placement_unavailable` | `placement.mode=required` 的名单内没有在线节点。严格模式不会改用名单外节点；恢复指定 Worker 或显式调整该作业策略（新提交/受控版本） |
+| `capability_unavailable` | 范围内节点缺作业所需 `capabilities`（`probe`/`alpha`/`beta`/`exchange`/`plugin` 等）；核对 Worker 配置能力与作业 `capability` |
+| `labels_unavailable` | `placement.labels` 是硬过滤，所有键值必须同时匹配在线节点；核对节点标签与作业标签（例如 `zone=west` 只命中 `worker-b`） |
+| `plugin_unavailable` | 没有在线且注册了固定 `plugin.id@version + digest` 的 Worker。安装正确版本、使插件启用、让对应 Worker 执行 `reload`/重启；已固定摘要的作业不会因另一版本存在而放行，也不会自动升级 |
+| `exchange_peer_unavailable` | 没有满足池/标签/资源且可用的交换对端；检查两个 Worker 的 `exchange.peers`、数据证书用途、端口和 `exchangePeers` |
+| `insufficient_resources` | 当前没有单个节点能容纳整个执行单元或整组。读 `blocked.required` 与 `blocked.nodes[].free/short`：`short` 列出缺的 `slots`/`cpuMillis`/`memoryMiB`。等运行作业释放或调整资源/范围；CPU/内存是**预留账本**，不是 OS 计量，也不能用实际 RSS 小于预留来要求超配 |
+| `queue_full` | 待处理/活动作业到达 Coordinator 的 `max_pending`（默认 1024）上限。取消不需要的等待作业；维护窗口可调大 `max_pending` 并重启 Coordinator，但先确认资源与观测能力，不能靠队列满伪造成功 |
+| fallback `preferred_unavailable` / `preferred_insufficient_resources` | 不是等待失败：`placement.mode=preferred` 已按策略使用同池备选节点，`assignments[].worker` 与 `fallback` 记录了原因。首选节点恢复后正在运行的任务不会无提示迁移/抢占 |
+| `algorithm_invalid_result` / `unsupported_algorithm` | 算法版本不受支持（0.1 仅 `balanced/spread/pack/round_robin` 的版本 `1`），或算法返回非法节点。提交/校验直接拒绝；旧作业记录不会静默切默认算法，需使用受支持版本的新作业 |
+
+优先级规则补充：新提交的 `critical` 不会抢占已 Running 的任务，只影响下一份释放出的资源；`priority` 与 `effectivePriority` 同时显示。等待每累计 30 分钟自动提一级（最多 `high`），`waitedMs` 随作业保存；轮询 `jobs.queue` 可观察。高优先级持续到达时等待提级不保证固定时延，应扩容或释放容量。
+
+若任务一直 `Pending` 且原有 Worker 已离线：看 `previous`（旧分配）与 `generation/rejected` 仅说明恢复/重排事实；严格模式等待原范围重新合格，不会占用空闲但不在范围内的节点。失败/取消后再观察 Worker 自读 `execution.free/reserved/tasks` 与 `starts/pluginRuns`，确认槽位归还；不要仅以作业状态断言资源已释放。
+
+## 7. 插件、目录、预览与数据
+
+| 现象 | 检查与处置 |
+| --- | --- |
+| 已安装插件，但作业/页面等待 `plugin_unavailable` | `resources list node` 的 `resources.plugins` 是否含精确 `id@version` 与 `digest`。新安装/启用不会自动进入运行中 Worker 快照：对相关 Worker 调 `process.reload` 或控制台 `reload`，等待重新注册；`synthetic` 数据源是 `org.flowra.example.synthetic@0.1.0`，转换插件是 `org.flowra.example.normalize@0.1.0`/`0.2.0` |
+| 安装报错（`invalid_manifest`、`missing_manifest`、`missing_schema`、`missing_artifact`、`invalid_package`、`package_too_large`、`unsafe_package_entry` 等） | 确认传入的是插件目录或合法 `.tar`，不是随便的目录/单文件；检查 `plugin.toml`、`schema.json`、`plugin.wasm` 是否齐全、路径在 Coordinator 工作目录可解析且布局安全；重启不修复不合法的包 |
+| `unknown_field` / `required_field` / `invalid_type` / `unknown_column`，带 `error.path` | 输入不符合 `form.fields` 或示例输入列。`unknown_field` 通常是 `/config/<key>`（例如 `/config/extra`）；无效列通常指向 `/input/records/<i>/<column>`（例如 `/input/records/0/name`）。修正配置或补上样本列后重新校验，不丢弃原始未声明字段时页面/API 会保留并报错 |
+| `preview_limit_exceeded`、`path=/input/records` | `jobs.preview` 的 `transform` 输入记录数超过 100；减少样本或改用正式插件作业（受同样燃料/响应大小边界约束） |
+| 预览提交后 `Failed` 且 `error` 有 `plugin_error`/稳定码 | 查作业 `error.code/path/retryable` 与 Worker 目录：可能配置校验、缺失/损坏产物摘要、WASM 燃料/内存或 32 KiB 结果上限。`artifact_digest_mismatch`/`artifact_mismatch`/`missing_artifact` 不是重试可修复的；恢复正确启用产物/匹配版本，或新建已修正配置的作业 |
+| 插件升级后仍运行旧行为 | 0.1 的作业在提交时固定 `id/version/digest`；已提交/已完成作业保持旧摘要，这是预期。草稿切换版本需在页面确认并保存；让新作业使用新版本则确保 Worker reload 后注册了新版本并提交新作业 |
+| `plugins.disable` 已停用但仍有旧作业在运行 | 停用阻止新作业准备/执行前复核，不删除历史；已进入执行的任务可能完成到已有边界。可用 `jobs.cancel` 取消具体 run；不要删除目录文件 |
+| Studio 页面显示表单默认值与预期不同 | 只有缺失字段才用默认值；显式空串 `""`、`0`、`false` 应保留。切换样本列后出现 `unknown_column` 是输入约束；改回存在的列并重新校验。不要手改 SQLite 草稿 |
+
+插件权限拒绝 `permission_denied` 是正常的越权防护；目录读取不执行插件代码。插件运行全部在独立 Worker，Coordinator 或 Studio 中看不到插件执行是设计边界，不是配置遗漏。
+
+## 8. Studio 页面问题
+
+- **页面打不开/端口错误**：Studio 进程可能未启动、绑定失败或 `--listen` 非回环被拒；看其标准输出 `studio_started`/标准错误 `error`。默认地址 `http://127.0.0.1:9752`。浏览器用 `http://` 访问回环，不要端口转发到不可信网络。
+- **Studio 离线视图**：Studio 可独立于 Coordinator 运行；`GET /api/v1/studio` 返回 503 `service_unavailable` 时页面给出重试。恢复 Coordinator 后点“重新连接”。这不代表草稿丢失，但不要继续对离线页面提交修订。
+- **横幅保存失败**：`draft_conflict` 按提示重新加载；`permission_denied` 说明当前 Studio 以 `viewer` 启动（只读），重启为 admin 才可写；`service_unavailable` 是 Coordinator/管理接口离线；`invalid_*` 类错误按表单字段与错误路径修正。
+- **预览等待**：页面会每约 500ms 轮询 `GET /api/v1/jobs/{id}`。`plugin_unavailable` → 在 Worker `reload`；`placement_unavailable`/`insufficient_resources` → 恢复指定 Worker/释放资源；成功后同一等待作业会在页面自动更新，无需重发（重发会产生新预览作业并消耗新幂等键）。严格约束/等待原因不会被页面静默放宽。
+- **预览结果不是目标数据**：0.1 `source`/`transform` 预览受 100 条样本、32 KiB 结果与 Worker 燃料限制；它不是 SQL 控制台/真实连接器，也没有写入目标。示例输入只在本次编辑会话使用，不持久化。看到“只读 · 无目标写入”属于边界声明，别据此期待写入。
+- **页面节点或目录信息旧**：目录在“刷新目录”后更新，节点页刷新/重新导航才重新拉取；Worker 的插件快照仍需 Worker `reload`。这期间旧快照不会被当成新版本匹配。
+- **键盘/动效/尺寸**：0.1 已实现 Material You 三套浅色配色、减少动态效果和窄屏导航；若异常，记录视口、是否 `prefers-reduced-motion`、控制台错误与截图，按[Studio 规范](studio.md)与 [F06 证据](f06.md)核对。页面动态内容只作文本，不应注入 HTML。
+
+## 9. 直传（Exchange）与指标
+
+- 0.1 直传作业必须 `capability="exchange"`、`units=2`；两个独立 Worker 需互列在 `control.exchange.peers` 并都具有 `exchange` 能力，证书用于数据服务端/客户端。`Coordinator` 节点快照的 `execution` 可能为空；用每个 Worker 自己的 `flowra --config worker-*.json resources list node --json` 查看 `lease.execution.tasks[].exchange` 的 `direction/peer/port/connected/records/frames/windowBytes/inFlightBytes/peakInFlightBytes/creditWaitUs/ackUs/error`。
+- 看不到直传任务：检查作业是否 `Running`、两个 Worker 是否在线并分配到不同节点（`exchange_peer_unavailable` 表示缺合格对端）；检查两端 `exchangePeers` 与 `plugin` 等其他约束。
+- 任务秒失败/取消：读 Worker 的 `exchange.error`。常见码：`data_identity`（对端证书/身份不匹配）、`data_attempt`（版本/代次不匹配）、`data_length`、`data_sequence`（帧/顺序异常）；按 [F04 指南](f04.md) 修复后取消旧作业并使用新作业 ID。诊断随槽位释放而消失，先保存自读节点输出与错误再取消。
+- 大量记录不是内存无限；额度、在途字节与背压见[Worker 通信](workers.md)。升级、重跑或取消后确认两端 `tasks` 清空、`free` 恢复满额再开始下一轮。
+
+## 10. 仍无法定位时
+
+1. 记录时间（带时区）、操作系统、工具链（`rustc --version`、`node --version`）、提交号、启动命令（去除令牌）。
+2. 保存脱敏的进程标准输出/错误开头与结尾（错误 code/path/retryable、控制事件原因），不要在日志中打印完整配置或环境变量。
+3. 保留停写的 `run/cluster` 副本（受控保管），按[部署手册](deployment.md#6-备份升级与回退本地开发)备份/回退；不要删除旧数据库尝试“重来”。
+4. 若问题安全相关（令牌或私钥泄露、未授权访问、路径绕过），按 [SECURITY.md](../SECURITY.md) 私下报告，不在公开 Issue 附敏感信息。
+
+验收复现与已核对边界见 [F07 验收记录](f07.md)。
