@@ -247,8 +247,20 @@ async function waitNode(id, predicate = () => true, timeoutMs = 12000) {
 async function waitNodeGone(id, timeoutMs = 12000) {
   return waitUntil(() => !coordinatorNodes().some((node) => node.id === id), `${id} offline`, timeoutMs);
 }
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 function selfNode(id) {
-  return okCli(["resources", "list", "node", "--json"], undefined, { config: `worker-${id}.json` }).result.items[0];
+  // Registration makes the lease visible with `execution: null` until the
+  // Worker's first poll snapshot. Do not let a fast caller read that transient
+  // registration state as a zeroed execution ledger.
+  let item;
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    item = okCli(["resources", "list", "node", "--json"], undefined, { config: `worker-${id}.json` }).result.items[0];
+    if (item?.execution) return item;
+    sleepSync(20);
+  }
+  throw new Error(`worker-${id} execution snapshot is still null: ${JSON.stringify(item)}`);
 }
 async function waitWorkerExecution(id, predicate = () => true, timeoutMs = 12000) {
   let last;
@@ -875,7 +887,8 @@ async function main() {
   assertSame(finalNodeResources.resources.exchangePeers, ["worker-b"], "exchange peer");
   // Generic get for a node is also exercised on both sides.
   assertSame(okCli(["resources", "get", "node", "worker-a", "--json"]).result.resource.resources.slots, 2, "Coordinator generic node get");
-  assertSame(okCli(["resources", "get", "node", "worker-a", "--json"], undefined, { config: "worker-a.json" }).result.resource.execution.capacity, FULL, "Worker generic node get");
+  assertSame((await waitWorkerExecution("a")).capacity, FULL, "Worker generic node get execution capacity");
+  assert(okCli(["resources", "get", "node", "worker-a", "--json"], undefined, { config: "worker-a.json" }).result.resource.execution, "Worker generic node get must include execution");
 
   /* ------------------------------------------------------------------ */
   /* Phase E — Studio HTTP shares the same data/permissions as CLI      */
