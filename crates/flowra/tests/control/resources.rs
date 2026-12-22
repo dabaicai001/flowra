@@ -220,26 +220,43 @@ fn one_last_slot_is_granted_to_one_pending_job_at_a_time() {
 
     c.send("cancel first");
     wait_state(&mut c, "first", "Cancelled");
-    let second_running = wait_state(&mut c, "second", "Running");
-    assert_eq!(second_running["generation"], 1);
+    // Jobs enqueued in the same millisecond are ordered by run_id (F03b).
+    // Compute the expected next job from the recorded ordering keys instead
+    // of assuming "second" won the tie.
+    let second_key = (
+        second["enqueuedAtMs"].as_u64().unwrap(),
+        second["run_id"].as_str().unwrap(),
+    );
+    let third_key = (
+        third["enqueuedAtMs"].as_u64().unwrap(),
+        third["run_id"].as_str().unwrap(),
+    );
+    let (next_id, other_id) = if second_key <= third_key {
+        ("second", "third")
+    } else {
+        ("third", "second")
+    };
+    let next_running = wait_state(&mut c, next_id, "Running");
+    assert_eq!(next_running["generation"], 1);
     let health = execution(&mut a);
     assert_eq!(health["tasks"].as_array().unwrap().len(), 1);
     assert_eq!(health["reserved"]["slots"], 1);
     assert_eq!(health["starts"], 2);
-    let third = c.send("status third");
-    assert_eq!(third["state"], "Pending");
-    assert_eq!(third["reason"], "insufficient_resources");
+    let other = c.send(&format!("status {other_id}"));
+    assert_eq!(other["state"], "Pending");
+    assert_eq!(other["reason"], "insufficient_resources");
 
-    c.send("cancel second");
-    wait_state(&mut c, "second", "Cancelled");
-    wait_state(&mut c, "third", "Running");
+    c.send(&format!("cancel {next_id}"));
+    wait_state(&mut c, next_id, "Cancelled");
+    let other_running = wait_state(&mut c, other_id, "Running");
+    assert_eq!(other_running["generation"], 1);
     let health = execution(&mut a);
     assert_eq!(health["reserved"]["slots"], 1);
     assert_eq!(health["tasks"].as_array().unwrap().len(), 1);
     assert_eq!(health["starts"], 3);
 
-    c.send("cancel third");
-    wait_state(&mut c, "third", "Cancelled");
+    c.send(&format!("cancel {other_id}"));
+    wait_state(&mut c, other_id, "Cancelled");
     let health = execution(&mut a);
     assert!(health["tasks"].as_array().unwrap().is_empty());
     assert_eq!(
