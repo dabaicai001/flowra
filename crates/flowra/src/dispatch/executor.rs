@@ -2,7 +2,7 @@ use super::{
     Action, Allocation, MAX_UNITS, Order, Outcome, PLUGIN, Receipt, Resources, UnitResources,
 };
 use crate::control::exchange::{Channel, Network};
-use crate::plugin::{PluginError, PluginRun, PluginStore};
+use crate::plugin::{Execution, PluginError, PluginRun, PluginStore};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
@@ -22,6 +22,7 @@ struct Slot {
     ticks: Arc<AtomicU64>,
     task: Option<JoinHandle<()>>,
     channel: Option<Channel>,
+    source: Option<tokio::sync::oneshot::Receiver<Result<Value, PluginError>>>,
 }
 
 impl Drop for Slot {
@@ -106,8 +107,9 @@ impl Executor {
                     Action::Inspect => self
                         .slots
                         .get(&allocation)
-                        .and_then(|slot| slot.channel.as_ref())
+                        .and_then(|s| s.channel.as_ref())
                         .map_or(Outcome::Failed, Channel::inspect),
+                    Action::InspectPlugin => self.inspect_plugin(&allocation),
                     Action::Cancel => {
                         self.slots.remove(&allocation);
                         self.released.insert(allocation.clone());
@@ -169,6 +171,7 @@ impl Executor {
                 ticks: Arc::default(),
                 task: None,
                 channel: None,
+                source: None,
             },
         );
         Outcome::Reserved
@@ -223,10 +226,24 @@ impl Executor {
         Outcome::Running
     }
 
-    /// Run a pinned plugin in the Worker-owned sandbox. A run is terminal:
-    /// success, a guest error or a trap all release the slot before the
-    /// receipt is returned. The interpreter is in-process, and a fresh store
-    /// isolates every invocation.
+    fn inspect_plugin(&mut self, id: &Allocation) -> Outcome {
+        let Some(slot) = self.slots.get_mut(id) else {
+            return Outcome::Failed;
+        };
+        let Some(rx) = &mut slot.source else {
+            return Outcome::Failed;
+        };
+        use tokio::sync::oneshot::error::TryRecvError;
+        let result = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return Outcome::Running,
+            Err(TryRecvError::Closed) => Err(PluginError::new("source_process_failed")),
+            Ok(result) => result,
+        };
+        self.finish_plugin(id, result)
+    }
+
+    /// WASM returns immediately. A process source holds its reservation until
+    /// Inspect observes completion, or dropping the slot cancels the child.
     fn run_plugin(&mut self, id: &Allocation, run: PluginRun) -> Outcome {
         let Some(slot) = self.slots.get(id) else {
             return Outcome::Failed;
@@ -237,17 +254,31 @@ impl Executor {
         {
             return Outcome::Failed;
         }
+        if slot.source.is_some() {
+            return Outcome::Running;
+        }
         let Some(plugins) = &self.plugins else {
-            return Outcome::PluginFailed {
-                error: PluginError::new("plugins_unavailable"),
-            };
+            return self.finish_plugin(id, Err(PluginError::new("plugins_unavailable")));
         };
         self.starts += 1;
         self.plugin_runs += 1;
         let result = match plugins.lock() {
-            Ok(store) => store.execute(&run),
+            Ok(store) => store.start(&run),
             Err(_) => Err(PluginError::new("runtime_unavailable")),
         };
+        match result {
+            Ok(Execution::Pending(task, rx)) => {
+                let slot = self.slots.get_mut(id).expect("reserved slot");
+                slot.task = Some(task);
+                slot.source = Some(rx);
+                Outcome::Running
+            }
+            Ok(Execution::Ready(result)) => self.finish_plugin(id, Ok(result)),
+            Err(error) => self.finish_plugin(id, Err(error)),
+        }
+    }
+
+    fn finish_plugin(&mut self, id: &Allocation, result: Result<Value, PluginError>) -> Outcome {
         // A terminal result cannot be acknowledged twice: replaying the start
         // order sees no slot and returns Failed.
         self.slots.remove(id);

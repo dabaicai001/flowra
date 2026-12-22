@@ -4,11 +4,13 @@
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **0.1 本地开发版 · F07 集成验收通过** 本机可通过双向 TLS 注册独立 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个 Worker 之间直传合成记录；插件 SDK、本地插件目录、WASM 沙箱和示例算子按固定版本运行。统一能力目录、回环管理 API 与非交互 `flowra` JSON CLI 已覆盖已交付功能；Studio 提供插件目录、动态表单、草稿保存/重开、受限只读预览、字段级错误定位、集群节点、草稿级运行设置、分配试算与调度队列。F07 在全新隔离环境用 1 个 Coordinator、2 个 Worker、Studio 与真实浏览器复核 AI 读写覆盖、权限、竞争、断连重连、优先级、四种分配算法和资源释放，并交付[部署手册](docs/deployment.md)、[排障手册](docs/troubleshooting.md)与[验收记录](docs/f07.md)；`ea88d15` 的 Windows、Ubuntu 与 Studio CI 均通过。**仍仅供本地开发验证**：CPU、内存为预留账本上限，完整同步向导、凭证管理、任务中心、真实连接器和 CDC 仍在计划中；0.1 验收不授权发布。
+> **0.1 本地开发版 · F07 集成验收通过** 本机可通过双向 TLS 注册独立 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个 Worker 之间直传合成记录；插件 SDK、本地插件目录、WASM 沙箱和示例算子按固定版本运行。统一能力目录、回环管理 API 与非交互 `flowra` JSON CLI 已覆盖已交付功能；Studio 提供插件目录、动态表单、草稿保存/重开、受限只读预览、字段级错误定位、集群节点、草稿级运行设置、分配试算与调度队列。F07 在全新隔离环境用 1 个 Coordinator、2 个 Worker、Studio 与真实浏览器复核 AI 读写覆盖、权限、竞争、断连重连、优先级、四种分配算法和资源释放，并交付[部署手册](docs/deployment.md)、[排障手册](docs/troubleshooting.md)与[验收记录](docs/f07.md)；`ea88d15` 的 Windows、Ubuntu 与 Studio CI 均通过。**仍仅供本地开发验证**：CPU、内存为预留账本上限，完整同步向导、凭证管理、任务中心和持续 CDC 仍在计划中；0.1 验收不授权发布。
 
 **F08 · 计划校验、任务版本、分片与状态（已验收：本地验证与 Windows/Ubuntu/Studio CI 通过）** 在 Coordinator 的同一管理 API/CLI 增加 `plans.validate`、`plans.publish`、`plans.shards`，发布固定插件版本与摘要、规范化配置、调度与分片、状态 schema 版本的不可变任务版本；拖动画布不改变状态身份。Rust 引擎库 `flowra::plan` 交付规范键编码、确定性键组/单元分片、键控状态、算子状态、事件时间定时器、严格快照编解码与内置算子的有界参考执行；非法图与不兼容变更模式在发布前被拦截。状态引擎尚未接入 Worker 调度、真实连接器或持久快照（F09 起），0.2 仍不授权发布。详见 [F08 指南](docs/f08.md) 与[验收摘要](docs/evidence/f08/acceptance.json)。
 
 **F09 · 多输入屏障、共享快照、持久提交决议、恢复与写入隔离（已验收：本地验证与 [`a85d5c4` 的 Windows、Ubuntu、Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51033332525) 通过）** Coordinator 管理 API/CLI 增加 `checkpoints.open/start/snapshot/prepare/resolve/recover/ackOutput` 与 `checkpointRun`/`checkpoint`/`snapshot` 资源：检查点固定到已发布计划版本，operator 上传严格 `flowra-state@1` 状态快照到共享 `checkpoints/` 目录（内容寻址 SHA-256、原子写入、中断临时文件清理），全部参与者准备且快照校验通过后原子记录 `commit` 决议与确定性清单，输出句柄按 `prepared→commit_pending→committed/aborted` 管理并可幂等确认。`recover` 原子递增执行代次并隔离旧代次写入：无提交决议时回滚到最后已提交检查点的位点/状态/句柄，已有决议时返回 `pendingOutputs` 由新代次幂等提交，绝不回滚已提交输出。Rust 库 `flowra::plan::barrier::BarrierAligner` 提供多输入屏障对齐与有界暂存；真实跨进程测试在快照阶段、决议前后强制终止 Coordinator 进程并核对位点、状态与输出句柄。真实连接器、目标写入、Worker 流任务调度与页面仍未交付，0.2 不授权发布。详见 [F09 指南](docs/f09.md) 与[验收摘要](docs/evidence/f09/acceptance.json)。
+
+**F10 · MySQL 8.0 单表快照（本地开发，待验证）** [源插件](connectors/mysql-source)通过现有目录和动态表单发现表、预检日志和权限、预览数据。管理员用 `jobs.submit` 的 `snapshot` 操作在指定 Worker 的独立 Python 进程读取 InnoDB 一致视图，按整数主键分片并暂存到本机 SQLite。需显式配置可信摘要和连接别名。插件控制协议升至 v6，请同时升级两端。增量合并、目标写入和同步向导尚未交付。见 [F10 配置、故障与取证](docs/f10.md)。
 
 ## 本地试运行
 
@@ -136,7 +138,7 @@ flowra resources get checkpoint orders-run@1 --json
 flowra invoke checkpoints.recover --request-id f09-recover --json <<< '{"runId":"orders-run"}'
 ```
 
-没有提交决议时 `recover` 回滚到最后已提交检查点的位点、快照状态与输出句柄并中止未提交句柄；已有提交决议时返回 `action=commit_pending` 与 `pendingOutputs`，由新代次幂等完成确认，不能回退造成重复输出。旧代次对 `start/snapshot/prepare/resolve/ackOutput` 全部返回 `stale_generation`。viewer 可读取运行/检查点/快照但不能写入；Worker 返回 `coordinator_only`。真实连接器、目标端写入和 Worker 流作业执行仍待 F10–F14。完整语义、上限与回退见 [F09 指南](docs/f09.md)。
+没有提交决议时 `recover` 回滚到最后已提交检查点的位点、快照状态与输出句柄并中止未提交句柄；已有提交决议时返回 `action=commit_pending` 与 `pendingOutputs`，由新代次幂等完成确认，不能回退造成重复输出。旧代次对 `start/snapshot/prepare/resolve/ackOutput` 全部返回 `stale_generation`。viewer 可读取运行/检查点/快照但不能写入；Worker 返回 `coordinator_only`。F10 的单表暂存尚未接入检查点，目标端写入和 Worker 流作业执行仍待后续任务。完整语义、上限与回退见 [F09 指南](docs/f09.md)。
 
 ### 用 Studio 编辑节点与预览
 

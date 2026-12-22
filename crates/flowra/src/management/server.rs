@@ -1486,6 +1486,7 @@ fn handle_resources_list(
 fn job_failure(reason: &'static str) -> ApiError {
     match reason {
         "job_conflict" => ApiError::conflict("job_conflict"),
+        "snapshot_worker_required" => ApiError::invalid(reason).path("/placement"),
         "unsupported_algorithm" | "invalid_job" => ApiError::invalid(reason),
         "dispatch_unavailable" => ApiError::unavailable("dispatch_unavailable"),
         "queue_full" => ApiError::unavailable("queue_full"),
@@ -2799,6 +2800,9 @@ fn preview_job(runtime: &Runtime, input: &Value) -> Result<Value, ApiError> {
     let Some(run) = &submit.plugin else {
         return Err(ApiError::invalid("preview_requires_plugin").path("/plugin"));
     };
+    if run.operation == "snapshot" {
+        return Err(ApiError::invalid("unsupported_operation").path("/operation"));
+    }
     if run.operation == "transform"
         && let Some(records) = run.input.get("records").and_then(Value::as_array)
         && records.len() > 100
@@ -2906,6 +2910,7 @@ fn execute_mutation(
                 Err(job_failure(match reason {
                     "job_conflict" => "job_conflict",
                     "unsupported_algorithm" => "unsupported_algorithm",
+                    "snapshot_worker_required" => "snapshot_worker_required",
                     "dispatch_unavailable" => "dispatch_unavailable",
                     "queue_full" => "queue_full",
                     _ => "invalid_job",

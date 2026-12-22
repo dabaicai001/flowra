@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_UNITS: u8 = 8;
 pub const PROTOCOL: u16 = 3;
 pub const EXCHANGE_PROTOCOL: u16 = 4;
-pub const PLUGIN_PROTOCOL: u16 = 5;
+pub const PLUGIN_PROTOCOL: u16 = 6;
 pub const EXCHANGE: &str = "exchange";
 pub const PLUGIN: &str = crate::plugin::PLUGIN_CAPABILITY;
 pub const DEFAULT_POOL: &str = "default";
@@ -262,6 +262,7 @@ pub enum Action {
         port: u16,
     },
     Inspect,
+    InspectPlugin,
     StartPlugin {
         run: PluginRun,
     },
@@ -315,8 +316,11 @@ pub fn matches_batch(orders: &[Order], receipts: &[Receipt]) -> bool {
                             Outcome::Connecting | Outcome::Running | Outcome::Failed
                         )
                         | (
-                            Action::StartPlugin { .. },
-                            Outcome::Completed { .. } | Outcome::PluginFailed { .. }
+                            Action::StartPlugin { .. } | Action::InspectPlugin,
+                            Outcome::Running
+                                | Outcome::Completed { .. }
+                                | Outcome::PluginFailed { .. }
+                                | Outcome::Failed
                         )
                         | (Action::Cancel, Outcome::Released)
                 )
@@ -435,6 +439,49 @@ mod tests {
         ] {
             assert!(!broken.valid(), "expected invalid: {broken:?}");
         }
+    }
+
+    #[test]
+    fn async_plugin_receipts_cannot_complete_exchange_orders() {
+        let mut node = worker(1, 1000, 1024);
+        node.capabilities.push(PLUGIN.into());
+        let plugin = PluginArtifact {
+            id: "org.example.source".into(),
+            version: "1.0.0".into(),
+            digest: "a".repeat(64),
+        };
+        node.plugins.push(plugin.clone());
+        assert_eq!(node.protocol(), 6);
+        let allocation = Allocation {
+            run_id: "run".into(),
+            unit: 0,
+            generation: 1,
+        };
+        let accepts = |action, outcome| {
+            matches_batch(
+                &[Order {
+                    allocation: allocation.clone(),
+                    action,
+                }],
+                &[Receipt {
+                    allocation: allocation.clone(),
+                    outcome,
+                }],
+            )
+        };
+        let run = PluginRun {
+            plugin,
+            operation: "discover".into(),
+            config: Value::Null,
+            input: Value::Null,
+        };
+        assert!(accepts(Action::StartPlugin { run }, Outcome::Running));
+        let done = Outcome::Completed {
+            result: Value::Null,
+        };
+        assert!(accepts(Action::InspectPlugin, done.clone()));
+        assert!(!accepts(Action::Inspect, done));
+        assert!(!accepts(Action::InspectPlugin, Outcome::Connecting));
     }
 
     #[test]

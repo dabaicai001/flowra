@@ -9,6 +9,8 @@ pub(crate) const MANIFEST_FILE: &str = "plugin.toml";
 pub(crate) const SCHEMA_FILE: &str = "schema.json";
 pub(crate) const ARTIFACT_FILE: &str = "plugin.wasm";
 
+const PROCESS_FILE: &str = "plugin.py";
+
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 32 * 1024;
 pub(crate) const MAX_SCHEMA_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024;
@@ -20,8 +22,8 @@ const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) struct Package {
     pub manifest: Manifest,
     pub form: PluginForm,
-    pub wasm: Vec<u8>,
-    /// Lowercase hex SHA-256 of `plugin.wasm`.
+    pub bytes: Vec<u8>,
+    /// Lowercase hex SHA-256 of the executable artifact.
     pub digest: String,
 }
 
@@ -36,7 +38,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn missing(file: &str) -> PluginError {
-    if file == ARTIFACT_FILE {
+    if file == ARTIFACT_FILE || file == PROCESS_FILE {
         PluginError::new("missing_artifact")
     } else if file == MANIFEST_FILE {
         PluginError::new("missing_manifest")
@@ -71,22 +73,31 @@ fn read_package_file(directory: &Path, name: &str, limit: u64) -> Result<Vec<u8>
     read_limited(&path, limit)
 }
 
-fn finish(manifest: &[u8], schema: &[u8], wasm: Vec<u8>) -> Result<Package, PluginError> {
+fn parse_manifest(manifest: &[u8]) -> Result<Manifest, PluginError> {
     let manifest = std::str::from_utf8(manifest)
         .map_err(|_| PluginError::at("invalid_manifest", "/plugin"))?;
-    let manifest = Manifest::parse(manifest)?;
+    Manifest::parse(manifest)
+}
+
+fn finish(manifest: Manifest, schema: &[u8], bytes: Vec<u8>) -> Result<Package, PluginError> {
     let schema =
         std::str::from_utf8(schema).map_err(|_| PluginError::at("invalid_schema", "/form"))?;
     let form = PluginForm::parse(schema)?;
-    if wasm.len() as u64 > MAX_ARTIFACT_BYTES {
+    if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
         return Err(PluginError::new("package_too_large"));
     }
-    super::runtime::validate_artifact(&wasm, &manifest.permissions)?;
-    let digest = sha256_hex(&wasm);
+    if manifest.process_source() {
+        if bytes.is_empty() || bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
+            return Err(PluginError::new("invalid_process_source"));
+        }
+    } else {
+        super::runtime::validate_artifact(&bytes, &manifest.permissions)?;
+    }
+    let digest = sha256_hex(&bytes);
     Ok(Package {
         manifest,
         form,
-        wasm,
+        bytes,
         digest,
     })
 }
@@ -94,8 +105,14 @@ fn finish(manifest: &[u8], schema: &[u8], wasm: Vec<u8>) -> Result<Package, Plug
 fn from_directory(directory: &Path) -> Result<Package, PluginError> {
     let manifest = read_package_file(directory, MANIFEST_FILE, MAX_MANIFEST_BYTES)?;
     let schema = read_package_file(directory, SCHEMA_FILE, MAX_SCHEMA_BYTES)?;
-    let wasm = read_package_file(directory, ARTIFACT_FILE, MAX_ARTIFACT_BYTES)?;
-    finish(&manifest, &schema, wasm)
+    let manifest = parse_manifest(&manifest)?;
+    let file = if manifest.process_source() {
+        PROCESS_FILE
+    } else {
+        ARTIFACT_FILE
+    };
+    let bytes = read_package_file(directory, file, MAX_ARTIFACT_BYTES)?;
+    finish(manifest, &schema, bytes)
 }
 
 fn safe_entry_path(path: &Path) -> Result<Option<&str>, PluginError> {
@@ -131,6 +148,7 @@ fn from_tar(bytes: Vec<u8>) -> Result<Package, PluginError> {
     let mut manifest = None;
     let mut schema = None;
     let mut wasm = None;
+    let mut process = None;
     let mut count = 0usize;
     let mut declared = 0u64;
     for entry in entries {
@@ -175,6 +193,7 @@ fn from_tar(bytes: Vec<u8>) -> Result<Package, PluginError> {
         let slot = match name {
             MANIFEST_FILE => (&mut manifest, MAX_MANIFEST_BYTES as usize),
             SCHEMA_FILE => (&mut schema, MAX_SCHEMA_BYTES as usize),
+            PROCESS_FILE => (&mut process, MAX_ARTIFACT_BYTES as usize),
             ARTIFACT_FILE => (&mut wasm, MAX_ARTIFACT_BYTES as usize),
             _ => continue,
         };
@@ -197,8 +216,14 @@ fn from_tar(bytes: Vec<u8>) -> Result<Package, PluginError> {
     }
     let manifest = manifest.ok_or_else(|| missing(MANIFEST_FILE))?;
     let schema = schema.ok_or_else(|| missing(SCHEMA_FILE))?;
-    let wasm = wasm.ok_or_else(|| missing(ARTIFACT_FILE))?;
-    finish(&manifest, &schema, wasm)
+    let manifest = parse_manifest(&manifest)?;
+    let bytes = if manifest.process_source() {
+        process
+    } else {
+        wasm
+    }
+    .ok_or_else(|| missing(ARTIFACT_FILE))?;
+    finish(manifest, &schema, bytes)
 }
 
 impl Package {

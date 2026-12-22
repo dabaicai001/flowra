@@ -12,7 +12,8 @@
     "F06",
     "F06a",
     "F08",
-    "F09"
+    "F09",
+    "F10"
   ],
   "readables": [
     {
@@ -1019,6 +1020,26 @@
         "orphanTempFilesRemoved"
       ],
       "test": "control::checkpoint::killed_process_after_decision_completes_pending_outputs_and_rejects_stale_writes"
+    },
+    {
+      "id": "source.snapshot",
+      "tasks": [
+        "F10"
+      ],
+      "surface": "resources get job, Studio source preview",
+      "resourceType": "job",
+      "fields": [
+        "result.schema",
+        "result.records",
+        "result.next",
+        "result.done",
+        "result.snapshot",
+        "result.tables",
+        "result.preflight",
+        "result.schemaDigest",
+        "error"
+      ],
+      "test": "scripts/test_mysql_source.py"
     }
   ],
   "actions": [
@@ -1385,6 +1406,18 @@
       "mutating": true,
       "confirmation": false,
       "test": "control::checkpoint::killed_process_after_decision_completes_pending_outputs_and_rejects_stale_writes"
+    },
+    {
+      "id": "source.snapshot",
+      "tasks": [
+        "F10"
+      ],
+      "surface": "source discover/read via jobs.submit or jobs.preview, snapshot via jobs.submit",
+      "operation": "jobs.submit",
+      "resourceType": "job",
+      "mutating": true,
+      "confirmation": false,
+      "test": "scripts/test_mysql_source.py"
     }
   ]
 }

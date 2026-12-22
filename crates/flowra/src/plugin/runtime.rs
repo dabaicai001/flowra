@@ -188,8 +188,12 @@ pub(crate) fn invoke(
     memory
         .read(&store, pointer as usize, &mut bytes)
         .map_err(|_| PluginError::new("invalid_response"))?;
+    decode_response(&bytes)
+}
+
+pub(super) fn decode_response(bytes: &[u8]) -> Result<Value, PluginError> {
     let response: Response =
-        serde_json::from_slice(&bytes).map_err(|_| PluginError::new("invalid_response"))?;
+        serde_json::from_slice(bytes).map_err(|_| PluginError::new("invalid_response"))?;
     if response.api_version != API_VERSION {
         return Err(PluginError::new("invalid_response"));
     }
@@ -246,6 +250,7 @@ pub(crate) fn validate_operation(
 /// Returns the operation (after the role default) and config with defaults.
 pub(crate) fn validate_request(
     kind: super::PluginKind,
+    process_source: bool,
     form: &super::PluginForm,
     operation: Option<&str>,
     config: &Value,
@@ -258,7 +263,19 @@ pub(crate) fn validate_request(
             return Err(PluginError::at("required_field", "/operation"));
         }
     };
-    validate_operation(kind, &operation)?;
+    if process_source && operation == "snapshot" {
+        if !input.as_object().is_some_and(|obj| {
+            obj.len() == 1
+                && obj
+                    .get("snapshotId")
+                    .and_then(Value::as_str)
+                    .is_some_and(crate::config::valid_id)
+        }) {
+            return Err(PluginError::at("invalid_snapshot_id", "/input/snapshotId"));
+        }
+    } else {
+        validate_operation(kind, &operation)?;
+    }
     let config = form.validate(config)?;
     match kind {
         super::PluginKind::Transform => {
@@ -414,6 +431,11 @@ pub(crate) fn validate_result(
                         "invalid_response",
                     ));
                 }
+            }
+        }
+        (super::PluginKind::Source, "snapshot") => {
+            if !result.get("snapshot").is_some_and(Value::is_object) {
+                return Err(invalid_result("/result/snapshot", "invalid_response"));
             }
         }
         (super::PluginKind::Source, "read") => {
@@ -627,6 +649,7 @@ mod tests {
         .unwrap();
         let (operation, config) = validate_request(
             super::super::PluginKind::Transform,
+            false,
             &form,
             None,
             &json!({"column": "name"}),
@@ -660,6 +683,7 @@ mod tests {
         ] {
             let error = validate_request(
                 super::super::PluginKind::Transform,
+                false,
                 &form,
                 None,
                 &json!({"column": "name"}),

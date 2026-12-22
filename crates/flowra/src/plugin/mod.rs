@@ -2,11 +2,14 @@
 //!
 //! F05 implements pure compute SDK v1 plugins: `source` and `transform`.
 //! Manifests, forms and result envelopes are data; reading them never executes
-//! plugin code. Execution happens only on a Worker, in a fresh wasmi store.
+//! plugin code. Execution happens only on a Worker, in a fresh wasmi store or
+//! an explicitly authorized source process.
 
 mod manifest;
 mod package;
+mod process;
 mod runtime;
+pub(crate) use process::Execution;
 mod store;
 
 pub(crate) use flowra_plugin_sdk::PluginError;

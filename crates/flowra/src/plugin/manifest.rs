@@ -15,7 +15,7 @@ const MAX_DESCRIPTION_CHARS: usize = 2000;
 pub struct PluginArtifact {
     pub id: String,
     pub version: String,
-    /// Lowercase hex SHA-256 of `plugin.wasm`.
+    /// Lowercase hex SHA-256 of the executable artifact.
     pub digest: String,
 }
 
@@ -43,7 +43,7 @@ pub struct PluginRun {
 
 /// JSON document read from a local payload file for one bounded plugin run.
 /// `operation` is optional for transforms, whose only operation is
-/// `transform`. Sources must name `discover` or `read` explicitly.
+/// `transform`. Sources must name their operation explicitly.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RunPayload {
@@ -205,6 +205,10 @@ fn invalid_manifest() -> PluginError {
 }
 
 impl Manifest {
+    pub fn process_source(&self) -> bool {
+        self.kind == PluginKind::Source && self.permissions == [flowra_plugin_sdk::PROCESS_SOURCE]
+    }
+
     pub fn parse(text: &str) -> Result<Self, PluginError> {
         let raw: RawManifest = toml::from_str(text).map_err(|_| invalid_manifest())?;
         let plugin = raw.plugin;
@@ -256,6 +260,12 @@ impl Manifest {
                     "invalid_permissions",
                     format!("/plugin/permissions/{index}"),
                 ));
+            }
+            if permission == flowra_plugin_sdk::PROCESS_SOURCE
+                && kind == PluginKind::Source
+                && plugin.permissions.len() == 1
+            {
+                continue;
             }
             if permission != flowra_plugin_sdk::PERMISSION_CLOCK {
                 return Err(PluginError::at(
