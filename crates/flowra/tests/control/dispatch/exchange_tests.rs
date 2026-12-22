@@ -134,7 +134,22 @@ fn incorrect_data_pin_fences_the_pair_while_control_stays_online() {
     configure(&dir, "a", "peers", json!({"worker-b":"coordinator.der"}));
     let mut a = worker(&dir, "a");
     let b = worker(&dir, "b");
-    c.send("submit bad 2 exchange");
+    // A Submit before both peers are registered is valid (it waits), but this
+    // case needs the pair to be scheduled immediately to observe the data-PIN
+    // failure. Wait for both registrations instead of racing slow Worker
+    // startup under a loaded CI machine.
+    wait_health(&mut c, |v| {
+        v["workers"]["worker-a"].is_object() && v["workers"]["worker-b"].is_object()
+    });
+    let submitted = c.send("submit bad 2 exchange");
+    assert_eq!(submitted["event"], "job", "unexpected submit: {submitted}");
+    assert!(
+        matches!(
+            submitted["state"].as_str(),
+            Some("Pending" | "Reserving" | "Starting" | "Running")
+        ),
+        "unexpected submit: {submitted}"
+    );
     wait_health(&mut a, |v| {
         v["lease"]["execution"]["tasks"][0]["exchange"]["error"] == "data_identity"
     });
