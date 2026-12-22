@@ -6,6 +6,8 @@
 
 > **0.1 本地开发版 · F07 集成验收通过** 本机可通过双向 TLS 注册独立 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个 Worker 之间直传合成记录；插件 SDK、本地插件目录、WASM 沙箱和示例算子按固定版本运行。统一能力目录、回环管理 API 与非交互 `flowra` JSON CLI 已覆盖已交付功能；Studio 提供插件目录、动态表单、草稿保存/重开、受限只读预览、字段级错误定位、集群节点、草稿级运行设置、分配试算与调度队列。F07 在全新隔离环境用 1 个 Coordinator、2 个 Worker、Studio 与真实浏览器复核 AI 读写覆盖、权限、竞争、断连重连、优先级、四种分配算法和资源释放，并交付[部署手册](docs/deployment.md)、[排障手册](docs/troubleshooting.md)与[验收记录](docs/f07.md)；`ea88d15` 的 Windows、Ubuntu 与 Studio CI 均通过。**仍仅供本地开发验证**：CPU、内存为预留账本上限，完整同步向导、凭证管理、任务中心、真实连接器和 CDC 仍在计划中；0.1 验收不授权发布。
 
+**F08 · 计划校验、任务版本、分片与状态（已验收：本地验证与 Windows/Ubuntu/Studio CI 通过）** 在 Coordinator 的同一管理 API/CLI 增加 `plans.validate`、`plans.publish`、`plans.shards`，发布固定插件版本与摘要、规范化配置、调度与分片、状态 schema 版本的不可变任务版本；拖动画布不改变状态身份。Rust 引擎库 `flowra::plan` 交付规范键编码、确定性键组/单元分片、键控状态、算子状态、事件时间定时器、严格快照编解码与内置算子的有界参考执行；非法图与不兼容变更模式在发布前被拦截。状态引擎尚未接入 Worker 调度、真实连接器或持久快照（F09 起），0.2 仍不授权发布。详见 [F08 指南](docs/f08.md) 与[验收摘要](docs/evidence/f08/acceptance.json)。
+
 ## 本地试运行
 
 完整组件拓扑、配置字段、停止/备份/升级与回退步骤见[部署与运行手册](docs/deployment.md)；常见启动、TLS、等待原因、插件与权限故障见[排障手册](docs/troubleshooting.md)；0.1 全链路复核结果与截图见 [F07 验收记录](docs/f07.md)。
@@ -100,6 +102,20 @@ flowra --config run/cluster/coordinator.json invoke plugins.install --request-id
 
 需要确认的 `process.shutdown` 先用 `--dry-run` 取得预览和一次性令牌，再用 `--confirm TOKEN` 执行；令牌过期、身份不符或输入被替换都会拒绝。退出码约定：0 成功（含 Pending 查询）、2 输入/配置错误、3 无权限或确认被拒、4 离线/超时/不可用、1 其他失败。查看 [F05a 接口、权限、限制与验收](docs/f05a.md)、[AI 契约](docs/ai-cli.md) 和 [覆盖清单](docs/ai-coverage.json)；本地管理 API 是开发期回环令牌方案，不是生产远程接口。
 
+### 校验、发布计划与分片预览（F08）
+
+Coordinator 的管理 API 与 `flowra` CLI 新增 `plans.validate`、`plans.publish` 与 `plans.shards`，并可用 `resources list operator` 发现 6 个内置流算子的版本化契约。计划发布固定插件版本与摘要、规范化配置、调度/分片/状态 schema 版本；节点状态身份只由稳定节点 ID 推导，拖动画布或调整顺序不改变状态身份。同一任务语义相同的内容幂等返回原版本，语义变化创建下一个不可变版本（`taskId@version`），历史版本保持只读。示例（先安装并启用示例插件）：
+
+```sh
+flowra invoke plans.validate --json < plan.json
+flowra invoke plans.publish --request-id publish-01 --dry-run --json < plan.json
+flowra invoke plans.publish --request-id publish-01 --json < plan.json
+flowra resources get plan orders-summary@1 --json
+flowra invoke plans.shards --json <<< '{"keys":[{"order_id":1},{"order_id":10}],"sharding":{"keyGroups":64,"units":4}}'
+```
+
+校验拒绝环路、缺失字段、未知/禁用插件与不兼容的变更模式：例如把 `retract` 或 `upsert` 变更直接接到只追加目标或 F05 `transform` 会被拦截，需接入支持撤回的算子或显式编码算子 `flowra.changelog-encode`。F08 同时交付 Rust 库 `flowra::plan` 中的键编码与确定性分片、键控状态、算子状态、事件时间定时器、严格快照编解码及内置算子的有界参考执行；真实连接器、流作业调度、共享快照与提交恢复仍是后续 F09–F14 的目标。详见 [F08 指南](docs/f08.md)。
+
 ### 用 Studio 编辑节点与预览
 
 在 Coordinator 与 Worker 运行时，另开终端启动本地 Studio（只监听回环地址；默认身份 `admin`，令牌只保留在服务端；这是本地开发服务，没有登录或远程访问）：
@@ -166,6 +182,7 @@ flowchart LR
 | 0.1 组件拓扑、部署、配置与备份/回退 | [部署与运行手册](docs/deployment.md) |
 | 启动失败、离线、等待原因、插件与页面排障 | [排障手册](docs/troubleshooting.md) |
 | 0.1 全链路集成验收证据与已知边界 | [F07 验收记录](docs/f07.md) |
+| 计划校验、不可变任务版本、分片、状态与定时器（0.2 首项） | [F08 指南](docs/f08.md) |
 | 贡献与协作规范 | [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [AI 协作规约](AGENTS.md) |
 
 [MIT License](LICENSE) · Flowra Contributors

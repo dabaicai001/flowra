@@ -15,6 +15,7 @@ use tokio_rustls::rustls::{
 
 mod api;
 mod dispatch;
+mod plan;
 mod plugin;
 mod resources;
 mod scheduling;

@@ -1,3 +1,4 @@
+use crate::plan::CompiledPlan;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use std::path::Path;
@@ -154,8 +155,18 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX drafts_updated ON drafts(updated_at_ms DESC, id);
+                    CREATE TABLE plans (
+                        task_id TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        plan_id TEXT NOT NULL UNIQUE,
+                        digest TEXT NOT NULL,
+                        published_at_ms INTEGER NOT NULL,
+                        published_by TEXT NOT NULL,
+                        record TEXT NOT NULL,
+                        PRIMARY KEY (task_id, version)
+                    );
                     PRAGMA application_id=1179406170;
-                    PRAGMA user_version=2;
+                    PRAGMA user_version=3;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot initialize management store")?;
@@ -171,12 +182,40 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX drafts_updated ON drafts(updated_at_ms DESC, id);
-                    PRAGMA user_version=2;
+                    CREATE TABLE plans (
+                        task_id TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        plan_id TEXT NOT NULL UNIQUE,
+                        digest TEXT NOT NULL,
+                        published_at_ms INTEGER NOT NULL,
+                        published_by TEXT NOT NULL,
+                        record TEXT NOT NULL,
+                        PRIMARY KEY (task_id, version)
+                    );
+                    PRAGMA user_version=3;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
             }
-            (2, APPLICATION_ID) => {}
+            (2, APPLICATION_ID) => {
+                db.execute_batch(
+                    "BEGIN IMMEDIATE;
+                    CREATE TABLE plans (
+                        task_id TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        plan_id TEXT NOT NULL UNIQUE,
+                        digest TEXT NOT NULL,
+                        published_at_ms INTEGER NOT NULL,
+                        published_by TEXT NOT NULL,
+                        record TEXT NOT NULL,
+                        PRIMARY KEY (task_id, version)
+                    );
+                    PRAGMA user_version=3;
+                    COMMIT;",
+                )
+                .map_err(|_| "cannot migrate management store")?;
+            }
+            (3, APPLICATION_ID) => {}
             _ => return Err("unsupported management store version"),
         }
         Ok(Self { db })
@@ -608,6 +647,158 @@ impl Store {
         tx.commit().map_err(|_| "cannot commit draft")?;
         Ok(value)
     }
+
+    /// One immutable task version by `taskId@version`.
+    pub fn plan(&self, plan_id: &str) -> Result<Option<Value>, &'static str> {
+        let record: Option<String> = self
+            .db
+            .query_row(
+                "SELECT record FROM plans WHERE plan_id=?1",
+                [plan_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "cannot read plan")?;
+        record
+            .map(|record| serde_json::from_str(&record).map_err(|_| "invalid plan record"))
+            .transpose()
+    }
+
+    /// Latest version of a task with its digest and stored record.
+    pub fn latest_plan(&self, task_id: &str) -> Result<Option<(u64, String, Value)>, &'static str> {
+        let row: Option<(i64, String, String)> = self
+            .db
+            .query_row(
+                "SELECT version, digest, record FROM plans
+                 WHERE task_id=?1 ORDER BY version DESC LIMIT 1",
+                [task_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| "cannot read plan")?;
+        row.map(|(version, digest, record)| {
+            let value: Value = serde_json::from_str(&record).map_err(|_| "invalid plan record")?;
+            Ok((version.max(0) as u64, digest, value))
+        })
+        .transpose()
+    }
+
+    /// Publish an immutable task version. Publishing a plan whose semantic
+    /// digest equals the latest version is idempotent: the stored record is
+    /// returned with `created=false` and no new version is allocated. Any
+    /// semantic change (configuration, plugin artifact, graph, scheduling,
+    /// sharding or state schema) allocates the next version in the same
+    /// transaction. Layout data never reaches this layer.
+    pub fn publish_plan(
+        &mut self,
+        task_id: &str,
+        plan: &CompiledPlan,
+        identity: &str,
+        now_ms: u64,
+    ) -> Result<(Value, bool), &'static str> {
+        let tx = self
+            .db
+            .transaction()
+            .map_err(|_| "cannot begin plan write")?;
+        let latest: Option<(i64, String, String)> = tx
+            .query_row(
+                "SELECT version, digest, record FROM plans
+                 WHERE task_id=?1 ORDER BY version DESC LIMIT 1",
+                [task_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| "cannot read plan")?;
+        if let Some((_, digest, record)) = &latest
+            && digest == &plan.digest
+        {
+            let existing: Value =
+                serde_json::from_str(record).map_err(|_| "invalid plan record")?;
+            return Ok((existing, false));
+        }
+        let version = match &latest {
+            Some((version, _, _)) => (*version).max(0) as u64 + 1,
+            None => 1,
+        };
+        let plan_id = format!("{task_id}@{version}");
+        let mut value = serde_json::to_value(plan).map_err(|_| "cannot encode plan")?;
+        let Some(object) = value.as_object_mut() else {
+            return Err("invalid plan record");
+        };
+        object.insert("planId".into(), Value::String(plan_id.clone()));
+        object.insert("version".into(), Value::from(version));
+        object.insert("publishedAtMs".into(), Value::from(now_ms));
+        object.insert("publishedBy".into(), Value::String(identity.to_owned()));
+        let text = serde_json::to_string(&value).map_err(|_| "cannot encode plan")?;
+        tx.execute(
+            "INSERT INTO plans(task_id, version, plan_id, digest, published_at_ms, published_by, record)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                task_id,
+                version as i64,
+                plan_id,
+                plan.digest,
+                now_ms as i64,
+                identity,
+                text
+            ],
+        )
+        .map_err(|_| "cannot store plan")?;
+        tx.commit().map_err(|_| "cannot commit plan")?;
+        Ok((value, true))
+    }
+
+    /// List published task versions newest first per task, optionally
+    /// filtered by task ID.
+    pub fn list_plans(
+        &self,
+        task_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<Value>, bool), &'static str> {
+        let mut items = Vec::new();
+        match task_id {
+            Some(task_id) => {
+                let mut statement = self
+                    .db
+                    .prepare(
+                        "SELECT record FROM plans WHERE task_id=?1
+                         ORDER BY task_id ASC, version DESC LIMIT ?2 OFFSET ?3",
+                    )
+                    .map_err(|_| "cannot read plans")?;
+                let rows = statement
+                    .query_map(params![task_id, (limit + 1) as i64, offset as i64], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(|_| "cannot read plans")?;
+                for row in rows {
+                    let record = row.map_err(|_| "cannot read plans")?;
+                    items.push(serde_json::from_str(&record).map_err(|_| "invalid plan record")?);
+                }
+            }
+            None => {
+                let mut statement = self
+                    .db
+                    .prepare(
+                        "SELECT record FROM plans
+                         ORDER BY task_id ASC, version DESC LIMIT ?1 OFFSET ?2",
+                    )
+                    .map_err(|_| "cannot read plans")?;
+                let rows = statement
+                    .query_map(params![(limit + 1) as i64, offset as i64], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(|_| "cannot read plans")?;
+                for row in rows {
+                    let record = row.map_err(|_| "cannot read plans")?;
+                    items.push(serde_json::from_str(&record).map_err(|_| "invalid plan record")?);
+                }
+            }
+        }
+        let has_more = items.len() > limit;
+        items.truncate(limit);
+        Ok((items, has_more))
+    }
 }
 
 fn event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Value, &'static str>> {
@@ -824,7 +1015,7 @@ mod tests {
     }
 
     #[test]
-    fn version_one_store_gains_the_drafts_table_on_open() {
+    fn version_one_store_gains_the_drafts_and_plans_tables_on_open() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("v1.sqlite");
         let db = Connection::open(&path).unwrap();
@@ -840,14 +1031,64 @@ mod tests {
         let record = json!({"name": "迁移草稿", "nodes": [], "edges": []});
         let saved = store.save_draft("draft-migrated", record, None, 1).unwrap();
         assert_eq!(saved["revision"], 1);
+        // The migrated store accepts published plans and reads them back.
+        let plan = crate::plan::CompiledPlan {
+            task_id: "t".into(),
+            name: "t".into(),
+            digest: "d".repeat(64),
+            state_identity: "i".repeat(64),
+            state_identity_version: 1,
+            state_schema_version: 1,
+            state_encoding: "flowra-state@1".into(),
+            sharding: crate::plan::key::ShardingSpec::default_spec(),
+            scheduling: crate::plan::Scheduling::default(),
+            nodes: vec![],
+            edges: vec![],
+            outputs: vec![],
+        };
+        let (published, created) = store.publish_plan("t", &plan, "admin", 5).unwrap();
+        assert!(created);
+        assert_eq!(published["planId"], "t@1");
+        assert_eq!(store.plan("t@1").unwrap().unwrap()["version"], 1);
         let db = Connection::open(&path).unwrap();
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         let marker: i64 = db
             .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
             .unwrap();
         assert_eq!(marker, 7);
+    }
+
+    #[test]
+    fn version_two_store_gains_plans_without_touching_drafts_or_events() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v2.sqlite");
+        // Build a genuine v2 store by opening a fresh store and reverting the
+        // version marker after dropping the plans table.
+        drop(Store::open(&path).unwrap());
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "DROP TABLE plans;
+             PRAGMA user_version=2;
+             CREATE TABLE legacy_marker (value INTEGER);
+             INSERT INTO legacy_marker VALUES (9);",
+        )
+        .unwrap();
+        drop(db);
+        let store = Store::open(&path).unwrap();
+        assert!(store.list_plans(None, 10, 0).unwrap().0.is_empty());
+        assert!(store.plan("absent@1").unwrap().is_none());
+        assert!(store.latest_plan("absent").unwrap().is_none());
+        let db = Connection::open(&path).unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        let marker: i64 = db
+            .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(marker, 9);
     }
 }

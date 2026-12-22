@@ -30,6 +30,10 @@ const ZERO = { slots: 0, cpuMillis: 0, memoryMiB: 0 };
 const NORMALIZE = { id: "org.flowra.example.normalize", version: "0.1.0" };
 const NORMALIZE_V2 = { id: "org.flowra.example.normalize", version: "0.2.0" };
 const SOURCE = { id: "org.flowra.example.synthetic", version: "0.1.0" };
+// F07 is the 0.1 integration acceptance. Later milestones add catalog
+// entries; this script keeps asserting the complete 0.1 baseline subset and
+// scopes its 39/19 coverage accounting to F01..F07 manifest entries.
+const F07_TASKS = new Set(["F01", "F02", "F03", "F03a", "F03b", "F04", "F05", "F05a", "F06", "F06a", "F07"]);
 const EXPECTED_READABLES = 39;
 const EXPECTED_ACTIONS = 19;
 const EXPECTED_RESOURCES = ["algorithm", "draft", "event", "job", "node", "operation", "plugin", "process"];
@@ -38,6 +42,7 @@ const EXPECTED_OPERATIONS = [
   "plugins.disable", "plugins.enable", "plugins.install", "process.health", "process.reload",
   "process.shutdown", "runs.status",
 ];
+let catalogTotals = { resources: 0, operations: 0 };
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -439,8 +444,11 @@ async function main() {
   assert(typeof capsAdmin.server.version === "string" && capsAdmin.server.version.length > 0, "missing server version");
   assertSame(capsAdmin.caller, { identity: "admin", role: "admin" }, "admin caller");
   assertSame(capsViewer.caller, { identity: "viewer", role: "viewer" }, "viewer caller");
-  assertSame(sorted(capsAdmin.resources.map((r) => r.type)), EXPECTED_RESOURCES, "catalog resources");
-  assertSame(sorted(capsAdmin.operations.map((o) => o.id)), EXPECTED_OPERATIONS, "catalog operations");
+  const resourceTypes = capsAdmin.resources.map((r) => r.type);
+  const operationIds = capsAdmin.operations.map((o) => o.id);
+  catalogTotals = { resources: resourceTypes.length, operations: operationIds.length };
+  assert(EXPECTED_RESOURCES.every((kind) => resourceTypes.includes(kind)), "catalog resources missing 0.1 baseline");
+  assert(EXPECTED_OPERATIONS.every((id) => operationIds.includes(id)), "catalog operations missing 0.1 baseline");
   assert(capsAdmin.resources.every((r) => r.list === true && r.get === true && Array.isArray(r.filters) && r.schema.type === "object"), "resource discovery/schema incomplete");
   assert(capsAdmin.operations.every((o) => o.inputSchema.type === "object" && o.outputSchema.type === "object" && typeof o.available === "boolean"), "operation schemas incomplete");
   assertSame(sorted(capsAdmin.operations.filter((o) => !o.available).map((o) => o.id)), ["process.reload"], "Coordinator admin unavailable operations");
@@ -1803,7 +1811,12 @@ async function main() {
   assert(!JSON.stringify(dryOperation).includes(dryStopA.result.confirmation.token), "dry-run operation record contains confirmation token");
   const operationList = okCli(["resources", "list", "operation", "--limit", "200", "--json"]).result.items;
   assert(operationList.length > 40, `operation list too small: ${operationList.length}`);
-  assert(operationList.some((o) => o.status === "completed") && operationList.some((o) => o.status === "dry_run"), "operation list missing statuses");
+  // The unfiltered page is newest-first and bounded to 200; older dry-run
+  // records are verified through the status filter instead of assuming one
+  // still falls inside the most recent page on every machine.
+  assert(operationList.some((o) => o.status === "completed"), "operation list missing completed status");
+  const dryRunOperations = okCli(["resources", "list", "operation", "--filter", "status=dry_run", "--limit", "200", "--json"]).result.items;
+  assert(dryRunOperations.length >= 3 && dryRunOperations.every((o) => o.status === "dry_run"), "operation dry_run status filter mismatch");
   assert(operationList.every((o) => !("result" in o) && !("error" in o)), "operation list must only return summaries");
   const completedOperations = okCli(["resources", "list", "operation", "--filter", "status=completed", "--limit", "200", "--json"]).result.items;
   assert(completedOperations.length > 0 && completedOperations.every((o) => o.status === "completed"), "operation status filter mismatch");
@@ -1849,15 +1862,19 @@ async function main() {
   extra("security.no-management-token-leak", `检查 ${tokenSafeOutputs.length} 段 CLI 输出与全部审计事件均不含 admin/viewer 令牌`);
 
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "docs", "ai-coverage.json"), "utf8"));
-  const missingReadables = manifest.readables.filter((entry) => !marked.has(entry.id)).map((entry) => entry.id);
-  const missingActions = manifest.actions.filter((entry) => !marked.has(entry.id)).map((entry) => entry.id);
+  const scopedReadables = manifest.readables.filter((entry) => entry.tasks.some((task) => F07_TASKS.has(task)));
+  const scopedActions = manifest.actions.filter((entry) => entry.tasks.some((task) => F07_TASKS.has(task)));
+  assert(scopedReadables.length === EXPECTED_READABLES, `F07 readable count changed: ${scopedReadables.length}`);
+  assert(scopedActions.length === EXPECTED_ACTIONS, `F07 action count changed: ${scopedActions.length}`);
+  const missingReadables = scopedReadables.filter((entry) => !marked.has(entry.id)).map((entry) => entry.id);
+  const missingActions = scopedActions.filter((entry) => !marked.has(entry.id)).map((entry) => entry.id);
   assert(missingReadables.length === 0, `coverage manifest readables not exercised: ${missingReadables.join(", ")}`);
   assert(missingActions.length === 0, `coverage manifest actions not exercised: ${missingActions.join(", ")}`);
   const missingResources = EXPECTED_RESOURCES.filter((kind) => !exercisedResources.has(kind));
   const missingOperations = EXPECTED_OPERATIONS.filter((id) => !exercisedOperations.has(id));
   assert(missingResources.length === 0, `resources not exercised: ${missingResources.join(", ")}`);
   assert(missingOperations.length === 0, `operations not exercised: ${missingOperations.join(", ")}`);
-  const uniqueManifestIds = new Set([...manifest.readables, ...manifest.actions].map((entry) => entry.id));
+  const uniqueManifestIds = new Set([...scopedReadables, ...scopedActions].map((entry) => entry.id));
   assert([...uniqueManifestIds].every((id) => marked.has(id)), "not every unique manifest id was verified");
   const report = {
     ok: !skipBrowser,
@@ -1872,16 +1889,18 @@ async function main() {
       operations: EXPECTED_OPERATIONS.length,
       resourcesExercised: EXPECTED_RESOURCES.length,
       operationsExercised: EXPECTED_OPERATIONS.length,
+      totalResources: catalogTotals.resources,
+      totalOperations: catalogTotals.operations,
     },
     manifest: {
-      readables: manifest.readables.length,
-      actions: manifest.actions.length,
-      readablesVerified: manifest.readables.length,
-      actionsVerified: manifest.actions.length,
+      readables: scopedReadables.length,
+      actions: scopedActions.length,
+      readablesVerified: scopedReadables.length,
+      actionsVerified: scopedActions.length,
     },
     checks: {
-      manifestReadables: manifest.readables.length,
-      manifestActions: manifest.actions.length,
+      manifestReadables: scopedReadables.length,
+      manifestActions: scopedActions.length,
       additional: extras.size,
       uniqueManifestIds: uniqueManifestIds.size,
       totalDistinctChecks: marked.size + extras.size,
@@ -1899,7 +1918,7 @@ async function main() {
     manifestCheckIds: [...marked.keys()],
   };
   if (evidenceDir) fs.writeFileSync(path.join(evidenceDir, "acceptance.json"), JSON.stringify(report, null, 2));
-  console.log(`F07 ACCEPTANCE OK: ${manifest.readables.length}/${manifest.readables.length} readables, ${manifest.actions.length}/${manifest.actions.length} actions, ${extras.size} additional checks${skipBrowser ? " (browser skipped)" : `, ${screenshotNames.length} screenshots`}`);
+  console.log(`F07 ACCEPTANCE OK: ${scopedReadables.length}/${scopedReadables.length} readables, ${scopedActions.length}/${scopedActions.length} actions, ${extras.size} additional checks${skipBrowser ? " (browser skipped)" : `, ${screenshotNames.length} screenshots`}`);
 }
 
 try {

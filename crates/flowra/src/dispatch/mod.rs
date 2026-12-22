@@ -4,7 +4,7 @@ mod scheduler;
 mod store;
 
 use crate::plugin::{PluginArtifact, PluginError, PluginRun};
-pub(crate) use algorithm::{AlgorithmRef, Candidate, Priority};
+pub use algorithm::{AlgorithmRef, Candidate, Priority};
 pub(crate) use executor::Executor;
 pub(crate) use scheduler::Scheduler;
 use serde::{Deserialize, Serialize};
@@ -161,6 +161,38 @@ impl UnitResources {
             cpu_millis: self.cpu_millis.checked_sub(other.cpu_millis)?,
             memory_mib: self.memory_mib.checked_sub(other.memory_mib)?,
         })
+    }
+}
+
+/// Execution and scheduling snapshot fixed by a published task version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Scheduling {
+    #[serde(default = "default_scheduling_pool")]
+    pub pool: String,
+    #[serde(default)]
+    pub placement: Placement,
+    #[serde(default)]
+    pub per_unit: UnitResources,
+    #[serde(default)]
+    pub priority: Priority,
+    #[serde(default)]
+    pub algorithm: AlgorithmRef,
+}
+
+fn default_scheduling_pool() -> String {
+    DEFAULT_POOL.to_owned()
+}
+
+impl Default for Scheduling {
+    fn default() -> Self {
+        Self {
+            pool: DEFAULT_POOL.to_owned(),
+            placement: Placement::default(),
+            per_unit: UnitResources::default(),
+            priority: Priority::default(),
+            algorithm: AlgorithmRef::default(),
+        }
     }
 }
 

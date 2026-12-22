@@ -10,7 +10,8 @@
     "F05",
     "F05a",
     "F06",
-    "F06a"
+    "F06a",
+    "F08"
   ],
   "readables": [
     {
@@ -718,6 +719,169 @@
         "caller"
       ],
       "evidence": "capabilities"
+    },
+    {
+      "id": "plan.version",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "management: resources list/get plan; invoke plans.publish",
+      "resourceType": "plan",
+      "fields": [
+        "planId",
+        "taskId",
+        "version",
+        "name",
+        "digest",
+        "stateIdentity",
+        "stateIdentityVersion",
+        "stateSchemaVersion",
+        "stateEncoding",
+        "sharding",
+        "scheduling",
+        "nodes",
+        "edges",
+        "outputs",
+        "publishedAtMs",
+        "publishedBy"
+      ],
+      "test": "control::plan::publish_pins_plugins_dedupes_and_ignores_layout"
+    },
+    {
+      "id": "plan.node-config",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "management: resources get plan; invoke plans.validate",
+      "resourceType": "plan",
+      "fields": [
+        "nodes",
+        "nodes[].id",
+        "nodes[].kind",
+        "nodes[].plugin",
+        "nodes[].operator",
+        "nodes[].config",
+        "nodes[].accepts",
+        "nodes[].produces",
+        "nodes[].stateful",
+        "nodes[].stateId",
+        "edges",
+        "outputs"
+      ],
+      "test": "control::plan::publish_pins_plugins_dedupes_and_ignores_layout"
+    },
+    {
+      "id": "plan.state-identity",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "management: invoke plans.publish (layout-only change); resources get plan",
+      "resourceType": "plan",
+      "fields": [
+        "stateIdentity",
+        "stateIdentityVersion",
+        "nodes[].stateId"
+      ],
+      "test": "control::plan::publish_pins_plugins_dedupes_and_ignores_layout"
+    },
+    {
+      "id": "plan.validation",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "flowra invoke plans.validate",
+      "operation": "plans.validate",
+      "fields": [
+        "valid",
+        "taskId",
+        "name",
+        "digest",
+        "stateIdentity",
+        "sharding",
+        "scheduling",
+        "nodes",
+        "edges",
+        "outputs"
+      ],
+      "test": "control::plan::validate_reports_precise_pointer_paths_for_bad_graphs_and_modes",
+      "evidence": "plans.validate output: normalized plan preview with valid=true and digest preview; nothing is published"
+    },
+    {
+      "id": "plan.validation-errors",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "invoke plans.validate / plans.publish error response",
+      "resourceType": null,
+      "evidence": "error {code, kind, path, message}; path is a JSON Pointer into the request, e.g. /nodes/1/config/column, /edges/0 (unsupported_change_mode, cycle_detected), /edges/1/from, /sharding/units, /keys/1",
+      "fields": [
+        "error.code",
+        "error.kind",
+        "error.path",
+        "error.message",
+        "error.retryable"
+      ],
+      "test": "control::plan::validate_reports_precise_pointer_paths_for_bad_graphs_and_modes"
+    },
+    {
+      "id": "plan.publish-result",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "invoke plans.publish; invoke plans.publish --dry-run",
+      "operation": "plans.publish",
+      "fields": [
+        "planId",
+        "version",
+        "created",
+        "digest",
+        "stateIdentity",
+        "publishedAtMs",
+        "publishedBy"
+      ],
+      "test": "control::plan::publish_pins_plugins_dedupes_and_ignores_layout",
+      "evidence": "plans.publish response: stored immutable version plus created flag; created=false when digest matches the latest version"
+    },
+    {
+      "id": "plan.shards",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "flowra invoke plans.shards",
+      "operation": "plans.shards",
+      "fields": [
+        "sharding",
+        "sharding.algorithm",
+        "sharding.version",
+        "sharding.keyGroups",
+        "sharding.units",
+        "assignments",
+        "assignments[].index",
+        "assignments[].keyGroup",
+        "assignments[].unit"
+      ],
+      "test": "control::plan::shards_are_repeatable_and_machine_verifiable",
+      "evidence": "plans.shards output: normalized sharding layout and one entry per input key"
+    },
+    {
+      "id": "operator.catalog",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "management: capabilities streamOperators/planningDefaults; resources list/get operator",
+      "resourceType": "operator",
+      "fields": [
+        "id",
+        "version",
+        "resourceId",
+        "title",
+        "description",
+        "accepts",
+        "produces",
+        "stateful",
+        "inputs"
+      ],
+      "test": "control::plan::plan_catalog_and_builtin_contracts_are_discoverable"
     }
   ],
   "actions": [
@@ -966,6 +1130,40 @@
       "test": "studio::scheduling_snapshots_and_permissions",
       "mutating": false,
       "confirmation": false
+    },
+    {
+      "id": "plans.validate",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "flowra invoke plans.validate",
+      "operation": "plans.validate",
+      "mutating": false,
+      "confirmation": false,
+      "test": "control::plan::validate_reports_precise_pointer_paths_for_bad_graphs_and_modes"
+    },
+    {
+      "id": "plans.publish",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "flowra invoke plans.publish --request-id ...; --dry-run",
+      "operation": "plans.publish",
+      "resourceType": "plan",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::plan::publish_pins_plugins_dedupes_and_ignores_layout"
+    },
+    {
+      "id": "plans.shards",
+      "tasks": [
+        "F08"
+      ],
+      "surface": "flowra invoke plans.shards",
+      "operation": "plans.shards",
+      "mutating": false,
+      "confirmation": false,
+      "test": "control::plan::shards_are_repeatable_and_machine_verifiable"
     }
   ]
 }
