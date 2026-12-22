@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "check": "node --check ../studio/app.js && node --check run.mjs && node --check f07.mjs",
+    "check": "node --check ../studio/app.js && node --check run.mjs && node --check f07.mjs && node --check f10.mjs",
     "test": "node run.mjs",
     "f07": "node f07.mjs"
   },

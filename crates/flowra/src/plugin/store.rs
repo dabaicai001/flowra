@@ -1,5 +1,6 @@
 use super::manifest::{Manifest, PluginArtifact, PluginForm, PluginKind, PluginRun, RunPayload};
 use super::package::{MAX_ARTIFACT_BYTES, Package, sha256_hex};
+use super::process::{Execution, Policy};
 use super::runtime::{self, validate_request};
 use flowra_plugin_sdk::{API_VERSION, MAX_REQUEST_BYTES, PluginError, Request};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -126,7 +127,7 @@ impl PluginStore {
         self.root.join("artifacts")
     }
 
-    fn artifact_path(&self, digest: &str) -> Result<PathBuf, PluginError> {
+    fn artifact_path(&self, digest: &str, process: bool) -> Result<PathBuf, PluginError> {
         if digest.len() != 64
             || !digest
                 .bytes()
@@ -134,7 +135,8 @@ impl PluginStore {
         {
             return Err(PluginError::new("invalid_digest"));
         }
-        Ok(self.artifact_dir().join(format!("{digest}.wasm")))
+        let extension = if process { "py" } else { "wasm" };
+        Ok(self.artifact_dir().join(format!("{digest}.{extension}")))
     }
 
     fn revision(&self) -> Result<u64, PluginError> {
@@ -249,8 +251,12 @@ impl PluginStore {
         Ok(records)
     }
 
-    fn read_verified_artifact(&self, digest: &str) -> Result<Option<Vec<u8>>, PluginError> {
-        let path = self.artifact_path(digest)?;
+    fn read_verified_artifact(
+        &self,
+        digest: &str,
+        process: bool,
+    ) -> Result<Option<Vec<u8>>, PluginError> {
+        let path = self.artifact_path(digest, process)?;
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -275,9 +281,9 @@ impl PluginStore {
         Ok(Some(bytes))
     }
 
-    fn write_artifact(&self, digest: &str, wasm: &[u8]) -> Result<(), PluginError> {
-        if let Some(existing) = self.read_verified_artifact(digest)? {
-            if existing != wasm {
+    fn write_artifact(&self, digest: &str, bytes: &[u8], process: bool) -> Result<(), PluginError> {
+        if let Some(existing) = self.read_verified_artifact(digest, process)? {
+            if existing != bytes {
                 return Err(PluginError::new("artifact_store_corrupt"));
             }
             return Ok(());
@@ -294,16 +300,16 @@ impl PluginStore {
             .create_new(true)
             .open(&temporary)
             .map_err(|_| PluginError::new("artifact_store_corrupt"))?;
-        if file.write_all(wasm).and_then(|_| file.flush()).is_err() {
+        if file.write_all(bytes).and_then(|_| file.flush()).is_err() {
             let _ = fs::remove_file(&temporary);
             return Err(PluginError::new("artifact_store_corrupt"));
         }
         drop(file);
-        let destination = self.artifact_path(digest)?;
+        let destination = self.artifact_path(digest, process)?;
         if fs::rename(&temporary, &destination).is_err() {
             let _ = fs::remove_file(&temporary);
             // Another process may have completed the same immutable artifact.
-            if self.read_verified_artifact(digest)?.as_deref() != Some(wasm) {
+            if self.read_verified_artifact(digest, process)?.as_deref() != Some(bytes) {
                 return Err(PluginError::new("artifact_store_corrupt"));
             }
         }
@@ -317,7 +323,7 @@ impl PluginStore {
         let Package {
             manifest,
             form,
-            wasm,
+            bytes,
             digest,
         } = package;
         if let Some(existing) = self.get(&manifest.id, &manifest.version)? {
@@ -336,8 +342,7 @@ impl PluginStore {
         if count >= MAX_VERSIONS as i64 {
             return Err(PluginError::new("catalog_full"));
         }
-        runtime::validate_artifact(&wasm, &manifest.permissions)?;
-        self.write_artifact(&digest, &wasm)?;
+        self.write_artifact(&digest, &bytes, manifest.process_source())?;
         let installed_at_ms = now_ms();
         let stored = StoredPlugin {
             manifest: manifest.clone(),
@@ -412,7 +417,11 @@ impl PluginStore {
             if !record.enabled {
                 continue;
             }
-            match self.read_verified_artifact(&record.artifact.digest) {
+            let process = record.manifest.process_source();
+            if process && Policy::authorized(&record.artifact).is_err() {
+                continue;
+            }
+            match self.read_verified_artifact(&record.artifact.digest, process) {
                 Ok(Some(_)) => artifacts.push(record.artifact),
                 Ok(None) => {}
                 Err(error) if error.code == "artifact_digest_mismatch" => {}
@@ -438,6 +447,7 @@ impl PluginStore {
         }
         let (operation, config) = validate_request(
             record.kind(),
+            record.manifest.process_source(),
             &record.form,
             payload.operation.as_deref(),
             &payload.config,
@@ -466,7 +476,7 @@ impl PluginStore {
 
     /// Execute one run on the Worker. Re-check the pinned digest, enabled
     /// state, config and artifact bytes on every call.
-    pub fn execute(&self, run: &PluginRun) -> Result<serde_json::Value, PluginError> {
+    pub fn start(&self, run: &PluginRun) -> Result<Execution, PluginError> {
         let record = self
             .get(&run.plugin.id, &run.plugin.version)?
             .ok_or_else(|| PluginError::new("plugin_not_found"))?;
@@ -478,13 +488,15 @@ impl PluginStore {
         }
         let (operation, config) = validate_request(
             record.kind(),
+            record.manifest.process_source(),
             &record.form,
             Some(&run.operation),
             &run.config,
             &run.input,
         )?;
-        let wasm = self
-            .read_verified_artifact(&run.plugin.digest)?
+        let process = record.manifest.process_source();
+        let bytes = self
+            .read_verified_artifact(&run.plugin.digest, process)?
             .ok_or_else(|| PluginError::new("missing_artifact"))?;
         let request = Request {
             api_version: API_VERSION.to_owned(),
@@ -492,9 +504,20 @@ impl PluginStore {
             config,
             input: run.input.clone(),
         };
-        let result = runtime::invoke(&wasm, &record.manifest.permissions, &request)?;
+        if process {
+            return Policy::authorized(&run.plugin)?.start(bytes, request);
+        }
+        let result = runtime::invoke(&bytes, &record.manifest.permissions, &request)?;
         runtime::validate_result(record.kind(), &run.operation, &result)?;
-        Ok(result)
+        Ok(Execution::Ready(result))
+    }
+
+    #[cfg(test)]
+    fn execute(&self, run: &PluginRun) -> Result<serde_json::Value, PluginError> {
+        match self.start(run)? {
+            Execution::Ready(result) => Ok(result),
+            Execution::Pending(..) => panic!("expected synchronous plugin"),
+        }
     }
 }
 
@@ -571,6 +594,52 @@ mod tests {
     }
 
     #[test]
+    fn process_install_is_static_and_snapshot_requires_a_pinned_source() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../connectors/mysql-source");
+        let package = Package::load(&path).unwrap();
+        assert!(package.manifest.process_source());
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = PluginStore::open(dir.path()).unwrap();
+        let (record, _) = catalog.install(package).unwrap();
+        let pin = record.artifact;
+        let mut spec = RunPayload {
+            operation: Some("snapshot".into()),
+            config: json!({"profile":"test","table":"orders"}),
+            input: json!({"snapshotId":"run-1"}),
+        };
+        let run = catalog.prepare(&pin.id, &pin.version, &spec).unwrap();
+        assert_eq!(run.plugin, pin);
+        assert_eq!(run.config["shard_rows"], 1000);
+        for invalid in [
+            json!({}),
+            json!({"snapshotId":"../file"}),
+            json!({"snapshotId":"x","extra":1}),
+        ] {
+            spec.input = invalid;
+            assert_eq!(
+                catalog
+                    .prepare(&pin.id, &pin.version, &spec)
+                    .unwrap_err()
+                    .code,
+                "invalid_snapshot_id"
+            );
+        }
+        let (wasm, _) = catalog.install(self::package()).unwrap();
+        assert_eq!(
+            catalog
+                .prepare(&wasm.artifact.id, &wasm.artifact.version, &spec)
+                .unwrap_err()
+                .code,
+            "unsupported_operation"
+        );
+        fs::write(catalog.artifact_path(&pin.digest, true).unwrap(), "changed").unwrap();
+        assert_eq!(
+            catalog.execute(&run).unwrap_err().code,
+            "artifact_digest_mismatch"
+        );
+    }
+
+    #[test]
     fn tampered_or_missing_artifact_is_rejected_at_execution() {
         let tmp = tempfile::tempdir().unwrap();
         let store_dir = tmp.path().join("store");
@@ -579,7 +648,9 @@ mod tests {
         let run = catalog
             .prepare(&record.artifact.id, &record.artifact.version, &payload())
             .unwrap();
-        let path = catalog.artifact_path(&record.artifact.digest).unwrap();
+        let path = catalog
+            .artifact_path(&record.artifact.digest, false)
+            .unwrap();
         let original = fs::read(&path).unwrap();
         fs::write(&path, b"not wasm").unwrap();
         assert_eq!(

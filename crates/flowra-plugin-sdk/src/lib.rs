@@ -28,6 +28,9 @@ pub const HOST_FUNCTIONS: &[(&str, &str)] = &[(HOST_MODULE, HOST_CLOCK_MS)];
 
 /// Permission name needed for importing [`HOST_CLOCK_MS`].
 pub const PERMISSION_CLOCK: &str = "clock";
+/// Trusted, explicitly allowlisted source in a separate Python process.
+/// Uses the same JSON envelopes, never grants a WASM import.
+pub const PROCESS_SOURCE: &str = "python-source-v1";
 
 /// Largest request the host writes into guest memory.
 pub const MAX_REQUEST_BYTES: usize = 32 * 1024;

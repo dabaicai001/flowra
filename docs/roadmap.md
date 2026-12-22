@@ -18,7 +18,7 @@
 
 ## 计划里程碑
 
-**2026-12-22：** 0.1 规划的本地开发范围（F01–F07）已通过集成验收（本地及 [`ea88d15` 的 Windows/Ubuntu/Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51007021994)），证据见 [F07 验收记录](f07.md) 与[开发排期](development-plan.md)。**F08（0.2 首个任务）已验收**（本地与 [`9eccd7a` 的 Windows/Ubuntu/Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51020903850)）：交付计划校验、不可变任务版本、稳定状态身份、确定性分片、键控/算子状态、事件时间定时器与快照编解码（[F08](f08.md)）。**F09 已验收**（本地与 [`a85d5c4` 的 Windows、Ubuntu、Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51033332525)）：交付多输入屏障、共享快照、持久提交决议、恢复与旧代次写入隔离（[F09](f09.md)）；**下一项待领取任务为 F10**（MySQL 连接、权限和日志预检、表发现、主键分片及一致快照）。以下 0.2 及后续仍为目标里程碑，尚未整体交付；验收不授权发布。
+**2026-12-22：** 0.1 规划的本地开发范围（F01–F07）已通过集成验收（本地及 [`ea88d15` 的 Windows/Ubuntu/Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51007021994)），证据见 [F07 验收记录](f07.md) 与[开发排期](development-plan.md)。**F08（0.2 首个任务）已验收**（本地与 [`9eccd7a` 的 Windows/Ubuntu/Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51020903850)）：交付计划校验、不可变任务版本、稳定状态身份、确定性分片、键控/算子状态、事件时间定时器与快照编解码（[F08](f08.md)）。**F09 已验收**（本地与 [`a85d5c4` 的 Windows、Ubuntu、Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51033332525)）：交付多输入屏障、共享快照、持久提交决议、恢复与旧代次写入隔离（[F09](f09.md)）；[F10](f10.md) 已通过本地与远端 CI 验收（MySQL 8.0 源预检、表发现、单 Worker 整数主键分片与一致快照）。下一项为 F11 增量读取与全量切换。以下 0.2 及后续仍为目标里程碑，尚未整体交付；验收不授权发布。
 
 每个版本都要验证 [AI 全功能覆盖](ai-cli.md)。同一用户能查看的信息和可执行的动作都须有机器接口，分别核对完整性、权限和实际结果。
 

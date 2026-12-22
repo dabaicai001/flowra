@@ -2,7 +2,7 @@
 
 [架构](architecture.md) · [插件](plugins.md) · [路线图](roadmap.md)
 
-[F08](f08.md) 已交付本设计所需的第一批执行原语：`flowra::plan` 的规范键编码与确定性键组/单元分片、键控状态、算子状态、事件时间定时器、严格快照编解码，以及变更模式契约（`append`、`upsert`、`retract`）、计划校验/不可变任务版本和内置算子的有界参考执行；`append`/`upsert`/`retract` 的兼容性在 Coordinator 校验非法图时逐边拦截，显式 `flowra.changelog-encode` 保留更新/删除语义。**F09 已交付检查点协议层原语**：`flowra::plan::barrier::BarrierAligner` 的多输入屏障对齐与有界暂存、共享检查点目录中内容寻址且严格校验的 `flowra-state@1` 快照、Coordinator 管理 API/CLI 上的检查点准备与原子持久提交决议/清单、输出句柄 `prepared→commit_pending→committed/aborted`、恢复计划及按执行代次隔离失效写入；在快照阶段、决议前后终止真实 Coordinator 进程后的回滚/幂等提交与新代次恢复已由本地跨进程测试验证（[F09](f09.md)）。但**真实连接器、真实目标端写入、运维 UI 与多 Coordinator 高可用尚未交付**，仍由 F10–F14/F22 完成；`BarrierAligner` 与检查点协议也尚未接入 Worker 流任务调度。以下仍是实现和测试必须遵守的完整设计约束。
+[F08](f08.md) 已交付本设计所需的第一批执行原语：`flowra::plan` 的规范键编码与确定性键组/单元分片、键控状态、算子状态、事件时间定时器、严格快照编解码，以及变更模式契约（`append`、`upsert`、`retract`）、计划校验/不可变任务版本和内置算子的有界参考执行；`append`/`upsert`/`retract` 的兼容性在 Coordinator 校验非法图时逐边拦截，显式 `flowra.changelog-encode` 保留更新/删除语义。**F09 已交付检查点协议层原语**：`flowra::plan::barrier::BarrierAligner` 的多输入屏障对齐与有界暂存、共享检查点目录中内容寻址且严格校验的 `flowra-state@1` 快照、Coordinator 管理 API/CLI 上的检查点准备与原子持久提交决议/清单、输出句柄 `prepared→commit_pending→committed/aborted`、恢复计划及按执行代次隔离失效写入；在快照阶段、决议前后终止真实 Coordinator 进程后的回滚/幂等提交与新代次恢复已由本地跨进程测试验证（[F09](f09.md)）。[F10](f10.md) 用一个 Worker 的单个 InnoDB 只读事务覆盖一张表的全部主键范围。所有分片共用读前低位与读后高位，数据对应事务读视图，尚未合并期间日志。只有 Worker 本地暂存，没有形成 F09 检查点。增量合并、目标端写入、运维 UI 与多 Coordinator 高可用仍由 F11–F14/F22 完成；`BarrierAligner` 与检查点协议也尚未接入 Worker 流任务调度。以下仍是实现和测试必须遵守的完整设计约束。
 
 ## 变更模型
 

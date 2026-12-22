@@ -118,6 +118,12 @@ Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全
 - **容量边界**：本地 payload 文件 ≤ 24 KiB，请求/响应各 ≤ 32 KiB，控制指令中的 `PluginRun` ≤ 32 KiB，控制帧上限 128 KiB（协议 v5）。每批最多 1024 条输入记录；结果在回传前再次按 schema 检查。超限错误明确，不截断数据。
 - **部署边界**：F05 的目录是 HTTP 之外的共享本地 SQLite + 文件目录（WAL），适合本机一个 Coordinator 与两个开发 Worker。它不是生产级 Hub：没有账号权限、来源签名、远端同步或对象存储；Worker 在注册时快照启用产物，目录变化后用 `reload` 重新连接并刷新，不静默更改运行中的快照。WASM 边界不是 OS 级 CPU 配额；`cpuMillis`/`memoryMiB` 仍为调度预留，真正的进程级资源隔离仍在路线图。
 
+## F10 可信进程源
+
+[MySQL 单表快照](f10.md) 复用 SDK v1 的 JSON 信封、版本固定与调度。仅 `type="source"` 可单独声明 `permissions=["python-source-v1"]`，目录或 tar 内使用 UTF-8 `plugin.py` 替代 `plugin.wasm`。清单、表单、文件名和摘要检查不运行脚本。Worker 还需通过目录外的授权文件批准完整 ID、版本、脚本 SHA-256、解释器和连接配置文件。纯计算 WASM 的导入权限不变。该模式只适合可信代码和隔离测试数据。
+
+除 `discover/read` 外，进程源支持 `snapshot`，请求的 `input` 仅含 `snapshotId`，结果须有 `snapshot` 对象。必须指定一台 required Worker。禁止通过 `jobs.preview` 发起。独立进程响应上限 8 KiB，执行上限 60 秒。安装与执行示例、权限与兼容性见 [F10](f10.md)。
+
 ## 6. 验收与交接
 
 F05 的逐项输入、故障、预期结果、测试名和本地输出摘要见 [F05 实现与验收](f05.md)。后续任务必须保持的边界：

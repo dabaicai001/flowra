@@ -16,7 +16,7 @@ serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
 toml = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync", "process"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 wasmi = { version = "0.38", default-features = false, features = ["std"] }
 

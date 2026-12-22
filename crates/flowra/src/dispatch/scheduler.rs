@@ -618,6 +618,9 @@ impl Job {
                         continue;
                     }
                 }
+                (Phase::Running, Stage::Running) if self.capability == PLUGIN => {
+                    Action::InspectPlugin
+                }
                 (Phase::Starting, Stage::Reserved) if self.capability == PLUGIN => {
                     let Some(run) = &self.plugin else {
                         continue;
@@ -812,7 +815,7 @@ impl Scheduler {
         }
         orders.sort_by_key(|order| match order.action {
             Action::Cancel => 0,
-            Action::Inspect => 2,
+            Action::Inspect | Action::InspectPlugin => 2,
             _ => 1,
         });
         // A plugin run carries a bounded request and may return a bounded
@@ -1064,6 +1067,17 @@ fn validate_submit_request(request: &Submit) -> Result<(), &'static str> {
         || !request.per_unit.valid()
     {
         return Err("invalid_job");
+    }
+    // Snapshot plans live in the selected Worker's local staging store.
+    // Reassigning to another Worker could silently recompute shard cuts.
+    if request
+        .plugin
+        .as_ref()
+        .is_some_and(|run| run.operation == "snapshot")
+        && (request.placement.mode != PlacementMode::Required
+            || request.placement.worker_ids.len() != 1)
+    {
+        return Err("snapshot_worker_required");
     }
     if let Some(run) = &request.plugin
         && (!run.plugin.valid()

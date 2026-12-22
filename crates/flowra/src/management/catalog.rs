@@ -192,7 +192,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "jobs.preview",
         title: "运行受限预览",
-        description: "为 Studio 提交一个有界预览作业，只在匹配的独立 Worker 上执行已启用插件，不实例化写入端、不写目标；返回可轮询的作业。transform 样本最多 100 条，source/transform 共用 32 KiB 与燃料上限。",
+        description: "为 Studio 提交一个有界预览作业，只在匹配的独立 Worker 上执行已启用插件，不实例化写入端、不写目标；返回可轮询的作业。transform 样本最多 100 条，WASM 结果最多 32 KiB，独立进程源最多 8 KiB。",
         mutating: true,
         confirmation_required: false,
         dry_run: false,
@@ -453,7 +453,7 @@ fn job_spec_schema() -> Value {
                 "type":"object","additionalProperties":false,"required":["id","version"],
                 "properties":{"id":{"type":"string"},"version":{"type":"string","description":"语义化版本；提交时固定为精确摘要。"}}
             },
-            "operation": {"type":"string","enum":["transform","discover","read"],"description":"transform 可省略；source 需要 discover 或 read。"},
+            "operation": {"type":"string","enum":["transform","discover","read","snapshot"],"description":"transform 可省略。source 需要 discover 或 read。仅 python-source-v1 可用 snapshot，input 只含 snapshotId（稳定 ID），placement 必须为 required 单 Worker，禁止预览。"},
             "config": {"type":"object","description":"按插件 form schema 校验并补全默认值。"},
             "input": {"type":"object","description":"transform 为 {records:[...]}；source 为插件分页参数或省略。"},
             "pool": {"type":"string","default":"default"},
@@ -503,6 +503,8 @@ fn job_preview_schema() -> Value {
         properties.remove("jobId");
     }
     schema["required"] = json!([]);
+    schema["properties"]["operation"] =
+        json!({"type":"string","enum":["transform","discover","read"]});
     schema["description"] = json!(
         "受限预览规格：必须选择已启用插件（plugin 对象、config、input）；服务端分配 preview-* jobId，transform 的 input.records 最多 100 条；不支持 jobId 字段。"
     );

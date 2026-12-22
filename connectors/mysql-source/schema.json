@@ -1,0 +1,7 @@
+{
+  "fields": [
+    {"key":"profile","label":"Worker 连接别名（勿填密码）","component":"text","required":true},
+    {"key":"table","label":"表名（留空发现表）","component":"text"},
+    {"key":"shard_rows","label":"每片行数（1 至 10000）","component":"number","default":1000}
+  ]
+}
