@@ -74,6 +74,13 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
         filters: &[],
         schema: algorithm_schema,
     },
+    ResourceSpec {
+        kind: "draft",
+        title: "Studio 草稿",
+        description: "Studio 保存的节点草稿：稳定节点 ID、固定插件版本、原始配置、位置与连线。列表返回摘要，get 返回完整节点与原始配置；未知字段不被静默改写。",
+        filters: &[],
+        schema: draft_schema,
+    },
 ];
 
 pub(crate) const OPERATIONS: &[OperationSpec] = &[
@@ -126,6 +133,26 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         dry_run: true,
         input: run_id_schema,
         output: job_schema,
+    },
+    OperationSpec {
+        id: "jobs.preview",
+        title: "运行受限预览",
+        description: "为 Studio 提交一个有界预览作业，只在匹配的独立 Worker 上执行已启用插件，不实例化写入端、不写目标；返回可轮询的作业。transform 样本最多 100 条，source/transform 共用 32 KiB 与燃料上限。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: job_preview_schema,
+        output: job_schema,
+    },
+    OperationSpec {
+        id: "drafts.save",
+        title: "保存 Studio 草稿",
+        description: "创建或按 expectedRevision 乐观并发更新草稿；保存原始配置、未知字段、节点 ID、插件版本与边，不做插件表单校验，缺失插件也可继续读取。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: draft_save_schema,
+        output: draft_schema,
     },
     OperationSpec {
         id: "plugins.install",
@@ -294,6 +321,18 @@ fn job_spec_schema() -> Value {
             }
         }
     })
+}
+
+fn job_preview_schema() -> Value {
+    let mut schema = job_spec_schema();
+    if let Some(properties) = schema["properties"].as_object_mut() {
+        properties.remove("jobId");
+    }
+    schema["required"] = json!([]);
+    schema["description"] = json!(
+        "受限预览规格：必须选择已启用插件（plugin 对象、config、input）；服务端分配 preview-* jobId，transform 的 input.records 最多 100 条；不支持 jobId 字段。"
+    );
+    schema
 }
 
 fn validate_schema() -> Value {
@@ -497,4 +536,58 @@ fn plugin_enable_schema() -> Value {
         }),
         &["id", "version"],
     )
+}
+
+fn draft_node_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["id","plugin","config"],
+        "properties":{
+            "id":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$"},
+            "plugin":{
+                "type":"object","additionalProperties":false,"required":["id","version"],
+                "properties":{"id":{"type":"string"},"version":{"type":"string"}}
+            },
+            "config":{"type":"object","description":"原始配置对象；未知字段和显式空串、0、false 原样保留，仅在预览/校验时按表单 schema 校验。"},
+            "position":{"type":"object","additionalProperties":false,"required":["x","y"],"properties":{"x":{"type":"number"},"y":{"type":"number"}}}
+        }
+    })
+}
+
+fn draft_edge_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["from","to"],
+        "properties":{"from":{"type":"string"},"to":{"type":"string"}}
+    })
+}
+
+fn draft_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["id","revision","name","updatedAtMs"],
+        "description":"列表返回 id/revision/name/nodeCount/updatedAtMs/createdAtMs 摘要；resources get draft 返回完整 nodes/edges 与原始配置。",
+        "properties":{
+            "id":{"type":"string"},
+            "revision":{"type":"integer","minimum":1,"description":"每次保存递增；写入必须使用 expectedRevision 防止覆盖并发修改。"},
+            "name":{"type":"string"},
+            "createdAtMs":{"type":"integer"},
+            "updatedAtMs":{"type":"integer"},
+            "nodeCount":{"type":"integer","description":"列表摘要中的节点数。"},
+            "nodes":{"type":"array","items":draft_node_schema()},
+            "edges":{"type":"array","items":draft_edge_schema()}
+        }
+    })
+}
+
+fn draft_save_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["id","name","nodes"],
+        "properties":{
+            "id":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$"},
+            "name":{"type":"string","minLength":1,"maxLength":120},
+            "nodes":{"type":"array","maxItems":32,"items":draft_node_schema()},
+            "edges":{"type":"array","maxItems":64,"default":[],"items":draft_edge_schema()},
+            "expectedRevision":{"type":"integer","minimum":0,"description":"更新时必须是当前 revision；缺失或为 0 可创建新草稿。"}
+        }
+    })
 }

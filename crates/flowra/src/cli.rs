@@ -241,7 +241,7 @@ fn parse_globals(raw: Vec<String>) -> Result<(Globals, Vec<String>), CliError> {
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct ClientConfig {
     role: Role,
     node_id: String,
@@ -249,11 +249,49 @@ struct ClientConfig {
     management: Option<Settings>,
 }
 
+#[derive(Clone)]
 struct Endpoint {
     config: ClientConfig,
     token: String,
     address: SocketAddr,
     timeout_ms: u64,
+}
+
+/// Reusable management client used by the Studio HTTP proxy. A client stores
+/// only the resolved discovery address and configured token; it never prints
+/// or returns the token.
+#[derive(Clone)]
+pub(crate) struct Client {
+    endpoint: Endpoint,
+    pub identity: String,
+}
+
+impl Client {
+    pub fn connect(config: &Path, identity: &str, timeout_ms: u64) -> Result<Self, String> {
+        let globals = Globals {
+            config: config.to_owned(),
+            identity: identity.to_owned(),
+            timeout_ms,
+        };
+        let endpoint = load_endpoint(&globals).map_err(|error| error.response(None).to_string())?;
+        Ok(Self {
+            endpoint,
+            identity: identity.to_owned(),
+        })
+    }
+
+    pub fn call(&self, kind: &str, params: Value, request_id: &str) -> Value {
+        send(&self.endpoint, kind, request_id, params)
+    }
+
+    pub fn target(&self) -> Value {
+        json!({
+            "nodeId": self.endpoint.config.node_id,
+            "role": self.endpoint.config.role,
+            "address": self.endpoint.address.to_string(),
+            "identity": self.identity,
+        })
+    }
 }
 
 fn load_client_config(path: &Path) -> Result<(ClientConfig, PathBuf), CliError> {

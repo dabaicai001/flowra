@@ -4,7 +4,7 @@
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **0.1 开发中 · F05a** 本机可通过双向 TLS 注册 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个独立 Worker 之间直传合成记录；插件 SDK、本地插件目录、WASM 沙箱和示例算子已可固定版本运行。F05a 加入回环令牌管理 API、统一能力目录与非交互 `flowra` JSON CLI，可发现并读取 F01–F05 的全部已有资源，校验/提交/取消作业、管理插件、读取直传指标、分页读取审计事件，并支持幂等重试、权限、预览与确认令牌。当前仅供本地开发验证，CPU、内存为预留账本上限；Studio、真实连接器和 CDC 仍在计划中。
+> **0.1 开发中 · F06** 本机可通过双向 TLS 注册 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个独立 Worker 之间直传合成记录；插件 SDK、本地插件目录、WASM 沙箱和示例算子已可固定版本运行。F05a 加入回环令牌管理 API、统一能力目录与非交互 `flowra` JSON CLI；F06 在此基础上交付本地开发版 Studio Web 入口：插件目录、动态表单、草稿保存与重开、版本固定/切换确认、受限只读预览、字段级错误定位与集群节点列表，预览作业仍由独立 Worker 执行并可在 Worker `reload` 后恢复。当前仅供本地开发验证，CPU、内存为预留账本上限；完整同步向导、凭证管理、运行设置、任务中心、真实连接器和 CDC 仍在计划中。
 
 ## 本地试运行
 
@@ -98,6 +98,18 @@ flowra --config run/cluster/coordinator.json invoke plugins.install --request-id
 
 需要确认的 `process.shutdown` 先用 `--dry-run` 取得预览和一次性令牌，再用 `--confirm TOKEN` 执行；令牌过期、身份不符或输入被替换都会拒绝。退出码约定：0 成功（含 Pending 查询）、2 输入/配置错误、3 无权限或确认被拒、4 离线/超时/不可用、1 其他失败。查看 [F05a 接口、权限、限制与验收](docs/f05a.md)、[AI 契约](docs/ai-cli.md) 和 [覆盖清单](docs/ai-coverage.json)；本地管理 API 是开发期回环令牌方案，不是生产远程接口。
 
+### 用 Studio 编辑节点与预览
+
+在 Coordinator 与 Worker 运行时，另开终端启动本地 Studio（只监听回环地址；默认身份 `admin`，令牌只保留在服务端；这是本地开发服务，没有登录或远程访问）：
+
+```sh
+cargo run --locked --bin flowra-studio -- --config run/cluster/coordinator.json --listen 127.0.0.1:9752
+```
+
+Studio 前端采用 **Material You（Material 3）设计语言**：成对色彩角色与 tonal 表面、28px 大圆角卡片、pill 导航/按钮、填充式输入、Material 图标和 tonal 状态 chip；顶栏调色板按钮可在青瓷、鸢尾、琥珀三套浅色配色间切换并记住选择，规范见 [Studio 设计规范](docs/studio.md#material-you-设计语言studio-前端强制规范)。
+
+浏览器打开 `http://127.0.0.1:9752`。先按上文安装并启用示例插件（新装的插件版本需要在 Worker 控制台执行 `reload` 才进入执行快照）。在“节点编辑”的插件目录点击“添加节点”，表单会按插件 `form.fields` 自动生成；选择输入字段、保存草稿，刷新页面或在“草稿”页重新打开后配置与固定版本保持不变。示例输入可编辑，校验出错会在对应字段显示错误码与 JSON Pointer 路径；“运行预览”只接受已启用的数据源/转换算子，输入记录最多 100 条，经调度在匹配 Worker 上执行，不创建写入端、不修改目标。若 Worker 尚未注册该插件版本，页面会保持等待并给出恢复指引；在 Worker 的 `reload` 后同一预览作业自动完成，结果显示在预览表中。目录版本切换会先提示字段变化并要求确认，旧作业仍保持原版本。草稿写入使用 `expectedRevision` 防止覆盖并发修改。接口、边界、回滚与验证见 [F06 Studio 指南](docs/f06.md)；AI/脚本可用 `flowra invoke drafts.save`、`flowra invoke jobs.preview` 与 `flowra resources get draft` 读写同一份数据。
+
 优先级与分配算法按作业指定，默认 `priority=normal`、`algorithm=balanced@1`：
 
 ```text
@@ -128,8 +140,8 @@ flowchart LR
     R <--> K["状态与检查点"]
 ```
 
-- **操作路径** · Web 是日常主入口；F05a 已让 AI 和脚本通过[统一 JSON CLI](docs/ai-cli.md)发现并读写 F01–F05 的本地已有能力，带身份权限、幂等、确认、审计与覆盖清单。后续页面功能继续同步提供机器入口。
-- **扩展路径** · F05 已实现纯计算 `source` 与 `transform` 的 SDK v1、严格清单/表单校验、内容寻址目录与 WASM 隔离执行；CDC、聚合、输出端、持久状态和动态 Studio 表单继续沿用同一协议目标。
+- **操作路径** · Web 是日常主入口；F06 已交付本地 Studio 的节点表单、草稿、受限预览与节点列表。F05a 已让 AI 和脚本通过[统一 JSON CLI](docs/ai-cli.md)发现并读写本地已有能力，带身份权限、幂等、确认、审计与覆盖清单；F06 新增的草稿与预览同步提供机器入口。后续页面功能继续同步提供机器入口。
+- **扩展路径** · F05 已实现纯计算 `source` 与 `transform` 的 SDK v1、严格清单/表单校验、内容寻址目录与 WASM 隔离执行；F06 已让这些插件的表单由页面动态渲染。CDC、聚合、输出端、持久状态和更多 Studio 工作流继续沿用同一协议目标。
 - **作业调度** · 按作业选择 Worker 和资源规格，设置排队优先级，并选择负载均衡、分散部署、集中部署或轮询算法。
 - **部署目标** · 从首版起采用 Coordinator + 独立 Worker。任务只在 Worker 上执行；没有匹配的 Worker 时等待资源。
 
@@ -140,7 +152,8 @@ flowchart LR
 | 模块边界、部署和数据流 | [系统架构](docs/architecture.md) |
 | 指定执行节点、资源、作业优先级与调度算法 | [作业调度](docs/scheduling.md) |
 | Worker 注册、批量调度、连接复用与流量控制 | [通信协议](docs/workers.md) |
-| 向导、画布与异常处理 | [Studio 交互](docs/studio.md) |
+| Studio 当前实现：节点表单、草稿、受限预览、节点列表 | [F06 Studio 指南](docs/f06.md) |
+| 向导、画布与异常处理目标设计 | [Studio 交互](docs/studio.md) |
 | 使新插件出现在页面中 | [插件契约与扩展设计](docs/plugins.md) |
 | AI 与脚本查看/操作现有功能、管理 API 与覆盖清单 | [AI 全功能入口](docs/ai-cli.md) · [F05a 指南](docs/f05a.md) · [覆盖清单](docs/ai-coverage.json) |
 | 乱序、变更、恢复与数据一致性 | [流计算与 CDC](docs/streaming-cdc.md) |

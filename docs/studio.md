@@ -4,6 +4,57 @@
 
 Studio 是计划中的默认操作入口。用户完成首次同步时无需终端、SQL 或手写配置文件。首屏优先展示需要处理的异常和创建任务入口，已有任务按异常、等待资源、运行中、已暂停、已完成筛选。
 
+> **当前交付范围（F06）**：已实现本地开发版 Studio 的单页 Web 入口 `flowra-studio`，包括插件目录与节点列表、动态表单、草稿保存/重开与乐观并发、版本固定与切换确认、受限只读预览、错误定位和集群 Worker 列表；详见 [F06 实现与验收](f06.md)。本文其余“新建同步”“作业运行设置”“画布”和“任务中心”仍是目标设计，未实现的向导、连接/凭证管理、分配预览、暂停/恢复和回滚不会在页面或 API 中伪装成可用。
+
+## Material You 设计语言（Studio 前端强制规范）
+
+Studio 前端采用 **Material You（Material 3）设计语言**。现有实现是 [studio/app.css](../studio/app.css) 中一套原生 CSS 设计令牌与组件，配合 [studio/index.html](../studio/index.html) 和 [studio/app.js](../studio/app.js) 的内联 Material 图标；不是官方 Material Components Web 依赖，也不使用外部 CDN 字体或图标。后续 F06a、向导、画布和任务中心等 Studio 页面必须沿用下列令牌与组件规则，不再引入另一套视觉语言或按页面写死颜色。
+
+### 颜色角色与配色
+
+页面只使用 **角色令牌**，不直接使用十六进制颜色；组件通过 `var(--md-sys-color-*)` 取色，以保证浅色/深色、状态和对比度调整集中在一处。
+
+| 角色组 | 令牌 | 用途 |
+| --- | --- | --- |
+| 主色 | `primary`、`on-primary`、`primary-container`、`on-primary-container` | 主操作（保存、运行预览、添加节点）、品牌图形、焦点、选中态和强调图标 |
+| 次色 | `secondary`、`on-secondary`、`secondary-container`、`on-secondary-container` | 顶部导航当前项、默认 tonal 按钮、节点胶囊选中态、主题图标悬停 |
+| 第三色 | `tertiary`、`on-tertiary`、`tertiary-container`、`on-tertiary-container` | 信息提示、节点身份图标、类型 chip 和辅助视觉层次 |
+| 错误 | `error`、`on-error`、`error-container`、`on-error-container` | 校验错误、字段边框/提示、拒绝与危险操作文案 |
+| 表面与容器 | `surface`、`surface-container-lowest/low/container/high/highest`、`on-surface`、`on-surface-variant`、`outline`、`outline-variant` | 页面底色、目录/内容卡片、输入填充、表头、预览面板、分隔线和次级文本；用 tonal elevation 替代厚阴影/重边框 |
+| 反色与状态 | `inverse-surface`、`inverse-on-surface`、`inverse-primary`、`scrim`，以及扩展的 `success`/`warning` 及各自 container | Snackbar、原始 JSON 代码块；成功/等待状态用语义容器色 |
+
+Material You 的动态配色以 **种子色派生的调色板**体现：`html[data-theme]` 当前提供 `teal`（青瓷，默认）、`iris`（鸢尾，紫色基线）和 `amber`（琥珀）三套角色齐全的浅色方案。顶栏调色板图标按钮在浏览器本地切换配色并以 `localStorage` 的 `flowra-studio-theme` 记住选择（失败时自动回到默认 `teal`，不阻塞页面），对应 `data-theme` 和 `aria-label` 随主题更新。后续若接入更多种子色或壁纸取色，应生成完整色调角色并对所有角色做对比度测试，而不是只换主色。
+
+当前仅实现浅色方案；深色方案、系统 `prefers-color-scheme` 自动切换、壁纸/用户主色动态采样的 HCT 生成器和官方动态取色服务未交付，不能声明“完整动态取色”。状态色是 Material 角色之外的扩展语义令牌，保持与 error 区分；信息、警告、成功和普通文本必须成对使用容器色与 `on-*` 前景色。
+
+### 形状、层级与字体
+
+| 类别 | 规范（`app.css` 令牌） |
+| --- | --- |
+| 形状 | `--md-shape-xs` 4px、`sm` 8px、`md` 12px、`lg` 16px、`xl` 28px、`full` 999px。大卡片/空状态/面板 28px；内容卡片 20–24px；输入框 12px（多行 JSON 16px）；Chip 8px；按钮、搜索条、导航胶囊为 full pill；品牌标记和空状态图标使用 Material You 的表达性不对称圆角（如 `16 16 16 6`） |
+| 表面层级 | 页面用 `surface` + 顶部淡 primary-container 径向染色；目录面板 `surface-container-low`；主体编辑面板/插件卡 `surface-container-lowest`；输入框与表头 `surface-container-high/highest`；预览容器 `surface-container-low`；成功/错误/提示分别用对应 tonal container；卡片默认无重边框、无厚阴影，浮层 Snackbar 使用 `elevation-3` |
+| 字体 | 字体栈 `Roboto → Noto Sans SC → PingFang SC → Microsoft YaHei → Segoe UI → system-ui`；代码/JSON 用 `Roboto Mono → Cascadia Code → Consolas`。页面标题 32px、页面副标题 14px、面板标题 22–25px、卡片标题 17–19px、正文 14px、辅助文本 12px、控件标签 13px；通用字重 400/500，关键状态可用 600，避免大面积粗黑 |
+| 重点与可访问性 | 焦点统一使用 3px `primary` `:focus-visible` 外轮廓；错误字段同时使用 `error-container` 填充、2px `error` 内边框、`error` 标签/错误文本和可读错误路径，不能只靠颜色；正常/悬停/按下/禁用/`aria-busy` 状态均保留 |
+
+### 组件规范
+
+- **顶部应用栏**：品牌标记为主色圆角块，标题 21px/500；导航是置于 `surface-container` 轨道上的胶囊栈，每项带 Material 图标和文字，激活项使用 `secondary-container/on-secondary-container`，非激活项用 `on-surface-variant`；右侧会话 chips 为 8px 圆角 outlined assist chips，状态圆点带同色容器光晕；调色板切换为 40px 圆形 icon button。
+- **按钮**：默认 `.btn` 是 **tonal**（secondary-container）；`.btn.primary` 是 **filled**（primary/on-primary）；`.btn.outlined`、`.btn.ghost` 是 outlined/text 变体，危险操作使用 error-container 或 error 文本；全部为 pill 形状，高 40px（small 32px），带 Material 图标与文字间距、悬停 tonal 变化、按下轻微弹性缩放、禁用降低不透明度，支持键盘焦点。主要动作保持唯一：保存/运行预览为 filled，次要动作为 tonal/text。
+- **Chip 与状态**：`.badge` 是 8px 圆角的 tonal status chip，`accent` 用 primary-container、`ok` 用 success-container、`warn` 用 warning-container、`danger` 用 error-container、`info` 用 tertiary-container；可带 Material 图标。节点胶囊是 filter chip 形态，激活态用 secondary-container。
+- **搜索与输入**：目录搜索是 pill filled search bar（`surface-container-highest` + 搜索图标 + 聚焦 2px primary 内描边）；草稿名称/表单字段用 filled text field 形状（无边框底色，聚焦出现 primary 内描边，错误出现 error-container 底色/error 内描边）；数字、选择、多行 JSON 使用相同的形状和状态词汇；Secret 引用字段禁用并说明凭证库未启用。
+- **卡片与空状态**：插件卡、草稿卡、节点卡、预览结果和表单面板使用大圆角 tonal 容器；空状态包含 72px 的 container 色不对称圆角图标（照片/插件、添加、节点、草稿等分别使用语义图标），标题 22px/500，说明最多 560px 居中，并提供首选 tonal/filled 动作和次选 text 动作。
+- **反馈与错误**：通知/提示用 tonal `.notice`（info=tertiary、warn=warning、error=error、ok=success）；校验摘要是 20px 圆角 tonal block，同时显示错误码 chip、JSON Pointer 和消息；Snackbar 使用反色 surface，3px 左边色条区分成功/错误；预览等待、完成、失败均在预览面板内以 tonal 状态块呈现，不能只靠颜色。
+- **表格与代码**：结果表用 `surface-container-lowest` 背景、16px 圆角外框、`surface-container-high` 表头和细分隔线；原始 JSON `<pre>` 用 inverse-surface/inverse-on-surface、16px 圆角；长内容有界滚动/折叠。
+- **动效**：标准 eased `cubic-bezier(0.2, 0, 0, 1)` 用于颜色/背景/展开，弹性 `cubic-bezier(0.3, 1.25, 0.5, 1)` 仅用于品牌图形/按钮按下等小面积反馈；`prefers-reduced-motion: reduce` 关闭全部过渡和动画。
+
+### 实现位置与验证
+
+- 令牌与所有组件样式：[studio/app.css](../studio/app.css)（`[data-theme]` 角色方案、`--md-shape-*`、`--md-elevation-*`、`--md-motion-*`）。
+- Material 图标路径表与 `icon(name, size)`（使用 SVG DOM API，`aria-hidden="true"`、`focusable="false"`，不信任任何外部图标文本）、配色切换 `applyMaterialTheme` / `cycleMaterialTheme`：[studio/app.js](../studio/app.js)。
+- 顶部应用栏、导航胶囊、调色板 icon button 和品牌语义：[studio/index.html](../studio/index.html)。
+- 回归：`npm --prefix studio-e2e run check`、`npm --prefix studio-e2e test`。浏览器验收断言默认 `data-theme=teal`，点击切换为 `iris` 后刷新页面仍保留，继续循环到 `amber` 再回到 `teal`；F06 的全部交互、错误定位、预览恢复与截图验收仍通过。
+- 设计语言变更必须同时更新本节、[F06 证据](f06.md) 中的截图/验证说明和浏览器用例；不得只改 CSS 而不更新规范或回归截图。
+
 ## 新建同步
 
 | 步骤 | 用户操作 | 系统反馈与保护 |
@@ -41,21 +92,33 @@ Studio 是计划中的默认操作入口。用户完成首次同步时无需终�
 4. 保存时写入节点 ID、插件 ID、版本、参数和边。切换插件版本时先预览配置变化；未知字段或缺失插件保持原草稿可读，禁止静默重置。
 5. 新插件启用后按目录修订刷新列表。编辑中的任务保留已选版本，避免后台安装改变当前配置。
 
-### 计划中的管理 API
+### F06 已交付的本地 Studio API
 
-[F05a 的 AI 与自动化 CLI](ai-cli.md) 和 Studio 共用管理服务。每个页面同步提供全部可见信息和可执行动作的机器接口，包括图表数值、画布布局、动态选项、禁用原因和恢复步骤。用同一身份双向验证页面与 AI 的操作结果。下表仅列举部分接口。
+[F05a 的 AI 与自动化 CLI](ai-cli.md) 和 Studio 共用同一管理服务。页面只访问本地 `flowra-studio` 的同源 HTTP 代理；代理固定白名单读取配置中的令牌后调用 Coordinator 的 F05a 单行 JSON 管理协议。AI/脚本仍用 `flowra` 的 `resources`/`invoke` 访问同一资源、权限、幂等与审计，执行和预览不在 Coordinator 或 Studio 内运行。实现、字段与限制见 [f06.md](f06.md)。
 
 | 请求 | 用途 | 约束 |
 | --- | --- | --- |
-| `GET /api/v1/plugins` | 获取目录条目 | 条目沿用插件目录协议，服务端过滤权限 |
+| `GET /api/v1/plugins`、`GET /api/v1/plugins/{id@version}` | 获取插件摘要、目录 `revision` 与表单字段 | 条目沿用插件目录协议；目录描述读取不执行插件代码 |
+| `GET /api/v1/nodes` | 集群 Worker 节点列表 | 展示资源池、标签、能力、资源与已注册插件快照 |
+| `GET /api/v1/drafts`、`POST /api/v1/drafts`、`GET/PUT /api/v1/drafts/{id}` | 列出、新建、读取、保存草稿 | 通过 `resources.list/get draft` 与 `invoke drafts.save`；`PUT` 必须带 `expectedRevision`，冲突返回 `draft_conflict` |
+| `POST /api/v1/jobs/validate` | 校验插件作业草稿与当前调度约束 | 不创建作业、不占用资源；错误码和 `/config/...` / `/input/records/...` 路径回显到表单字段 |
+| `POST /api/v1/jobs/preview` | 提交受限只读预览作业 | 服务端分配 `preview-*` jobId；`transform` 输入最多 100 条；仅启用且已注册 Worker 的 source/transform 经调度执行；无目标写入 |
+| `GET /api/v1/jobs/{id}`、`GET /api/v1/runs/{runId}` | 查询预览/运行状态与等待原因 | 页面轮询；Worker 恢复后等待作业可继续，不静默放宽节点约束 |
+| `POST /api/v1/runs/{runId}/cancel` | 取消指定运行/预览 | 走 `jobs.cancel` 的权限、幂等与审计；只作用于指定运行 |
+| `GET /api/v1/studio` | 读取页面显示的 Coordinator、身份与角色 | Coordinator 离线时返回 `service_unavailable`，静态页面仍可打开并显示重试入口 |
+
+**本地开发边界**：`flowra-studio` 仅接受回环监听地址，默认使用配置中的管理身份文件；浏览器不保存管理令牌，没有登录会话来区分多个浏览器用户，不能当生产服务或经由端口转发暴露。严格 CSP 与不信任文本只作文本节点渲染，是所有动态内容的默认处理规则。
+
+### 后续里程碑计划中的 API
+
+以下接口属于后续设计，未在 F06 交付；字段和语义届时应与 AI 覆盖清单同步更新。
+
+| 请求 | 用途 | 约束 |
+| --- | --- | --- |
 | `POST /api/v1/connections/test` | 测试连接 | 使用凭证引用、限制目标和超时 |
-| `POST /api/v1/jobs/validate` | 校验草稿 | 返回节点、字段、错误代码和修复建议 |
 | `GET /api/v1/scheduling/options` | 查询可选池、节点、资源、优先级及算法 | 按权限过滤，返回算法版本和参数描述 |
 | `POST /api/v1/jobs/placement-preview` | 试算草稿分配 | 返回快照时刻、预计分配和原因，不占用槽位 |
-| `POST /api/v1/jobs/preview` | 样本预览 | 限行、限时、脱敏，不实例化写入端 |
 | `POST /api/v1/jobs/{id}/runs` | 启动发布版本 | 幂等请求键绑定任务与版本 |
-| `GET /api/v1/runs/{id}` | 查询运行状态快照 | 按权限返回等待原因和分配 |
-| `POST /api/v1/runs/{id}/cancel` | 取消指定运行 | 校验权限和幂等键，记录审计 |
 | `GET /api/v1/runs/{id}/events` | 订阅进度和运行事件 | 断线重连后可重新获取状态快照 |
 
 ## Worker 管理

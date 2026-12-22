@@ -9,12 +9,14 @@ use super::store::{
 use crate::Role;
 use crate::console::{Command, Submit};
 use crate::dispatch::{AlgorithmRef, DEFAULT_POOL, PLUGIN, Placement, Priority, UnitResources};
-use crate::plugin::{Package, PluginError, PluginRecord, RunPayload};
+use crate::plugin::{
+    Package, PluginError, PluginRecord, RunPayload, valid_plugin_id, valid_version,
+};
 use crate::runtime::{Runtime, plugin_summary, unix_ms};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -646,10 +648,12 @@ fn unavailable_reason(
         return Some("permission_denied");
     }
     match spec.id {
-        "jobs.validate" | "jobs.submit" | "jobs.cancel" | "runs.status" => {
+        "jobs.validate" | "jobs.submit" | "jobs.cancel" | "jobs.preview" | "runs.status" => {
             if runtime.role != Role::Coordinator {
                 Some("coordinator_only")
-            } else if matches!(spec.id, "jobs.cancel" | "runs.status") && !runtime.has_dispatch() {
+            } else if matches!(spec.id, "jobs.cancel" | "jobs.preview" | "runs.status")
+                && !runtime.has_dispatch()
+            {
                 Some("dispatch_unavailable")
             } else {
                 None
@@ -865,11 +869,6 @@ fn node_items(runtime: &Runtime) -> Vec<Value> {
     items
 }
 
-fn plugin_items(runtime: &Runtime) -> Result<Vec<Value>, ApiError> {
-    let (_, records) = runtime.plugin_list().map_err(ApiError::from_plugin)?;
-    Ok(records.iter().map(plugin_summary).collect())
-}
-
 fn plugin_detail(record: &PluginRecord) -> Value {
     let mut value = plugin_summary(record);
     if let Ok(form) = serde_json::to_value(&record.form) {
@@ -1054,6 +1053,28 @@ fn handle_resources_list(
                 json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
             ))
         }
+        "draft" => {
+            let offset = match parse_offset(params.cursor.as_deref()) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            match store.list_drafts(limit, offset) {
+                Ok((records, has_more)) => {
+                    let items: Vec<Value> = records.iter().map(draft_summary).collect();
+                    let next = has_more.then(|| (offset + limit).to_string());
+                    Ok((
+                        "items".into(),
+                        json!({"items": items, "nextCursor": next, "hasMore": has_more}),
+                    ))
+                }
+                Err(_) => Err(ApiError::failed("management_store_error")),
+            }
+        }
         "plugin" => {
             let offset = match parse_offset(params.cursor.as_deref()) {
                 Ok(offset) => offset,
@@ -1064,9 +1085,13 @@ fn handle_resources_list(
                     );
                 }
             };
-            let items = match plugin_items(runtime) {
-                Ok(items) => items,
+            let (revision, items) = match runtime.plugin_list() {
+                Ok((revision, records)) => (
+                    revision,
+                    records.iter().map(plugin_summary).collect::<Vec<_>>(),
+                ),
                 Err(error) => {
+                    let error = ApiError::from_plugin(error);
                     return simple_outcome(
                         error_response(request_id, &error, None),
                         audit("error", Some(error.code.clone())),
@@ -1085,7 +1110,7 @@ fn handle_resources_list(
             let (items, next) = page_items(items, offset, limit);
             Ok((
                 "items".into(),
-                json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
+                json!({"items": items, "nextCursor": next, "hasMore": next.is_some(), "revision": revision}),
             ))
         }
         "job" => {
@@ -1227,6 +1252,17 @@ fn job_failure(reason: &'static str) -> ApiError {
     }
 }
 
+fn draft_summary(value: &Value) -> Value {
+    json!({
+        "id": value["id"],
+        "revision": value["revision"],
+        "name": value["name"],
+        "createdAtMs": value["createdAtMs"],
+        "updatedAtMs": value["updatedAtMs"],
+        "nodeCount": value["nodes"].as_array().map_or(0, Vec::len),
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GetParams {
@@ -1317,6 +1353,10 @@ fn handle_resources_get(
                     .and_then(|items| items.iter().find(|item| item["id"] == id).cloned())
                     .ok_or_else(|| ApiError::failed("resource_not_found"))
             }
+            "draft" => store
+                .draft(&params.id)
+                .map_err(|_| ApiError::failed("management_store_error"))?
+                .ok_or_else(|| ApiError::failed("resource_not_found")),
             "operation" => store
                 .operation(&params.id)
                 .map_err(|_| ApiError::failed("management_store_error"))?
@@ -1614,6 +1654,12 @@ fn injective_target(
     runtime: &Runtime,
     input: &Value,
 ) -> Option<(&'static str, String)> {
+    if spec_id.starts_with("drafts.") {
+        return input
+            .get("id")
+            .and_then(Value::as_str)
+            .map(|id| ("draft", id.to_owned()));
+    }
     if spec_id.starts_with("plugins.") {
         if let (Some(id), Some(version)) = (
             input.get("id").and_then(Value::as_str),
@@ -2099,7 +2145,7 @@ fn handle_invoke_request(
             }
         };
         let made_at = unix_ms();
-        let execution = execute_mutation(runtime, spec, &params.input);
+        let execution = execute_mutation(runtime, store, caller, spec, &params.input);
         let (status, result, error) = match &execution {
             Ok((value, _)) => ("completed", Some(value.clone()), None),
             Err(error) => ("failed", None, Some(error.to_value())),
@@ -2313,6 +2359,153 @@ fn normalized_submit(submit: &Submit) -> Value {
     })
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DraftSaveInput {
+    id: String,
+    name: String,
+    nodes: Vec<DraftNodeInput>,
+    #[serde(default)]
+    edges: Vec<DraftEdgeInput>,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DraftNodeInput {
+    id: String,
+    plugin: DraftPluginRef,
+    config: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position: Option<DraftPosition>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct DraftPluginRef {
+    id: String,
+    version: String,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct DraftPosition {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct DraftEdgeInput {
+    from: String,
+    to: String,
+}
+
+fn save_draft(store: &mut Store, caller: &Caller, input: &Value) -> Result<Value, ApiError> {
+    let params: DraftSaveInput = serde_json::from_value(input.clone())
+        .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+    if !crate::config::valid_id(&params.id) {
+        return Err(ApiError::invalid("invalid_draft_id").path("/id"));
+    }
+    if params.name.trim().is_empty() || params.name.chars().count() > 120 {
+        return Err(ApiError::invalid("invalid_draft_name").path("/name"));
+    }
+    if params.nodes.len() > 32 {
+        return Err(ApiError::invalid("too_many_nodes").path("/nodes"));
+    }
+    let mut node_ids = BTreeSet::new();
+    for (index, node) in params.nodes.iter().enumerate() {
+        let base = format!("/nodes/{index}");
+        if !crate::config::valid_id(&node.id) || !node_ids.insert(node.id.as_str()) {
+            return Err(ApiError::invalid("invalid_node_id").path(format!("{base}/id")));
+        }
+        if !valid_plugin_id(&node.plugin.id) {
+            return Err(ApiError::invalid("invalid_plugin_id").path(format!("{base}/plugin/id")));
+        }
+        if !valid_version(&node.plugin.version) {
+            return Err(ApiError::invalid("invalid_version").path(format!("{base}/plugin/version")));
+        }
+        if !node.config.is_object() {
+            return Err(ApiError::invalid("invalid_type").path(format!("{base}/config")));
+        }
+        if let Some(position) = &node.position
+            && (!position.x.is_finite() || !position.y.is_finite())
+        {
+            return Err(ApiError::invalid("invalid_position").path(format!("{base}/position")));
+        }
+    }
+    if params.edges.len() > 64 {
+        return Err(ApiError::invalid("too_many_edges").path("/edges"));
+    }
+    for (index, edge) in params.edges.iter().enumerate() {
+        if edge.from == edge.to
+            || !node_ids.contains(edge.from.as_str())
+            || !node_ids.contains(edge.to.as_str())
+        {
+            return Err(ApiError::invalid("invalid_edge").path(format!("/edges/{index}")));
+        }
+    }
+    let core = serde_json::to_value(json!({
+        "name": params.name,
+        "nodes": params.nodes,
+        "edges": params.edges,
+    }))
+    .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+    if serde_json::to_vec(&core).is_ok_and(|bytes| bytes.len() > 256 * 1024) {
+        return Err(ApiError::invalid("draft_too_large").path("/nodes"));
+    }
+    let _ = caller;
+    store
+        .save_draft(&params.id, core, params.expected_revision, unix_ms())
+        .map_err(|error| match error {
+            "draft_conflict" => ApiError::conflict("draft_conflict"),
+            "draft_not_found" => ApiError::failed("draft_not_found"),
+            other => ApiError::failed(other),
+        })
+}
+
+fn preview_job(runtime: &Runtime, input: &Value) -> Result<Value, ApiError> {
+    let object = input
+        .as_object()
+        .ok_or_else(|| ApiError::invalid("invalid_type").path("/"))?;
+    if object.contains_key("jobId") {
+        return Err(ApiError::invalid("unknown_field").path("/jobId"));
+    }
+    let mut spec = input.clone();
+    let operation_id = new_op_id()?;
+    let preview_id = format!(
+        "preview-{}",
+        operation_id.strip_prefix("op_").unwrap_or(&operation_id)
+    );
+    spec["jobId"] = json!(preview_id);
+    let submit = submit_from_input(runtime, &spec)?;
+    let Some(run) = &submit.plugin else {
+        return Err(ApiError::invalid("preview_requires_plugin").path("/plugin"));
+    };
+    if run.operation == "transform"
+        && let Some(records) = run.input.get("records").and_then(Value::as_array)
+        && records.len() > 100
+    {
+        return Err(ApiError::invalid("preview_limit_exceeded").path("/input/records"));
+    }
+    let response = runtime
+        .execute(Command::Submit(submit))
+        .map_err(|_| ApiError::failed("runtime_error"))?;
+    if response["event"] == "job" {
+        Ok(response)
+    } else {
+        let reason = response["reason"].as_str().unwrap_or("invalid_job");
+        Err(job_failure(match reason {
+            "job_conflict" => "job_conflict",
+            "unsupported_algorithm" => "unsupported_algorithm",
+            "dispatch_unavailable" => "dispatch_unavailable",
+            "queue_full" => "queue_full",
+            _ => "invalid_job",
+        }))
+    }
+}
+
 fn validate_job_request(runtime: &Runtime, input: &Value) -> Result<Value, ApiError> {
     let submit = submit_from_input(runtime, input)?;
     let mut result = runtime.validate_submit(&submit).map_err(job_failure)?;
@@ -2346,6 +2539,8 @@ fn execute_read(runtime: &Runtime, spec: &OperationSpec, input: &Value) -> Resul
 
 fn execute_mutation(
     runtime: &Runtime,
+    store: &mut Store,
+    caller: &Caller,
     spec: &OperationSpec,
     input: &Value,
 ) -> Result<(Value, Option<PostAction>), ApiError> {
@@ -2376,6 +2571,8 @@ fn execute_mutation(
                 .map(|job| (job, None))
                 .map_err(job_failure)
         }
+        "jobs.preview" => preview_job(runtime, input).map(|job| (job, None)),
+        "drafts.save" => save_draft(store, caller, input).map(|draft| (draft, None)),
         "plugins.install" => {
             let params: PluginInstallInput = serde_json::from_value(input.clone())
                 .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;

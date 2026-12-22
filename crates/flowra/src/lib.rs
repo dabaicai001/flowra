@@ -7,6 +7,7 @@ mod management;
 mod plugin;
 mod queue;
 mod runtime;
+mod studio;
 
 use config::Config;
 pub use config::Role;
@@ -38,6 +39,10 @@ pub fn run(role: Role) -> ExitCode {
 
 pub fn run_cli() -> ExitCode {
     cli::run()
+}
+
+pub fn run_studio() -> ExitCode {
+    studio::run()
 }
 
 fn options(role: Role) -> Result<Option<(Config, bool)>, String> {

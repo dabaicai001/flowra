@@ -25,3 +25,24 @@ jobs:
         env:
           CARGO_TOOLCHAIN: stable
       - run: cargo +stable test --locked --workspace
+
+  studio:
+    # Playwright 1.60 installs Chromium on Ubuntu 24.04; the 26.04 runner is
+    # not supported by that pinned browser package yet.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: studio-e2e/package-lock.json
+      - run: npm ci --prefix studio-e2e --no-audit --no-fund
+      - run: npm --prefix studio-e2e exec -- playwright install --with-deps chromium
+      - run: cargo +stable build --locked --workspace --bins --examples
+      - run: npm --prefix studio-e2e run check
+      - run: npm --prefix studio-e2e test

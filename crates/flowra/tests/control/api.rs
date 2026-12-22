@@ -1542,3 +1542,166 @@ fn f01_no_control_mode_and_offline_config_validation_still_work() {
     );
     assert_eq!(validated["result"]["config"]["role"], "coordinator");
 }
+
+#[test]
+fn f06_drafts_and_preview_are_available_through_the_ai_cli() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("cluster");
+    let mut c = start_cluster(&dir, true);
+    let installed = ok_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &["invoke", "plugins.install", "--request-id", "f06-install"],
+        Some(&json!({"path": examples().join("normalize")})),
+    );
+    assert_eq!(installed["ok"], true);
+    let mut worker_a = worker(&dir, "a");
+    wait_health(&mut c, |v| v["workers"]["worker-a"].is_object());
+    let _ = wait_health(&mut worker_a, |v| v["lease"]["execution"].is_object());
+
+    let draft_input = json!({
+        "id": "draft-cli",
+        "name": "CLI 草稿",
+        "nodes": [{
+            "id": "node-cli",
+            "plugin": {"id":"org.flowra.example.normalize","version":"0.1.0"},
+            "config": {"column":"name","extra":0,"flag":false,"empty":""}
+        }],
+        "edges": []
+    });
+    let created = ok_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &[
+            "invoke",
+            "drafts.save",
+            "--request-id",
+            "draft-save-1",
+            "--json",
+        ],
+        Some(&draft_input),
+    );
+    assert_eq!(created["result"]["id"], "draft-cli");
+    assert_eq!(created["result"]["revision"], 1);
+    assert_eq!(created["result"]["nodes"][0]["config"]["extra"], 0);
+    assert_eq!(created["result"]["nodes"][0]["config"]["flag"], false);
+    assert_eq!(created["result"]["nodes"][0]["config"]["empty"], "");
+    let replay = ok_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &[
+            "invoke",
+            "drafts.save",
+            "--request-id",
+            "draft-save-1",
+            "--json",
+        ],
+        Some(&draft_input),
+    );
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["executionId"], created["executionId"]);
+    let (conflict_code, conflict) = run_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &[
+            "invoke",
+            "drafts.save",
+            "--request-id",
+            "draft-save-1",
+            "--json",
+        ],
+        Some(&json!({
+            "id":"draft-cli",
+            "name":"同键不同内容",
+            "nodes": draft_input["nodes"],
+            "edges": []
+        })),
+    );
+    assert_eq!(conflict_code, 1);
+    assert_eq!(conflict["error"]["code"], "request_conflict");
+    let list = ok_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &["resources", "list", "draft", "--json"],
+        None,
+    );
+    assert_eq!(list["result"]["items"][0]["id"], "draft-cli");
+    let get = ok_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &["resources", "get", "draft", "draft-cli", "--json"],
+        None,
+    );
+    assert_eq!(get["result"]["resource"]["revision"], 1);
+
+    let preview = json!({
+        "plugin": {"id":"org.flowra.example.normalize","version":"0.1.0"},
+        "config": {"column":"name"},
+        "input": {"records": [{"id":1,"name":"  Ada  "}]}
+    });
+    let submitted = ok_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &[
+            "invoke",
+            "jobs.preview",
+            "--request-id",
+            "preview-cli-1",
+            "--json",
+        ],
+        Some(&preview),
+    );
+    let job_id = submitted["result"]["job_id"].as_str().unwrap().to_owned();
+    assert!(job_id.starts_with("preview-"));
+    let run_id = submitted["result"]["run_id"].as_str().unwrap().to_owned();
+    let completed = wait_run(&dir, &run_id, "Completed");
+    assert_eq!(completed["result"]["records"][0]["clean_name"], "Ada");
+    assert_eq!(completed["job_id"], job_id);
+
+    let replay = ok_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &[
+            "invoke",
+            "jobs.preview",
+            "--request-id",
+            "preview-cli-1",
+            "--json",
+        ],
+        Some(&preview),
+    );
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["result"]["job_id"], job_id);
+    let too_many = json!({
+        "plugin": {"id":"org.flowra.example.normalize","version":"0.1.0"},
+        "config": {"column":"name"},
+        "input": {"records": (0..101).map(|id| json!({"id":id,"name":"  x  "})).collect::<Vec<_>>()}
+    });
+    let (limit_code, limited) = run_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &[
+            "invoke",
+            "jobs.preview",
+            "--request-id",
+            "preview-cli-limit",
+            "--json",
+        ],
+        Some(&too_many),
+    );
+    assert_eq!(limit_code, 2);
+    assert_eq!(limited["error"]["code"], "preview_limit_exceeded");
+    assert_eq!(limited["error"]["path"], "/input/records");
+
+    worker_a.stop("shutdown");
+    c.stop("shutdown");
+}
