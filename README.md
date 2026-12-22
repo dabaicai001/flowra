@@ -10,7 +10,7 @@
 
 **F09 · 多输入屏障、共享快照、持久提交决议、恢复与写入隔离（已验收：本地验证与 [`a85d5c4` 的 Windows、Ubuntu、Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51033332525) 通过）** Coordinator 管理 API/CLI 增加 `checkpoints.open/start/snapshot/prepare/resolve/recover/ackOutput` 与 `checkpointRun`/`checkpoint`/`snapshot` 资源：检查点固定到已发布计划版本，operator 上传严格 `flowra-state@1` 状态快照到共享 `checkpoints/` 目录（内容寻址 SHA-256、原子写入、中断临时文件清理），全部参与者准备且快照校验通过后原子记录 `commit` 决议与确定性清单，输出句柄按 `prepared→commit_pending→committed/aborted` 管理并可幂等确认。`recover` 原子递增执行代次并隔离旧代次写入：无提交决议时回滚到最后已提交检查点的位点/状态/句柄，已有决议时返回 `pendingOutputs` 由新代次幂等提交，绝不回滚已提交输出。Rust 库 `flowra::plan::barrier::BarrierAligner` 提供多输入屏障对齐与有界暂存；真实跨进程测试在快照阶段、决议前后强制终止 Coordinator 进程并核对位点、状态与输出句柄。真实连接器、目标写入、Worker 流任务调度与页面仍未交付，0.2 不授权发布。详见 [F09 指南](docs/f09.md) 与[验收摘要](docs/evidence/f09/acceptance.json)。
 
-**F10 · MySQL 8.0 单表快照（本地开发，待验证）** [源插件](connectors/mysql-source)通过现有目录和动态表单发现表、预检日志和权限、预览数据。管理员用 `jobs.submit` 的 `snapshot` 操作在指定 Worker 的独立 Python 进程读取 InnoDB 一致视图，按整数主键分片并暂存到本机 SQLite。需显式配置可信摘要和连接别名。插件控制协议升至 v6，请同时升级两端。增量合并、目标写入和同步向导尚未交付。见 [F10 配置、故障与取证](docs/f10.md)。
+**F10 · MySQL 8.0 单表快照（本地开发范围已验收）** [源插件](connectors/mysql-source)通过现有目录和动态表单发现表、预检日志和权限、预览数据。管理员用 `jobs.submit` 的 `snapshot` 操作在指定 Worker 的独立 Python 进程读取 InnoDB 一致视图，按整数主键分片并暂存到本机 SQLite。需显式配置可信摘要和连接别名。插件控制协议升至 v6，请同时升级两端。增量合并、目标写入和同步向导尚未交付。见 [F10 配置、故障与取证](docs/f10.md)。
 
 ## 本地试运行
 
