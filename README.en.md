@@ -4,7 +4,7 @@
 
 Flowra is an open-source Rust project for distributed stream processing and change data capture (CDC). The goal is to let people connect databases, preview transformations, start jobs and diagnose delays from a browser. Developers describe connectors and operators in code and metadata so that the same interface can present new plugins.
 
-**0.1 in development · F03b** — Local workers register over mutual TLS. The coordinator matches pools, worker allowlists, labels, capabilities and declared slots, CPU and memory, queues jobs by priority, offers four placement algorithms, dispatches batches of counter tasks and recovers job records after restart. CPU and memory are reservation limits rather than OS isolation. This build is for local testing. User operators, Studio and CDC are planned.
+**0.1 in development · F04** — Local workers register over mutual TLS. The coordinator matches pools, worker allowlists, labels, capabilities and declared slots, CPU and memory, queues jobs by priority, offers four placement algorithms, dispatches counters and direct synthetic record streams between two workers and recovers job records after restart. CPU and memory are reservation limits rather than OS isolation. This build is for local testing. User operators, Studio and CDC are planned.
 
 ## Local smoke test
 
@@ -37,6 +37,15 @@ status zoned
 ```
 
 It starts only on A; `cancel zoned` releases the slots. Changing `mode` to `preferred` lets it run on B while A is offline, recording `fallback` on each assignment. See the [F03a guide](docs/f03a.md) for waiting reasons and `blocked` diagnostics.
+
+With fresh development credentials and both workers online, try a direct transfer.
+
+```text
+submit stream 2 exchange
+status stream
+```
+
+Once the job is `Running`, enter `health` on both workers. Inspect `lease.execution.tasks[0].exchange` for direction, peer, increasing record counts and the sender's peak unacknowledged bytes. The default is 128 records per batch with a 32 KiB payload window. Run `cancel stream` on the coordinator to release both slots. Older fixtures need new certificates and configs in a fresh directory. See the [F04 guide and benchmark](docs/f04.md).
 
 Priority and placement algorithm are per-job options; defaults are `priority=normal` and `algorithm=balanced@1`:
 

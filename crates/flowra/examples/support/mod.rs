@@ -25,13 +25,23 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
 
     for name in ["coordinator", "worker-a", "worker-b"] {
         let server = name == "coordinator";
-        let mut params = CertificateParams::new(vec!["localhost".to_owned()])?;
+        let san = if server {
+            "localhost"
+        } else {
+            "exchange.flowra.invalid"
+        };
+        let mut params = CertificateParams::new(vec![san.to_owned()])?;
         params.distinguished_name.push(DnType::CommonName, name);
         params.extended_key_usages.push(if server {
             ExtendedKeyUsagePurpose::ServerAuth
         } else {
             ExtendedKeyUsagePurpose::ClientAuth
         });
+        if !server && dispatch {
+            params
+                .extended_key_usages
+                .push(ExtendedKeyUsagePurpose::ServerAuth);
+        }
         params.not_before = (SystemTime::now() - Duration::from_secs(60)).into();
         params.not_after = (SystemTime::now() + Duration::from_secs(86400)).into();
         let pair = KeyPair::generate()?;
@@ -60,9 +70,18 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
                 } else {
                     ("beta", "west")
                 };
+                let peer = if name == "worker-a" {
+                    "worker-b"
+                } else {
+                    "worker-a"
+                };
+                config["control"]["exchange"] = json!({
+                    "peers": { (peer): format!("{peer}.der") },
+                    "batch_records": 128, "consume_delay_ms": 0
+                });
                 config["control"]["resources"] = json!({
                     "slots": 2,
-                    "capabilities": ["probe", extra],
+                    "capabilities": ["probe", extra, "exchange"],
                     "pool": "default",
                     "labels": {"tier": "dev", "zone": zone},
                     "cpuMillis": 2000,

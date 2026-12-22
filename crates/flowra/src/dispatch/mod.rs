@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_UNITS: u8 = 8;
 pub const PROTOCOL: u16 = 3;
+pub const EXCHANGE_PROTOCOL: u16 = 4;
+pub const EXCHANGE: &str = "exchange";
 pub const DEFAULT_POOL: &str = "default";
 pub const MAX_CPU_MILLIS: u32 = 1_000_000;
 pub const MAX_MEMORY_MIB: u64 = 1_048_576;
@@ -24,6 +26,8 @@ const MAX_WORKERS: usize = 64;
 pub struct Resources {
     pub slots: u8,
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exchange_peers: Vec<String>,
     #[serde(default = "default_pool")]
     pub pool: String,
     #[serde(default)]
@@ -46,8 +50,24 @@ fn valid_labels(labels: &BTreeMap<String, String>) -> bool {
 }
 
 impl Resources {
+    pub fn protocol(&self) -> u16 {
+        if self.exchange_peers.is_empty() {
+            PROTOCOL
+        } else {
+            EXCHANGE_PROTOCOL
+        }
+    }
+
     pub fn valid(&self) -> bool {
         (1..=MAX_UNITS).contains(&self.slots)
+            && self.capabilities.iter().any(|c| c == EXCHANGE) != self.exchange_peers.is_empty()
+            && self.exchange_peers.len() <= 8
+            && self
+                .exchange_peers
+                .iter()
+                .all(|id| crate::config::valid_id(id))
+            && self.exchange_peers.iter().collect::<BTreeSet<_>>().len()
+                == self.exchange_peers.len()
             && (1..=MAX_LABELS).contains(&self.capabilities.len())
             && self.capabilities.iter().all(|c| crate::config::valid_id(c))
             && self.capabilities.iter().collect::<BTreeSet<_>>().len() == self.capabilities.len()
@@ -190,6 +210,14 @@ pub enum Action {
         resources: UnitResources,
     },
     Start,
+    Listen {
+        peer: String,
+    },
+    Send {
+        peer: String,
+        port: u16,
+    },
+    Inspect,
     Cancel,
 }
 
@@ -201,11 +229,13 @@ pub struct Order {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     Reserved,
     Rejected,
     Running,
+    Listening { port: u16 },
+    Connecting,
     Released,
     Failed,
 }
@@ -227,6 +257,14 @@ pub fn matches_batch(orders: &[Order], receipts: &[Receipt]) -> bool {
                         Action::Reserve { .. },
                         Outcome::Reserved | Outcome::Rejected
                     ) | (Action::Start, Outcome::Running | Outcome::Failed)
+                        | (
+                            Action::Listen { .. },
+                            Outcome::Listening { port: 1.. } | Outcome::Failed
+                        )
+                        | (
+                            Action::Send { .. } | Action::Inspect,
+                            Outcome::Connecting | Outcome::Running | Outcome::Failed
+                        )
                         | (Action::Cancel, Outcome::Released)
                 )
         })
@@ -240,6 +278,7 @@ mod tests {
         Resources {
             slots,
             capabilities: vec!["probe".into()],
+            exchange_peers: vec![],
             pool: DEFAULT_POOL.into(),
             labels: BTreeMap::from([("zone".into(), "east".into())]),
             cpu_millis: cpu,

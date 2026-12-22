@@ -1,7 +1,7 @@
 use super::store::Store;
 use super::{
-    Action, AlgorithmRef, Allocation, Candidate, MAX_UNITS, Node, Nodes, Order, Outcome, Placement,
-    PlacementMode, Priority, Receipt, UnitResources,
+    Action, AlgorithmRef, Allocation, Candidate, EXCHANGE, MAX_UNITS, Node, Nodes, Order, Outcome,
+    Placement, PlacementMode, Priority, Receipt, UnitResources,
 };
 use crate::config::valid_id;
 use crate::console::Command;
@@ -50,6 +50,10 @@ struct Binding {
     fallback: Option<String>,
     #[serde(skip)]
     fence: Option<Instant>,
+    #[serde(skip)]
+    port: Option<u16>,
+    #[serde(skip)]
+    connecting: bool,
 }
 
 /// Why a pending job has not been placed yet. Kept in memory only; every
@@ -106,6 +110,7 @@ impl Job {
         valid_id(&self.job_id)
             && valid_id(&self.run_id)
             && valid_id(&self.capability)
+            && (self.capability != EXCHANGE || self.units == 2)
             && valid_id(&self.pool)
             && self.placement.valid()
             && self.per_unit.valid()
@@ -162,6 +167,11 @@ impl Job {
         match receipt.outcome {
             Outcome::Reserved => self.assignments[index].stage = Stage::Reserved,
             Outcome::Running => self.assignments[index].stage = Stage::Running,
+            Outcome::Listening { port } => {
+                self.assignments[index].port = Some(port);
+                self.assignments[index].connecting = true;
+            }
+            Outcome::Connecting => self.assignments[index].connecting = true,
             Outcome::Rejected => {
                 self.assignments.remove(index);
                 self.rejected.push((key.unit, worker.to_owned()));
@@ -231,6 +241,41 @@ impl Job {
             && self.labels_match(node)
     }
 
+    // An exchange needs two distinct, mutually trusted nodes. Check the
+    // second endpoint before committing to a first choice, including re-plans.
+    fn has_peer(
+        &self,
+        id: &str,
+        nodes: &Nodes,
+        free: &BTreeMap<String, UnitResources>,
+        additions: &[Binding],
+    ) -> bool {
+        let peers = &nodes[id].resources.exchange_peers;
+        let trusts = |other: &str| {
+            other != id
+                && peers.iter().any(|p| p == other)
+                && nodes
+                    .get(other)
+                    .is_some_and(|n| n.resources.exchange_peers.iter().any(|p| p == id))
+        };
+        if let Some(fixed) = self.assignments.iter().chain(additions).next() {
+            return trusts(&fixed.worker);
+        }
+        peers.iter().any(|other| {
+            trusts(other)
+                && self.hard_match(&nodes[other])
+                && (self.placement.mode != PlacementMode::Required
+                    || self.placement.worker_ids.contains(other))
+                && free
+                    .get(other)
+                    .is_some_and(|amount| self.per_unit.fits(amount))
+                && !self
+                    .rejected
+                    .iter()
+                    .any(|(unit, worker)| *unit == 1 && worker == other)
+        })
+    }
+
     fn candidates<'a>(
         &self,
         unit: u8,
@@ -242,6 +287,7 @@ impl Job {
             .iter()
             .filter_map(|(id, node)| {
                 if !self.hard_match(node)
+                    || (self.capability == EXCHANGE && !self.has_peer(id, nodes, free, additions))
                     || self
                         .rejected
                         .iter()
@@ -342,6 +388,8 @@ impl Job {
             stage: Stage::Requested,
             fallback: fallback.map(str::to_owned),
             fence: None,
+            port: None,
+            connecting: false,
         }))
     }
 
@@ -381,6 +429,13 @@ impl Job {
             .collect();
         if labelled.is_empty() {
             return Wait::simple("labels_unavailable");
+        }
+        if self.capability == EXCHANGE
+            && !labelled
+                .iter()
+                .any(|(id, _)| self.has_peer(id, nodes, free, &[]))
+        {
+            return Wait::simple("exchange_peer_unavailable");
         }
         let balances: Vec<_> = labelled
             .iter()
@@ -471,6 +526,25 @@ impl Job {
                     capability: self.capability.clone(),
                     resources: self.per_unit,
                 },
+                (Phase::Starting | Phase::Running, _) if self.capability == EXCHANGE => {
+                    let Some(other) = self.assignments.iter().find(|a| a.unit != b.unit) else {
+                        continue;
+                    };
+                    if b.connecting || b.stage == Stage::Running {
+                        Action::Inspect
+                    } else if b.unit == 1 {
+                        Action::Listen {
+                            peer: other.worker.clone(),
+                        }
+                    } else if let Some(port) = other.port {
+                        Action::Send {
+                            peer: other.worker.clone(),
+                            port,
+                        }
+                    } else {
+                        continue;
+                    }
+                }
                 (Phase::Starting, Stage::Reserved) => Action::Start,
                 (Phase::Recovering | Phase::Cancelling, _) => Action::Cancel,
                 _ => continue,
@@ -616,7 +690,11 @@ impl Scheduler {
         for job in &self.active {
             job.orders(id, session, &mut orders);
         }
-        orders.sort_by_key(|order| !matches!(order.action, Action::Cancel));
+        orders.sort_by_key(|order| match order.action {
+            Action::Cancel => 0,
+            Action::Inspect => 2,
+            _ => 1,
+        });
         Ok(orders)
     }
 
@@ -650,6 +728,7 @@ impl Scheduler {
                     return Ok(rejected(&request.id, "unsupported_algorithm"));
                 }
                 if !(1..=MAX_UNITS).contains(&request.units)
+                    || (request.capability == EXCHANGE && request.units != 2)
                     || !valid_id(&request.capability)
                     || !valid_id(&request.pool)
                     || !request.placement.valid()
@@ -740,6 +819,7 @@ mod tests {
                     Node {
                         session: format!("session-{id}"),
                         resources: Resources {
+                            exchange_peers: vec![],
                             slots: *slots,
                             capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
                             pool: (*pool).to_owned(),
@@ -818,6 +898,41 @@ mod tests {
             .find(|job| job.job_id == id)
             .and_then(|job| job.assignments.first())
             .map(|binding| binding.worker.clone())
+    }
+
+    #[test]
+    fn poll_prioritizes_cancel_over_reservation_and_observation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 4).unwrap();
+        let mut nodes = nodes(&[
+            ("a", 3, 3000, 3072, "default", &[EXCHANGE, "probe"], &[]),
+            ("b", 1, 1000, 1024, "default", &[EXCHANGE], &[]),
+        ]);
+        nodes.get_mut("a").unwrap().resources.exchange_peers = vec!["b".into()];
+        nodes.get_mut("b").unwrap().resources.exchange_peers = vec!["a".into()];
+        scheduler
+            .handle(&Command::Submit(submit("flow", 2, EXCHANGE)), &nodes)
+            .unwrap();
+        let flow = &mut scheduler.active[0];
+        assert_eq!(flow.assignments.len(), 2);
+        flow.phase = Phase::Running;
+        flow.deadline = None;
+        for binding in &mut flow.assignments {
+            binding.stage = Stage::Running;
+        }
+        for name in ["reserve", "cancel"] {
+            scheduler
+                .handle(&Command::Submit(submit(name, 1, "probe")), &nodes)
+                .unwrap();
+        }
+        scheduler
+            .handle(&Command::Cancel("cancel".into()), &nodes)
+            .unwrap();
+        let orders = scheduler.poll(&nodes, "a", "session-a", &[]).unwrap();
+        assert_eq!(orders.len(), 3);
+        assert!(matches!(orders[0].action, Action::Cancel));
+        assert!(matches!(orders[1].action, Action::Reserve { .. }));
+        assert!(matches!(orders[2].action, Action::Inspect));
     }
 
     #[test]

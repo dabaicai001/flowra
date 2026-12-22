@@ -1,4 +1,5 @@
 use super::{COORDINATOR, Process, WORKER, exchange, peer, start_cluster, wait_health};
+mod exchange_tests;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -193,6 +194,13 @@ fn resource_protocol_cannot_fall_back_to_heartbeat_only() {
         "invalid_message"
     );
     let mut v2 = registration();
+    let mut exchange_v3 = registration();
+    exchange_v3["resources"]["capabilities"] = json!(["exchange"]);
+    exchange_v3["resources"]["exchangePeers"] = json!(["worker-b"]);
+    assert_eq!(
+        exchange(&mut peer(&address, &dir, &dir), exchange_v3)["reason"],
+        "incompatible_version"
+    );
     v2["min_version"] = json!(2);
     v2["max_version"] = json!(2);
     assert_eq!(
