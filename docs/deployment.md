@@ -1,0 +1,251 @@
+# Flowra 0.1 部署与运行手册
+
+[项目首页](../README.md) · [路线图](roadmap.md) · [开发排期](development-plan.md) · [排障手册](troubleshooting.md) · [F07 验收记录](f07.md)
+
+**适用范围：** Flowra 0.1 本地开发环境（F01–F07）。本手册描述能够从空目录构建、生成隔离开发配置、启动一个 Coordinator、多个独立 Worker、Studio 和管理 CLI 的步骤。**0.1 不是生产发行版**：只支持回环地址、单 Coordinator、本地 SQLite 与本地文件凭据，未实现高可用、远程访问、多用户登录或操作系统级资源隔离。目标部署架构见[系统架构](architecture.md)。
+
+## 1. 已验证环境与前置条件
+
+| 项目 | 要求 / 0.1 实测 |
+| --- | --- |
+| 操作系统 | Windows x64（Windows 11 10.0.26300 本地验收）；Ubuntu 24.04（Studio CI）。控制与数据通道限定 IPv4 回环 |
+| Rust | stable 1.98.0，`edition = "2024"`；使用仓库 `Cargo.lock` 的 `--locked` 构建 |
+| 构建工具 | C/C++ 编译工具链与 CMake（`aws-lc-rs` 需要）；从源码重建示例插件另需 `wasm32-unknown-unknown` 目标与 Python 3；仓库已提交 `examples/plugins/*/plugin.wasm`，日常部署无需重建 |
+| Node.js | 仅浏览器 E2E 需要；本地验收为 Node 24.22.0、Playwright 1.60.0 Chromium；CI 使用 Node 22 |
+| 网络 | 本机回环 TCP 端口；生成的开发证书有效期为一天。不需要外网、数据库、账号或外部凭证 |
+| 磁盘 | 构建目录 `target/`（数 GB）以及运行目录 `run/cluster/`；运行数据为本地 SQLite 与插件文件 |
+
+同一台主机只运行本手册描述的开发集群；不要复用生产数据、真实账号或真实连接串。运行的配置、证书、令牌和 SQLite 文件不要提交到版本库。
+
+## 2. 组件与拓扑
+
+```text
+浏览器 ──HTTP 127.0.0.1:9752──▶ flowra-studio（只代理 /api/v1/*）
+                                      │ 回环管理 API（令牌只在代理进程内）
+                                      ▼
+flowra CLI ──回环管理 API──▶ flowra-coordinator ──TLS 1.3 控制长连接──▶ flowra-worker × N
+   │                              │ jobs.sqlite / management.sqlite / plugins/（本地共享目录）
+   └──回环管理 API──▶ 各 Worker（可读自身 execution、reload、shutdown 等）
+
+Worker A ⇄ Worker B：独立的有界数据通道（F04 合成记录直传），业务记录不经过 Coordinator。
+```
+
+| 可执行文件 | 角色与职责 | 监听 / 连接 | 持久化与共享 |
+| --- | --- | --- | --- |
+| `flowra-coordinator` | 唯一调度器；排队、分配、资源预留、幂等操作、目录与审计 | `control.address` 为 Worker 接入监听；`management.address` 为回环管理监听 | `control.job_store` → `jobs.sqlite`；`management.store` → `management.sqlite`；`control.plugins` → 共享插件目录 |
+| `flowra-worker` | 在不少于一个独立进程中执行 probe、exchange、插件作业 | 主动连接 `control.address`；`management.address` 读取自身状态 | 与 Coordinator 指向同一个 `control.plugins` 目录；不写 `jobs.sqlite` |
+| `flowra-studio` | 嵌入式 Studio 页面与同源 HTTP 代理；不执行插件、不直接改库 | 回环 `--listen`，默认 `127.0.0.1:9752` | 读取 Coordinator 配置中的 `management` 令牌与发现文件；草稿由管理 API 保存在 `management.sqlite` |
+| `flowra` | 非交互 JSON CLI；能力发现、读取、`invoke`、校验/提交、运行状态与取消 | 依 `--config` 找对应进程的 `management` 发现文件 | 不保存业务数据；幂等、操作记录与审计由目标进程保存 |
+
+只有 Coordinator 可以被多个 Worker 与控制台访问；Studio 和 CLI 都依赖同一套管理 API 与权限模型。**没有 Worker 时作业只能等待，不会在 Coordinator 内执行。**
+
+## 3. 从空环境初始化
+
+以下以仓库位于 `D:\flowra`（Windows）为例；Linux/macOS 将可执行文件后缀和路径分隔符换为对应形式。
+
+### 3.1 构建
+
+```powershell
+Set-Location D:\flowra
+$env:CARGO_BUILD_JOBS = "1"   # 内存有限的机器可限制并行度；不是必需
+cargo build --locked --workspace --bins --examples
+```
+
+生成的二进制在 `target\debug\`：`flowra-coordinator.exe`、`flowra-worker.exe`、`flowra-studio.exe`、`flowra.exe`；初始化示例在 `target\debug\examples\dev_cluster.exe`。Linux/macOS 无 `.exe`。
+
+验证构建：
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+### 3.2 生成隔离的开发凭据与配置
+
+```powershell
+D:\flowra\target\debug\examples\dev_cluster.exe
+```
+
+在**当前工作目录**下生成 `run/cluster/`（不覆盖已有目录，已存在时失败退出）。不要把该目录生成在已有生产或验收现场上。内容如下：
+
+| 文件 | 用途 |
+| --- | --- |
+| `coordinator.json`、`worker-a.json`、`worker-b.json` | 三个进程的配置；`worker-a`/`worker-b` 的节点 ID、标签、槽位与直传对端各不相同 |
+| `ca.der`、`*.der`、`*.key` | 一天有效的开发 CA 与服务端/客户端证书；私钥明文只用于本地开发 |
+| `admin.token`、`viewer.token` | 32 字节随机的管理身份令牌（只写进对应进程可读的配置引用，不进入页面或日志） |
+| `plugins/` | 共享插件目录（启动时不存在则创建；安装后放入内容寻址产物） |
+| 运行时生成：`coordinator.management.json`、`worker-a.management.json`、`worker-b.management.json` | 各进程实际管理地址、角色与 PID；不含令牌 |
+| 运行时生成：`jobs.sqlite`、`management.sqlite` | 作业与调度账本；管理请求幂等、操作、审计、草稿与确认 |
+
+若需放在其他运行目录，从该目录执行同一 `dev_cluster` 可执行文件即可；后续把 `--config` 指向其真实路径。生成器使用固定控制端口 `127.0.0.1:9751`。端口被占用或要从零重建时：
+
+1. 停止该目录的全部进程并做好需要保留的备份。
+2. 将旧 `run/cluster` 移走（不要在有活动进程时删除）；在空闲端口上重新生成，或复制一套新目录后把三个配置的 `control.address` 统一改成同一空闲回环端口。
+3. 不同集群不要共用令牌、证书、节点 ID、数据库或插件目录。
+
+也可在仓库根直接运行 `cargo run --locked --example dev_cluster`，结果同样是仓库根的 `run/cluster`。`dev_cluster` 只用于本地开发；生产身份、证书签发和轮换尚未实现。
+
+## 4. 启动、验证与停止
+
+### 4.1 启动顺序
+
+在仓库根目录（与生成的 `run/cluster` 对应）打开独立终端：
+
+```powershell
+# 终端 1：Coordinator（必须最先启动；--console 从标准输入读取开发命令）
+D:\flowra\target\debug\flowra-coordinator.exe --config run\cluster\coordinator.json --console
+
+# 终端 2、3：两个独立 Worker 进程
+D:\flowra\target\debug\flowra-worker.exe --config run\cluster\worker-a.json --console
+D:\flowra\target\debug\flowra-worker.exe --config run\cluster\worker-b.json --console
+
+# 终端 4：Studio 页面与代理
+D:\flowra\target\debug\flowra-studio.exe --config run\cluster\coordinator.json --listen 127.0.0.1:9752
+```
+
+进程启动后标准输出先打印一行 `event:"started"` JSON 日志；Worker 随后在约 200 ms 内自动注册并通过心跳续租（租约 3 秒）。`--console` 只用于开发手测；不使用 `--console` 时进程不监听标准输入，适合后台运行。Studio 打印 `studio_started` 后浏览器打开 `http://127.0.0.1:9752`。**先启动协调端/Worker，再打开 Studio 或 CLI**：在线管理接口只在进程运行期间可用。
+
+### 4.2 最小健康检查
+
+将构建出的 `target\debug` 加入 `PATH`（或使用其绝对路径）后，以下只读命令应返回退出码 0 与单个 JSON 对象：
+
+```sh
+flowra --config run/cluster/coordinator.json capabilities --json
+flowra --config run/cluster/coordinator.json --identity viewer capabilities --json
+flowra --config run/cluster/coordinator.json resources list node --json
+flowra --config run/cluster/coordinator.json resources list process --json
+flowra --config run/cluster/worker-a.json resources list node --json
+flowra --config run/cluster/coordinator.json invoke process.health --json
+flowra --config run/cluster/coordinator.json config validate --json
+```
+
+预期：`capabilities` 列出 8 个资源类型与 13 个操作；`resources list node` 返回 `worker-a` 与 `worker-b`，各有 `session`/`seq`/`resources`；Worker 自读节点时出现 `execution.capacity/reserved/free`。如果返回退出码 4 和 `service_unavailable`，按[排障手册](troubleshooting.md#2-先判断哪一层不可用)逐层检查。
+
+### 4.3 安装示例插件并让 Worker 使用
+
+仓库已带可安装的示例插件目录：`examples/plugins/normalize`（0.1.0）、`examples/plugins/normalize-v2`（0.2.0）、`examples/plugins/synthetic-source`。安装路径由 **Coordinator 进程按自己的工作目录解析**，推荐传绝对路径。
+
+准备 `install.json`（路径按实际仓库位置替换）：
+
+```json
+{ "path": "D:\\flowra\\examples\\plugins\\normalize" }
+```
+
+```powershell
+Get-Content install.json -Raw | flowra --config run\cluster\coordinator.json invoke plugins.install --request-id install-normalize --json
+flowra --config run\cluster\coordinator.json plugins list --json
+flowra --config run\cluster\coordinator.json --identity viewer plugins list --json
+```
+
+- 安装会校验清单/表单/schema/产物摘要、保存不可变版本并递增目录修订号；同 `--request-id` 同输入重放返回原响应，修改输入返回 `request_conflict`。
+- 新安装或启停插件后，**运行中的 Worker 不会自动更新已注册快照**。在 Worker 控制台输入 `reload`，或以管理员身份调用 Worker 的管理接口：`flowra --config run/cluster/worker-a.json invoke process.reload --request-id reload-a --json`。等待其重新连接并注册插件摘要。未 reload 的作业会以 `plugin_unavailable` 等待，不会换版本或绕过约束。
+- Studio 点“刷新目录”或用 `GET /api/v1/plugins` 读取同一目录；在页面完成节点表单、草稿保存、运行设置、试算与受限预览。完整的交互见 [Studio 指南](f06.md)、[F06a 运行设置](f06a.md)。
+
+### 4.4 正常停止
+
+按 **先 Studio（可选）→ Worker → Coordinator** 的顺序停止：
+
+- 控制台输入 `shutdown` 或发送 Ctrl+C；进程打印 `stopped` 后退出（正常退出码 0）。
+- 或用管理 CLI 的受确认操作（需要管理员）：先 `flowra --config run/cluster/coordinator.json invoke process.shutdown --dry-run --json`，从 `result.confirmation.token` 读取一次性令牌，再 `flowra ... invoke process.shutdown --request-id stop-1 --confirm TOKEN --json`。令牌绑定身份、操作、输入指纹与时长（默认 60 秒；配置项 `management.confirmationTtlMs`）；完整字段见 [F05a 接口](f05a.md)。
+- 强制终止进程（任务管理器/`kill -9`）可模拟故障：Worker 的租约会在最多约 3 秒后过期并在 Coordinator 节点列表消失；重启会建立新 `session`。但强杀不会执行清理逻辑，可能有残留发现文件或未落盘数据，仅用于故障演练。
+
+不要在停止前删除或覆盖 `jobs.sqlite`、`management.sqlite` 或 `plugins/`；需要保留草稿、幂等结果、审计与任务历史时先按第 6 节备份。
+
+## 5. 配置参考
+
+配置必须为 UTF-8 JSON，大小不超过 16 KiB，未知字段会被拒绝。顶层字段：
+
+| 字段 | 适用角色 | 说明 |
+| --- | --- | --- |
+| `role` | 两者 | `coordinator` 或 `worker`，必须与可执行文件一致 |
+| `node_id` | 两者 | 1–64 字符 `[A-Za-z0-9._-]`；也是默认发现文件名与日志身份 |
+| `max_pending` | Coordinator | 排队上限，默认 `1024`，范围 `1..=65536`；Worker 不允许设置 |
+| `control` | 两者 | 可选；省略即 F01 无控制/无调度器模式（只适合兼容性验证，不是 0.1 完整功能） |
+| `management` | 两者 | 可选；省略则该进程不提供管理 API，CLI 只能对其做本地 `config validate` |
+
+`control` 内的 `ca`、`certificate`、`key`、`job_store`、`plugins` 以及 `management` 的 `store`、`tokenFile`、`discovery` 都相对**配置文件所在目录**解析。不要只复制 JSON 而漏掉同目录的证书/令牌。
+
+### 5.1 `control`
+
+| 字段 | 说明 |
+| --- | --- |
+| `address` | 必须为回环地址。Coordinator 可写 `127.0.0.1:9751` 或 `127.0.0.1:0` 让系统选端口；Worker 必须是 Coordinator 实际可达的非零回环端口 |
+| `ca`、`certificate`、`key` | 开发 CA 与节点证书/私钥文件，相对配置目录；Coordinator 的 `workers` 是允许的 Worker ID → 其客户端证书文件（1–32 个） |
+| `workers` | 仅 Coordinator；开发生成器为 `worker-a`、`worker-b` 各绑定一张证书。新增 Worker 必须同时配置证书与 ID 绑定，否则 TLS/注册会被拒绝 |
+| `job_store` | 仅 Coordinator 可设；持久化作业与调度记录的文件名（如 `jobs.sqlite`）。省略则无持久作业调度 |
+| `plugins` | 共享插件目录；Coordinator 与每个 Worker 必须指向同一实际目录。Worker 使用插件还需 `resources.capabilities` 含 `"plugin"` |
+| `resources` | 仅 Worker；`slots` 1–8、`capabilities` 1–8 个唯一能力名（`probe`/`alpha`/`beta`/`exchange`/`plugin` 等）、`pool`（默认 `default`）、`labels` 最多 8 个键值对、`cpuMillis` 1–1000000、`memoryMiB` 1–1048576。**只用于调度预留账本，不设置 cgroup/Job Object 等 OS 限额** |
+| `exchange` | 可选，仅需要 F04 直传的 Worker；含 `peers`（对端 ID → 证书文件）、`batch_records`、`consume_delay_ms` 等。启用后 `exchangePeers` 由该配置派生，`capabilities` 必须同时具有 `exchange`；同一对角色两端需互列并持有可用于数据服务端的证书。详见 [F04 文档](f04.md) |
+
+`resources.plugins`、`resources.exchangePeers` 是运行派生字段，不能直接写在配置中。节点的资源、标签、能力和插件摘要会进入注册快照；`reload` 或重启后才会刷新。修改静态配置须重启对应进程，同时遵守证书、数据目录和版本兼容要求。
+
+### 5.2 `management`
+
+```json
+{
+  "management": {
+    "address": "127.0.0.1:0",
+    "store": "management.sqlite",
+    "confirmationTtlMs": 60000,
+    "identities": {
+      "admin": { "role": "admin", "tokenFile": "admin.token" },
+      "viewer": { "role": "viewer", "tokenFile": "viewer.token" }
+    }
+  }
+}
+```
+
+- `address` 必须是回环地址；写端口 `0` 时实际地址写入发现文件。
+- `store` 为本地 SQLite 文件（默认 `management.sqlite`），集中保存幂等请求、操作记录、审计事件、确认令牌与草稿；不要与 `job_store` 混用同一文件。
+- `identities` 1–8 个、至少一个 `admin`；名称与 `node_id` 规则一致。`tokenFile` 是普通文件（拒绝符号链接），内容为 16–256 个 ASCII 图形字符，不含引号或反斜杠，文件不超过 4 KiB。令牌只用于**本地开发管理**，不能放进日志、截图或版本库。
+- `discovery` 可选，相对文件名；默认 `<node_id>.management.json`。文件由进程以临时文件+重命名发布，包含实际 `address`、`nodeId`、`role`、`pid`、`startedAtMs`，不含令牌；CLI/Studio 依它连接管理 API。
+- `confirmationTtlMs` 默认 60000，范围 10–3,600,000；目前仅 `process.shutdown` 声明需要确认。
+- `viewer` 可以读资源/调用只读操作，但所有写操作都返回 `permission_denied`；0.1 没有对象级 ACL、用户账号、CSRF/登录会话或审计导出。Studio 以进程 `--identity` 代浏览器访问，不能暴露到不受信网络。
+
+### 5.3 Studio 进程选项
+
+```text
+flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
+```
+
+`--config` 默认 `run/cluster/coordinator.json`（或 `FLOWRA_CONFIG`）；`--identity` 默认 `admin`（或 `FLOWRA_IDENTITY`），用 `viewer` 启动只读页面；`--listen` 默认 `127.0.0.1:9752`，非回环地址被拒绝；`--timeout-ms` 范围 1–600000。Studio 不执行插件，不持有业务数据面；配置里的 Coordinator 令牌仅用于代理调用，不会出现在 HTML/JS/日志中。
+
+### 5.4 CLI 全局选项与退出码
+
+`flowra [--config PATH] [--identity NAME] [--timeout-ms N] [--json] <command>`；默认配置为 `run/cluster/coordinator.json`，默认身份 `admin`，默认超时 10 秒。退出码：
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 成功（包括提交/查询返回合法 `Pending`） |
+| 2 | 输入、配置、未知字段、算法版本等校验错误 |
+| 3 | 无权限、确认缺失/无效/过期 |
+| 4 | 服务离线、超时、暂时不可用（如无调度器） |
+| 1 | 其他失败（请求/任务冲突、资源不存在、存储失败等） |
+
+完整命令、错误信封、幂等与确认语义见 [AI CLI 文档](ai-cli.md)、[F05a](f05a.md)；真实覆盖核对见 [F07](f07.md)。
+
+## 6. 备份、升级与回退（本地开发）
+
+0.1 的持久状态就是本地文件，没有远程元数据库、迁移工具或自动备份。下面的操作仅适用于开发/验收环境：
+
+1. **停写**：正常停止 Studio、所有 Worker、Coordinator。不要在运行中复制 SQLite。
+2. **备份**：复制整个 `run/cluster` 目录（配置、证书/令牌、`plugins/`、`jobs.sqlite`、`management.sqlite` 及发现文件）；备份包含明文令牌与开发私钥，按秘密妥善保管且不提交。
+3. **升级**：用同一版本、同一次构建的二进制替换 Coordinator 与全部 Worker；不要混用不同控制协议版本（F05 插件协议为 v5，F04 数据通道要求对应证书用途与对端配置）。启动后检查健康、节点注册与插件摘要，再验证一个小作业。替换二进制前保留旧版本及原数据备份。
+4. **回退**：停止全部进程，切回旧二进制并使用与其匹配的备份数据。**不要假定旧版本能直接读新数据库**：管理库 schema、`jobs.sqlite` 的作业记录以及草稿/策略字段均可能在里程碑间变化；F05a/F06/F06a 的文档记录了不兼容情况。最稳妥的方式是恢复升级前的完整 `run/cluster` 备份；若只是回退插件，停写后恢复 `plugins/` 与相应数据库备份并重启/`reload`。
+5. **重新生成证书**：开发证书一天有效。过期后停止集群，保留/备份数据，将旧凭据目录移走并重新生成同一拓扑的新 `run/cluster`；不要只替换单个节点的证书而让其他节点继续信任旧 CA。作业/管理库是否沿用取决于二进制版本兼容性，不能默认跨集群复用。
+
+生产级升级、备份恢复和密钥轮换属于后续里程碑；详见 [F05a 回退说明](f05a.md#6-限制回退与下一步)、[F06 持久化说明](f06.md#持久化兼容与回退) 与 [F06a 回退](f06a.md#复现与回退)。
+
+## 7. 部署验收清单
+
+- [ ] 从锁定依赖构建出 `flowra-coordinator`、`flowra-worker`、`flowra-studio`、`flowra` 与示例初始化器。
+- [ ] 在一个全新目录生成独立 CA、令牌和三个配置；没有覆盖旧目录或复用生产材料。
+- [ ] 同时运行 1 个 Coordinator 与至少 2 个 Worker，`resources list node` 返回两台独立 `instance/session`；无 Worker 时作业保持 `Pending`（可用无控制模式或停掉 Worker 核对）。
+- [ ] 安装示例插件后未 `reload` 的 Worker 保持旧快照、作业等待 `plugin_unavailable`；`reload` 后同一作业在匹配 Worker 完成。
+- [ ] `viewer` 能读目录/节点/队列/草稿并试算，但写插件、草稿、预览、取消、关闭都被拒绝；管理员在确认后可以关闭进程。
+- [ ] Studio 能看到同一目录、草稿与节点快照；修改草稿后 CLI 读到同一内容；受限预览只读且无目标写入。
+- [ ] 按 [F07 验收记录](f07.md) 运行自动验收，核对 AI 覆盖清单、资源争用、优先级、节点约束、断连重连、四种算法和资源释放。
+- [ ] 停止顺序与数据备份、凭据保护符合团队要求；不要把 `run/`、`*.token`、`*.key` 或真实样本提交进仓库。
+
+故障定位、等待原因与恢复路径见[排障手册](troubleshooting.md)。

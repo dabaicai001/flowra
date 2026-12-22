@@ -46,3 +46,4 @@ jobs:
       - run: cargo +stable build --locked --workspace --bins --examples
       - run: npm --prefix studio-e2e run check
       - run: npm --prefix studio-e2e test
+      - run: npm --prefix studio-e2e run f07

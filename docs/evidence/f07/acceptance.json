@@ -1,0 +1,247 @@
+{
+  "ok": true,
+  "task": "F07",
+  "milestone": "0.1",
+  "flow": "Flowra 0.1 全链路集成验收",
+  "apiVersion": "v1",
+  "platform": "win32",
+  "node": "v24.22.0",
+  "catalog": {
+    "resources": 8,
+    "operations": 13,
+    "resourcesExercised": 8,
+    "operationsExercised": 13
+  },
+  "manifest": {
+    "readables": 39,
+    "actions": 19,
+    "readablesVerified": 39,
+    "actionsVerified": 19
+  },
+  "checks": {
+    "manifestReadables": 39,
+    "manifestActions": 19,
+    "additional": 47,
+    "uniqueManifestIds": 56,
+    "totalDistinctChecks": 103
+  },
+  "scheduling": {
+    "lastSlotOrder": [
+      "f07-critical",
+      "f07-high",
+      "f07-normal",
+      "f07-low"
+    ],
+    "strict": {
+      "offlineReason": "placement_unavailable",
+      "assignedTo": "worker-a"
+    },
+    "preferred": {
+      "worker": "worker-b",
+      "fallback": "preferred_unavailable",
+      "keptAfterReconnect": true
+    },
+    "algorithms": {
+      "balanced": {
+        "predicted": [
+          "worker-a",
+          "worker-b"
+        ],
+        "actual": [
+          "worker-a",
+          "worker-b"
+        ]
+      },
+      "spread": {
+        "predicted": [
+          "worker-a",
+          "worker-b"
+        ],
+        "actual": [
+          "worker-a",
+          "worker-b"
+        ]
+      },
+      "pack": {
+        "predicted": [
+          "worker-a",
+          "worker-a"
+        ],
+        "actual": [
+          "worker-a",
+          "worker-a"
+        ]
+      },
+      "round_robin": {
+        "predicted": [
+          "worker-a",
+          "worker-b"
+        ],
+        "actual": [
+          "worker-a",
+          "worker-b"
+        ]
+      }
+    },
+    "queuePagination": {
+      "total": 27,
+      "pageSize": 25,
+      "pages": [
+        25,
+        2
+      ],
+      "drained": true
+    }
+  },
+  "preview": {
+    "recoveredByRequest": "f07-preview-recovery",
+    "result": "Ada",
+    "executedOn": "worker-a"
+  },
+  "browser": {
+    "screenshots": [
+      "01-home.png",
+      "02-drafts.png",
+      "03-field-error.png",
+      "04-preview-waiting.png",
+      "05-queue-competition.png",
+      "06-preview-still-waiting.png",
+      "07-preview-completed.png",
+      "08-preview-offline-waiting.png",
+      "09-nodes-offline.png",
+      "10-preview-recovered.png",
+      "11-nodes-online.png",
+      "12-viewer-readonly.png"
+    ],
+    "preview": {
+      "worker": "worker-a",
+      "result": "Ada",
+      "priority": "low",
+      "algorithm": "spread@1",
+      "perUnit": {
+        "slots": 1,
+        "cpuMillis": 1000,
+        "memoryMiB": 768
+      }
+    },
+    "offlineRecovery": {
+      "waitedReason": "placement_unavailable",
+      "executedOn": "worker-a",
+      "result": "Grace",
+      "pageAutoRecovered": true
+    },
+    "viewer": {
+      "canRead": true,
+      "writeStatus": 403,
+      "error": "permission_denied"
+    },
+    "ok": true
+  },
+  "additionalChecks": [
+    "config.invalid-offline",
+    "resources.not-found",
+    "resources.unknown-type",
+    "resources.unknown-filter",
+    "capabilities.worker-boundary",
+    "api.version-and-auth",
+    "node.list-reconciliation",
+    "permission.viewer-write-denied",
+    "idempotency.install",
+    "plugin.filters",
+    "draft.not-found",
+    "reload.worker-snapshot-starts-stale",
+    "preview.limit-and-permission",
+    "worker.execution.plugin-counter",
+    "validate.existing-state",
+    "reload.independent-worker",
+    "schedule.nonpreemptive",
+    "queue.viewer-and-studio",
+    "schedule.last-slot.priority",
+    "schedule.resource-release",
+    "process.shutdown.dry-run",
+    "schedule.strict.offline",
+    "schedule.reconnect.strict",
+    "schedule.preferred.fallback",
+    "schedule.preferred.no-migration",
+    "schedule.disconnect.abrupt-and-reconnect",
+    "schedule.algorithms.four",
+    "schedule.algorithms.snapshot-stability",
+    "schedule.algorithms.invalid-version",
+    "schedule.constraints.labels",
+    "schedule.constraints.capacity-diagnostic",
+    "exchange.release",
+    "queue.pagination",
+    "queue.drain-resources",
+    "legacy.capability-boundary",
+    "legacy.shutdown",
+    "studio.ai-to-page",
+    "studio.page-to-ai",
+    "studio.placement.ui",
+    "studio.preview-arbitration",
+    "studio.disconnect.constraint",
+    "studio.reconnect.recovery",
+    "studio.viewer.readonly",
+    "studio.browser-clean",
+    "events.actions",
+    "offline.diagnostics",
+    "security.no-management-token-leak"
+  ],
+  "manifestCheckIds": [
+    "config.validation",
+    "config.validate",
+    "capability.schemas",
+    "capability.caller-and-limits",
+    "algorithm.catalog",
+    "priority.catalog",
+    "process.identity",
+    "process.config-summary",
+    "process.health",
+    "node.online-workers",
+    "node.resources",
+    "node.execution",
+    "plugin.install-result",
+    "plugins.install",
+    "plugin.catalog",
+    "plugin.form",
+    "plugins.disable",
+    "plugins.enable",
+    "plugin.revision",
+    "draft.detail",
+    "draft.config-preservation",
+    "draft.scheduling",
+    "drafts.save",
+    "jobs.validate.preview",
+    "jobs.validate",
+    "job.list",
+    "job.plugin-pin",
+    "process.reload",
+    "plugin.worker-snapshot",
+    "jobs.preview",
+    "job.result",
+    "jobs.submit.plugin",
+    "plugin.errors",
+    "studio.schedulingOptions",
+    "studio.catalog-revision",
+    "studio.node-list",
+    "studio.validation",
+    "studio.placement",
+    "job.priority-waiting",
+    "job.scheduling-diagnostics",
+    "jobs.queue",
+    "jobs.submit.scheduled",
+    "jobs.cancel",
+    "runs.status",
+    "process.shutdown",
+    "job.algorithm",
+    "jobs.submit.exchange",
+    "node.exchange-metrics",
+    "jobs.submit.legacy",
+    "studio.preview-state",
+    "event.audit",
+    "event.cursor-pagination",
+    "events.list",
+    "operations.status",
+    "operation.record",
+    "process.offline"
+  ]
+}
