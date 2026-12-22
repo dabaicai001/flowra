@@ -27,7 +27,9 @@ jobs:
       - run: cargo +stable test --locked --workspace
 
   studio:
-    runs-on: ubuntu-latest
+    # Playwright 1.60 installs Chromium on Ubuntu 24.04; the 26.04 runner is
+    # not supported by that pinned browser package yet.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
