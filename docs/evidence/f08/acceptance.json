@@ -142,5 +142,44 @@
     }
   },
   "codeCommit": "9eccd7a6156b1abfc2a0aa03d99db62dbe70e53a",
-  "cleanup": "No background jobs or fixtures retained; F07 full regression removed its temporary cluster; the kept-tmp directory from diagnosing the skipped-browser run was deleted."
+  "cleanup": "No background jobs or fixtures retained; F07 full regression removed its temporary cluster; the kept-tmp directory from diagnosing the skipped-browser run was deleted.",
+  "closingCommit": "de134ea96cc1fd9b186c7294cd35d280fabb7799",
+  "pullRequestCiForCodeCommit": {
+    "runId": 51021363718,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51021363718",
+    "event": "pull_request",
+    "headSha": "9eccd7a6156b1abfc2a0aa03d99db62dbe70e53a",
+    "conclusion": "success",
+    "jobs": {
+      "check (windows-latest)": "success",
+      "check (ubuntu-latest)": "success",
+      "studio": "success"
+    }
+  },
+  "closingRemoteCi": [
+    {
+      "runId": 51022592827,
+      "event": "push",
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51022592827",
+      "headSha": "de134ea96cc1fd9b186c7294cd35d280fabb7799",
+      "conclusion": "success",
+      "jobs": {
+        "check (windows-latest)": "success",
+        "check (ubuntu-latest)": "success",
+        "studio": "success"
+      }
+    },
+    {
+      "runId": 51022602207,
+      "event": "pull_request",
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51022602207",
+      "headSha": "de134ea96cc1fd9b186c7294cd35d280fabb7799",
+      "conclusion": "success",
+      "jobs": {
+        "check (windows-latest)": "success",
+        "check (ubuntu-latest)": "success",
+        "studio": "success"
+      }
+    }
+  ]
 }
