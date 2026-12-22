@@ -4,7 +4,7 @@
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **0.1 开发中 · F05** 本机可通过双向 TLS 注册 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个独立 Worker 之间直传合成记录。F05 加入公开插件 SDK、本地插件目录、清单与表单校验、不可变版本与 SHA-256 摘要、WASM 沙箱执行和示例数据源/转换算子；作业固定插件版本与摘要，Worker 在受限燃料和内存内运行并返回有界结果。当前仅供开发验证，CPU、内存为预留账本上限；Studio、真实连接器和 CDC 仍在计划中。
+> **0.1 开发中 · F05a** 本机可通过双向 TLS 注册 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个独立 Worker 之间直传合成记录；插件 SDK、本地插件目录、WASM 沙箱和示例算子已可固定版本运行。F05a 加入回环令牌管理 API、统一能力目录与非交互 `flowra` JSON CLI，可发现并读取 F01–F05 的全部已有资源，校验/提交/取消作业、管理插件、读取直传指标、分页读取审计事件，并支持幂等重试、权限、预览与确认令牌。当前仅供本地开发验证，CPU、内存为预留账本上限；Studio、真实连接器和 CDC 仍在计划中。
 
 ## 本地试运行
 
@@ -74,6 +74,30 @@ status trim
 
 作业进入 `Completed` 后，`result.records[0].clean_name` 为 `Ada`，`plugin` 显示固定版本和摘要。路径含空格时用双引号包住整个 `payload=...` 片段。再安装 `examples/plugins/normalize-v2` 并 `reload`，0.2.0 会合并内部空白，旧作业仍保持 0.1.0 的摘要与结果；`plugin disable ID@VERSION` 阻止新提交。完整的数据源分页、权限、包限制、sandbox 边界和失败码见 [F05 插件与隔离执行](docs/f05.md) 及 [插件契约](docs/plugins.md)。
 
+### 用 JSON CLI 查看和操作
+
+`dev_cluster` 为三个进程生成回环管理配置、发现文件和开发令牌（`run/cluster/admin.token`、`viewer.token`；不要提交）。`flowra` 默认使用 `run/cluster/coordinator.json`，标准输出始终是一个 JSON 对象；`--json` 可放在任意位置。先用只读身份发现能力，再查看进程、节点和直传指标：
+
+```sh
+flowra --config run/cluster/coordinator.json --identity viewer capabilities --json
+flowra --config run/cluster/coordinator.json resources list process --json
+flowra --config run/cluster/worker-a.json resources list node --json
+flowra --config run/cluster/coordinator.json resources list job --limit 10 --json
+flowra --config run/cluster/coordinator.json events list --limit 50 --json
+```
+
+把 F05 的插件作业保存成带 `jobId`、`plugin`、`config`、`input` 的 JSON 后，可校验和提交；写操作必须带请求标识，重复请求返回原结果，同键不同内容返回冲突：
+
+```sh
+flowra --config run/cluster/coordinator.json jobs validate --json < trim.json
+flowra --config run/cluster/coordinator.json jobs submit --request-id trim-cli-01 --json < trim.json
+flowra --config run/cluster/coordinator.json runs status --json --run-id RUN_ID
+flowra --config run/cluster/coordinator.json runs cancel --json --run-id RUN_ID --request-id stop-01
+flowra --config run/cluster/coordinator.json invoke plugins.install --request-id install-01 --json <<< '{"path":"examples/plugins/normalize"}'
+```
+
+需要确认的 `process.shutdown` 先用 `--dry-run` 取得预览和一次性令牌，再用 `--confirm TOKEN` 执行；令牌过期、身份不符或输入被替换都会拒绝。退出码约定：0 成功（含 Pending 查询）、2 输入/配置错误、3 无权限或确认被拒、4 离线/超时/不可用、1 其他失败。查看 [F05a 接口、权限、限制与验收](docs/f05a.md)、[AI 契约](docs/ai-cli.md) 和 [覆盖清单](docs/ai-coverage.json)；本地管理 API 是开发期回环令牌方案，不是生产远程接口。
+
 优先级与分配算法按作业指定，默认 `priority=normal`、`algorithm=balanced@1`：
 
 ```text
@@ -104,7 +128,7 @@ flowchart LR
     R <--> K["状态与检查点"]
 ```
 
-- **操作路径** · Web 完成日常任务，计划让 AI 和脚本通过[统一入口](docs/ai-cli.md)查看全部可见信息、执行全部可用操作并核对结果，权限与同一身份的人工操作一致。
+- **操作路径** · Web 是日常主入口；F05a 已让 AI 和脚本通过[统一 JSON CLI](docs/ai-cli.md)发现并读写 F01–F05 的本地已有能力，带身份权限、幂等、确认、审计与覆盖清单。后续页面功能继续同步提供机器入口。
 - **扩展路径** · F05 已实现纯计算 `source` 与 `transform` 的 SDK v1、严格清单/表单校验、内容寻址目录与 WASM 隔离执行；CDC、聚合、输出端、持久状态和动态 Studio 表单继续沿用同一协议目标。
 - **作业调度** · 按作业选择 Worker 和资源规格，设置排队优先级，并选择负载均衡、分散部署、集中部署或轮询算法。
 - **部署目标** · 从首版起采用 Coordinator + 独立 Worker。任务只在 Worker 上执行；没有匹配的 Worker 时等待资源。
@@ -118,6 +142,7 @@ flowchart LR
 | Worker 注册、批量调度、连接复用与流量控制 | [通信协议](docs/workers.md) |
 | 向导、画布与异常处理 | [Studio 交互](docs/studio.md) |
 | 使新插件出现在页面中 | [插件契约与扩展设计](docs/plugins.md) |
+| AI 与脚本查看/操作现有功能、管理 API 与覆盖清单 | [AI 全功能入口](docs/ai-cli.md) · [F05a 指南](docs/f05a.md) · [覆盖清单](docs/ai-coverage.json) |
 | 乱序、变更、恢复与数据一致性 | [流计算与 CDC](docs/streaming-cdc.md) |
 | 当前进展与验收标准 | [路线图](docs/roadmap.md) |
 | 开发 Agent 的任务顺序、依赖和工期 | [开发排期](docs/development-plan.md) |

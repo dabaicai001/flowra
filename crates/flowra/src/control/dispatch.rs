@@ -1,5 +1,5 @@
 use super::{Result, Shared};
-use crate::console::Command;
+use crate::console::{Command, Submit};
 use crate::dispatch::{Node, Nodes, Order, Receipt, Scheduler};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -54,6 +54,27 @@ impl Dispatch {
         self.run(|scheduler, nodes| scheduler.handle(cmd, nodes))
     }
 
+    pub fn list_jobs(&self, limit: usize, offset: usize) -> Result<Vec<Value>> {
+        self.run(|scheduler, nodes| {
+            scheduler.tick(nodes, None)?;
+            scheduler.list(limit, offset, now_ms())
+        })
+    }
+
+    pub fn find_run(&self, run_id: &str) -> Result<Option<Value>> {
+        self.run(|scheduler, nodes| {
+            scheduler.tick(nodes, None)?;
+            scheduler.find_run(run_id, now_ms())
+        })
+    }
+
+    pub fn validate_submit(&self, request: &Submit) -> Result<Value> {
+        self.run(|scheduler, nodes| {
+            scheduler.tick(nodes, None)?;
+            scheduler.validate_submit(request, nodes, now_ms())
+        })
+    }
+
     pub async fn poll(
         &self,
         id: String,
@@ -88,4 +109,11 @@ impl Dispatch {
             }
         }
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }

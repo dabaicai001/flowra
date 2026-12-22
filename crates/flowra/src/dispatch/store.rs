@@ -76,6 +76,45 @@ impl Store {
         record.map(|s| decode(id, &s)).transpose()
     }
 
+    pub fn list(&self, limit: usize, offset: usize) -> Result<Vec<Job>, &'static str> {
+        let mut statement = self
+            .0
+            .prepare("SELECT job_id,record FROM jobs ORDER BY rowid LIMIT ?1 OFFSET ?2")
+            .map_err(|_| "invalid job store")?;
+        let rows = statement
+            .query_map(params![limit as i64, offset as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| "cannot read jobs")?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            let (id, record) = row.map_err(|_| "cannot read job")?;
+            jobs.push(decode(&id, &record)?);
+        }
+        Ok(jobs)
+    }
+
+    pub fn by_run_id(&self, run_id: &str) -> Result<Option<Job>, &'static str> {
+        let record: Option<String> = self
+            .0
+            .query_row(
+                "SELECT record FROM jobs WHERE json_extract(record,'$.run_id')=?1
+                 ORDER BY rowid DESC LIMIT 1",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "cannot read job")?;
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        let job: Job = serde_json::from_str(&record).map_err(|_| "invalid job record")?;
+        if !job.valid() {
+            return Err("invalid job record");
+        }
+        Ok(Some(job))
+    }
+
     pub fn transaction(&self) -> Result<rusqlite::Transaction<'_>, &'static str> {
         self.0
             .unchecked_transaction()
