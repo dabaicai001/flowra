@@ -95,6 +95,26 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         output: process_schema,
     },
     OperationSpec {
+        id: "jobs.queue",
+        title: "查询调度队列",
+        description: "按提级后的实际尝试顺序返回等待作业，每页最多 25 项。用 nextCursor 翻页。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: || object(json!({"cursor":{"type":["string","null"]}}), &[]),
+        output: || {
+            object(
+                json!({
+                    "items":{"type":"array","items":queue_item_schema()},
+                    "total":{"type":"integer"},
+                    "nextCursor":{"type":["string","null"]},
+                    "snapshotAtMs":{"type":"integer"}
+                }),
+                &["items", "total", "nextCursor", "snapshotAtMs"],
+            )
+        },
+    },
+    OperationSpec {
         id: "jobs.validate",
         title: "校验作业配置",
         description: "校验字段、插件固定版本与当前调度约束；不占槽、不建作业、不写目标。",
@@ -312,7 +332,7 @@ fn job_spec_schema() -> Value {
             },
             "perUnit": {
                 "type":"object","additionalProperties":false,"required":["slots","cpuMillis","memoryMiB"],
-                "properties":{"slots":{"type":"integer","minimum":1,"maximum":8},"cpuMillis":{"type":"integer","minimum":1},"memoryMiB":{"type":"integer","minimum":1}}
+                "properties":{"slots":{"type":"integer","minimum":1,"maximum":8},"cpuMillis":{"type":"integer","minimum":1,"maximum":crate::dispatch::MAX_CPU_MILLIS},"memoryMiB":{"type":"integer","minimum":1,"maximum":crate::dispatch::MAX_MEMORY_MIB}}
             },
             "priority": {"type":"string","enum":["low","normal","high","critical"],"default":"normal"},
             "algorithm": {
@@ -321,6 +341,25 @@ fn job_spec_schema() -> Value {
             }
         }
     })
+}
+
+fn queue_item_schema() -> Value {
+    let mut schema = job_schema();
+    schema["properties"]["position"] = json!({"type":"integer","minimum":1});
+    schema
+}
+
+fn scheduling_schema() -> Value {
+    let fields = ["pool", "placement", "perUnit", "priority", "algorithm"];
+    let mut spec = job_spec_schema();
+    spec["properties"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| fields.contains(&key.as_str()));
+    spec["required"] = json!(fields);
+    spec["description"] =
+        json!("整份草稿共享的运行设置。新建时缺省使用 schedulingDefaults，更新时省略保留原策略。");
+    spec
 }
 
 fn job_preview_schema() -> Value {
@@ -344,7 +383,12 @@ fn validate_schema() -> Value {
             "wouldStart":{"type":"boolean","description":"当前在线候选快照下是否可立即完整放置；不预留资源。"},
             "waitReason":{"type":["string","null"],"description":"无法立即启动时的稳定等待原因。"},
             "blocked":{"type":["object","null"],"description":"与调度等待原因对应的缺口诊断。"},
-            "assignments":{"type":"array","description":"试算的预计节点（只含 unit 与 worker）。"},
+            "snapshotAtMs":{"type":"integer"},
+            "candidates":{"type":"array","items":object(json!({
+                "worker":{"type":"string"}, "free":{"type":["object","null"]},
+                "reason":{"type":["string","null"],"description":"首个排除原因，合格时为空。"}
+            }), &["worker","free","reason"])},
+            "assignments":{"type":"array","description":"预计分配，含 unit、worker 与 fallback。"},
             "existing":{"type":"boolean","description":"相同 jobId 与内容已存在时为 true。"},
             "state":{"type":"string","description":"已存在作业的当前状态。"},
             "jobId":{"type":"string","description":"请求中的作业 ID。"},
@@ -572,6 +616,7 @@ fn draft_schema() -> Value {
             "createdAtMs":{"type":"integer"},
             "updatedAtMs":{"type":"integer"},
             "nodeCount":{"type":"integer","description":"列表摘要中的节点数。"},
+            "scheduling":scheduling_schema(),
             "nodes":{"type":"array","items":draft_node_schema()},
             "edges":{"type":"array","items":draft_edge_schema()}
         }
@@ -585,6 +630,7 @@ fn draft_save_schema() -> Value {
         "properties":{
             "id":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$"},
             "name":{"type":"string","minLength":1,"maxLength":120},
+            "scheduling":scheduling_schema(),
             "nodes":{"type":"array","maxItems":32,"items":draft_node_schema()},
             "edges":{"type":"array","maxItems":64,"default":[],"items":draft_edge_schema()},
             "expectedRevision":{"type":"integer","minimum":0,"description":"更新时必须是当前 revision；缺失或为 0 可创建新草稿。"}

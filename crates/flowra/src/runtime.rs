@@ -162,6 +162,14 @@ impl Runtime {
         dispatch.command(&Command::Cancel(job_id.to_owned()))
     }
 
+    pub fn scheduling_queue(&self, offset: usize) -> Result<Value, &'static str> {
+        self.control
+            .as_ref()
+            .and_then(|c| c.dispatch.as_ref())
+            .ok_or("dispatch_unavailable")?
+            .queue(offset)
+    }
+
     pub fn validate_submit(&self, request: &Submit) -> Result<Value, &'static str> {
         if let Some(dispatch) = self.control.as_ref().and_then(|c| c.dispatch.as_ref()) {
             return dispatch.validate_submit(request);

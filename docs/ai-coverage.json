@@ -9,7 +9,8 @@
     "F04",
     "F05",
     "F05a",
-    "F06"
+    "F06",
+    "F06a"
   ],
   "readables": [
     {
@@ -645,6 +646,78 @@
         "resources.memoryMiB"
       ],
       "test": "studio::preview_runs_on_matching_worker_and_waits_for_recovery"
+    },
+    {
+      "id": "jobs.queue",
+      "tasks": [
+        "F06a"
+      ],
+      "surface": "Studio GET /api/v1/scheduling/queue · invoke jobs.queue",
+      "operation": "jobs.queue",
+      "resourceType": null,
+      "test": "studio::scheduling_snapshots_and_permissions",
+      "fields": [
+        "items.position",
+        "items.effectivePriority",
+        "items.reason",
+        "total",
+        "snapshotAtMs",
+        "nextCursor"
+      ],
+      "evidence": "invoke jobs.queue"
+    },
+    {
+      "id": "studio.placement",
+      "tasks": [
+        "F06a"
+      ],
+      "surface": "Studio POST /api/v1/jobs/placement-preview · jobs validate",
+      "operation": "jobs.validate",
+      "resourceType": null,
+      "test": "studio::scheduling_snapshots_and_permissions",
+      "fields": [
+        "candidates",
+        "snapshotAtMs",
+        "assignments",
+        "blocked",
+        "waitReason",
+        "normalized"
+      ],
+      "evidence": "jobs validate"
+    },
+    {
+      "id": "draft.scheduling",
+      "tasks": [
+        "F06a"
+      ],
+      "surface": "Studio · resources get draft",
+      "operation": null,
+      "resourceType": "draft",
+      "test": "studio::scheduling_snapshots_and_permissions",
+      "fields": [
+        "scheduling.pool",
+        "scheduling.placement",
+        "scheduling.priority",
+        "scheduling.algorithm",
+        "scheduling.perUnit"
+      ]
+    },
+    {
+      "id": "studio.schedulingOptions",
+      "tasks": [
+        "F06a"
+      ],
+      "surface": "Studio GET /api/v1/studio + nodes · capabilities + resources list node",
+      "operation": null,
+      "resourceType": null,
+      "test": "studio::scheduling_snapshots_and_permissions",
+      "fields": [
+        "schedulingDefaults",
+        "priorities",
+        "algorithms",
+        "caller"
+      ],
+      "evidence": "capabilities"
     }
   ],
   "actions": [
@@ -680,7 +753,8 @@
         "F03a",
         "F03b",
         "F05",
-        "F06"
+        "F06",
+        "F06a"
       ],
       "surface": "invoke jobs.validate",
       "operation": "jobs.validate",
@@ -858,7 +932,8 @@
     {
       "id": "drafts.save",
       "tasks": [
-        "F06"
+        "F06",
+        "F06a"
       ],
       "surface": "flowra-studio: POST/PUT /api/v1/drafts; invoke drafts.save",
       "operation": "drafts.save",
@@ -870,7 +945,8 @@
     {
       "id": "jobs.preview",
       "tasks": [
-        "F06"
+        "F06",
+        "F06a"
       ],
       "surface": "flowra-studio: POST /api/v1/jobs/preview; invoke jobs.preview; poll GET /api/v1/jobs/{id}",
       "operation": "jobs.preview",
@@ -878,6 +954,18 @@
       "mutating": true,
       "confirmation": false,
       "test": "studio::preview_runs_on_matching_worker_and_waits_for_recovery"
+    },
+    {
+      "id": "jobs.queue",
+      "tasks": [
+        "F06a"
+      ],
+      "surface": "Studio GET /api/v1/scheduling/queue · invoke jobs.queue",
+      "operation": "jobs.queue",
+      "resourceType": null,
+      "test": "studio::scheduling_snapshots_and_permissions",
+      "mutating": false,
+      "confirmation": false
     }
   ]
 }

@@ -69,10 +69,13 @@ impl Dispatch {
     }
 
     pub fn validate_submit(&self, request: &Submit) -> Result<Value> {
-        self.run(|scheduler, nodes| {
-            scheduler.tick(nodes, None)?;
-            scheduler.validate_submit(request, nodes, now_ms())
-        })
+        // A rejected read (invalid spec or job conflict) is not a failed
+        // commit. Never disable dispatch or advance the ledger for a trial.
+        self.run(|scheduler, nodes| Ok(scheduler.validate_submit(request, nodes, now_ms())))?
+    }
+
+    pub fn queue(&self, offset: usize) -> Result<Value> {
+        self.run(|scheduler, _| Ok(scheduler.queue(offset, now_ms())))
     }
 
     pub async fn poll(

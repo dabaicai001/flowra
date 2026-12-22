@@ -648,11 +648,14 @@ fn unavailable_reason(
         return Some("permission_denied");
     }
     match spec.id {
-        "jobs.validate" | "jobs.submit" | "jobs.cancel" | "jobs.preview" | "runs.status" => {
+        "jobs.queue" | "jobs.validate" | "jobs.submit" | "jobs.cancel" | "jobs.preview"
+        | "runs.status" => {
             if runtime.role != Role::Coordinator {
                 Some("coordinator_only")
-            } else if matches!(spec.id, "jobs.cancel" | "jobs.preview" | "runs.status")
-                && !runtime.has_dispatch()
+            } else if matches!(
+                spec.id,
+                "jobs.queue" | "jobs.cancel" | "jobs.preview" | "runs.status"
+            ) && !runtime.has_dispatch()
             {
                 Some("dispatch_unavailable")
             } else {
@@ -790,6 +793,7 @@ fn handle_capabilities(
         "operations": operations,
         "algorithms": catalog::algorithm_values(),
         "priorities": catalog::priority_values(),
+        "schedulingDefaults": Scheduling::default(),
         "limits": limits(),
     });
     simple_outcome(
@@ -2361,7 +2365,31 @@ fn normalized_submit(submit: &Submit) -> Value {
 
 #[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Scheduling {
+    pool: String,
+    placement: Placement,
+    per_unit: UnitResources,
+    priority: Priority,
+    algorithm: AlgorithmRef,
+}
+
+impl Default for Scheduling {
+    fn default() -> Self {
+        Self {
+            pool: DEFAULT_POOL.to_owned(),
+            placement: Placement::default(),
+            per_unit: UnitResources::default(),
+            priority: Priority::default(),
+            algorithm: AlgorithmRef::default(),
+        }
+    }
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DraftSaveInput {
+    #[serde(default)]
+    scheduling: Scheduling,
     id: String,
     name: String,
     nodes: Vec<DraftNodeInput>,
@@ -2403,13 +2431,40 @@ struct DraftEdgeInput {
 }
 
 fn save_draft(store: &mut Store, caller: &Caller, input: &Value) -> Result<Value, ApiError> {
-    let params: DraftSaveInput = serde_json::from_value(input.clone())
+    let mut params: DraftSaveInput = serde_json::from_value(input.clone())
         .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
     if !crate::config::valid_id(&params.id) {
         return Err(ApiError::invalid("invalid_draft_id").path("/id"));
     }
     if params.name.trim().is_empty() || params.name.chars().count() > 120 {
         return Err(ApiError::invalid("invalid_draft_name").path("/name"));
+    }
+    // Older clients omit scheduling. Keep the stored pin on update.
+    // The revision is rechecked atomically in save_draft.
+    if input.get("scheduling").is_none()
+        && params.expected_revision.is_some_and(|r| r > 0)
+        && let Some(previous) = store.draft(&params.id).map_err(ApiError::failed)?
+        && let Some(policy) = previous.get("scheduling")
+    {
+        params.scheduling = serde_json::from_value(policy.clone())
+            .map_err(|_| ApiError::invalid("invalid_input").path("/scheduling"))?;
+    }
+    let policy = &params.scheduling;
+    if !crate::config::valid_id(&policy.pool) {
+        return Err(ApiError::invalid("invalid_pool").path("/scheduling/pool"));
+    }
+    if !policy.placement.valid() {
+        return Err(ApiError::invalid("invalid_placement").path("/scheduling/placement"));
+    }
+    if !policy.per_unit.valid() {
+        return Err(ApiError::invalid("invalid_resources").path("/scheduling/perUnit"));
+    }
+    if !policy.algorithm.valid()
+        || input
+            .get("scheduling")
+            .is_some_and(|s| s["algorithm"].get("version").is_none())
+    {
+        return Err(ApiError::invalid("unsupported_algorithm").path("/scheduling/algorithm"));
     }
     if params.nodes.len() > 32 {
         return Err(ApiError::invalid("too_many_nodes").path("/nodes"));
@@ -2448,6 +2503,7 @@ fn save_draft(store: &mut Store, caller: &Caller, input: &Value) -> Result<Value
     }
     let core = serde_json::to_value(json!({
         "name": params.name,
+        "scheduling": params.scheduling,
         "nodes": params.nodes,
         "edges": params.edges,
     }))
@@ -2519,6 +2575,18 @@ fn execute_read(runtime: &Runtime, spec: &OperationSpec, input: &Value) -> Resul
         "process.health" => {
             empty_input(input)?;
             Ok(runtime.health_snapshot())
+        }
+        "jobs.queue" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Page {
+                cursor: Option<String>,
+            }
+            let page: Page = serde_json::from_value(input.clone())
+                .map_err(|_| ApiError::invalid("invalid_input").path("/cursor"))?;
+            runtime
+                .scheduling_queue(parse_offset(page.cursor.as_deref())?)
+                .map_err(job_failure)
         }
         "jobs.validate" => validate_job_request(runtime, input),
         "runs.status" => {
