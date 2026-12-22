@@ -6,13 +6,15 @@ mod wire;
 mod worker;
 
 use crate::Role;
-use crate::dispatch::{Resources, Scheduler};
+use crate::dispatch::{PLUGIN, Resources, Scheduler};
+use crate::plugin::PluginStore;
 use dispatch::Dispatch;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
@@ -37,6 +39,8 @@ pub(crate) struct Settings {
     resources: Option<Resources>,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
     exchange: Option<exchange::Config>,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    plugins: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -147,6 +151,8 @@ pub(crate) struct Control {
     state: Shared,
     pub address: SocketAddr,
     pub dispatch: Option<Dispatch>,
+    pub plugins: Option<Arc<Mutex<PluginStore>>>,
+    reload: Option<Arc<AtomicBool>>,
 }
 
 impl Control {
@@ -169,6 +175,14 @@ impl Control {
             .map_err(|_| "cannot start control runtime")?;
         let state = Shared::default();
         let mut dispatch = None;
+        let reload = (role == Role::Worker).then(|| Arc::new(AtomicBool::new(false)));
+        let plugins = match &settings.plugins {
+            Some(path) if path.as_os_str().is_empty() || path == Path::new(":memory:") => {
+                return Err("plugins requires a directory");
+            }
+            Some(path) => Some(Arc::new(Mutex::new(PluginStore::open(&base.join(path))?))),
+            None => None,
+        };
         match role {
             Role::Coordinator => {
                 if settings.resources.is_some() || settings.exchange.is_some() {
@@ -203,6 +217,13 @@ impl Control {
                 if settings
                     .resources
                     .as_ref()
+                    .is_some_and(|r| !r.plugins.is_empty())
+                {
+                    return Err("plugins is derived from the plugin store");
+                }
+                if settings
+                    .resources
+                    .as_ref()
                     .is_some_and(|r| !r.exchange_peers.is_empty())
                 {
                     return Err("exchangePeers is derived from exchange.peers");
@@ -218,6 +239,21 @@ impl Control {
                 } else {
                     None
                 };
+                if let Some(store) = &plugins {
+                    let resources = settings
+                        .resources
+                        .as_mut()
+                        .ok_or("plugins require resources")?;
+                    if !resources.capabilities.iter().any(|c| c == PLUGIN) {
+                        return Err("plugins require plugin capability");
+                    }
+                    let artifacts = store
+                        .lock()
+                        .map_err(|_| "plugin store unavailable")?
+                        .advertised_artifacts()
+                        .map_err(|_| "plugin store unavailable")?;
+                    resources.plugins = artifacts;
+                }
                 if settings.job_store.is_some()
                     || settings.resources.as_ref().is_some_and(|r| !r.valid())
                 {
@@ -226,15 +262,17 @@ impl Control {
                 if address.port() == 0 || !settings.workers.is_empty() {
                     return Err("worker needs a nonzero port and no worker allowlist");
                 }
-                runtime.spawn(worker::connect(
+                runtime.spawn(worker::connect(worker::WorkerConnection {
                     address,
-                    credentials.client()?,
-                    node.to_owned(),
-                    identifier()?,
-                    state.clone(),
-                    settings.resources,
+                    tls: credentials.client()?,
+                    id: node.to_owned(),
+                    instance: identifier()?,
+                    state: state.clone(),
+                    resources: settings.resources,
+                    plugins: plugins.clone(),
                     exchange,
-                ));
+                    reload: reload.clone().ok_or("missing worker reload flag")?,
+                }));
             }
         }
         Ok(Self {
@@ -242,6 +280,8 @@ impl Control {
             state,
             address,
             dispatch,
+            plugins,
+            reload,
         })
     }
 
@@ -267,6 +307,15 @@ impl Control {
             .online
             .values()
             .any(|s| s.expires > now)
+    }
+
+    /// Ask a Worker session to reconnect and re-read the plugin catalog.
+    pub fn request_reload(&self) -> bool {
+        let Some(reload) = &self.reload else {
+            return false;
+        };
+        reload.store(true, Ordering::Release);
+        true
     }
 }
 

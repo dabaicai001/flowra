@@ -4,7 +4,7 @@
 
 Flowra is an open-source Rust project for distributed stream processing and change data capture (CDC). The goal is to let people connect databases, preview transformations, start jobs and diagnose delays from a browser. Developers describe connectors and operators in code and metadata so that the same interface can present new plugins.
 
-**0.1 in development · F04** — Local workers register over mutual TLS. The coordinator matches pools, worker allowlists, labels, capabilities and declared slots, CPU and memory, queues jobs by priority, offers four placement algorithms, dispatches counters and direct synthetic record streams between two workers and recovers job records after restart. CPU and memory are reservation limits rather than OS isolation. This build is for local testing. User operators, Studio and CDC are planned.
+**0.1 in development · F05** — Local workers register over mutual TLS. The coordinator matches pools, worker allowlists, labels, capabilities, slots, CPU and memory, queues jobs by priority and dispatches counters and direct synthetic streams between two workers. F05 adds a public plugin SDK, a local catalog with strict manifest/form validation, immutable versions and SHA-256 artifact digests, WASM sandbox execution, and example source and transform operators. A job pins its plugin version and digest; a worker runs it with bounded fuel and memory and returns a bounded result. CPU and memory remain reservation limits. Studio, real connectors and CDC are still planned.
 
 ## Local smoke test
 
@@ -47,6 +47,33 @@ status stream
 
 Once the job is `Running`, enter `health` on both workers. Inspect `lease.execution.tasks[0].exchange` for direction, peer, increasing record counts and the sender's peak unacknowledged bytes. The default is 128 records per batch with a 32 KiB payload window. Run `cancel stream` on the coordinator to release both slots. Older fixtures need new certificates and configs in a fresh directory. See the [F04 guide and benchmark](docs/f04.md).
 
+### Install the example plugins and run bounded operators
+
+Fresh development configs share `run/cluster/plugins`; a worker registers the enabled plugin artifacts under its `plugin` capability. Install and inspect the two examples on the coordinator:
+
+```text
+plugin install examples/plugins/normalize
+plugin install examples/plugins/synthetic-source
+plugin list
+plugin show org.flowra.example.normalize@0.1.0
+```
+
+Install before starting workers, or type `reload` on a running worker to rescan the catalog and reconnect. Save this as `run/cluster/normalize.json`:
+
+```json
+{
+  "config": { "column": "name" },
+  "input": { "records": [{ "id": 1, "name": "  Ada  " }] }
+}
+```
+
+```text
+submit trim 1 plugin=org.flowra.example.normalize@0.1.0 payload=run/cluster/normalize.json
+status trim
+```
+
+When the job is `Completed`, `result.records[0].clean_name` is `Ada` and `plugin` shows the fixed version and digest. Quote the whole `payload=...` argument when the path contains spaces. Install `examples/plugins/normalize-v2` and run `reload` to try the 0.2.0 whitespace-collapsing behavior; the old job keeps its 0.1.0 digest and result. `plugin disable ID@VERSION` blocks new submissions. See the [F05 guide](docs/f05.md) (Chinese) and [plugin contract](docs/plugins.md) for source pagination, permissions, package limits, sandbox boundaries and error codes.
+
 Priority and placement algorithm are per-job options; defaults are `priority=normal` and `algorithm=balanced@1`:
 
 ```text
@@ -64,7 +91,7 @@ Records persist in `run/cluster/jobs.sqlite`. Reusing an ID returns the original
 - **Browser-first workflows.** The first planned workflow copies a MySQL table, follows subsequent changes and shows recovery progress in Studio.
 - **One execution model.** Change events, keyed state and checkpoints are shared across synchronization and computation.
 - **AI and automation.** A planned [JSON CLI](docs/ai-cli.md) will let agents discover, read and act on everything available to the same user across Studio, APIs, administration tools and plugins, then verify the results.
-- **Extensibility.** New sources and operators declare their forms. A job revision will pin the exact plugin artifacts it uses.
+- **Extensibility.** F05 implements SDK v1 pure-compute `source` and `transform` plugins, strict manifest/form validation, a content-addressed catalog and WASM sandboxing. CDC, aggregates, sinks, durable state and dynamic Studio forms remain on the same protocol roadmap; submitted jobs already pin the exact plugin version and digest.
 - **[Per-job scheduling](docs/scheduling.md).** Select eligible or preferred workers, CPU, memory, slots and queue priority. Choose balanced, spread, pack or round-robin placement for each job.
 - **Rust runtime.** The coordinator assigns tasks to separate worker processes. If no worker matches, the task waits.
 

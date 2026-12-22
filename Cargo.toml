@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/flowra"]
+members = [
+    "crates/flowra",
+    "crates/flowra-plugin-sdk",
+    "examples/plugins/normalize",
+    "examples/plugins/normalize-v2",
+    "examples/plugins/synthetic-source",
+]
 resolver = "3"
 
 [workspace.package]

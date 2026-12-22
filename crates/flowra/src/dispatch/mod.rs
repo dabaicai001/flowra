@@ -3,16 +3,20 @@ mod executor;
 mod scheduler;
 mod store;
 
+use crate::plugin::{PluginArtifact, PluginError, PluginRun};
 pub(crate) use algorithm::{AlgorithmRef, Candidate, Priority};
 pub(crate) use executor::Executor;
 pub(crate) use scheduler::Scheduler;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_UNITS: u8 = 8;
 pub const PROTOCOL: u16 = 3;
 pub const EXCHANGE_PROTOCOL: u16 = 4;
+pub const PLUGIN_PROTOCOL: u16 = 5;
 pub const EXCHANGE: &str = "exchange";
+pub const PLUGIN: &str = crate::plugin::PLUGIN_CAPABILITY;
 pub const DEFAULT_POOL: &str = "default";
 pub const MAX_CPU_MILLIS: u32 = 1_000_000;
 pub const MAX_MEMORY_MIB: u64 = 1_048_576;
@@ -28,6 +32,8 @@ pub struct Resources {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exchange_peers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<PluginArtifact>,
     #[serde(default = "default_pool")]
     pub pool: String,
     #[serde(default)]
@@ -51,7 +57,9 @@ fn valid_labels(labels: &BTreeMap<String, String>) -> bool {
 
 impl Resources {
     pub fn protocol(&self) -> u16 {
-        if self.exchange_peers.is_empty() {
+        if !self.plugins.is_empty() {
+            PLUGIN_PROTOCOL
+        } else if self.exchange_peers.is_empty() {
             PROTOCOL
         } else {
             EXCHANGE_PROTOCOL
@@ -68,6 +76,10 @@ impl Resources {
                 .all(|id| crate::config::valid_id(id))
             && self.exchange_peers.iter().collect::<BTreeSet<_>>().len()
                 == self.exchange_peers.len()
+            && self.plugins.len() <= 16
+            && self.plugins.iter().all(PluginArtifact::valid)
+            && self.plugins.iter().collect::<BTreeSet<_>>().len() == self.plugins.len()
+            && (self.plugins.is_empty() || self.capabilities.iter().any(|c| c == PLUGIN))
             && (1..=MAX_LABELS).contains(&self.capabilities.len())
             && self.capabilities.iter().all(|c| crate::config::valid_id(c))
             && self.capabilities.iter().collect::<BTreeSet<_>>().len() == self.capabilities.len()
@@ -218,6 +230,9 @@ pub enum Action {
         port: u16,
     },
     Inspect,
+    StartPlugin {
+        run: PluginRun,
+    },
     Cancel,
 }
 
@@ -228,7 +243,7 @@ pub struct Order {
     pub action: Action,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     Reserved,
@@ -238,6 +253,8 @@ pub enum Outcome {
     Connecting,
     Released,
     Failed,
+    Completed { result: Value },
+    PluginFailed { error: PluginError },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -252,7 +269,7 @@ pub fn matches_batch(orders: &[Order], receipts: &[Receipt]) -> bool {
         && orders.iter().zip(receipts).all(|(order, receipt)| {
             order.allocation == receipt.allocation
                 && matches!(
-                    (&order.action, receipt.outcome),
+                    (&order.action, &receipt.outcome),
                     (
                         Action::Reserve { .. },
                         Outcome::Reserved | Outcome::Rejected
@@ -264,6 +281,10 @@ pub fn matches_batch(orders: &[Order], receipts: &[Receipt]) -> bool {
                         | (
                             Action::Send { .. } | Action::Inspect,
                             Outcome::Connecting | Outcome::Running | Outcome::Failed
+                        )
+                        | (
+                            Action::StartPlugin { .. },
+                            Outcome::Completed { .. } | Outcome::PluginFailed { .. }
                         )
                         | (Action::Cancel, Outcome::Released)
                 )
@@ -279,6 +300,7 @@ mod tests {
             slots,
             capabilities: vec!["probe".into()],
             exchange_peers: vec![],
+            plugins: vec![],
             pool: DEFAULT_POOL.into(),
             labels: BTreeMap::from([("zone".into(), "east".into())]),
             cpu_millis: cpu,
@@ -304,6 +326,15 @@ mod tests {
             },
             Resources {
                 capabilities: vec!["bad cap".into()],
+                ..worker(1, 1000, 1024)
+            },
+            Resources {
+                plugins: vec![PluginArtifact {
+                    id: "org.example.normalize".into(),
+                    version: "0.1.0".into(),
+                    digest: "0".repeat(64),
+                }],
+                capabilities: vec!["probe".into()],
                 ..worker(1, 1000, 1024)
             },
             Resources {

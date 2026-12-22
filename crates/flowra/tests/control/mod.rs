@@ -14,6 +14,7 @@ use tokio_rustls::rustls::{
 };
 
 mod dispatch;
+mod plugin;
 mod resources;
 mod scheduling;
 
@@ -312,7 +313,7 @@ fn malformed_and_idle_peers_do_not_prevent_healthy_renewals() {
     let address = server.address.clone().unwrap();
     wait_health(&mut server, |v| v["workers"]["worker-b"].is_object());
     for (len, body, expected) in [
-        (4097_u32, "", "invalid_length"),
+        (131_073_u32, "", "invalid_length"),
         (3, "xxx", "invalid_message"),
         (10, "{}", "truncated_frame"),
     ] {

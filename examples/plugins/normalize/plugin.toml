@@ -1,0 +1,8 @@
+[plugin]
+id = "org.flowra.example.normalize"
+name = "规范字段"
+version = "0.1.0"
+type = "transform"
+category = "数据清洗"
+description = "去掉所选文本字段首尾的空白，并写入指定输出字段。"
+sdk_version = 1

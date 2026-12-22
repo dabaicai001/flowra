@@ -1,0 +1,659 @@
+use super::manifest::{Manifest, PluginArtifact, PluginForm, PluginKind, PluginRun, RunPayload};
+use super::package::{MAX_ARTIFACT_BYTES, Package, sha256_hex};
+use super::runtime::{self, validate_request};
+use flowra_plugin_sdk::{API_VERSION, MAX_REQUEST_BYTES, PluginError, Request};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const APPLICATION_ID: i64 = 1_179_406_168;
+const MAX_VERSIONS: usize = 512;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PluginRecord {
+    pub artifact: PluginArtifact,
+    pub manifest: Manifest,
+    pub form: PluginForm,
+    pub enabled: bool,
+    pub installed_at_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredPlugin {
+    manifest: Manifest,
+    form: PluginForm,
+    digest: String,
+    installed_at_ms: u64,
+}
+
+impl PluginRecord {
+    pub fn kind(&self) -> PluginKind {
+        self.manifest.kind
+    }
+
+    pub fn placement(&self) -> &'static str {
+        match self.manifest.kind.placement() {
+            super::manifest::Placement::Connections => "connections",
+            super::manifest::Placement::Operators => "operators",
+        }
+    }
+}
+
+pub(crate) struct PluginStore {
+    db: Connection,
+    root: PathBuf,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl PluginStore {
+    pub fn open(root: &Path) -> Result<Self, &'static str> {
+        fs::create_dir_all(root).map_err(|_| "cannot create plugin store")?;
+        let metadata = fs::symlink_metadata(root).map_err(|_| "cannot open plugin store")?;
+        if !metadata.is_dir() {
+            return Err("plugin store must be a directory");
+        }
+        fs::create_dir_all(root.join("artifacts")).map_err(|_| "cannot create artifact store")?;
+        let db = Connection::open_with_flags(
+            root.join("catalog.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )
+        .map_err(|_| "cannot open plugin catalog")?;
+        db.busy_timeout(Duration::from_secs(5))
+            .map_err(|_| "plugin catalog timeout setup failed")?;
+        // WAL lets the Coordinator write while Workers read the same local
+        // development store. Every transaction is short and uses the busy
+        // timeout above.
+        let _: String = db
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .map_err(|_| "plugin catalog WAL setup failed")?;
+        db.execute_batch("PRAGMA synchronous=FULL;")
+            .map_err(|_| "plugin catalog setup failed")?;
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|_| "invalid plugin catalog")?;
+        let app: i64 = db
+            .query_row("PRAGMA application_id", [], |row| row.get(0))
+            .map_err(|_| "invalid plugin catalog")?;
+        match (version, app) {
+            (0, 0) => {
+                let count: i64 = db
+                    .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+                    .map_err(|_| "invalid plugin catalog")?;
+                if count != 0 {
+                    return Err("unexpected plugin catalog schema");
+                }
+                db.execute_batch(
+                    "BEGIN IMMEDIATE;
+                    CREATE TABLE plugins (
+                        id TEXT NOT NULL,
+                        version TEXT NOT NULL,
+                        digest TEXT NOT NULL,
+                        record TEXT NOT NULL,
+                        enabled INTEGER NOT NULL,
+                        installed_at_ms INTEGER NOT NULL,
+                        PRIMARY KEY (id, version)
+                    );
+                    CREATE INDEX plugins_digest ON plugins(digest);
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+                    INSERT INTO meta(key, value) VALUES ('revision', 0);
+                    PRAGMA application_id=1179406168;
+                    PRAGMA user_version=1;
+                    COMMIT;",
+                )
+                .map_err(|_| "cannot initialize plugin catalog")?;
+            }
+            (1, APPLICATION_ID) => {}
+            _ => return Err("unsupported plugin catalog version"),
+        }
+        Ok(Self {
+            db,
+            root: root.to_owned(),
+        })
+    }
+
+    fn artifact_dir(&self) -> PathBuf {
+        self.root.join("artifacts")
+    }
+
+    fn artifact_path(&self, digest: &str) -> Result<PathBuf, PluginError> {
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return Err(PluginError::new("invalid_digest"));
+        }
+        Ok(self.artifact_dir().join(format!("{digest}.wasm")))
+    }
+
+    fn revision(&self) -> Result<u64, PluginError> {
+        let value: i64 = self
+            .db
+            .query_row("SELECT value FROM meta WHERE key='revision'", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| PluginError::new("catalog_corrupt"))?;
+        Ok(value.max(0) as u64)
+    }
+
+    /// Current catalog revision. It increases on every observable mutation.
+    pub fn current_revision(&self) -> Result<u64, PluginError> {
+        self.revision()
+    }
+
+    fn decode(
+        id: String,
+        version: String,
+        digest: String,
+        record: String,
+        enabled: bool,
+        installed_at_ms: u64,
+    ) -> Result<PluginRecord, PluginError> {
+        let stored: StoredPlugin =
+            serde_json::from_str(&record).map_err(|_| PluginError::new("catalog_corrupt"))?;
+        if stored.manifest.id != id
+            || stored.manifest.version != version
+            || stored.digest != digest
+            || stored.installed_at_ms != installed_at_ms
+        {
+            return Err(PluginError::new("catalog_corrupt"));
+        }
+        Ok(PluginRecord {
+            artifact: PluginArtifact {
+                id,
+                version,
+                digest,
+            },
+            manifest: stored.manifest,
+            form: stored.form,
+            enabled,
+            installed_at_ms,
+        })
+    }
+
+    pub fn get(&self, id: &str, version: &str) -> Result<Option<PluginRecord>, PluginError> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT digest, record, enabled, installed_at_ms FROM plugins
+                 WHERE id=?1 AND version=?2",
+                params![id, version],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| PluginError::new("catalog_corrupt"))?;
+        row.map(|(digest, record, enabled, installed_at_ms)| {
+            Self::decode(
+                id.to_owned(),
+                version.to_owned(),
+                digest,
+                record,
+                enabled != 0,
+                installed_at_ms.max(0) as u64,
+            )
+        })
+        .transpose()
+    }
+
+    pub fn list(&self) -> Result<Vec<PluginRecord>, PluginError> {
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT id, version, digest, record, enabled, installed_at_ms
+                 FROM plugins ORDER BY id, version",
+            )
+            .map_err(|_| PluginError::new("catalog_corrupt"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(|_| PluginError::new("catalog_corrupt"))?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, version, digest, record, enabled, installed_at_ms) =
+                row.map_err(|_| PluginError::new("catalog_corrupt"))?;
+            records.push(Self::decode(
+                id,
+                version,
+                digest,
+                record,
+                enabled != 0,
+                installed_at_ms.max(0) as u64,
+            )?);
+        }
+        Ok(records)
+    }
+
+    fn read_verified_artifact(&self, digest: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        let path = self.artifact_path(digest)?;
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(PluginError::new("artifact_store_corrupt")),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(PluginError::new("artifact_store_corrupt"));
+        }
+        if metadata.len() > MAX_ARTIFACT_BYTES {
+            return Err(PluginError::new("artifact_store_corrupt"));
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        File::open(&path)
+            .and_then(|file| file.take(MAX_ARTIFACT_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|_| PluginError::new("artifact_store_corrupt"))?;
+        if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
+            return Err(PluginError::new("artifact_store_corrupt"));
+        }
+        if sha256_hex(&bytes) != digest {
+            return Err(PluginError::new("artifact_digest_mismatch"));
+        }
+        Ok(Some(bytes))
+    }
+
+    fn write_artifact(&self, digest: &str, wasm: &[u8]) -> Result<(), PluginError> {
+        if let Some(existing) = self.read_verified_artifact(digest)? {
+            if existing != wasm {
+                return Err(PluginError::new("artifact_store_corrupt"));
+            }
+            return Ok(());
+        }
+        let directory = self.artifact_dir();
+        fs::create_dir_all(&directory).map_err(|_| PluginError::new("artifact_store_corrupt"))?;
+        let temporary = directory.join(format!(
+            ".tmp-{}-{:016x}",
+            std::process::id(),
+            getrandom::u64().unwrap_or_default()
+        ));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|_| PluginError::new("artifact_store_corrupt"))?;
+        if file.write_all(wasm).and_then(|_| file.flush()).is_err() {
+            let _ = fs::remove_file(&temporary);
+            return Err(PluginError::new("artifact_store_corrupt"));
+        }
+        drop(file);
+        let destination = self.artifact_path(digest)?;
+        if fs::rename(&temporary, &destination).is_err() {
+            let _ = fs::remove_file(&temporary);
+            // Another process may have completed the same immutable artifact.
+            if self.read_verified_artifact(digest)?.as_deref() != Some(wasm) {
+                return Err(PluginError::new("artifact_store_corrupt"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Install an immutable `(id, version)` record. Reinstalling identical
+    /// bytes is idempotent; changing the artifact or form for an existing
+    /// version is rejected. Old versions stay installed and enabled.
+    pub fn install(&mut self, package: Package) -> Result<(PluginRecord, bool), PluginError> {
+        let Package {
+            manifest,
+            form,
+            wasm,
+            digest,
+        } = package;
+        if let Some(existing) = self.get(&manifest.id, &manifest.version)? {
+            if existing.artifact.digest == digest
+                && existing.manifest == manifest
+                && existing.form == form
+            {
+                return Ok((existing, false));
+            }
+            return Err(PluginError::new("version_conflict"));
+        }
+        let count: i64 = self
+            .db
+            .query_row("SELECT count(*) FROM plugins", [], |row| row.get(0))
+            .map_err(|_| PluginError::new("catalog_corrupt"))?;
+        if count >= MAX_VERSIONS as i64 {
+            return Err(PluginError::new("catalog_full"));
+        }
+        runtime::validate_artifact(&wasm, &manifest.permissions)?;
+        self.write_artifact(&digest, &wasm)?;
+        let installed_at_ms = now_ms();
+        let stored = StoredPlugin {
+            manifest: manifest.clone(),
+            form: form.clone(),
+            digest: digest.clone(),
+            installed_at_ms,
+        };
+        let record =
+            serde_json::to_string(&stored).map_err(|_| PluginError::new("catalog_corrupt"))?;
+        let tx = self
+            .db
+            .unchecked_transaction()
+            .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.execute(
+            "INSERT INTO plugins(id, version, digest, record, enabled, installed_at_ms)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            params![
+                manifest.id,
+                manifest.version,
+                digest,
+                record,
+                installed_at_ms as i64
+            ],
+        )
+        .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.execute("UPDATE meta SET value=value+1 WHERE key='revision'", [])
+            .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.commit().map_err(|_| PluginError::new("catalog_busy"))?;
+        let installed = PluginRecord {
+            artifact: manifest.artifact(&digest),
+            manifest,
+            form,
+            enabled: true,
+            installed_at_ms,
+        };
+        Ok((installed, true))
+    }
+
+    pub fn set_enabled(
+        &mut self,
+        id: &str,
+        version: &str,
+        enabled: bool,
+    ) -> Result<PluginRecord, PluginError> {
+        let mut record = self
+            .get(id, version)?
+            .ok_or_else(|| PluginError::new("plugin_not_found"))?;
+        if record.enabled == enabled {
+            return Ok(record);
+        }
+        let tx = self
+            .db
+            .unchecked_transaction()
+            .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.execute(
+            "UPDATE plugins SET enabled=?1 WHERE id=?2 AND version=?3",
+            params![i64::from(enabled), id, version],
+        )
+        .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.execute("UPDATE meta SET value=value+1 WHERE key='revision'", [])
+            .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.commit().map_err(|_| PluginError::new("catalog_busy"))?;
+        record.enabled = enabled;
+        Ok(record)
+    }
+
+    /// Enabled artifacts whose bytes are present and match the catalog digest.
+    /// Workers advertise this list at registration time.
+    pub fn advertised_artifacts(&self) -> Result<Vec<PluginArtifact>, PluginError> {
+        let mut artifacts = Vec::new();
+        for record in self.list()? {
+            if !record.enabled {
+                continue;
+            }
+            match self.read_verified_artifact(&record.artifact.digest) {
+                Ok(Some(_)) => artifacts.push(record.artifact),
+                Ok(None) => {}
+                Err(error) if error.code == "artifact_digest_mismatch" => {}
+                Err(error) if error.code == "artifact_store_corrupt" => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(artifacts)
+    }
+
+    /// Resolve one request snapshot for scheduling. No plugin code is loaded.
+    pub fn prepare(
+        &self,
+        id: &str,
+        version: &str,
+        payload: &RunPayload,
+    ) -> Result<PluginRun, PluginError> {
+        let record = self
+            .get(id, version)?
+            .ok_or_else(|| PluginError::new("plugin_not_found"))?;
+        if !record.enabled {
+            return Err(PluginError::new("plugin_disabled"));
+        }
+        let (operation, config) = validate_request(
+            record.kind(),
+            &record.form,
+            payload.operation.as_deref(),
+            &payload.config,
+            &payload.input,
+        )?;
+        let request = Request {
+            api_version: API_VERSION.to_owned(),
+            operation: operation.clone(),
+            config: config.clone(),
+            input: payload.input.clone(),
+        };
+        if !serde_json::to_vec(&request).is_ok_and(|bytes| bytes.len() <= MAX_REQUEST_BYTES) {
+            return Err(PluginError::new("request_too_large"));
+        }
+        let run = PluginRun {
+            plugin: record.artifact,
+            operation,
+            config,
+            input: payload.input.clone(),
+        };
+        if !serde_json::to_vec(&run).is_ok_and(|bytes| bytes.len() <= super::MAX_RUN_BYTES) {
+            return Err(PluginError::new("request_too_large"));
+        }
+        Ok(run)
+    }
+
+    /// Execute one run on the Worker. Re-check the pinned digest, enabled
+    /// state, config and artifact bytes on every call.
+    pub fn execute(&self, run: &PluginRun) -> Result<serde_json::Value, PluginError> {
+        let record = self
+            .get(&run.plugin.id, &run.plugin.version)?
+            .ok_or_else(|| PluginError::new("plugin_not_found"))?;
+        if record.artifact != run.plugin {
+            return Err(PluginError::new("artifact_mismatch"));
+        }
+        if !record.enabled {
+            return Err(PluginError::new("plugin_disabled"));
+        }
+        let (operation, config) = validate_request(
+            record.kind(),
+            &record.form,
+            Some(&run.operation),
+            &run.config,
+            &run.input,
+        )?;
+        let wasm = self
+            .read_verified_artifact(&run.plugin.digest)?
+            .ok_or_else(|| PluginError::new("missing_artifact"))?;
+        let request = Request {
+            api_version: API_VERSION.to_owned(),
+            operation,
+            config,
+            input: run.input.clone(),
+        };
+        let result = runtime::invoke(&wasm, &record.manifest.permissions, &request)?;
+        runtime::validate_result(record.kind(), &run.operation, &result)?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn package() -> Package {
+        let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        dir.pop();
+        dir.pop();
+        Package::load(&dir.join("examples/plugins/normalize")).unwrap()
+    }
+
+    fn payload() -> RunPayload {
+        RunPayload {
+            operation: None,
+            config: json!({"column": "name"}),
+            input: json!({"records": [{"name": "  Ada  "}]}),
+        }
+    }
+
+    #[test]
+    fn install_is_immutable_idempotent_and_disabling_blocks_new_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("store");
+        let mut catalog = PluginStore::open(&store).unwrap();
+        let first = package();
+        let digest = first.digest.clone();
+        let (record, new) = catalog.install(first).unwrap();
+        assert!(new);
+        assert_eq!(record.artifact.id, "org.flowra.example.normalize");
+        assert_eq!(record.artifact.digest, digest);
+        assert_eq!(record.placement(), "operators");
+        assert_eq!(catalog.current_revision().unwrap(), 1);
+
+        let (_, new) = catalog.install(package()).unwrap();
+        assert!(!new);
+        assert_eq!(catalog.current_revision().unwrap(), 1);
+
+        let mut changed = package();
+        changed.manifest.description.push('改');
+        assert_eq!(
+            catalog.install(changed).unwrap_err().code,
+            "version_conflict"
+        );
+
+        let run = catalog
+            .prepare(&record.artifact.id, &record.artifact.version, &payload())
+            .unwrap();
+        assert_eq!(
+            run.config,
+            json!({"column": "name", "output": "clean_name"})
+        );
+        assert_eq!(run.plugin, record.artifact);
+        let result = catalog.execute(&run).unwrap();
+        assert_eq!(result["records"][0]["clean_name"], "Ada");
+
+        let disabled = catalog
+            .set_enabled(&record.artifact.id, &record.artifact.version, false)
+            .unwrap();
+        assert!(!disabled.enabled);
+        assert_eq!(catalog.advertised_artifacts().unwrap(), vec![]);
+        assert_eq!(
+            catalog
+                .prepare(&record.artifact.id, &record.artifact.version, &payload())
+                .unwrap_err()
+                .code,
+            "plugin_disabled"
+        );
+        assert_eq!(catalog.execute(&run).unwrap_err().code, "plugin_disabled");
+    }
+
+    #[test]
+    fn tampered_or_missing_artifact_is_rejected_at_execution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store_dir = tmp.path().join("store");
+        let mut catalog = PluginStore::open(&store_dir).unwrap();
+        let (record, _) = catalog.install(package()).unwrap();
+        let run = catalog
+            .prepare(&record.artifact.id, &record.artifact.version, &payload())
+            .unwrap();
+        let path = catalog.artifact_path(&record.artifact.digest).unwrap();
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, b"not wasm").unwrap();
+        assert_eq!(
+            catalog.execute(&run).unwrap_err().code,
+            "artifact_digest_mismatch"
+        );
+        fs::remove_file(&path).unwrap();
+        assert_eq!(catalog.execute(&run).unwrap_err().code, "missing_artifact");
+        fs::write(&path, original).unwrap();
+        assert!(catalog.execute(&run).is_ok());
+    }
+
+    #[test]
+    fn legacy_or_malformed_catalog_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("bad");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("catalog.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE unrelated (x INTEGER);")
+            .unwrap();
+        drop(db);
+        assert_eq!(
+            PluginStore::open(&root).err(),
+            Some("unexpected plugin catalog schema")
+        );
+    }
+
+    #[test]
+    fn raw_manifest_kinds_are_mapped_to_placements() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut catalog = PluginStore::open(&tmp.path().join("store")).unwrap();
+        let mut pkg = package();
+        pkg.manifest.kind = PluginKind::Source;
+        // The same wasm is accepted for a source manifest at the catalog
+        // level; the runtime result contract is what enforces the role.
+        let (record, _) = catalog.install(pkg).unwrap();
+        assert_eq!(record.placement(), "connections");
+        let _ = BTreeMap::<String, String>::new();
+    }
+
+    #[test]
+    fn bounded_large_batches_finish_but_oversized_requests_are_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut catalog = PluginStore::open(&tmp.path().join("store")).unwrap();
+        let (record, _) = catalog.install(package()).unwrap();
+        let name = format!("  {}  ", "a".repeat(30));
+        let records = (0..300)
+            .map(|id| json!({"id": id, "name": name}))
+            .collect::<Vec<_>>();
+        let large = RunPayload {
+            operation: None,
+            config: json!({"column": "name"}),
+            input: json!({"records": records}),
+        };
+        let run = catalog
+            .prepare(&record.artifact.id, &record.artifact.version, &large)
+            .unwrap();
+        let result = catalog.execute(&run).unwrap();
+        assert_eq!(result["records"].as_array().unwrap().len(), 300);
+        assert_eq!(result["records"][299]["clean_name"], "a".repeat(30));
+        assert_eq!(result["records"][299]["name"], name);
+
+        let oversized = RunPayload {
+            operation: None,
+            config: json!({"column": "name", "output": "x".repeat(33_000)}),
+            input: json!({"records": []}),
+        };
+        assert_eq!(
+            catalog
+                .prepare(&record.artifact.id, &record.artifact.version, &oversized)
+                .unwrap_err()
+                .code,
+            "request_too_large"
+        );
+    }
+}

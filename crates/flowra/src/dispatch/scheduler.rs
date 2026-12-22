@@ -1,11 +1,12 @@
 use super::store::Store;
 use super::{
     Action, AlgorithmRef, Allocation, Candidate, EXCHANGE, MAX_UNITS, Node, Nodes, Order, Outcome,
-    Placement, PlacementMode, Priority, Receipt, UnitResources,
+    PLUGIN, Placement, PlacementMode, Priority, Receipt, UnitResources,
 };
 use crate::config::valid_id;
 use crate::console::Command;
 use crate::control::{LEASE, identifier};
+use crate::plugin::{PluginError, PluginRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -30,6 +31,14 @@ pub(super) enum Phase {
     Recovering,
     Cancelling,
     Cancelled,
+    Completed,
+    Failed,
+}
+
+impl Phase {
+    pub(super) fn is_terminal(self) -> bool {
+        matches!(self, Self::Cancelled | Self::Completed | Self::Failed)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +104,12 @@ pub(super) struct Job {
     enqueued_at_ms: u64,
     #[serde(default)]
     cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plugin: Option<PluginRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<PluginError>,
     pub phase: Phase,
     assignments: Vec<Binding>,
     previous: Vec<Binding>,
@@ -117,6 +132,23 @@ impl Job {
             && self.algorithm.valid()
             && (1..=MAX_UNITS).contains(&self.units)
             && self.generation > 0
+            && match (&self.plugin, self.capability.as_str()) {
+                (Some(run), PLUGIN) => {
+                    self.units == 1
+                        && run.plugin.valid()
+                        && !run.operation.is_empty()
+                        && run.operation.len() <= 128
+                        && run
+                            .operation
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c == '_')
+                }
+                (None, PLUGIN) => false,
+                (Some(_), _) => false,
+                (None, _) => true,
+            }
+            && (!matches!(self.phase, Phase::Completed) || self.result.is_some())
+            && (!matches!(self.phase, Phase::Failed) || self.error.is_some())
             && self.assignments.len() <= self.units as usize
             && self.assignments.iter().enumerate().all(|(i, b)| {
                 b.unit < self.units
@@ -164,11 +196,11 @@ impl Job {
             }
             return;
         }
-        match receipt.outcome {
+        match &receipt.outcome {
             Outcome::Reserved => self.assignments[index].stage = Stage::Reserved,
             Outcome::Running => self.assignments[index].stage = Stage::Running,
             Outcome::Listening { port } => {
-                self.assignments[index].port = Some(port);
+                self.assignments[index].port = Some(*port);
                 self.assignments[index].connecting = true;
             }
             Outcome::Connecting => self.assignments[index].connecting = true,
@@ -177,6 +209,20 @@ impl Job {
                 self.rejected.push((key.unit, worker.to_owned()));
             }
             Outcome::Failed => self.release(Phase::Recovering),
+            Outcome::Completed { result } => {
+                self.result = Some(result.clone());
+                self.error = None;
+                self.deadline = None;
+                self.wait = None;
+                self.phase = Phase::Completed;
+            }
+            Outcome::PluginFailed { error } => {
+                self.error = Some(error.clone());
+                self.result = None;
+                self.deadline = None;
+                self.wait = None;
+                self.phase = Phase::Failed;
+            }
             Outcome::Released => {}
         }
     }
@@ -223,6 +269,7 @@ impl Job {
                 self.phase = Phase::Running;
                 self.deadline = None;
             }
+            Phase::Completed | Phase::Failed | Phase::Cancelled => {}
             _ => {}
         }
         Ok(())
@@ -238,6 +285,10 @@ impl Job {
     fn hard_match(&self, node: &Node) -> bool {
         node.resources.pool == self.pool
             && node.resources.capabilities.contains(&self.capability)
+            && self
+                .plugin
+                .as_ref()
+                .is_none_or(|run| node.resources.plugins.contains(&run.plugin))
             && self.labels_match(node)
     }
 
@@ -423,7 +474,18 @@ impl Job {
         if capable.is_empty() {
             return Wait::simple("capability_unavailable");
         }
-        let labelled: Vec<(&String, &Node)> = capable
+        let compatible: Vec<(&String, &Node)> = capable
+            .into_iter()
+            .filter(|(_, node)| {
+                self.plugin
+                    .as_ref()
+                    .is_none_or(|run| node.resources.plugins.contains(&run.plugin))
+            })
+            .collect();
+        if compatible.is_empty() {
+            return Wait::simple("plugin_unavailable");
+        }
+        let labelled: Vec<(&String, &Node)> = compatible
             .into_iter()
             .filter(|(_, node)| self.labels_match(node))
             .collect();
@@ -545,6 +607,12 @@ impl Job {
                         continue;
                     }
                 }
+                (Phase::Starting, Stage::Reserved) if self.capability == PLUGIN => {
+                    let Some(run) = &self.plugin else {
+                        continue;
+                    };
+                    Action::StartPlugin { run: run.clone() }
+                }
                 (Phase::Starting, Stage::Reserved) => Action::Start,
                 (Phase::Recovering | Phase::Cancelling, _) => Action::Cancel,
                 _ => continue,
@@ -568,6 +636,16 @@ impl Job {
             "enqueuedAtMs":self.enqueued_at_ms,"waitedMs":self.waited_ms(now_ms),
             "algorithm":self.algorithm,"cursor":self.cursor,
             "assignments":self.assignments,"previous":self.previous,"rejected":self.rejected});
+        if let Some(run) = &self.plugin {
+            event["plugin"] = json!(run.plugin);
+            event["operation"] = json!(run.operation);
+        }
+        if let Some(result) = &self.result {
+            event["result"] = result.clone();
+        }
+        if let Some(error) = &self.error {
+            event["error"] = json!(error);
+        }
         if self.phase == Phase::Pending
             && let Some(wait) = &self.wait
         {
@@ -656,7 +734,7 @@ impl Scheduler {
                 }
             }
         }
-        self.active.retain(|job| job.phase != Phase::Cancelled);
+        self.active.retain(|job| !job.phase.is_terminal());
         let mut order: Vec<usize> = (0..self.active.len()).collect();
         order.sort_by(|&left, &right| {
             let left_job = &self.active[left];
@@ -695,6 +773,19 @@ impl Scheduler {
             Action::Inspect => 2,
             _ => 1,
         });
+        // A plugin run carries a bounded request and may return a bounded
+        // result. Send at most one StartPlugin per poll so a Batch and the
+        // following Poll frame remain well below the control frame limit.
+        let mut plugin_started = false;
+        orders.retain(|order| {
+            if matches!(order.action, Action::StartPlugin { .. }) {
+                if plugin_started {
+                    return false;
+                }
+                plugin_started = true;
+            }
+            true
+        });
         Ok(orders)
     }
 
@@ -715,6 +806,7 @@ impl Scheduler {
                         || job.per_unit != request.per_unit
                         || job.priority != request.priority
                         || job.algorithm != request.algorithm
+                        || job.plugin != request.plugin
                     {
                         return Ok(rejected(&request.id, "job_conflict"));
                     }
@@ -729,10 +821,21 @@ impl Scheduler {
                 }
                 if !(1..=MAX_UNITS).contains(&request.units)
                     || (request.capability == EXCHANGE && request.units != 2)
+                    || (request.capability == PLUGIN
+                        && (request.units != 1 || request.plugin.is_none()))
+                    || (request.capability != PLUGIN && request.plugin.is_some())
                     || !valid_id(&request.capability)
                     || !valid_id(&request.pool)
                     || !request.placement.valid()
                     || !request.per_unit.valid()
+                {
+                    return Ok(rejected(&request.id, "invalid_job"));
+                }
+                if let Some(run) = &request.plugin
+                    && (!run.plugin.valid()
+                        || run.operation.is_empty()
+                        || serde_json::to_vec(run)
+                            .map_or(true, |bytes| bytes.len() > crate::plugin::MAX_RUN_BYTES))
                 {
                     return Ok(rejected(&request.id, "invalid_job"));
                 }
@@ -752,6 +855,9 @@ impl Scheduler {
                     algorithm: request.algorithm.clone(),
                     enqueued_at_ms: unix_ms().max(1),
                     cursor: None,
+                    plugin: request.plugin.clone(),
+                    result: None,
+                    error: None,
                     phase: Phase::Pending,
                     assignments: vec![],
                     previous: vec![],
@@ -774,7 +880,7 @@ impl Scheduler {
                     job.release(Phase::Cancelling);
                     job.advance(nodes, Instant::now())?;
                     self.store.save(job)?;
-                    self.active.retain(|j| j.phase != Phase::Cancelled);
+                    self.active.retain(|j| !j.phase.is_terminal());
                 }
                 id
             }
@@ -799,6 +905,7 @@ mod tests {
     use super::*;
     use crate::console::Submit;
     use crate::dispatch::Resources;
+    use crate::plugin::PluginArtifact;
 
     type NodeSpec<'a> = (
         &'a str,
@@ -822,6 +929,7 @@ mod tests {
                             exchange_peers: vec![],
                             slots: *slots,
                             capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
+                            plugins: vec![],
                             pool: (*pool).to_owned(),
                             labels: labels
                                 .iter()
@@ -846,6 +954,7 @@ mod tests {
             per_unit: UnitResources::default(),
             priority: Priority::Normal,
             algorithm: AlgorithmRef::default(),
+            plugin: None,
         }
     }
 
@@ -1414,5 +1523,55 @@ mod tests {
         assert_eq!(job.placement, Placement::default());
         assert_eq!(job.per_unit, UnitResources::default());
         assert!(job.valid());
+    }
+
+    #[test]
+    fn plugin_pin_is_a_hard_constraint_and_diagnostics_name_missing_artifact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 8).unwrap();
+        let artifact = PluginArtifact {
+            id: "org.flowra.example.normalize".into(),
+            version: "0.1.0".into(),
+            digest: "a".repeat(64),
+        };
+        let run = PluginRun {
+            plugin: artifact.clone(),
+            operation: "transform".into(),
+            config: json!({"column": "name", "output": "clean"}),
+            input: json!({"records": [{"name": "Ada"}]}),
+        };
+        let mut request = submit("pinned", 1, "plugin");
+        request.plugin = Some(run);
+        let mut nodes = nodes(&[
+            ("a", 2, 4000, 4096, "default", &["probe", "plugin"], &[]),
+            ("b", 2, 4000, 4096, "default", &["probe", "plugin"], &[]),
+        ]);
+        let waiting = scheduler
+            .handle(&Command::Submit(request.clone()), &nodes)
+            .unwrap();
+        assert_eq!(waiting["state"], "Pending");
+        assert_eq!(waiting["reason"], "plugin_unavailable");
+        assert_eq!(waiting["assignments"], json!([]));
+
+        nodes
+            .get_mut("b")
+            .unwrap()
+            .resources
+            .plugins
+            .push(artifact.clone());
+        let event = scheduler
+            .handle(&Command::Status("pinned".into()), &nodes)
+            .unwrap();
+        let assignments = event["assignments"].as_array().unwrap();
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0]["worker"], "b");
+        assert_eq!(event["plugin"], json!(artifact));
+        // Replaying the same job id with a different request is a conflict.
+        let mut changed = request;
+        changed.plugin.as_mut().unwrap().input = json!({"records": [{"name": "Grace"}]});
+        assert_eq!(
+            scheduler.handle(&Command::Submit(changed), &nodes).unwrap()["reason"],
+            "job_conflict"
+        );
     }
 }
