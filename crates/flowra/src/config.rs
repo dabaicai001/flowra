@@ -23,6 +23,8 @@ pub(crate) struct Config {
     pub max_pending: Option<usize>,
     #[serde(default, deserialize_with = "explicit_value")]
     pub control: Option<Settings>,
+    #[serde(default, deserialize_with = "explicit_value")]
+    pub management: Option<crate::management::Settings>,
     #[serde(skip)]
     pub base: std::path::PathBuf,
 }
@@ -55,6 +57,7 @@ impl Config {
                 .into(),
                 max_pending: None,
                 control: None,
+                management: None,
                 base: Default::default(),
             },
         };
@@ -68,6 +71,9 @@ impl Config {
             return Err(
                 "invalid node_id: expected 1-64 ASCII letters, digits, '.', '_' or '-'".into(),
             );
+        }
+        if let Some(management) = &config.management {
+            management.validate()?;
         }
         match role {
             Role::Coordinator => {

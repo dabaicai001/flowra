@@ -22,6 +22,8 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
     let ca_key = KeyPair::generate()?;
     fs::write(dir.join("ca.der"), ca.self_signed(&ca_key)?.der())?;
     let issuer = Issuer::new(ca, ca_key);
+    fs::write(dir.join("admin.token"), token_hex()?)?;
+    fs::write(dir.join("viewer.token"), token_hex()?)?;
 
     for name in ["coordinator", "worker-a", "worker-b"] {
         let server = name == "coordinator";
@@ -55,6 +57,15 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
             "node_id":name, "control":{
                 "address":format!("127.0.0.1:{port}"),
                 "ca":"ca.der", "certificate":certificate, "key":key
+            },
+            "management": {
+                "address": "127.0.0.1:0",
+                "store": "management.sqlite",
+                "confirmationTtlMs": 60000,
+                "identities": {
+                    "admin": {"role": "admin", "tokenFile": "admin.token"},
+                    "viewer": {"role": "viewer", "tokenFile": "viewer.token"}
+                }
             }
         });
         if server {
@@ -96,4 +107,15 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
         )?;
     }
     Ok(())
+}
+
+fn token_hex() -> Result<String, Box<dyn std::error::Error>> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| "randomness unavailable")?;
+    let mut text = String::with_capacity(64);
+    for byte in bytes {
+        use std::fmt::Write;
+        write!(&mut text, "{byte:02x}")?;
+    }
+    Ok(text)
 }

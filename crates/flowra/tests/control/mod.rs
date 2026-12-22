@@ -13,6 +13,7 @@ use tokio_rustls::rustls::{
     crypto::aws_lc_rs::default_provider, pki_types::PrivatePkcs8KeyDer, version::TLS13,
 };
 
+mod api;
 mod dispatch;
 mod plugin;
 mod resources;

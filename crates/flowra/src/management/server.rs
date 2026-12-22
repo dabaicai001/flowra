@@ -1,0 +1,2526 @@
+use super::catalog::{
+    self, API_VERSION, DEFAULT_LIMIT, MAX_LIMIT, MAX_REQUEST_ID_LEN, OperationSpec, RESOURCES,
+    operation, resource,
+};
+use super::settings::{CallerRole, Settings};
+use super::store::{
+    Confirmation, EventRecord, NewConfirmation, OperationRecord, RequestIndex, Store,
+};
+use crate::Role;
+use crate::console::{Command, Submit};
+use crate::dispatch::{AlgorithmRef, DEFAULT_POOL, PLUGIN, Placement, Priority, UnitResources};
+use crate::plugin::{Package, PluginError, PluginRecord, RunPayload};
+use crate::runtime::{Runtime, plugin_summary, unix_ms};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+const MAX_FRAME_BYTES: usize = 512 * 1024;
+const MAX_RESPONSE_BYTES: usize = 512 * 1024;
+
+pub(crate) struct Handle {
+    shutdown: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    discovery: PathBuf,
+    pub address: SocketAddr,
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = fs::remove_file(&self.discovery);
+    }
+}
+
+pub(crate) fn start(
+    runtime: Arc<Runtime>,
+    settings: Settings,
+    base: &Path,
+    node_id: &str,
+    role: Role,
+) -> Result<Handle, String> {
+    settings.validate()?;
+    let tokens = settings.load_tokens(base)?;
+    let store_path = base.join(&settings.store);
+    let store = Store::open(&store_path).map_err(str::to_owned)?;
+    let listener = TcpListener::bind(settings.address)
+        .map_err(|e| format!("management bind failed: {}", e.kind()))?;
+    let address = listener
+        .local_addr()
+        .map_err(|_| "management address unavailable".to_owned())?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|_| "management listener setup failed".to_owned())?;
+    let discovery = settings.discovery_path(base, node_id);
+    if let Some(parent) = discovery.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|_| "cannot create discovery directory".to_owned())?;
+    }
+    let discovery_value = json!({
+        "address": address.to_string(),
+        "nodeId": node_id,
+        "role": role,
+        "pid": std::process::id(),
+        "startedAtMs": unix_ms(),
+    });
+    let temporary = discovery.with_extension(format!("tmp-{}", std::process::id()));
+    fs::write(&temporary, discovery_value.to_string())
+        .map_err(|_| "cannot write management discovery".to_owned())?;
+    fs::rename(&temporary, &discovery)
+        .map_err(|_| "cannot publish management discovery".to_owned())?;
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let stop = shutdown.clone();
+    let tokens: Vec<TokenEntry> = tokens
+        .into_iter()
+        .map(|(identity, (role, token))| TokenEntry {
+            identity,
+            role,
+            token,
+        })
+        .collect();
+    let thread = thread::Builder::new()
+        .name("management".into())
+        .spawn(move || serve_loop(listener, runtime, store, settings, tokens, stop))
+        .map_err(|_| "cannot start management thread".to_owned())?;
+    Ok(Handle {
+        shutdown,
+        thread: Some(thread),
+        discovery,
+        address,
+    })
+}
+
+struct TokenEntry {
+    identity: String,
+    role: CallerRole,
+    token: String,
+}
+
+#[derive(Clone)]
+struct Caller {
+    identity: String,
+    role: CallerRole,
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut different = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        different |= a ^ b;
+    }
+    different == 0
+}
+
+fn authenticate(tokens: &[TokenEntry], token: &str) -> Option<Caller> {
+    let bytes = token.as_bytes();
+    let mut found = None;
+    for entry in tokens {
+        if constant_time_eq(entry.token.as_bytes(), bytes) {
+            found = Some(Caller {
+                identity: entry.identity.clone(),
+                role: entry.role,
+            });
+        }
+    }
+    found
+}
+
+fn serve_loop(
+    listener: TcpListener,
+    runtime: Arc<Runtime>,
+    mut store: Store,
+    settings: Settings,
+    tokens: Vec<TokenEntry>,
+    shutdown: Arc<AtomicBool>,
+) {
+    while !shutdown.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((mut stream, _peer)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                let result =
+                    handle_connection(&mut stream, &runtime, &mut store, &settings, &tokens);
+                if result.is_err() {
+                    // Malformed or oversized frames are answered when possible.
+                    // The connection is closed either way; the server stays up.
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+fn handle_connection(
+    stream: &mut TcpStream,
+    runtime: &Runtime,
+    store: &mut Store,
+    settings: &Settings,
+    tokens: &[TokenEntry],
+) -> Result<(), ()> {
+    let mut reader = BufReader::new(stream.try_clone().map_err(|_| ())?);
+    let line = match read_bounded_line(&mut reader, MAX_FRAME_BYTES) {
+        Ok(Some(line)) => line,
+        Ok(None) => return Ok(()),
+        Err(LineError::TooLong) => {
+            let _ = write_response(
+                stream,
+                &error_response("invalid", &ApiError::invalid("frame_too_large"), None),
+            );
+            return Ok(());
+        }
+        Err(LineError::Io) => return Err(()),
+    };
+    if line.is_empty() {
+        return Ok(());
+    }
+    let handled = handle_line(&line, runtime, store, settings, tokens);
+    // handle_line always returns a response and the post-action to perform
+    // only after that response is flushed.
+    let (response, post) = handled;
+    write_response(stream, &response).map_err(|_| ())?;
+    if post == Some(PostAction::Shutdown) && runtime.request_shutdown() {
+        // The main loop logs the stop event and drops the management handle.
+    }
+    Ok(())
+}
+
+enum LineError {
+    TooLong,
+    Io,
+}
+
+fn read_bounded_line(reader: &mut impl BufRead, max: usize) -> Result<Option<Vec<u8>>, LineError> {
+    let mut output = Vec::new();
+    loop {
+        let buffer = reader.fill_buf().map_err(|_| LineError::Io)?;
+        if buffer.is_empty() {
+            return Ok(if output.is_empty() {
+                None
+            } else {
+                Some(output)
+            });
+        }
+        if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+            let take = position + 1;
+            if output.len().saturating_add(take) > max {
+                return Err(LineError::TooLong);
+            }
+            output.extend_from_slice(&buffer[..take]);
+            reader.consume(take);
+            return Ok(Some(output));
+        }
+        if output.len().saturating_add(buffer.len()) > max {
+            return Err(LineError::TooLong);
+        }
+        let length = buffer.len();
+        output.extend_from_slice(buffer);
+        reader.consume(length);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PostAction {
+    Shutdown,
+}
+
+fn write_response(stream: &mut TcpStream, response: &Value) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec(response).map_err(std::io::Error::other)?;
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        bytes = serde_json::to_vec(&error_response(
+            "invalid",
+            &ApiError::invalid("response_too_large"),
+            None,
+        ))
+        .unwrap_or_default();
+    }
+    stream.write_all(&bytes)?;
+    stream.write_all(b"\n")?;
+    stream.flush()
+}
+
+fn handle_line(
+    line: &[u8],
+    runtime: &Runtime,
+    store: &mut Store,
+    settings: &Settings,
+    tokens: &[TokenEntry],
+) -> (Value, Option<PostAction>) {
+    let parsed: Result<Envelope, _> = serde_json::from_slice(line);
+    let envelope = match parsed {
+        Ok(envelope) => envelope,
+        Err(_) => {
+            let response = error_response("invalid", &ApiError::invalid("invalid_request"), None);
+            let audit = Audit {
+                operation: "invalid".into(),
+                request_id: None,
+                resource_type: None,
+                resource_id: None,
+                outcome: "error",
+                detail: Some("invalid_request".into()),
+                dry_run: false,
+            };
+            let _ = store.record_event(&event_from(runtime, "anonymous", &audit));
+            return (response, None);
+        }
+    };
+    let correlation = if valid_request_id(&envelope.request_id) {
+        envelope.request_id.clone()
+    } else {
+        "invalid".to_owned()
+    };
+    if envelope.api_version != API_VERSION {
+        let response = error_response(
+            &correlation,
+            &ApiError::invalid("unsupported_api_version"),
+            None,
+        );
+        record_simple_audit(
+            store,
+            runtime,
+            "anonymous",
+            "envelope",
+            &correlation,
+            None,
+            "error",
+            Some("unsupported_api_version"),
+            false,
+        );
+        return (response, None);
+    }
+    if !valid_request_id(&envelope.request_id) {
+        let response = error_response(&correlation, &ApiError::invalid("invalid_request_id"), None);
+        return (response, None);
+    }
+    let Some(caller) = authenticate(tokens, &envelope.token) else {
+        let response = error_response(&correlation, &ApiError::denied("unauthorized"), None);
+        record_simple_audit(
+            store,
+            runtime,
+            "anonymous",
+            &envelope.kind,
+            &correlation,
+            None,
+            "denied",
+            Some("unauthorized"),
+            false,
+        );
+        return (response, None);
+    };
+    let outcome = match envelope.kind.as_str() {
+        "capabilities" => handle_capabilities(runtime, &caller, &correlation, &envelope.params),
+        "resources.list" => {
+            handle_resources_list(runtime, store, &caller, &correlation, &envelope.params)
+        }
+        "resources.get" => {
+            handle_resources_get(runtime, store, &caller, &correlation, &envelope.params)
+        }
+        "events.list" => {
+            handle_events_list(runtime, store, &caller, &correlation, &envelope.params)
+        }
+        "operations.status" => {
+            handle_operations_status(runtime, store, &caller, &correlation, &envelope.params)
+        }
+        "invoke" => {
+            return handle_invoke_request(
+                runtime,
+                store,
+                settings,
+                &caller,
+                &correlation,
+                &envelope.params,
+            );
+        }
+        _ => simple_outcome(
+            error_response(&correlation, &ApiError::invalid("unknown_api_kind"), None),
+            Audit {
+                operation: sanitize_label(&envelope.kind),
+                request_id: Some(correlation.clone()),
+                resource_type: None,
+                resource_id: None,
+                outcome: "error",
+                detail: Some("unknown_api_kind".into()),
+                dry_run: false,
+            },
+        ),
+    };
+    let SimpleOutcome {
+        response,
+        mut audit,
+        post,
+    } = outcome;
+    audit.request_id = Some(correlation.clone());
+    if audit.request_id.as_deref() == Some("") {
+        audit.request_id = None;
+    }
+    let _ = store.record_event(&event_from(runtime, &caller.identity, &audit));
+    (response, post)
+}
+
+fn event_from(_runtime: &Runtime, identity: &str, audit: &Audit) -> EventRecord {
+    EventRecord {
+        timestamp_ms: unix_ms(),
+        identity: identity.to_owned(),
+        operation: audit.operation.clone(),
+        request_id: audit.request_id.clone().map(|id| sanitize_label(&id)),
+        resource_type: audit.resource_type.clone(),
+        resource_id: audit.resource_id.clone(),
+        outcome: audit.outcome.to_owned(),
+        detail: audit.detail.clone(),
+        dry_run: audit.dry_run,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_simple_audit(
+    store: &mut Store,
+    runtime: &Runtime,
+    identity: &str,
+    operation: &str,
+    request_id: &str,
+    resource: Option<(&str, &str)>,
+    outcome: &'static str,
+    detail: Option<&str>,
+    dry_run: bool,
+) {
+    let audit = Audit {
+        operation: sanitize_label(operation),
+        request_id: Some(request_id.to_owned()),
+        resource_type: resource.map(|(kind, _)| kind.to_owned()),
+        resource_id: resource.map(|(_, id)| id.to_owned()),
+        outcome,
+        detail: detail.map(str::to_owned),
+        dry_run,
+    };
+    let _ = store.record_event(&event_from(runtime, identity, &audit));
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Envelope {
+    api_version: String,
+    request_id: String,
+    token: String,
+    kind: String,
+    #[serde(default = "empty_object")]
+    params: Value,
+}
+
+fn empty_object() -> Value {
+    Value::Object(Map::new())
+}
+
+fn valid_request_id(id: &str) -> bool {
+    (1..=MAX_REQUEST_ID_LEN).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))
+}
+
+fn sanitize_label(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+        .take(128)
+        .collect()
+}
+
+#[derive(Clone)]
+struct Audit {
+    operation: String,
+    request_id: Option<String>,
+    resource_type: Option<String>,
+    resource_id: Option<String>,
+    outcome: &'static str,
+    detail: Option<String>,
+    dry_run: bool,
+}
+
+struct SimpleOutcome {
+    response: Value,
+    audit: Audit,
+    post: Option<PostAction>,
+}
+
+fn simple_outcome(response: Value, audit: Audit) -> SimpleOutcome {
+    SimpleOutcome {
+        response,
+        audit,
+        post: None,
+    }
+}
+
+struct ApiError {
+    code: String,
+    kind: &'static str,
+    message: Option<String>,
+    path: Option<String>,
+    retryable: Option<bool>,
+}
+
+impl ApiError {
+    fn new(code: impl Into<String>, kind: &'static str) -> Self {
+        Self {
+            code: code.into(),
+            kind,
+            message: None,
+            path: None,
+            retryable: None,
+        }
+    }
+
+    fn invalid(code: impl Into<String>) -> Self {
+        Self::new(code, "invalid")
+    }
+
+    fn denied(code: impl Into<String>) -> Self {
+        Self::new(code, "access_denied")
+    }
+
+    fn unavailable(code: impl Into<String>) -> Self {
+        Self::new(code, "unavailable").retryable(true)
+    }
+
+    fn conflict(code: impl Into<String>) -> Self {
+        Self::new(code, "conflict")
+    }
+
+    fn failed(code: impl Into<String>) -> Self {
+        Self::new(code, "failed")
+    }
+
+    fn retryable(mut self, value: bool) -> Self {
+        self.retryable = Some(value);
+        self
+    }
+
+    fn message(mut self, message: impl Into<String>) -> Self {
+        self.message = Some(message.into());
+        self
+    }
+
+    fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+
+    fn to_value(&self) -> Value {
+        let retryable = self.retryable.unwrap_or(self.kind == "unavailable");
+        let mut value = json!({
+            "code": self.code,
+            "kind": self.kind,
+            "retryable": retryable,
+        });
+        if let Some(message) = &self.message {
+            value["message"] = json!(message);
+        }
+        if let Some(path) = &self.path {
+            value["path"] = json!(path);
+        }
+        value
+    }
+
+    fn from_plugin(error: PluginError) -> Self {
+        let kind = match error.code.as_str() {
+            "plugins_unavailable" | "catalog_busy" => "unavailable",
+            "version_conflict" => "conflict",
+            "plugin_not_found"
+            | "plugin_disabled"
+            | "artifact_mismatch"
+            | "missing_artifact"
+            | "artifact_digest_mismatch" => "failed",
+            "invalid_manifest"
+            | "invalid_schema"
+            | "invalid_plugin_id"
+            | "invalid_name"
+            | "invalid_category"
+            | "invalid_description"
+            | "invalid_version"
+            | "invalid_plugin_type"
+            | "unsupported_plugin_type"
+            | "unsupported_sdk_version"
+            | "unsupported_permission"
+            | "invalid_permissions"
+            | "invalid_field_key"
+            | "duplicate_field_key"
+            | "invalid_field_label"
+            | "unsupported_field_component"
+            | "secret_default_forbidden"
+            | "invalid_field_default"
+            | "invalid_config"
+            | "unknown_field"
+            | "required_field"
+            | "invalid_type"
+            | "unknown_column"
+            | "invalid_column"
+            | "credential_unavailable"
+            | "invalid_input"
+            | "invalid_record"
+            | "unsupported_operation"
+            | "request_too_large"
+            | "payload_too_large"
+            | "invalid_payload"
+            | "payload_not_found"
+            | "missing_manifest"
+            | "missing_schema"
+            | "package_not_found"
+            | "invalid_package"
+            | "invalid_artifact"
+            | "import_denied"
+            | "missing_export"
+            | "invalid_export"
+            | "invalid_field" => "invalid",
+            _ => "failed",
+        };
+        let mut result = Self::new(error.code, kind);
+        result.message = error.message;
+        result.path = error.path;
+        result
+    }
+}
+
+fn error_response(request_id: &str, error: &ApiError, execution_id: Option<&str>) -> Value {
+    let mut response = json!({
+        "apiVersion": API_VERSION,
+        "requestId": request_id,
+        "ok": false,
+        "error": error.to_value(),
+    });
+    if let Some(execution_id) = execution_id {
+        response["executionId"] = json!(execution_id);
+    }
+    response
+}
+
+fn success_response(
+    request_id: &str,
+    result: Value,
+    execution_id: Option<&str>,
+    replayed: bool,
+) -> Value {
+    let mut response = json!({
+        "apiVersion": API_VERSION,
+        "requestId": request_id,
+        "ok": true,
+        "result": result,
+    });
+    if let Some(execution_id) = execution_id {
+        response["executionId"] = json!(execution_id);
+    }
+    if replayed {
+        response["replayed"] = json!(true);
+    }
+    response
+}
+
+// ---------------------------------------------------------------------------
+// Discovery, resources and events
+// ---------------------------------------------------------------------------
+
+fn unavailable_reason(
+    runtime: &Runtime,
+    caller: &Caller,
+    spec: &OperationSpec,
+) -> Option<&'static str> {
+    if spec.mutating && !caller.role.can_write() {
+        return Some("permission_denied");
+    }
+    match spec.id {
+        "jobs.validate" | "jobs.submit" | "jobs.cancel" | "runs.status" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
+            } else if matches!(spec.id, "jobs.cancel" | "runs.status") && !runtime.has_dispatch() {
+                Some("dispatch_unavailable")
+            } else {
+                None
+            }
+        }
+        "plugins.install" | "plugins.enable" | "plugins.disable" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
+            } else if !runtime.has_plugins() {
+                Some("plugins_unavailable")
+            } else {
+                None
+            }
+        }
+        "process.reload" => {
+            if runtime.role != Role::Worker {
+                Some("coordinator_only")
+            } else if runtime.control.is_none() {
+                Some("control_unavailable")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn handle_capabilities(
+    runtime: &Runtime,
+    caller: &Caller,
+    request_id: &str,
+    params: &Value,
+) -> SimpleOutcome {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Params {
+        #[serde(default)]
+        operation_id: Option<String>,
+    }
+    let params: Params = match serde_json::from_value(params.clone()) {
+        Ok(params) => params,
+        Err(_) => {
+            return simple_outcome(
+                error_response(request_id, &ApiError::invalid("invalid_params"), None),
+                Audit {
+                    operation: "capabilities".into(),
+                    request_id: Some(request_id.into()),
+                    resource_type: None,
+                    resource_id: None,
+                    outcome: "error",
+                    detail: Some("invalid_params".into()),
+                    dry_run: false,
+                },
+            );
+        }
+    };
+    let describe = |spec: &OperationSpec| -> Value {
+        let reason = unavailable_reason(runtime, caller, spec);
+        json!({
+            "id": spec.id,
+            "title": spec.title,
+            "description": spec.description,
+            "mutating": spec.mutating,
+            "confirmationRequired": spec.confirmation_required,
+            "dryRun": spec.dry_run,
+            "available": reason.is_none(),
+            "unavailableReason": reason,
+            "inputSchema": (spec.input)(),
+            "outputSchema": (spec.output)(),
+        })
+    };
+    if let Some(operation_id) = &params.operation_id {
+        let Some(spec) = operation(operation_id) else {
+            return simple_outcome(
+                error_response(request_id, &ApiError::invalid("unknown_operation"), None),
+                Audit {
+                    operation: "capabilities.describe".into(),
+                    request_id: Some(request_id.into()),
+                    resource_type: Some("operation".into()),
+                    resource_id: Some(sanitize_label(operation_id)),
+                    outcome: "error",
+                    detail: Some("unknown_operation".into()),
+                    dry_run: false,
+                },
+            );
+        };
+        let result = json!({
+            "apiVersion": API_VERSION,
+            "catalogVersion": 1,
+            "caller": {"identity": caller.identity, "role": caller.role.as_str()},
+            "operation": describe(spec),
+            "algorithms": catalog::algorithm_values(),
+            "limits": limits(),
+        });
+        return simple_outcome(
+            success_response(request_id, result, None, false),
+            Audit {
+                operation: "capabilities.describe".into(),
+                request_id: Some(request_id.into()),
+                resource_type: Some("operation".into()),
+                resource_id: Some(spec.id.into()),
+                outcome: "ok",
+                detail: None,
+                dry_run: false,
+            },
+        );
+    }
+    let operations: Vec<Value> = catalog::OPERATIONS.iter().map(describe).collect();
+    let resources: Vec<Value> = RESOURCES
+        .iter()
+        .map(|spec| {
+            json!({
+                "type": spec.kind,
+                "title": spec.title,
+                "description": spec.description,
+                "list": true,
+                "get": true,
+                "filters": spec.filters,
+                "schema": (spec.schema)(),
+            })
+        })
+        .collect();
+    let result = json!({
+        "apiVersion": API_VERSION,
+        "catalogVersion": 1,
+        "server": {
+            "nodeId": runtime.node_id,
+            "role": runtime.role,
+            "implementation": "flowra",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "caller": {"identity": caller.identity, "role": caller.role.as_str()},
+        "resources": resources,
+        "operations": operations,
+        "algorithms": catalog::algorithm_values(),
+        "priorities": catalog::priority_values(),
+        "limits": limits(),
+    });
+    simple_outcome(
+        success_response(request_id, result, None, false),
+        Audit {
+            operation: "capabilities".into(),
+            request_id: Some(request_id.into()),
+            resource_type: None,
+            resource_id: None,
+            outcome: "ok",
+            detail: None,
+            dry_run: false,
+        },
+    )
+}
+
+fn limits() -> Value {
+    json!({
+        "defaultLimit": DEFAULT_LIMIT,
+        "maxLimit": MAX_LIMIT,
+        "maxUnits": crate::dispatch::MAX_UNITS,
+        "maxRequestIdLength": MAX_REQUEST_ID_LEN,
+        "maxFrameBytes": MAX_FRAME_BYTES,
+        "maxResponseBytes": MAX_RESPONSE_BYTES,
+        "maxPluginPayloadBytes": crate::plugin::MAX_PAYLOAD_FILE_BYTES,
+    })
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Coordinator => "coordinator",
+        Role::Worker => "worker",
+    }
+}
+
+fn process_resource(runtime: &Runtime) -> Value {
+    json!({
+        "id": runtime.node_id,
+        "role": role_name(runtime.role),
+        "apiVersion": API_VERSION,
+        "implementation": "flowra",
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+        "config": runtime.config_summary,
+        "health": runtime.health_snapshot(),
+    })
+}
+
+fn node_items(runtime: &Runtime) -> Vec<Value> {
+    let health = runtime.health_snapshot();
+    let mut items = Vec::new();
+    match runtime.role {
+        Role::Coordinator => {
+            if let Some(workers) = health.get("workers").and_then(Value::as_object) {
+                for (id, worker) in workers {
+                    let mut item = worker.as_object().cloned().unwrap_or_default();
+                    item.insert("id".into(), json!(id));
+                    item.entry("resources").or_insert(Value::Null);
+                    item.entry("execution").or_insert(Value::Null);
+                    items.push(Value::Object(item));
+                }
+            }
+        }
+        Role::Worker => {
+            if let Some(lease) = health.get("lease").and_then(Value::as_object)
+                && !lease.is_empty()
+            {
+                let mut item = lease.clone();
+                item.insert("id".into(), json!(runtime.node_id));
+                item.entry("resources").or_insert(Value::Null);
+                item.entry("execution").or_insert(Value::Null);
+                items.push(Value::Object(item));
+            }
+        }
+    }
+    items.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    items
+}
+
+fn plugin_items(runtime: &Runtime) -> Result<Vec<Value>, ApiError> {
+    let (_, records) = runtime.plugin_list().map_err(ApiError::from_plugin)?;
+    Ok(records.iter().map(plugin_summary).collect())
+}
+
+fn plugin_detail(record: &PluginRecord) -> Value {
+    let mut value = plugin_summary(record);
+    if let Ok(form) = serde_json::to_value(&record.form) {
+        value["form"] = form;
+    }
+    value
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListParams {
+    resource_type: String,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
+    filter: BTreeMap<String, String>,
+}
+
+fn parse_limit(limit: Option<u32>) -> Result<usize, ApiError> {
+    let limit = limit.unwrap_or(DEFAULT_LIMIT as u32) as usize;
+    if !(1..=MAX_LIMIT).contains(&limit) {
+        return Err(ApiError::invalid("invalid_limit"));
+    }
+    Ok(limit)
+}
+
+fn parse_offset(cursor: Option<&str>) -> Result<usize, ApiError> {
+    let Some(cursor) = cursor else {
+        return Ok(0);
+    };
+    if cursor.is_empty() || !cursor.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ApiError::invalid("invalid_cursor"));
+    }
+    cursor
+        .parse::<usize>()
+        .map_err(|_| ApiError::invalid("invalid_cursor"))
+}
+
+fn check_filters(
+    spec: &catalog::ResourceSpec,
+    filter: &BTreeMap<String, String>,
+) -> Result<(), ApiError> {
+    for key in filter.keys() {
+        if !spec.filters.contains(&key.as_str()) {
+            return Err(ApiError::invalid("unknown_filter").path(format!("/filter/{key}")));
+        }
+    }
+    Ok(())
+}
+
+fn page_items(items: Vec<Value>, offset: usize, limit: usize) -> (Vec<Value>, Option<String>) {
+    let total = items.len();
+    let start = offset.min(total);
+    let end = (start + limit).min(total);
+    let page = items[start..end].to_vec();
+    let next = (end < total).then(|| (offset + limit).to_string());
+    (page, next)
+}
+
+fn filter_matches(item: &Value, key: &str, value: &str) -> bool {
+    let Some(found) = item.get(key) else {
+        return false;
+    };
+    match found {
+        Value::String(text) => text == value,
+        Value::Bool(flag) => flag.to_string() == value,
+        Value::Number(number) => number.to_string() == value,
+        _ => false,
+    }
+}
+
+fn handle_resources_list(
+    runtime: &Runtime,
+    store: &mut Store,
+    caller: &Caller,
+    request_id: &str,
+    params: &Value,
+) -> SimpleOutcome {
+    let params: ListParams = match serde_json::from_value(params.clone()) {
+        Ok(params) => params,
+        Err(_) => {
+            return simple_outcome(
+                error_response(request_id, &ApiError::invalid("invalid_params"), None),
+                Audit {
+                    operation: "resources.list".into(),
+                    request_id: Some(request_id.into()),
+                    resource_type: None,
+                    resource_id: None,
+                    outcome: "error",
+                    detail: Some("invalid_params".into()),
+                    dry_run: false,
+                },
+            );
+        }
+    };
+    let audit = |outcome: &'static str, detail: Option<String>| Audit {
+        operation: "resources.list".into(),
+        request_id: Some(request_id.into()),
+        resource_type: Some(params.resource_type.clone()),
+        resource_id: None,
+        outcome,
+        detail,
+        dry_run: false,
+    };
+    let Some(spec) = resource(&params.resource_type) else {
+        return simple_outcome(
+            error_response(
+                request_id,
+                &ApiError::invalid("unknown_resource_type"),
+                None,
+            ),
+            audit("error", Some("unknown_resource_type".into())),
+        );
+    };
+    let limit = match parse_limit(params.limit) {
+        Ok(limit) => limit,
+        Err(error) => {
+            return simple_outcome(
+                error_response(request_id, &error, None),
+                audit("error", Some(error.code.clone())),
+            );
+        }
+    };
+    if let Err(error) = check_filters(spec, &params.filter) {
+        return simple_outcome(
+            error_response(request_id, &error, None),
+            audit("error", Some(error.code.clone())),
+        );
+    }
+    let result: Result<(String, Value), ApiError> = match params.resource_type.as_str() {
+        "process" => {
+            let offset = match parse_offset(params.cursor.as_deref()) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            let (items, next) = page_items(vec![process_resource(runtime)], offset, limit);
+            Ok((
+                "items".into(),
+                json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
+            ))
+        }
+        "node" => {
+            let offset = match parse_offset(params.cursor.as_deref()) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            let (items, next) = page_items(node_items(runtime), offset, limit);
+            Ok((
+                "items".into(),
+                json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
+            ))
+        }
+        "algorithm" => {
+            let offset = match parse_offset(params.cursor.as_deref()) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            let items = catalog::algorithm_values()
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let (items, next) = page_items(items, offset, limit);
+            Ok((
+                "items".into(),
+                json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
+            ))
+        }
+        "plugin" => {
+            let offset = match parse_offset(params.cursor.as_deref()) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            let items = match plugin_items(runtime) {
+                Ok(items) => items,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            let items: Vec<Value> = items
+                .into_iter()
+                .filter(|item| {
+                    params
+                        .filter
+                        .iter()
+                        .all(|(key, value)| filter_matches(item, key, value))
+                })
+                .collect();
+            let (items, next) = page_items(items, offset, limit);
+            Ok((
+                "items".into(),
+                json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
+            ))
+        }
+        "job" => {
+            if runtime.role != Role::Coordinator {
+                Err(ApiError::failed("resource_not_found"))
+            } else if !runtime.has_dispatch() {
+                let offset = match parse_offset(params.cursor.as_deref()) {
+                    Ok(offset) => offset,
+                    Err(error) => {
+                        return simple_outcome(
+                            error_response(request_id, &error, None),
+                            audit("error", Some(error.code.clone())),
+                        );
+                    }
+                };
+                let all = match runtime.list_jobs(usize::MAX, 0) {
+                    Ok(all) => all,
+                    Err(reason) => {
+                        return simple_outcome(
+                            error_response(request_id, &job_failure(reason), None),
+                            audit("error", Some(reason.into())),
+                        );
+                    }
+                };
+                let (items, next) = page_items(all, offset, limit);
+                Ok((
+                    "items".into(),
+                    json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
+                ))
+            } else {
+                let offset = match parse_offset(params.cursor.as_deref()) {
+                    Ok(offset) => offset,
+                    Err(error) => {
+                        return simple_outcome(
+                            error_response(request_id, &error, None),
+                            audit("error", Some(error.code.clone())),
+                        );
+                    }
+                };
+                match runtime.list_jobs(limit + 1, offset) {
+                    Ok(mut items) => {
+                        let has_more = items.len() > limit;
+                        items.truncate(limit);
+                        let next = has_more.then(|| (offset + limit).to_string());
+                        Ok((
+                            "items".into(),
+                            json!({"items": items, "nextCursor": next, "hasMore": has_more}),
+                        ))
+                    }
+                    Err(reason) => Err(job_failure(reason)),
+                }
+            }
+        }
+        "operation" => {
+            let offset = match parse_offset(params.cursor.as_deref()) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            match store.list_operations(
+                params.filter.get("operation").map(String::as_str),
+                params.filter.get("identity").map(String::as_str),
+                params.filter.get("status").map(String::as_str),
+                limit,
+                offset,
+            ) {
+                Ok((items, has_more)) => {
+                    let next = has_more.then(|| (offset + limit).to_string());
+                    Ok((
+                        "items".into(),
+                        json!({"items": items, "nextCursor": next, "hasMore": has_more}),
+                    ))
+                }
+                Err(_) => Err(ApiError::failed("management_store_error")),
+            }
+        }
+        "event" => {
+            let cursor = params.cursor.as_deref().unwrap_or("0");
+            let after = match cursor.parse::<u64>() {
+                Ok(value) => value,
+                Err(_) => {
+                    let error = ApiError::invalid("invalid_cursor");
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            match store.list_events(
+                after,
+                params.filter.get("identity").map(String::as_str),
+                params.filter.get("operation").map(String::as_str),
+                params.filter.get("outcome").map(String::as_str),
+                limit,
+            ) {
+                Ok((items, has_more)) => {
+                    let last = items
+                        .last()
+                        .and_then(|item| item["seq"].as_u64())
+                        .unwrap_or(after);
+                    Ok((
+                        "items".into(),
+                        json!({"items": items, "nextCursor": last.to_string(), "hasMore": has_more}),
+                    ))
+                }
+                Err(_) => Err(ApiError::failed("management_store_error")),
+            }
+        }
+        _ => Err(ApiError::failed("resource_not_implemented")),
+    };
+    match result {
+        Ok((_, result)) => {
+            let _ = caller;
+            simple_outcome(
+                success_response(request_id, result, None, false),
+                audit("ok", None),
+            )
+        }
+        Err(error) => simple_outcome(
+            error_response(request_id, &error, None),
+            audit("error", Some(error.code.clone())),
+        ),
+    }
+}
+
+fn job_failure(reason: &'static str) -> ApiError {
+    match reason {
+        "job_conflict" => ApiError::conflict("job_conflict"),
+        "unsupported_algorithm" | "invalid_job" => ApiError::invalid(reason),
+        "dispatch_unavailable" => ApiError::unavailable("dispatch_unavailable"),
+        "queue_full" => ApiError::unavailable("queue_full"),
+        "run_not_found" => ApiError::failed("run_not_found"),
+        "job_not_found" => ApiError::failed("job_not_found"),
+        other => ApiError::failed(other),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetParams {
+    resource_type: String,
+    id: String,
+}
+
+fn handle_resources_get(
+    runtime: &Runtime,
+    store: &mut Store,
+    _caller: &Caller,
+    request_id: &str,
+    params: &Value,
+) -> SimpleOutcome {
+    let params: GetParams = match serde_json::from_value(params.clone()) {
+        Ok(params) => params,
+        Err(_) => {
+            return simple_outcome(
+                error_response(request_id, &ApiError::invalid("invalid_params"), None),
+                Audit {
+                    operation: "resources.get".into(),
+                    request_id: Some(request_id.into()),
+                    resource_type: None,
+                    resource_id: None,
+                    outcome: "error",
+                    detail: Some("invalid_params".into()),
+                    dry_run: false,
+                },
+            );
+        }
+    };
+    let audit = |outcome: &'static str, detail: Option<String>| Audit {
+        operation: "resources.get".into(),
+        request_id: Some(request_id.into()),
+        resource_type: Some(params.resource_type.clone()),
+        resource_id: Some(sanitize_label(&params.id)),
+        outcome,
+        detail,
+        dry_run: false,
+    };
+    let result: Result<Value, ApiError> = (|| -> Result<Value, ApiError> {
+        match params.resource_type.as_str() {
+            "process" => {
+                if params.id == runtime.node_id {
+                    Ok(process_resource(runtime))
+                } else {
+                    Err(ApiError::failed("resource_not_found"))
+                }
+            }
+            "node" => node_items(runtime)
+                .into_iter()
+                .find(|item| item["id"].as_str() == Some(params.id.as_str()))
+                .ok_or_else(|| ApiError::failed("resource_not_found")),
+            "job" => {
+                if runtime.role != Role::Coordinator {
+                    Err(ApiError::failed("resource_not_found"))
+                } else {
+                    match runtime.execute(Command::Status(params.id.clone())) {
+                        Ok(mut value) if value["event"] == "job" => {
+                            value
+                                .as_object_mut()
+                                .map(|object| object.entry("run_id").or_insert(Value::Null));
+                            Ok(value)
+                        }
+                        Ok(_) => Err(ApiError::failed("resource_not_found")),
+                        Err(_) => Err(ApiError::failed("job_store_error")),
+                    }
+                }
+            }
+            "plugin" => {
+                let (id, version) = params
+                    .id
+                    .rsplit_once('@')
+                    .ok_or_else(|| ApiError::invalid("invalid_resource_id"))?;
+                let (_, record) = runtime
+                    .plugin_record(id, version)
+                    .map_err(ApiError::from_plugin)?;
+                let record = record.ok_or_else(|| ApiError::failed("resource_not_found"))?;
+                Ok(plugin_detail(&record))
+            }
+            "algorithm" => {
+                let id = params
+                    .id
+                    .split_once('@')
+                    .map_or(params.id.as_str(), |(id, _)| id);
+                catalog::algorithm_values()
+                    .as_array()
+                    .and_then(|items| items.iter().find(|item| item["id"] == id).cloned())
+                    .ok_or_else(|| ApiError::failed("resource_not_found"))
+            }
+            "operation" => store
+                .operation(&params.id)
+                .map_err(|_| ApiError::failed("management_store_error"))?
+                .ok_or_else(|| ApiError::failed("resource_not_found")),
+            "event" => {
+                let seq = params
+                    .id
+                    .parse::<u64>()
+                    .map_err(|_| ApiError::invalid("invalid_resource_id"))?;
+                store
+                    .get_event(seq)
+                    .map_err(|_| ApiError::failed("management_store_error"))?
+                    .ok_or_else(|| ApiError::failed("resource_not_found"))
+            }
+            _ => Err(ApiError::invalid("unknown_resource_type")),
+        }
+    })();
+    match result {
+        Ok(resource) => simple_outcome(
+            success_response(
+                request_id,
+                json!({"resourceType": params.resource_type, "id": params.id, "resource": resource}),
+                None,
+                false,
+            ),
+            audit("ok", None),
+        ),
+        Err(error) => simple_outcome(
+            error_response(request_id, &error, None),
+            audit("error", Some(error.code.clone())),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EventsParams {
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
+    filter: BTreeMap<String, String>,
+}
+
+fn handle_events_list(
+    _runtime: &Runtime,
+    store: &mut Store,
+    _caller: &Caller,
+    request_id: &str,
+    params: &Value,
+) -> SimpleOutcome {
+    let params: EventsParams = match serde_json::from_value(params.clone()) {
+        Ok(params) => params,
+        Err(_) => {
+            return simple_outcome(
+                error_response(request_id, &ApiError::invalid("invalid_params"), None),
+                Audit {
+                    operation: "events.list".into(),
+                    request_id: Some(request_id.into()),
+                    resource_type: Some("event".into()),
+                    resource_id: None,
+                    outcome: "error",
+                    detail: Some("invalid_params".into()),
+                    dry_run: false,
+                },
+            );
+        }
+    };
+    let audit = |outcome: &'static str, detail: Option<String>| Audit {
+        operation: "events.list".into(),
+        request_id: Some(request_id.into()),
+        resource_type: Some("event".into()),
+        resource_id: None,
+        outcome,
+        detail,
+        dry_run: false,
+    };
+    let limit = match parse_limit(params.limit) {
+        Ok(limit) => limit,
+        Err(error) => {
+            return simple_outcome(
+                error_response(request_id, &error, None),
+                audit("error", Some(error.code.clone())),
+            );
+        }
+    };
+    for key in params.filter.keys() {
+        if !["identity", "operation", "outcome"].contains(&key.as_str()) {
+            let error = ApiError::invalid("unknown_filter").path(format!("/filter/{key}"));
+            return simple_outcome(
+                error_response(request_id, &error, None),
+                audit("error", Some(error.code.clone())),
+            );
+        }
+    }
+    let after = match params.cursor.as_deref().unwrap_or("0").parse::<u64>() {
+        Ok(value) => value,
+        Err(_) => {
+            let error = ApiError::invalid("invalid_cursor");
+            return simple_outcome(
+                error_response(request_id, &error, None),
+                audit("error", Some(error.code.clone())),
+            );
+        }
+    };
+    match store.list_events(
+        after,
+        params.filter.get("identity").map(String::as_str),
+        params.filter.get("operation").map(String::as_str),
+        params.filter.get("outcome").map(String::as_str),
+        limit,
+    ) {
+        Ok((items, has_more)) => {
+            let last = items
+                .last()
+                .and_then(|item| item["seq"].as_u64())
+                .unwrap_or(after);
+            let result = json!({
+                "items": items,
+                "nextCursor": last.to_string(),
+                "hasMore": has_more,
+            });
+            simple_outcome(
+                success_response(request_id, result, None, false),
+                audit("ok", None),
+            )
+        }
+        Err(_) => {
+            let error = ApiError::failed("management_store_error");
+            simple_outcome(
+                error_response(request_id, &error, None),
+                audit("error", Some(error.code.clone())),
+            )
+        }
+    }
+}
+
+fn handle_operations_status(
+    _runtime: &Runtime,
+    store: &mut Store,
+    _caller: &Caller,
+    request_id: &str,
+    params: &Value,
+) -> SimpleOutcome {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Params {
+        execution_id: String,
+    }
+    let audit = |outcome: &'static str, detail: Option<String>, id: Option<String>| Audit {
+        operation: "operations.status".into(),
+        request_id: Some(request_id.into()),
+        resource_type: Some("operation".into()),
+        resource_id: id,
+        outcome,
+        detail,
+        dry_run: false,
+    };
+    let params: Params = match serde_json::from_value(params.clone()) {
+        Ok(params) => params,
+        Err(_) => {
+            let error = ApiError::invalid("invalid_params");
+            return simple_outcome(
+                error_response(request_id, &error, None),
+                audit("error", Some(error.code.clone()), None),
+            );
+        }
+    };
+    let id = Some(sanitize_label(&params.execution_id));
+    match store.operation(&params.execution_id) {
+        Ok(Some(operation)) => simple_outcome(
+            success_response(request_id, operation, None, false),
+            audit("ok", None, id),
+        ),
+        Ok(None) => {
+            let error = ApiError::failed("operation_not_found");
+            simple_outcome(
+                error_response(request_id, &error, None),
+                audit("error", Some(error.code.clone()), id),
+            )
+        }
+        Err(_) => {
+            let error = ApiError::failed("management_store_error");
+            simple_outcome(
+                error_response(request_id, &error, None),
+                audit("error", Some(error.code.clone()), id),
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// invoke
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InvokeParams {
+    operation: String,
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    confirm: Option<String>,
+    #[serde(default = "empty_object")]
+    input: Value,
+}
+
+fn new_op_id() -> Result<String, ApiError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| ApiError::failed("randomness_unavailable"))?;
+    Ok(format!("op_{:032x}", u128::from_be_bytes(bytes)))
+}
+
+fn new_confirmation_token() -> Result<String, ApiError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| ApiError::failed("randomness_unavailable"))?;
+    let mut token = String::with_capacity(64);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut token, "{byte:02x}");
+    }
+    Ok(token)
+}
+
+fn canonical_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap_or_default());
+                out.push(':');
+                canonical_json(&map[key], out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&serde_json::to_string(other).unwrap_or_default()),
+    }
+}
+
+fn fingerprint(operation: &str, input: &Value) -> String {
+    let mut text = String::new();
+    text.push_str(operation);
+    text.push('\0');
+    canonical_json(input, &mut text);
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn invoke_audit(
+    spec_id: &str,
+    request_id: Option<String>,
+    resource: Option<(&str, String)>,
+    outcome: &'static str,
+    detail: Option<String>,
+    dry_run: bool,
+) -> Audit {
+    Audit {
+        operation: spec_id.to_owned(),
+        request_id,
+        resource_type: resource.as_ref().map(|(kind, _)| (*kind).to_owned()),
+        resource_id: resource.map(|(_, id)| sanitize_label(&id)),
+        outcome,
+        detail,
+        dry_run,
+    }
+}
+
+fn injective_target(
+    spec_id: &str,
+    runtime: &Runtime,
+    input: &Value,
+) -> Option<(&'static str, String)> {
+    if spec_id.starts_with("plugins.") {
+        if let (Some(id), Some(version)) = (
+            input.get("id").and_then(Value::as_str),
+            input.get("version").and_then(Value::as_str),
+        ) {
+            return Some(("plugin", format!("{id}@{version}")));
+        }
+        if let Some(path) = input.get("path").and_then(Value::as_str) {
+            return Some(("plugin", path.to_owned()));
+        }
+        return None;
+    }
+    if spec_id.starts_with("jobs.") || spec_id == "runs.status" {
+        if let Some(job_id) = input.get("jobId").and_then(Value::as_str) {
+            return Some(("job", job_id.to_owned()));
+        }
+        if let Some(run_id) = input.get("runId").and_then(Value::as_str) {
+            return Some(("job", run_id.to_owned()));
+        }
+        return None;
+    }
+    if spec_id.starts_with("process.") {
+        return Some(("process", runtime.node_id.clone()));
+    }
+    None
+}
+
+fn invoke_finish(
+    runtime: &Runtime,
+    store: &mut Store,
+    caller: &Caller,
+    audit: Audit,
+    response: Value,
+    post: Option<PostAction>,
+) -> (Value, Option<PostAction>) {
+    let _ = store.record_event(&event_from(runtime, &caller.identity, &audit));
+    (response, post)
+}
+
+fn empty_input(input: &Value) -> Result<(), ApiError> {
+    let object = input
+        .as_object()
+        .ok_or_else(|| ApiError::invalid("invalid_type").path("/"))?;
+    if let Some(key) = object.keys().next() {
+        return Err(ApiError::invalid("unknown_field").path(format!("/{key}")));
+    }
+    Ok(())
+}
+
+fn handle_invoke_request(
+    runtime: &Runtime,
+    store: &mut Store,
+    settings: &Settings,
+    caller: &Caller,
+    envelope_request_id: &str,
+    raw_params: &Value,
+) -> (Value, Option<PostAction>) {
+    let parsed: Result<InvokeParams, _> = serde_json::from_value(raw_params.clone());
+    let params = match parsed {
+        Ok(mut params) => {
+            if params.input.is_null() {
+                params.input = empty_object();
+            }
+            params
+        }
+        Err(_) => {
+            let error = ApiError::invalid("invalid_params");
+            let audit = invoke_audit(
+                "invoke",
+                Some(envelope_request_id.to_owned()),
+                None,
+                "error",
+                Some(error.code.clone()),
+                false,
+            );
+            let response = error_response(envelope_request_id, &error, None);
+            return invoke_finish(runtime, store, caller, audit, response, None);
+        }
+    };
+    if let Some(request_id) = &params.request_id
+        && !valid_request_id(request_id)
+    {
+        let error = ApiError::invalid("invalid_request_id");
+        let audit = invoke_audit(
+            &sanitize_label(&params.operation),
+            None,
+            None,
+            "error",
+            Some(error.code.clone()),
+            params.dry_run,
+        );
+        let response = error_response(envelope_request_id, &error, None);
+        return invoke_finish(runtime, store, caller, audit, response, None);
+    }
+    let display_request_id = params
+        .request_id
+        .clone()
+        .unwrap_or_else(|| envelope_request_id.to_owned());
+    let target = injective_target(&params.operation, runtime, &params.input);
+    let Some(spec) = operation(&params.operation) else {
+        let error = ApiError::invalid("unknown_operation");
+        let audit = invoke_audit(
+            "invoke",
+            Some(display_request_id.clone()),
+            target,
+            "error",
+            Some(error.code.clone()),
+            params.dry_run,
+        );
+        let response = error_response(&display_request_id, &error, None);
+        return invoke_finish(runtime, store, caller, audit, response, None);
+    };
+    if let Some(reason) = unavailable_reason(runtime, caller, spec) {
+        let error = if reason == "permission_denied" {
+            ApiError::denied(reason)
+        } else {
+            ApiError::unavailable(reason).retryable(false)
+        };
+        let audit = invoke_audit(
+            spec.id,
+            Some(display_request_id.clone()),
+            target,
+            if error.kind == "access_denied" {
+                "denied"
+            } else {
+                "error"
+            },
+            Some(error.code.clone()),
+            params.dry_run,
+        );
+        let response = error_response(&display_request_id, &error, None);
+        return invoke_finish(runtime, store, caller, audit, response, None);
+    }
+    if params.dry_run && !spec.dry_run {
+        let error = ApiError::invalid("dry_run_not_supported");
+        let audit = invoke_audit(
+            spec.id,
+            Some(display_request_id.clone()),
+            target,
+            "error",
+            Some(error.code.clone()),
+            true,
+        );
+        let response = error_response(&display_request_id, &error, None);
+        return invoke_finish(runtime, store, caller, audit, response, None);
+    }
+
+    if params.dry_run {
+        let op_id = match new_op_id() {
+            Ok(id) => id,
+            Err(error) => {
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(display_request_id.clone()),
+                    target,
+                    "error",
+                    Some(error.code.clone()),
+                    true,
+                );
+                let response = error_response(&display_request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            }
+        };
+        let made_at = unix_ms();
+        match preview_operation(runtime, spec, &params.input) {
+            Ok(preview) => {
+                let mut result = json!({"dryRun": true, "preview": preview});
+                if spec.confirmation_required {
+                    let token = match new_confirmation_token() {
+                        Ok(token) => token,
+                        Err(error) => {
+                            let audit = invoke_audit(
+                                spec.id,
+                                Some(display_request_id.clone()),
+                                target,
+                                "error",
+                                Some(error.code.clone()),
+                                true,
+                            );
+                            let response =
+                                error_response(&display_request_id, &error, Some(&op_id));
+                            return invoke_finish(runtime, store, caller, audit, response, None);
+                        }
+                    };
+                    let expires_at_ms = made_at.saturating_add(settings.confirmation_ttl_ms);
+                    let fp = fingerprint(spec.id, &params.input);
+                    if store
+                        .create_confirmation(&NewConfirmation {
+                            token: &token,
+                            identity: &caller.identity,
+                            operation: spec.id,
+                            fingerprint: &fp,
+                            summary: &preview,
+                            created_at_ms: made_at,
+                            expires_at_ms,
+                        })
+                        .is_err()
+                    {
+                        let error = ApiError::failed("management_store_error");
+                        let audit = invoke_audit(
+                            spec.id,
+                            Some(display_request_id.clone()),
+                            target,
+                            "error",
+                            Some(error.code.clone()),
+                            true,
+                        );
+                        let response = error_response(&display_request_id, &error, Some(&op_id));
+                        return invoke_finish(runtime, store, caller, audit, response, None);
+                    }
+                    result["confirmation"] = json!({"token": token, "expiresAtMs": expires_at_ms});
+                }
+                let mut persisted = result.clone();
+                if let Some(confirmation) = persisted
+                    .get_mut("confirmation")
+                    .and_then(Value::as_object_mut)
+                {
+                    confirmation.remove("token");
+                }
+                let operation = OperationRecord {
+                    id: op_id.clone(),
+                    operation: spec.id.into(),
+                    identity: caller.identity.clone(),
+                    request_id: params.request_id.clone(),
+                    status: "dry_run".into(),
+                    created_at_ms: made_at,
+                    finished_at_ms: Some(unix_ms()),
+                    result: Some(persisted),
+                    error: None,
+                };
+                let _ = store.finish_operation(&operation, None);
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(display_request_id.clone()),
+                    target,
+                    "dry_run",
+                    None,
+                    true,
+                );
+                let response = success_response(&display_request_id, result, Some(&op_id), false);
+                invoke_finish(runtime, store, caller, audit, response, None)
+            }
+            Err(error) => {
+                let operation = OperationRecord {
+                    id: op_id.clone(),
+                    operation: spec.id.into(),
+                    identity: caller.identity.clone(),
+                    request_id: params.request_id.clone(),
+                    status: "failed".into(),
+                    created_at_ms: made_at,
+                    finished_at_ms: Some(unix_ms()),
+                    result: None,
+                    error: Some(error.to_value()),
+                };
+                let _ = store.finish_operation(&operation, None);
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(display_request_id.clone()),
+                    target,
+                    "error",
+                    Some(error.code.clone()),
+                    true,
+                );
+                let response = error_response(&display_request_id, &error, Some(&op_id));
+                invoke_finish(runtime, store, caller, audit, response, None)
+            }
+        }
+    } else if !spec.mutating {
+        let op_id = match new_op_id() {
+            Ok(id) => id,
+            Err(error) => {
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(display_request_id.clone()),
+                    target,
+                    "error",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&display_request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            }
+        };
+        let made_at = unix_ms();
+        match execute_read(runtime, spec, &params.input) {
+            Ok(result) => {
+                let operation = OperationRecord {
+                    id: op_id.clone(),
+                    operation: spec.id.into(),
+                    identity: caller.identity.clone(),
+                    request_id: params.request_id.clone(),
+                    status: "completed".into(),
+                    created_at_ms: made_at,
+                    finished_at_ms: Some(unix_ms()),
+                    result: Some(result.clone()),
+                    error: None,
+                };
+                let _ = store.finish_operation(&operation, None);
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(display_request_id.clone()),
+                    target,
+                    "ok",
+                    None,
+                    false,
+                );
+                let response = success_response(&display_request_id, result, Some(&op_id), false);
+                invoke_finish(runtime, store, caller, audit, response, None)
+            }
+            Err(error) => {
+                let operation = OperationRecord {
+                    id: op_id.clone(),
+                    operation: spec.id.into(),
+                    identity: caller.identity.clone(),
+                    request_id: params.request_id.clone(),
+                    status: "failed".into(),
+                    created_at_ms: made_at,
+                    finished_at_ms: Some(unix_ms()),
+                    result: None,
+                    error: Some(error.to_value()),
+                };
+                let _ = store.finish_operation(&operation, None);
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(display_request_id.clone()),
+                    target,
+                    "error",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&display_request_id, &error, Some(&op_id));
+                invoke_finish(runtime, store, caller, audit, response, None)
+            }
+        }
+    } else {
+        // Actual mutation: require an explicit idempotency key, check replay
+        // before consuming a confirmation, then execute and persist the result.
+        let Some(request_id) = params.request_id.clone() else {
+            let error = ApiError::invalid("request_id_required");
+            let audit = invoke_audit(
+                spec.id,
+                Some(envelope_request_id.to_owned()),
+                target,
+                "error",
+                Some(error.code.clone()),
+                false,
+            );
+            let response = error_response(envelope_request_id, &error, None);
+            return invoke_finish(runtime, store, caller, audit, response, None);
+        };
+        let fp = fingerprint(spec.id, &params.input);
+        match store.find_request(&caller.identity, spec.id, &request_id) {
+            Ok(Some(stored)) => {
+                if stored.fingerprint == fp {
+                    let mut response = stored.response;
+                    response["replayed"] = json!(true);
+                    let audit = invoke_audit(
+                        spec.id,
+                        Some(request_id.clone()),
+                        target,
+                        "replayed",
+                        None,
+                        false,
+                    );
+                    return invoke_finish(runtime, store, caller, audit, response, None);
+                }
+                let error = ApiError::conflict("request_conflict");
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(request_id.clone()),
+                    target,
+                    "error",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                let error = ApiError::unavailable("management_store_unavailable");
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(request_id.clone()),
+                    target,
+                    "error",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            }
+        }
+        if spec.confirmation_required {
+            let Some(token) = params.confirm.as_deref() else {
+                let error = ApiError::denied("confirmation_required")
+                    .message(
+                        "invoke with --dry-run first, then pass the returned token with --confirm",
+                    )
+                    .retryable(false);
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(request_id.clone()),
+                    target,
+                    "denied",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            };
+            let confirmation: Option<Confirmation> = store.confirmation(token).ok().flatten();
+            let Some(confirmation) = confirmation else {
+                let error = ApiError::denied("confirmation_invalid").retryable(false);
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(request_id.clone()),
+                    target,
+                    "denied",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            };
+            if confirmation.identity != caller.identity
+                || confirmation.operation != spec.id
+                || confirmation.fingerprint != fp
+                || confirmation.consumed
+            {
+                let error = ApiError::denied("confirmation_invalid").retryable(false);
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(request_id.clone()),
+                    target,
+                    "denied",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            }
+            if confirmation.expires_at_ms <= unix_ms() {
+                let error = ApiError::denied("confirmation_expired").retryable(false);
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(request_id.clone()),
+                    target,
+                    "denied",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            }
+            if !store.consume_confirmation(token).unwrap_or(false) {
+                let error = ApiError::denied("confirmation_invalid").retryable(false);
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(request_id.clone()),
+                    target,
+                    "denied",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            }
+        }
+        let op_id = match new_op_id() {
+            Ok(id) => id,
+            Err(error) => {
+                let audit = invoke_audit(
+                    spec.id,
+                    Some(request_id.clone()),
+                    target,
+                    "error",
+                    Some(error.code.clone()),
+                    false,
+                );
+                let response = error_response(&request_id, &error, None);
+                return invoke_finish(runtime, store, caller, audit, response, None);
+            }
+        };
+        let made_at = unix_ms();
+        let execution = execute_mutation(runtime, spec, &params.input);
+        let (status, result, error) = match &execution {
+            Ok((value, _)) => ("completed", Some(value.clone()), None),
+            Err(error) => ("failed", None, Some(error.to_value())),
+        };
+        let (response, post) = match &execution {
+            Ok((value, post)) => (
+                success_response(&request_id, value.clone(), Some(&op_id), false),
+                *post,
+            ),
+            Err(error) => (error_response(&request_id, error, Some(&op_id)), None),
+        };
+        let operation = OperationRecord {
+            id: op_id.clone(),
+            operation: spec.id.into(),
+            identity: caller.identity.clone(),
+            request_id: Some(request_id.clone()),
+            status: status.into(),
+            created_at_ms: made_at,
+            finished_at_ms: Some(unix_ms()),
+            result,
+            error: error.clone(),
+        };
+        let index = RequestIndex {
+            identity: caller.identity.clone(),
+            operation: spec.id.into(),
+            request_id: request_id.clone(),
+            fingerprint: fp,
+            execution_id: op_id.clone(),
+            response: response.clone(),
+            created_at_ms: made_at,
+        };
+        if store.finish_operation(&operation, Some(&index)).is_err() {
+            let store_error = ApiError::failed("management_write_failed").retryable(true);
+            let audit = invoke_audit(
+                spec.id,
+                Some(request_id.clone()),
+                target,
+                "error",
+                Some(store_error.code.clone()),
+                false,
+            );
+            let response = error_response(&request_id, &store_error, Some(&op_id));
+            return invoke_finish(runtime, store, caller, audit, response, None);
+        }
+        let (outcome, detail) = match &execution {
+            Ok(_) => ("ok", None),
+            Err(error) => ("error", Some(error.code.clone())),
+        };
+        let audit = invoke_audit(spec.id, Some(request_id), target, outcome, detail, false);
+        invoke_finish(runtime, store, caller, audit, response, post)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunIdInput {
+    run_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginInstallInput {
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginToggleInput {
+    id: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawPluginRef {
+    id: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawJobSpec {
+    job_id: String,
+    #[serde(default)]
+    units: Option<u8>,
+    #[serde(default)]
+    capability: Option<String>,
+    #[serde(default)]
+    plugin: Option<RawPluginRef>,
+    #[serde(default)]
+    operation: Option<String>,
+    #[serde(default)]
+    config: Option<Value>,
+    #[serde(default)]
+    input: Option<Value>,
+    #[serde(default)]
+    pool: Option<String>,
+    #[serde(default)]
+    placement: Option<Placement>,
+    #[serde(default)]
+    per_unit: Option<UnitResources>,
+    #[serde(default)]
+    priority: Option<Priority>,
+    #[serde(default)]
+    algorithm: Option<AlgorithmRef>,
+}
+
+const JOB_SPEC_KEYS: &[&str] = &[
+    "jobId",
+    "units",
+    "capability",
+    "plugin",
+    "operation",
+    "config",
+    "input",
+    "pool",
+    "placement",
+    "perUnit",
+    "priority",
+    "algorithm",
+];
+
+fn submit_from_input(runtime: &Runtime, input: &Value) -> Result<Submit, ApiError> {
+    let object = input
+        .as_object()
+        .ok_or_else(|| ApiError::invalid("invalid_type").path("/"))?;
+    for key in object.keys() {
+        if !JOB_SPEC_KEYS.contains(&key.as_str()) {
+            return Err(ApiError::invalid("unknown_field").path(format!("/{key}")));
+        }
+    }
+    if !object.contains_key("jobId") {
+        return Err(ApiError::invalid("required_field").path("/jobId"));
+    }
+    let raw: RawJobSpec = serde_json::from_value(input.clone())
+        .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+    if !crate::config::valid_id(&raw.job_id) {
+        return Err(ApiError::invalid("invalid_job_id").path("/jobId"));
+    }
+    if let Some(plugin) = raw.plugin {
+        let units = raw.units.unwrap_or(1);
+        if units != 1 {
+            return Err(ApiError::invalid("invalid_job").path("/units"));
+        }
+        if raw
+            .capability
+            .as_deref()
+            .is_some_and(|capability| capability != PLUGIN)
+        {
+            return Err(ApiError::invalid("invalid_job").path("/capability"));
+        }
+        let mut config = raw.config.unwrap_or_else(empty_object);
+        if config.is_null() {
+            config = empty_object();
+        }
+        let payload = RunPayload {
+            operation: raw.operation,
+            config,
+            input: raw.input.unwrap_or(Value::Null),
+        };
+        let run = runtime
+            .prepare_run(&plugin.id, &plugin.version, &payload)
+            .map_err(ApiError::from_plugin)?;
+        Ok(Submit {
+            id: raw.job_id,
+            units: 1,
+            capability: PLUGIN.to_owned(),
+            pool: raw.pool.unwrap_or_else(|| DEFAULT_POOL.to_owned()),
+            placement: raw.placement.unwrap_or_default(),
+            per_unit: raw.per_unit.unwrap_or_default(),
+            priority: raw.priority.unwrap_or_default(),
+            algorithm: raw.algorithm.unwrap_or_default(),
+            plugin: Some(run),
+        })
+    } else {
+        for (field, present) in [
+            ("operation", raw.operation.is_some()),
+            ("config", raw.config.is_some()),
+            ("input", raw.input.is_some()),
+        ] {
+            if present {
+                return Err(ApiError::invalid("invalid_job").path(format!("/{field}")));
+            }
+        }
+        Ok(Submit {
+            id: raw.job_id,
+            units: raw.units.unwrap_or(1),
+            capability: raw.capability.unwrap_or_else(|| "probe".to_owned()),
+            pool: raw.pool.unwrap_or_else(|| DEFAULT_POOL.to_owned()),
+            placement: raw.placement.unwrap_or_default(),
+            per_unit: raw.per_unit.unwrap_or_default(),
+            priority: raw.priority.unwrap_or_default(),
+            algorithm: raw.algorithm.unwrap_or_default(),
+            plugin: None,
+        })
+    }
+}
+
+fn normalized_submit(submit: &Submit) -> Value {
+    json!({
+        "jobId": submit.id,
+        "units": submit.units,
+        "capability": submit.capability,
+        "pool": submit.pool,
+        "placement": submit.placement,
+        "perUnit": submit.per_unit,
+        "priority": submit.priority,
+        "algorithm": submit.algorithm,
+        "plugin": submit.plugin.as_ref().map(|run| run.plugin.clone()),
+        "operation": submit.plugin.as_ref().map(|run| run.operation.clone()),
+    })
+}
+
+fn validate_job_request(runtime: &Runtime, input: &Value) -> Result<Value, ApiError> {
+    let submit = submit_from_input(runtime, input)?;
+    let mut result = runtime.validate_submit(&submit).map_err(job_failure)?;
+    result["jobId"] = json!(submit.id);
+    result["normalized"] = normalized_submit(&submit);
+    Ok(result)
+}
+
+fn execute_read(runtime: &Runtime, spec: &OperationSpec, input: &Value) -> Result<Value, ApiError> {
+    match spec.id {
+        "process.health" => {
+            empty_input(input)?;
+            Ok(runtime.health_snapshot())
+        }
+        "jobs.validate" => validate_job_request(runtime, input),
+        "runs.status" => {
+            let params: RunIdInput = serde_json::from_value(input.clone())
+                .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+            if params.run_id.is_empty() || params.run_id.len() > 128 {
+                return Err(ApiError::invalid("invalid_run_id").path("/runId"));
+            }
+            match runtime.find_run(&params.run_id) {
+                Ok(Some(job)) => Ok(job),
+                Ok(None) => Err(ApiError::failed("run_not_found")),
+                Err(reason) => Err(job_failure(reason)),
+            }
+        }
+        _ => Err(ApiError::failed("operation_not_implemented")),
+    }
+}
+
+fn execute_mutation(
+    runtime: &Runtime,
+    spec: &OperationSpec,
+    input: &Value,
+) -> Result<(Value, Option<PostAction>), ApiError> {
+    match spec.id {
+        "jobs.submit" => {
+            let submit = submit_from_input(runtime, input)?;
+            let response = runtime
+                .execute(Command::Submit(submit))
+                .map_err(|_| ApiError::failed("runtime_error"))?;
+            if response["event"] == "job" {
+                Ok((response, None))
+            } else {
+                let reason = response["reason"].as_str().unwrap_or("invalid_job");
+                Err(job_failure(match reason {
+                    "job_conflict" => "job_conflict",
+                    "unsupported_algorithm" => "unsupported_algorithm",
+                    "dispatch_unavailable" => "dispatch_unavailable",
+                    "queue_full" => "queue_full",
+                    _ => "invalid_job",
+                }))
+            }
+        }
+        "jobs.cancel" => {
+            let params: RunIdInput = serde_json::from_value(input.clone())
+                .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+            runtime
+                .cancel_run(&params.run_id)
+                .map(|job| (job, None))
+                .map_err(job_failure)
+        }
+        "plugins.install" => {
+            let params: PluginInstallInput = serde_json::from_value(input.clone())
+                .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+            let (record, created, revision) = runtime
+                .install_plugin(Path::new(&params.path))
+                .map_err(ApiError::from_plugin)?;
+            Ok((
+                json!({
+                    "created": created,
+                    "revision": revision,
+                    "plugin": plugin_summary(&record),
+                    "form": record.form,
+                }),
+                None,
+            ))
+        }
+        "plugins.enable" | "plugins.disable" => {
+            let params: PluginToggleInput = serde_json::from_value(input.clone())
+                .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+            let enabled = spec.id == "plugins.enable";
+            let (record, revision) = runtime
+                .set_plugin_enabled(&params.id, &params.version, enabled)
+                .map_err(ApiError::from_plugin)?;
+            let mut result = plugin_summary(&record);
+            result["revision"] = json!(revision);
+            Ok((result, None))
+        }
+        "process.reload" => {
+            empty_input(input)?;
+            if runtime.request_reload() {
+                Ok((json!({"reloadScheduled": true}), None))
+            } else {
+                Err(if runtime.role != Role::Worker {
+                    ApiError::unavailable("coordinator_only").retryable(false)
+                } else {
+                    ApiError::unavailable("control_unavailable").retryable(false)
+                })
+            }
+        }
+        "process.shutdown" => {
+            empty_input(input)?;
+            Ok((
+                json!({"shutdownScheduled": true}),
+                Some(PostAction::Shutdown),
+            ))
+        }
+        _ => Err(ApiError::failed("operation_not_implemented")),
+    }
+}
+
+fn preview_operation(
+    runtime: &Runtime,
+    spec: &OperationSpec,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    match spec.id {
+        "jobs.submit" => validate_job_request(runtime, input),
+        "jobs.cancel" => {
+            let params: RunIdInput = serde_json::from_value(input.clone())
+                .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+            match runtime.find_run(&params.run_id) {
+                Ok(Some(job)) => Ok(
+                    json!({"runId": params.run_id, "state": job["state"], "assignments": job["assignments"]}),
+                ),
+                Ok(None) => Err(ApiError::failed("run_not_found")),
+                Err(reason) => Err(job_failure(reason)),
+            }
+        }
+        "plugins.install" => {
+            let params: PluginInstallInput = serde_json::from_value(input.clone())
+                .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+            if !runtime.has_plugins() {
+                return Err(ApiError::unavailable("plugins_unavailable").retryable(false));
+            }
+            let package = Package::load(Path::new(&params.path)).map_err(ApiError::from_plugin)?;
+            let manifest = &package.manifest;
+            let kind = manifest.kind.as_str();
+            let placement = if kind == "source" {
+                "connections"
+            } else {
+                "operators"
+            };
+            let existing = runtime
+                .plugin_record(&manifest.id, &manifest.version)
+                .map_err(ApiError::from_plugin)?
+                .1;
+            let created = match &existing {
+                Some(record) => {
+                    if record.artifact.digest != package.digest
+                        || record.manifest != package.manifest
+                        || record.form != package.form
+                    {
+                        return Err(ApiError::conflict("version_conflict"));
+                    }
+                    false
+                }
+                None => true,
+            };
+            let summary = if let Some(record) = existing {
+                plugin_summary(&record)
+            } else {
+                json!({
+                    "id": manifest.id,
+                    "name": manifest.name,
+                    "version": manifest.version,
+                    "type": kind,
+                    "category": manifest.category,
+                    "description": manifest.description,
+                    "digest": package.digest,
+                    "sdkVersion": manifest.sdk_version,
+                    "permissions": manifest.permissions,
+                    "placement": placement,
+                    "enabled": true,
+                    "installedAtMs": unix_ms(),
+                })
+            };
+            Ok(json!({
+                "created": created,
+                "plugin": summary,
+                "form": package.form,
+            }))
+        }
+        "plugins.enable" | "plugins.disable" => {
+            let params: PluginToggleInput = serde_json::from_value(input.clone())
+                .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+            let (_, record) = runtime
+                .plugin_record(&params.id, &params.version)
+                .map_err(ApiError::from_plugin)?;
+            let record = record
+                .ok_or_else(|| ApiError::from_plugin(PluginError::new("plugin_not_found")))?;
+            let enabled = spec.id == "plugins.enable";
+            Ok(json!({"plugin": plugin_summary(&record), "enabled": enabled}))
+        }
+        "process.reload" => {
+            empty_input(input)?;
+            Ok(json!({"reloadScheduled": true}))
+        }
+        "process.shutdown" => {
+            empty_input(input)?;
+            Ok(json!({
+                "process": {"id": runtime.node_id, "role": role_name(runtime.role)},
+                "impact": "Stops the current process; its management API becomes unavailable and workers reconnect or leases expire according to existing recovery rules.",
+                "reversible": false,
+            }))
+        }
+        _ => Err(ApiError::invalid("dry_run_not_supported")),
+    }
+}

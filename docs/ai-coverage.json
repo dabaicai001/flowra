@@ -1,0 +1,411 @@
+{
+  "apiVersion": "v1",
+  "scope": ["F01", "F02", "F03", "F03a", "F03b", "F04", "F05", "F05a"],
+  "readables": [
+    {
+      "id": "process.identity",
+      "tasks": ["F01"],
+      "surface": "management:resources.get process; console:started",
+      "resourceType": "process",
+      "fields": ["id", "role", "pid", "version"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "process.config-summary",
+      "tasks": ["F01", "F02", "F05"],
+      "surface": "management:resources.get process",
+      "resourceType": "process",
+      "fields": ["config.nodeId", "config.role", "config.maxPending", "config.controlConfigured", "config.pluginsConfigured", "config.management.identities", "config.management.confirmationTtlMs"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "process.health",
+      "tasks": ["F01", "F02"],
+      "surface": "management:invoke process.health; resources.get process",
+      "resourceType": "process",
+      "fields": ["health.event", "health.pending", "health.registered", "health.lease", "health.workers", "health.last_control_error"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "process.offline",
+      "tasks": ["F01"],
+      "surface": "cli transport error",
+      "resourceType": null,
+      "evidence": "error.service_unavailable with details.nodeId, details.role, details.discovery",
+      "fields": ["error.code", "error.kind", "error.retryable", "error.details.nodeId", "error.details.role"],
+      "test": "control::api::f01_no_control_mode_and_offline_config_validation_still_work"
+    },
+    {
+      "id": "config.validation",
+      "tasks": ["F01"],
+      "surface": "flowra config validate",
+      "resourceType": null,
+      "evidence": "local config parser and management token validation; no process required",
+      "fields": ["result.valid", "result.config.path", "result.config.role", "result.config.nodeId", "result.config.controlConfigured", "result.config.managementConfigured"],
+      "test": "control::api::f01_no_control_mode_and_offline_config_validation_still_work"
+    },
+    {
+      "id": "node.online-workers",
+      "tasks": ["F02"],
+      "surface": "management:resources.list node",
+      "resourceType": "node",
+      "fields": ["id", "instance", "session", "seq"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "node.resources",
+      "tasks": ["F02", "F03a", "F05"],
+      "surface": "management:resources.list/get node",
+      "resourceType": "node",
+      "fields": ["resources.pool", "resources.labels", "resources.capabilities", "resources.exchangePeers", "resources.plugins", "resources.slots", "resources.cpuMillis", "resources.memoryMiB"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "node.execution",
+      "tasks": ["F03a", "F04"],
+      "surface": "management:resources.get node on the Worker",
+      "resourceType": "node",
+      "fields": ["execution.capacity", "execution.reserved", "execution.free", "execution.starts", "execution.pluginRuns", "execution.tasks"],
+      "test": "control::api::exchange_tasks_and_metrics_are_machine_readable_then_cancelled"
+    },
+    {
+      "id": "node.exchange-metrics",
+      "tasks": ["F04"],
+      "surface": "management:resources.get node on each Worker",
+      "resourceType": "node",
+      "fields": ["execution.tasks[].exchange.direction", "execution.tasks[].exchange.peer", "execution.tasks[].exchange.port", "execution.tasks[].exchange.connected", "execution.tasks[].exchange.records", "execution.tasks[].exchange.frames", "execution.tasks[].exchange.windowBytes", "execution.tasks[].exchange.inFlightBytes", "execution.tasks[].exchange.peakInFlightBytes", "execution.tasks[].exchange.creditWaitUs", "execution.tasks[].exchange.ackUs", "execution.tasks[].exchange.error"],
+      "test": "control::api::exchange_tasks_and_metrics_are_machine_readable_then_cancelled"
+    },
+    {
+      "id": "job.list",
+      "tasks": ["F03"],
+      "surface": "management:resources.list job",
+      "resourceType": "job",
+      "fields": ["job_id", "run_id", "generation", "state", "capability", "units", "pool", "assignments"],
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "job.scheduling-diagnostics",
+      "tasks": ["F03", "F03a"],
+      "surface": "management:resources.get job; invoke jobs.validate",
+      "resourceType": "job",
+      "fields": ["reason", "blocked", "placement", "assignments", "rejected", "previous"],
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "jobs.validate.preview",
+      "tasks": ["F03a", "F03b", "F05"],
+      "surface": "management:invoke jobs.validate",
+      "resourceType": null,
+      "operation": "jobs.validate",
+      "evidence": "jobs.validate output schema (does not reserve resources or write a job)",
+      "fields": ["valid", "existing", "state", "wouldStart", "waitReason", "blocked", "assignments", "jobId", "normalized"],
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "job.priority-waiting",
+      "tasks": ["F03b"],
+      "surface": "management:resources.get job; capabilities.priorities",
+      "resourceType": "job",
+      "fields": ["priority", "effectivePriority", "waitedMs", "enqueuedAtMs"],
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "job.algorithm",
+      "tasks": ["F03b"],
+      "surface": "management:resources.get job; resources.list algorithm",
+      "resourceType": "job",
+      "fields": ["algorithm", "cursor"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "job.plugin-pin",
+      "tasks": ["F05"],
+      "surface": "management:resources.get job",
+      "resourceType": "job",
+      "fields": ["plugin.id", "plugin.version", "plugin.digest", "operation"],
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "job.result",
+      "tasks": ["F03", "F05"],
+      "surface": "management:resources.get job; runs.status",
+      "resourceType": "job",
+      "fields": ["result.records", "result.schema", "result.next", "result.done", "error.code", "error.path", "error.retryable"],
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "operation.record",
+      "tasks": ["F05a"],
+      "surface": "management:operations.status; resources.list operation",
+      "resourceType": "operation",
+      "fields": ["id", "operation", "identity", "requestId", "status", "createdAtMs", "finishedAtMs", "result", "error"],
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "event.audit",
+      "tasks": ["F05a"],
+      "surface": "management:events.list; resources.list event",
+      "resourceType": "event",
+      "fields": ["seq", "timestampMs", "identity", "operation", "requestId", "resourceType", "resourceId", "outcome", "detail", "dryRun"],
+      "test": "control::api::confirmations_expire_and_events_are_cursor_paged_and_audited"
+    },
+    {
+      "id": "event.cursor-pagination",
+      "tasks": ["F05a"],
+      "surface": "management:events.list; cli events list --cursor",
+      "resourceType": null,
+      "evidence": "events.list response envelope; item schema is event.audit",
+      "fields": ["items", "nextCursor", "hasMore"],
+      "test": "control::api::confirmations_expire_and_events_are_cursor_paged_and_audited"
+    },
+    {
+      "id": "algorithm.catalog",
+      "tasks": ["F03b"],
+      "surface": "management:resources.list algorithm; capabilities",
+      "resourceType": "algorithm",
+      "fields": ["id", "version", "name", "description", "default", "rule"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "priority.catalog",
+      "tasks": ["F03b"],
+      "surface": "management:capabilities",
+      "resourceType": null,
+      "evidence": "capabilities.priorities",
+      "fields": ["id", "description"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "plugin.catalog",
+      "tasks": ["F05"],
+      "surface": "management:resources.list/get plugin; cli plugins list",
+      "resourceType": "plugin",
+      "fields": ["id", "name", "version", "type", "category", "description", "digest", "sdkVersion", "permissions", "placement", "enabled", "installedAtMs"],
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "plugin.form",
+      "tasks": ["F05"],
+      "surface": "management:resources.get plugin; cli plugins show",
+      "resourceType": "plugin",
+      "fields": ["form.fields[].key", "form.fields[].label", "form.fields[].component", "form.fields[].required", "form.fields[].default"],
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "plugin.revision",
+      "tasks": ["F05"],
+      "surface": "management:resources.list/get plugin; operations record",
+      "resourceType": "plugin",
+      "fields": ["enabled", "revision"],
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "plugin.install-result",
+      "tasks": ["F05"],
+      "surface": "management:invoke plugins.install",
+      "resourceType": null,
+      "operation": "plugins.install",
+      "evidence": "plugins.install output schema and operation record",
+      "fields": ["created", "revision", "plugin", "form"],
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "plugin.worker-snapshot",
+      "tasks": ["F02", "F05"],
+      "surface": "management:resources.get node",
+      "resourceType": "node",
+      "fields": ["resources.plugins[].id", "resources.plugins[].version", "resources.plugins[].digest"],
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "plugin.errors",
+      "tasks": ["F05"],
+      "surface": "management:invoke error envelope",
+      "resourceType": null,
+      "evidence": "public error envelope; stable code/kind/path/retryable from plugin validation and artifact checks",
+      "fields": ["error.code", "error.path", "error.kind", "error.retryable"],
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "capability.schemas",
+      "tasks": ["F05a"],
+      "surface": "management:capabilities; capabilities describe",
+      "resourceType": null,
+      "evidence": "catalog.resources[].schema and catalog.operations[].inputSchema/outputSchema",
+      "fields": ["resources[].type", "resources[].filters", "resources[].schema", "operations[].inputSchema", "operations[].outputSchema", "operations[].available", "operations[].unavailableReason"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "capability.caller-and-limits",
+      "tasks": ["F05a"],
+      "surface": "management:capabilities",
+      "resourceType": null,
+      "evidence": "catalog.caller, catalog.server and catalog.limits",
+      "fields": ["caller.identity", "caller.role", "server.nodeId", "server.role", "server.version", "limits.defaultLimit", "limits.maxLimit", "limits.maxUnits", "limits.maxRequestIdLength"],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    }
+  ],
+  "actions": [
+    {
+      "id": "process.health",
+      "tasks": ["F01", "F02"],
+      "surface": "invoke process.health",
+      "operation": "process.health",
+      "resourceType": "process",
+      "mutating": false,
+      "confirmation": false,
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "config.validate",
+      "tasks": ["F01"],
+      "surface": "flowra config validate",
+      "operation": null,
+      "resourceType": null,
+      "mutating": false,
+      "confirmation": false,
+      "test": "control::api::f01_no_control_mode_and_offline_config_validation_still_work"
+    },
+    {
+      "id": "jobs.validate",
+      "tasks": ["F03", "F03a", "F03b", "F05"],
+      "surface": "invoke jobs.validate",
+      "operation": "jobs.validate",
+      "resourceType": "job",
+      "mutating": false,
+      "confirmation": false,
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "runs.status",
+      "tasks": ["F03", "F03b"],
+      "surface": "invoke runs.status; cli runs status",
+      "operation": "runs.status",
+      "resourceType": "job",
+      "mutating": false,
+      "confirmation": false,
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "jobs.submit.legacy",
+      "tasks": ["F01"],
+      "surface": "invoke jobs.submit (no control mode)",
+      "operation": "jobs.submit",
+      "resourceType": "job",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::api::f01_no_control_mode_and_offline_config_validation_still_work"
+    },
+    {
+      "id": "jobs.submit.scheduled",
+      "tasks": ["F03", "F03a", "F03b"],
+      "surface": "invoke jobs.submit; cli jobs submit",
+      "operation": "jobs.submit",
+      "resourceType": "job",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "jobs.submit.exchange",
+      "tasks": ["F04"],
+      "surface": "invoke jobs.submit with capability=exchange",
+      "operation": "jobs.submit",
+      "resourceType": "job",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::api::exchange_tasks_and_metrics_are_machine_readable_then_cancelled"
+    },
+    {
+      "id": "jobs.submit.plugin",
+      "tasks": ["F05"],
+      "surface": "invoke jobs.submit with plugin/config/input; cli jobs submit",
+      "operation": "jobs.submit",
+      "resourceType": "job",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "jobs.cancel",
+      "tasks": ["F03"],
+      "surface": "invoke jobs.cancel; cli runs cancel",
+      "operation": "jobs.cancel",
+      "resourceType": "job",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "plugins.install",
+      "tasks": ["F05"],
+      "surface": "invoke plugins.install",
+      "operation": "plugins.install",
+      "resourceType": "plugin",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "plugins.enable",
+      "tasks": ["F05"],
+      "surface": "invoke plugins.enable",
+      "operation": "plugins.enable",
+      "resourceType": "plugin",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "plugins.disable",
+      "tasks": ["F05"],
+      "surface": "invoke plugins.disable",
+      "operation": "plugins.disable",
+      "resourceType": "plugin",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "process.reload",
+      "tasks": ["F02", "F05"],
+      "surface": "invoke process.reload",
+      "operation": "process.reload",
+      "resourceType": "process",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+    },
+    {
+      "id": "process.shutdown",
+      "tasks": ["F01", "F02", "F03", "F04", "F05"],
+      "surface": "invoke process.shutdown (dry-run + confirmation)",
+      "operation": "process.shutdown",
+      "resourceType": "process",
+      "mutating": true,
+      "confirmation": true,
+      "test": "control::api::confirmations_expire_and_events_are_cursor_paged_and_audited"
+    },
+    {
+      "id": "events.list",
+      "tasks": ["F05a"],
+      "surface": "management:events.list; cli events list --cursor",
+      "operation": null,
+      "resourceType": "event",
+      "mutating": false,
+      "confirmation": false,
+      "test": "control::api::confirmations_expire_and_events_are_cursor_paged_and_audited"
+    },
+    {
+      "id": "operations.status",
+      "tasks": ["F05a"],
+      "surface": "management:operations.status; cli operations status",
+      "operation": null,
+      "resourceType": "operation",
+      "mutating": false,
+      "confirmation": false,
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    }
+  ]
+}

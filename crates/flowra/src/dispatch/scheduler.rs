@@ -4,7 +4,7 @@ use super::{
     PLUGIN, Placement, PlacementMode, Priority, Receipt, UnitResources,
 };
 use crate::config::valid_id;
-use crate::console::Command;
+use crate::console::{Command, Submit};
 use crate::control::{LEASE, identifier};
 use crate::plugin::{PluginError, PluginRun};
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,17 @@ pub(super) struct Job {
 }
 
 impl Job {
+    fn matches_submit(&self, request: &Submit) -> bool {
+        self.units == request.units
+            && self.capability == request.capability
+            && self.pool == request.pool
+            && self.placement == request.placement
+            && self.per_unit == request.per_unit
+            && self.priority == request.priority
+            && self.algorithm == request.algorithm
+            && self.plugin == request.plugin
+    }
+
     pub fn valid(&self) -> bool {
         valid_id(&self.job_id)
             && valid_id(&self.run_id)
@@ -799,15 +810,7 @@ impl Scheduler {
             }
             Command::Submit(request) => {
                 if let Some(job) = self.store.get(&request.id)? {
-                    if job.units != request.units
-                        || job.capability != request.capability
-                        || job.pool != request.pool
-                        || job.placement != request.placement
-                        || job.per_unit != request.per_unit
-                        || job.priority != request.priority
-                        || job.algorithm != request.algorithm
-                        || job.plugin != request.plugin
-                    {
+                    if !job.matches_submit(request) {
                         return Ok(rejected(&request.id, "job_conflict"));
                     }
                     return Ok(self
@@ -816,28 +819,8 @@ impl Scheduler {
                         .find(|active| active.job_id == request.id)
                         .map_or_else(|| job.event(now_ms), |job| job.event(now_ms)));
                 }
-                if !request.algorithm.valid() {
-                    return Ok(rejected(&request.id, "unsupported_algorithm"));
-                }
-                if !(1..=MAX_UNITS).contains(&request.units)
-                    || (request.capability == EXCHANGE && request.units != 2)
-                    || (request.capability == PLUGIN
-                        && (request.units != 1 || request.plugin.is_none()))
-                    || (request.capability != PLUGIN && request.plugin.is_some())
-                    || !valid_id(&request.capability)
-                    || !valid_id(&request.pool)
-                    || !request.placement.valid()
-                    || !request.per_unit.valid()
-                {
-                    return Ok(rejected(&request.id, "invalid_job"));
-                }
-                if let Some(run) = &request.plugin
-                    && (!run.plugin.valid()
-                        || run.operation.is_empty()
-                        || serde_json::to_vec(run)
-                            .map_or(true, |bytes| bytes.len() > crate::plugin::MAX_RUN_BYTES))
-                {
-                    return Ok(rejected(&request.id, "invalid_job"));
+                if let Err(reason) = validate_submit_request(request) {
+                    return Ok(rejected(&request.id, reason));
                 }
                 if self.active.len() >= self.limit {
                     return Ok(rejected(&request.id, "queue_full"));
@@ -894,6 +877,147 @@ impl Scheduler {
             .get(id)?
             .map_or_else(|| rejected(id, "job_not_found"), |job| job.event(now_ms)))
     }
+
+    /// List stored jobs in insertion order, overlaying active scheduling state
+    /// (such as an in-memory wait reason) on the persisted record.
+    pub fn list(
+        &self,
+        limit: usize,
+        offset: usize,
+        now_ms: u64,
+    ) -> Result<Vec<Value>, &'static str> {
+        let stored = self.store.list(limit, offset)?;
+        Ok(stored
+            .into_iter()
+            .map(|job| {
+                self.active
+                    .iter()
+                    .find(|active| active.job_id == job.job_id)
+                    .map_or_else(|| job.event(now_ms), |active| active.event(now_ms))
+            })
+            .collect())
+    }
+
+    pub fn find_run(&self, run_id: &str, now_ms: u64) -> Result<Option<Value>, &'static str> {
+        if let Some(job) = self.active.iter().find(|job| job.run_id == run_id) {
+            return Ok(Some(job.event(now_ms)));
+        }
+        Ok(self.store.by_run_id(run_id)?.map(|job| job.event(now_ms)))
+    }
+
+    /// Validate a submit request without inserting a job or changing any
+    /// ledger. The temporary job is planned against a copy of current capacity.
+    pub fn validate_submit(
+        &self,
+        request: &Submit,
+        nodes: &Nodes,
+        now_ms: u64,
+    ) -> Result<Value, &'static str> {
+        validate_submit_request(request)?;
+        if let Some(job) = self.store.get(&request.id)? {
+            if !job.matches_submit(request) {
+                return Err("job_conflict");
+            }
+            return Ok(json!({
+                "valid": true,
+                "existing": true,
+                "state": job.phase,
+                "wouldStart": false,
+            }));
+        }
+        let trial = Job {
+            job_id: request.id.clone(),
+            run_id: identifier()?,
+            generation: 1,
+            capability: request.capability.clone(),
+            units: request.units,
+            pool: request.pool.clone(),
+            placement: request.placement.clone(),
+            per_unit: request.per_unit,
+            priority: request.priority,
+            algorithm: request.algorithm.clone(),
+            enqueued_at_ms: now_ms,
+            cursor: None,
+            plugin: request.plugin.clone(),
+            result: None,
+            error: None,
+            phase: Phase::Pending,
+            assignments: vec![],
+            previous: vec![],
+            rejected: vec![],
+            deadline: None,
+            wait: None,
+        };
+        let mut free: BTreeMap<String, UnitResources> = nodes
+            .iter()
+            .map(|(id, node)| (id.clone(), node.resources.capacity()))
+            .collect();
+        for job in &self.active {
+            for binding in &job.assignments {
+                if nodes
+                    .get(&binding.worker)
+                    .is_some_and(|node| node.session == binding.session)
+                    && let Some(balance) = free.get_mut(&binding.worker)
+                {
+                    *balance = balance
+                        .checked_sub(&job.per_unit)
+                        .ok_or("resource accounting error")?;
+                }
+            }
+        }
+        let mut trial = trial;
+        trial.plan(nodes, &mut free, Instant::now())?;
+        if trial.assignments.len() == trial.units as usize {
+            let assignments: Vec<_> = trial
+                .assignments
+                .iter()
+                .map(|binding| json!({"unit": binding.unit, "worker": binding.worker}))
+                .collect();
+            return Ok(json!({
+                "valid": true,
+                "existing": false,
+                "wouldStart": true,
+                "waitReason": null,
+                "blocked": null,
+                "assignments": assignments,
+            }));
+        }
+        let wait = trial.wait.as_ref();
+        Ok(json!({
+            "valid": true,
+            "existing": false,
+            "wouldStart": false,
+            "waitReason": wait.map(|wait| wait.reason),
+            "blocked": wait.and_then(|wait| wait.blocked.clone()),
+            "assignments": [],
+        }))
+    }
+}
+
+fn validate_submit_request(request: &Submit) -> Result<(), &'static str> {
+    if !request.algorithm.valid() {
+        return Err("unsupported_algorithm");
+    }
+    if !(1..=MAX_UNITS).contains(&request.units)
+        || (request.capability == EXCHANGE && request.units != 2)
+        || (request.capability == PLUGIN && (request.units != 1 || request.plugin.is_none()))
+        || (request.capability != PLUGIN && request.plugin.is_some())
+        || !valid_id(&request.capability)
+        || !valid_id(&request.pool)
+        || !request.placement.valid()
+        || !request.per_unit.valid()
+    {
+        return Err("invalid_job");
+    }
+    if let Some(run) = &request.plugin
+        && (!run.plugin.valid()
+            || run.operation.is_empty()
+            || serde_json::to_vec(run)
+                .map_or(true, |bytes| bytes.len() > crate::plugin::MAX_RUN_BYTES))
+    {
+        return Err("invalid_job");
+    }
+    Ok(())
 }
 
 fn rejected(id: &str, reason: &str) -> Value {

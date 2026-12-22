@@ -18,6 +18,17 @@ impl PendingJobs {
         self.ids.len()
     }
 
+    pub fn has(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    /// Stable identifier list for read-only management views.
+    pub fn ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self.ids.iter().cloned().collect();
+        ids.sort();
+        ids
+    }
+
     pub fn submit(&mut self, id: &str, has_workers: bool) -> Value {
         if !self.ids.contains(id) {
             if self.ids.len() >= self.limit {

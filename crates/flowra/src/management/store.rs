@@ -1,0 +1,640 @@
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde_json::Value;
+use std::path::Path;
+use std::time::Duration;
+
+const APPLICATION_ID: i64 = 1_179_406_170;
+
+pub(crate) struct Store {
+    db: Connection,
+}
+
+#[derive(Debug)]
+pub(crate) struct StoredRequest {
+    pub fingerprint: String,
+    pub response: Value,
+}
+
+#[derive(Debug)]
+pub(crate) struct OperationRecord {
+    pub id: String,
+    pub operation: String,
+    pub identity: String,
+    pub request_id: Option<String>,
+    pub status: String,
+    pub created_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+    pub result: Option<Value>,
+    pub error: Option<Value>,
+}
+
+#[derive(Debug)]
+pub(crate) struct EventRecord {
+    pub timestamp_ms: u64,
+    pub identity: String,
+    pub operation: String,
+    pub request_id: Option<String>,
+    pub resource_type: Option<String>,
+    pub resource_id: Option<String>,
+    pub outcome: String,
+    pub detail: Option<String>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct Confirmation {
+    pub identity: String,
+    pub operation: String,
+    pub fingerprint: String,
+    pub expires_at_ms: u64,
+    pub consumed: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct RequestIndex {
+    pub identity: String,
+    pub operation: String,
+    pub request_id: String,
+    pub fingerprint: String,
+    pub execution_id: String,
+    pub response: Value,
+    pub created_at_ms: u64,
+}
+
+pub(crate) struct NewConfirmation<'a> {
+    pub token: &'a str,
+    pub identity: &'a str,
+    pub operation: &'a str,
+    pub fingerprint: &'a str,
+    pub summary: &'a Value,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, &'static str> {
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )
+        .map_err(|_| "cannot open management store")?;
+        db.busy_timeout(Duration::from_secs(5))
+            .map_err(|_| "management store timeout setup failed")?;
+        let _: String = db
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .map_err(|_| "management store WAL setup failed")?;
+        db.execute_batch("PRAGMA synchronous=FULL;")
+            .map_err(|_| "management store setup failed")?;
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|_| "invalid management store")?;
+        let app: i64 = db
+            .query_row("PRAGMA application_id", [], |row| row.get(0))
+            .map_err(|_| "invalid management store")?;
+        match (version, app) {
+            (0, 0) => {
+                let count: i64 = db
+                    .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+                    .map_err(|_| "invalid management store")?;
+                if count != 0 {
+                    return Err("unexpected management store schema");
+                }
+                db.execute_batch(
+                    "BEGIN IMMEDIATE;
+                    CREATE TABLE requests (
+                        identity TEXT NOT NULL,
+                        operation TEXT NOT NULL,
+                        request_id TEXT NOT NULL,
+                        fingerprint TEXT NOT NULL,
+                        execution_id TEXT NOT NULL,
+                        response TEXT NOT NULL,
+                        created_at_ms INTEGER NOT NULL,
+                        PRIMARY KEY (identity, operation, request_id)
+                    );
+                    CREATE TABLE operations (
+                        id TEXT PRIMARY KEY,
+                        operation TEXT NOT NULL,
+                        identity TEXT NOT NULL,
+                        request_id TEXT,
+                        status TEXT NOT NULL,
+                        created_at_ms INTEGER NOT NULL,
+                        finished_at_ms INTEGER,
+                        result TEXT,
+                        error TEXT
+                    );
+                    CREATE INDEX operations_status ON operations(status);
+                    CREATE INDEX operations_identity ON operations(identity);
+                    CREATE TABLE events (
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp_ms INTEGER NOT NULL,
+                        identity TEXT NOT NULL,
+                        operation TEXT NOT NULL,
+                        request_id TEXT,
+                        resource_type TEXT,
+                        resource_id TEXT,
+                        outcome TEXT NOT NULL,
+                        detail TEXT,
+                        dry_run INTEGER NOT NULL
+                    );
+                    CREATE TABLE confirmations (
+                        token TEXT PRIMARY KEY,
+                        identity TEXT NOT NULL,
+                        operation TEXT NOT NULL,
+                        fingerprint TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        created_at_ms INTEGER NOT NULL,
+                        expires_at_ms INTEGER NOT NULL,
+                        consumed INTEGER NOT NULL
+                    );
+                    PRAGMA application_id=1179406170;
+                    PRAGMA user_version=1;
+                    COMMIT;",
+                )
+                .map_err(|_| "cannot initialize management store")?;
+            }
+            (1, APPLICATION_ID) => {}
+            _ => return Err("unsupported management store version"),
+        }
+        Ok(Self { db })
+    }
+
+    pub fn find_request(
+        &self,
+        identity: &str,
+        operation: &str,
+        request_id: &str,
+    ) -> Result<Option<StoredRequest>, &'static str> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT fingerprint, response FROM requests
+                 WHERE identity=?1 AND operation=?2 AND request_id=?3",
+                params![identity, operation, request_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|_| "cannot read request index")?;
+        row.map(|(fingerprint, response)| {
+            let response: Value =
+                serde_json::from_str(&response).map_err(|_| "invalid request record")?;
+            Ok(StoredRequest {
+                fingerprint,
+                response,
+            })
+        })
+        .transpose()
+    }
+
+    /// Persist a finished operation and its idempotency index atomically.
+    pub fn finish_operation(
+        &mut self,
+        operation: &OperationRecord,
+        request: Option<&RequestIndex>,
+    ) -> Result<(), &'static str> {
+        let tx = self
+            .db
+            .transaction()
+            .map_err(|_| "cannot begin management write")?;
+        let result = operation
+            .result
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "cannot encode operation result")?;
+        let error = operation
+            .error
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| "cannot encode operation error")?;
+        tx.execute(
+            "INSERT INTO operations(id, operation, identity, request_id, status,
+                 created_at_ms, finished_at_ms, result, error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                operation.id,
+                operation.operation,
+                operation.identity,
+                operation.request_id,
+                operation.status,
+                operation.created_at_ms as i64,
+                operation.finished_at_ms.map(|v| v as i64),
+                result,
+                error,
+            ],
+        )
+        .map_err(|_| "cannot store operation")?;
+        if let Some(index) = request {
+            let response = serde_json::to_string(&index.response)
+                .map_err(|_| "cannot encode request response")?;
+            tx.execute(
+                "INSERT INTO requests(identity, operation, request_id, fingerprint,
+                     execution_id, response, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    index.identity,
+                    index.operation,
+                    index.request_id,
+                    index.fingerprint,
+                    index.execution_id,
+                    response,
+                    index.created_at_ms as i64,
+                ],
+            )
+            .map_err(|_| "cannot store request index")?;
+        }
+        tx.commit().map_err(|_| "cannot commit management write")
+    }
+
+    pub fn operation(&self, id: &str) -> Result<Option<Value>, &'static str> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT id, operation, identity, request_id, status,
+                        created_at_ms, finished_at_ms, result, error
+                 FROM operations WHERE id=?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| "cannot read operation")?;
+        row.map(operation_value).transpose()
+    }
+
+    pub fn list_operations(
+        &self,
+        operation: Option<&str>,
+        identity: Option<&str>,
+        status: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<Value>, bool), &'static str> {
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT id, operation, identity, request_id, status,
+                        created_at_ms, finished_at_ms
+                 FROM operations
+                 WHERE (?1 IS NULL OR operation=?1)
+                   AND (?2 IS NULL OR identity=?2)
+                   AND (?3 IS NULL OR status=?3)
+                 ORDER BY rowid DESC LIMIT ?4 OFFSET ?5",
+            )
+            .map_err(|_| "cannot read operations")?;
+        let rows = statement
+            .query_map(
+                params![
+                    operation,
+                    identity,
+                    status,
+                    (limit + 1) as i64,
+                    offset as i64
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                    ))
+                },
+            )
+            .map_err(|_| "cannot read operations")?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (id, operation, identity, request_id, status, created, finished) =
+                row.map_err(|_| "cannot read operations")?;
+            items.push(serde_json::json!({
+                "id": id,
+                "operation": operation,
+                "identity": identity,
+                "requestId": request_id,
+                "status": status,
+                "createdAtMs": created.max(0) as u64,
+                "finishedAtMs": finished.map(|v| v.max(0) as u64),
+            }));
+        }
+        let has_more = items.len() > limit;
+        items.truncate(limit);
+        Ok((items, has_more))
+    }
+
+    pub fn record_event(&mut self, event: &EventRecord) -> Result<u64, &'static str> {
+        self.db
+            .execute(
+                "INSERT INTO events(timestamp_ms, identity, operation, request_id,
+                     resource_type, resource_id, outcome, detail, dry_run)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    event.timestamp_ms as i64,
+                    event.identity,
+                    event.operation,
+                    event.request_id,
+                    event.resource_type,
+                    event.resource_id,
+                    event.outcome,
+                    event.detail,
+                    i64::from(event.dry_run),
+                ],
+            )
+            .map_err(|_| "cannot record event")?;
+        Ok(self.db.last_insert_rowid().max(0) as u64)
+    }
+
+    pub fn get_event(&self, seq: u64) -> Result<Option<Value>, &'static str> {
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT seq, timestamp_ms, identity, operation, request_id,
+                        resource_type, resource_id, outcome, detail, dry_run
+                 FROM events WHERE seq=?1",
+            )
+            .map_err(|_| "cannot read events")?;
+        let rows = statement
+            .query_map([seq as i64], event_row)
+            .map_err(|_| "cannot read events")?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(|_| "cannot read events")??);
+        }
+        Ok(items.into_iter().next())
+    }
+
+    pub fn list_events(
+        &self,
+        after_seq: u64,
+        identity: Option<&str>,
+        operation: Option<&str>,
+        outcome: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<Value>, bool), &'static str> {
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT seq, timestamp_ms, identity, operation, request_id,
+                        resource_type, resource_id, outcome, detail, dry_run
+                 FROM events
+                 WHERE seq > ?1
+                   AND (?2 IS NULL OR identity=?2)
+                   AND (?3 IS NULL OR operation=?3)
+                   AND (?4 IS NULL OR outcome=?4)
+                 ORDER BY seq ASC LIMIT ?5",
+            )
+            .map_err(|_| "cannot read events")?;
+        let rows = statement
+            .query_map(
+                params![
+                    after_seq as i64,
+                    identity,
+                    operation,
+                    outcome,
+                    (limit + 1) as i64
+                ],
+                event_row,
+            )
+            .map_err(|_| "cannot read events")?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(|_| "cannot read events")??);
+        }
+        let has_more = items.len() > limit;
+        items.truncate(limit);
+        Ok((items, has_more))
+    }
+
+    pub fn create_confirmation(
+        &mut self,
+        confirmation: &NewConfirmation<'_>,
+    ) -> Result<(), &'static str> {
+        let summary = serde_json::to_string(confirmation.summary)
+            .map_err(|_| "cannot encode confirmation")?;
+        self.db
+            .execute(
+                "INSERT INTO confirmations(token, identity, operation, fingerprint,
+                     summary, created_at_ms, expires_at_ms, consumed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+                params![
+                    confirmation.token,
+                    confirmation.identity,
+                    confirmation.operation,
+                    confirmation.fingerprint,
+                    summary,
+                    confirmation.created_at_ms as i64,
+                    confirmation.expires_at_ms as i64
+                ],
+            )
+            .map_err(|_| "cannot store confirmation")?;
+        Ok(())
+    }
+
+    pub fn confirmation(&self, token: &str) -> Result<Option<Confirmation>, &'static str> {
+        self.db
+            .query_row(
+                "SELECT identity, operation, fingerprint, expires_at_ms, consumed
+                 FROM confirmations WHERE token=?1",
+                [token],
+                |row| {
+                    Ok(Confirmation {
+                        identity: row.get(0)?,
+                        operation: row.get(1)?,
+                        fingerprint: row.get(2)?,
+                        expires_at_ms: row.get::<_, i64>(3)?.max(0) as u64,
+                        consumed: row.get::<_, i64>(4)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|_| "cannot read confirmation")
+    }
+
+    pub fn consume_confirmation(&mut self, token: &str) -> Result<bool, &'static str> {
+        let changed = self
+            .db
+            .execute(
+                "UPDATE confirmations SET consumed=1 WHERE token=?1 AND consumed=0",
+                [token],
+            )
+            .map_err(|_| "cannot consume confirmation")?;
+        Ok(changed == 1)
+    }
+}
+
+fn event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Value, &'static str>> {
+    let seq: i64 = row.get(0)?;
+    let timestamp_ms: i64 = row.get(1)?;
+    let identity: String = row.get(2)?;
+    let operation: String = row.get(3)?;
+    let request_id: Option<String> = row.get(4)?;
+    let resource_type: Option<String> = row.get(5)?;
+    let resource_id: Option<String> = row.get(6)?;
+    let outcome: String = row.get(7)?;
+    let detail: Option<String> = row.get(8)?;
+    let dry_run: i64 = row.get(9)?;
+    Ok(Ok(serde_json::json!({
+        "seq": seq.max(0) as u64,
+        "timestampMs": timestamp_ms.max(0) as u64,
+        "identity": identity,
+        "operation": operation,
+        "requestId": request_id,
+        "resourceType": resource_type,
+        "resourceId": resource_id,
+        "outcome": outcome,
+        "detail": detail,
+        "dryRun": dry_run != 0,
+    })))
+}
+
+type OperationRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+);
+
+fn operation_value(row: OperationRow) -> Result<Value, &'static str> {
+    let (id, operation, identity, request_id, status, created, finished, result, error) = row;
+    let result: Option<Value> = result
+        .map(|value| serde_json::from_str(&value))
+        .transpose()
+        .map_err(|_| "invalid operation result")?;
+    let error: Option<Value> = error
+        .map(|value| serde_json::from_str(&value))
+        .transpose()
+        .map_err(|_| "invalid operation error")?;
+    Ok(serde_json::json!({
+        "id": id,
+        "operation": operation,
+        "identity": identity,
+        "requestId": request_id,
+        "status": status,
+        "createdAtMs": created.max(0) as u64,
+        "finishedAtMs": finished.map(|v| v.max(0) as u64),
+        "result": result,
+        "error": error,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn store() -> Store {
+        let tmp = tempfile::tempdir().unwrap();
+        // Persist the directory for the duration of the process test.
+        let path = tmp.keep().join("management.sqlite");
+        Store::open(&path).unwrap()
+    }
+
+    #[test]
+    fn requests_operations_and_confirmations_are_persistent() {
+        let mut db = store();
+        let operation = OperationRecord {
+            id: "op_1".into(),
+            operation: "jobs.submit".into(),
+            identity: "admin".into(),
+            request_id: Some("req-1".into()),
+            status: "completed".into(),
+            created_at_ms: 1,
+            finished_at_ms: Some(2),
+            result: Some(json!({"jobId": "demo"})),
+            error: None,
+        };
+        let index = RequestIndex {
+            identity: "admin".into(),
+            operation: "jobs.submit".into(),
+            request_id: "req-1".into(),
+            fingerprint: "fp".into(),
+            execution_id: "op_1".into(),
+            response: json!({"ok": true}),
+            created_at_ms: 1,
+        };
+        db.finish_operation(&operation, Some(&index)).unwrap();
+        let stored = db
+            .find_request("admin", "jobs.submit", "req-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.response["ok"], true);
+        assert_eq!(
+            db.operation("op_1").unwrap().unwrap()["result"]["jobId"],
+            "demo"
+        );
+        let (items, more) = db
+            .list_operations(Some("jobs.submit"), None, Some("completed"), 10, 0)
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(!more);
+        assert_eq!(
+            db.list_operations(None, Some("viewer"), None, 10, 0)
+                .unwrap()
+                .0
+                .len(),
+            0
+        );
+
+        db.create_confirmation(&NewConfirmation {
+            token: "tok",
+            identity: "admin",
+            operation: "process.shutdown",
+            fingerprint: "fp",
+            summary: &json!({}),
+            created_at_ms: 10,
+            expires_at_ms: 20,
+        })
+        .unwrap();
+        let confirmation = db.confirmation("tok").unwrap().unwrap();
+        assert_eq!(confirmation.expires_at_ms, 20);
+        assert!(!confirmation.consumed);
+        assert!(db.consume_confirmation("tok").unwrap());
+        assert!(!db.consume_confirmation("tok").unwrap());
+        assert!(db.confirmation("tok").unwrap().unwrap().consumed);
+    }
+
+    #[test]
+    fn events_are_ordered_and_filterable() {
+        let mut db = store();
+        for (i, outcome) in ["ok", "denied", "ok"].into_iter().enumerate() {
+            db.record_event(&EventRecord {
+                timestamp_ms: i as u64,
+                identity: "admin".into(),
+                operation: "resources.list".into(),
+                request_id: None,
+                resource_type: Some("job".into()),
+                resource_id: None,
+                outcome: outcome.into(),
+                detail: None,
+                dry_run: false,
+            })
+            .unwrap();
+        }
+        let (first, more) = db.list_events(0, None, None, None, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        assert!(more);
+        let last = first.last().unwrap()["seq"].as_u64().unwrap();
+        let (rest, more) = db.list_events(last, None, None, Some("ok"), 2).unwrap();
+        assert_eq!(rest.len(), 1);
+        assert!(!more);
+        assert_eq!(db.get_event(1).unwrap().unwrap()["outcome"], "ok");
+        assert_eq!(db.get_event(99).unwrap(), None);
+    }
+}
