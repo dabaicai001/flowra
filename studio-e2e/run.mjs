@@ -244,14 +244,19 @@ async function main() {
     page.on("console", (message) => {
       if (message.type() === "error") consoleErrors.push(message.text());
     });
+    let screenshots = 0;
     const shot = async (name) => {
+      assert(!/undefined|\[object Object\]/.test(await page.locator("body").innerText()), `invalid text on ${name}`);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `horizontal overflow on ${name}`);
+      if (evidenceDir) screenshots++;
       if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, name), fullPage: true });
     };
 
     await page.goto(base, { waitUntil: "domcontentloaded" });
     const pluginCard = page.getByTestId("plugin-card-org.flowra.example.normalize@0.1.0");
     await pluginCard.waitFor({ state: "visible", timeout: 12000 });
-    await page.locator("#session").getByText("目录修订").waitFor();
+    assert((await page.locator("#session .pill").getAttribute("title")).includes("目录修订 1"), "catalog revision missing");
+    assert(!(await page.locator("body").innerText()).includes("F06"), "milestone label leaked into workspace");
     assert((await page.locator("#session").innerText()).includes("admin"), "server identity not displayed");
     await shot("01-builder-catalog.png");
 
@@ -415,6 +420,144 @@ async function main() {
     await page.getByTestId("theme-toggle").click();
     assert((await page.locator("html").getAttribute("data-theme")) === "teal", "Material You palette cycle did not return to teal");
 
+    await shot("08-editor.png");
+    const field = (key) => page.getByTestId("policy-" + key);
+    const toggle = page.getByTestId("settings-toggle");
+    const save = async () => {
+      await page.getByTestId("save-draft").click();
+      await page.waitForFunction(() => document.querySelector("#save-state")?.textContent === "已保存");
+    };
+    const open = async (id) => {
+      await page.locator('a[data-nav="drafts"]').click();
+      await page.getByTestId("open-draft-" + id).click();
+      await toggle.waitFor();
+      await toggle.click();
+    };
+    const trial = async () => {
+      const reply = page.waitForResponse((r) => r.url().endsWith("/jobs/placement-preview"));
+      await page.getByTestId("placement-button").click();
+      const response = await (await reply).json();
+      assert(response.ok, JSON.stringify(response));
+      await page.getByTestId("candidates").waitFor();
+      return response.result;
+    };
+    const workerB = new Proc("worker-b", bin("flowra-worker"), ["--config", path.join(cluster, "worker-b.json"), "--console"], cluster);
+    procs.push(workerB);
+    await waitFor(async () => (await (await fetch(base + "/api/v1/nodes")).json()).result.items.length === 2, "worker-b registered");
+    await page.getByTestId("refresh-catalog").click();
+    await page.getByText("目录已刷新", { exact: false }).waitFor();
+    await toggle.focus();
+    await toggle.press("Enter");
+    await field("mode").selectOption("required");
+    await page.getByRole("button", {name: "worker-a", exact:true}).click();
+    await field("labels").fill("tier=dev");
+    await field("priority").selectOption("high");
+    await field("algorithm").selectOption("spread@1");
+    await field("memoryMiB").fill("0");
+    assert(await field("memoryMiB").evaluate((el) => !el.checkValidity()), "zero memory accepted");
+    await field("memoryMiB").fill("512");
+    await field("cpuMillis").fill("500");
+    await save();
+    await shot("09-settings.png");
+    const first = await trial();
+    assert(first.waitReason === "plugin_unavailable" && first.candidates[1].reason === "outside_selection", "required policy bypassed");
+    assert((await page.evaluate(() => document.getAnimations().length)) === 0, "reduced motion ignored");
+    await page.getByTestId("preview-button").click();
+    await page.getByTestId("preview-wait").waitFor();
+    await page.locator('[data-nav=queue]').click();
+    await page.getByTestId("queue-job").waitFor();
+    assert((await page.getByTestId("queue-job").innerText()).includes("高优先级"), "queue lost priority");
+    await shot("10-queue.png");
+    worker.send("reload");
+    await page.locator('[data-nav=builder]').click();
+    await page.getByTestId("preview-result-table").waitFor({timeout:20000});
+    assert((await page.getByTestId("preview-panel").innerText()).includes("worker-a"), "strict assignment mismatch");
+    await page.getByTestId("new-draft").click();
+    await page.getByTestId("no-node-selected").waitFor();
+    await page.getByTestId("add-node-org.flowra.example.normalize@0.2.0").click();
+    await page.getByTestId("field-column").selectOption("name");
+    const secondId = new URL(page.url()).hash.match(/draft=([^&]+)/)?.[1];
+    assert(secondId && secondId !== draftId, "new draft missing");
+    await toggle.click();
+    assert((await field("mode").inputValue()) === "auto", "policy leaked");
+    await field("mode").selectOption("preferred");
+    await field("workers").fill("offline-node");
+    await field("priority").selectOption("low");
+    await field("algorithm").selectOption("pack@1");
+    await field("memoryMiB").fill("8192");
+    assert((await trial()).waitReason === "insufficient_resources", "missing capacity warning");
+    assert((await page.getByTestId("candidates").innerText()).includes("缺 "), "per-worker shortage missing");
+    await field("memoryMiB").fill("768");
+    await save();
+    await open(draftId);
+    assert((await field("workers").inputValue()) === "worker-a" && (await field("labels").inputValue()) === "tier=dev" &&
+      (await field("algorithm").inputValue()) === "spread@1" && (await field("cpuMillis").inputValue()) === "500", "lost first policy");
+    await open(secondId);
+    assert((await field("priority").inputValue()) === "low" && (await field("algorithm").inputValue()) === "pack@1" &&
+      (await field("memoryMiB").inputValue()) === "768", "lost second policy");
+    const before = await trial();
+    const after = await trial();
+    assert(before.wouldStart && before.assignments[0].fallback === "preferred_unavailable", "missing fallback");
+    assert(JSON.stringify(before.candidates) === JSON.stringify(after.candidates), "trial changed balances");
+    const jobs = () => runFlowra(["--config",coordinatorConfig,"resources","list","job"]).body.result.items;
+    assert(jobs().length === 2, "trial created jobs");
+    await toggle.click();
+    await shot("11-placement.png");
+    await page.getByTestId("preview-button").click();
+    await page.getByTestId("preview-result-table").waitFor();
+    const actual = jobs().find((j) => j.priority === "low");
+    assert(actual?.state === "Completed" && actual.assignments[0].worker === before.assignments[0].worker &&
+      actual.assignments[0].fallback === "preferred_unavailable" && actual.perUnit.memoryMiB === 768, "placement and execution differ");
+    await shot("12-actual.png");
+    await page.emulateMedia({reducedMotion:"no-preference"});
+    await toggle.click();
+    assert(await page.locator("#policy-form").evaluate((el) => getComputedStyle(el).animationName === "enter"), "settings motion missing");
+    await page.setViewportSize({width:390,height:844});
+    await page.locator(".picker:not([open]) > summary").waitFor();
+    await page.getByTestId("theme-toggle").click();
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+    await page.locator("#toast").waitFor({state:"hidden"});
+    await page.evaluate(() => window.scrollTo(0,0));
+    if (evidenceDir) {
+      await page.screenshot({path:path.join(evidenceDir,"13-mobile-iris.png")});
+      screenshots++;
+    }
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile overflow");
+    assert(await page.locator(".picker").evaluate((el) => !el.open || el.querySelector("summary").offsetHeight > 0), "mobile picker not usable");
+    await page.setViewportSize({width:1024,height:768});
+    await page.getByTestId("theme-toggle").click();
+    await shot("14-tablet-amber.png");
+    await page.setViewportSize({width:1440,height:900});
+    await page.getByTestId("theme-toggle").click();
+    await page.locator(".brand").click();
+    await page.getByTestId("no-draft").waitFor();
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+    await shot("15-recent.png");
+    if (evidenceDir && process.env.F06A_RECORD === "1") {
+      const size = {width:1440, height:900};
+      const demo = await browser.newContext({viewport:size, locale:"zh-CN", recordVideo:{dir:tmp, size}});
+      const screen = await demo.newPage();
+      await screen.goto(base);
+      await screen.waitForTimeout(1500);
+      await screen.locator(".recent a").last().click();
+      await screen.getByTestId("node-panel").waitFor();
+      await screen.waitForTimeout(800);
+      await screen.getByTestId("settings-toggle").click();
+      await screen.waitForTimeout(1200);
+      await screen.getByTestId("settings-toggle").click();
+      await screen.waitForTimeout(500);
+      await screen.getByTestId("placement-button").click();
+      await screen.waitForTimeout(1400);
+      await screen.getByTestId("preview-button").click();
+      await screen.getByTestId("preview-result-table").waitFor();
+      await screen.waitForTimeout(1200);
+      await screen.getByTestId("theme-toggle").click();
+      await screen.waitForTimeout(1400);
+      await screen.locator("[data-nav=nodes]").click();
+      await screen.waitForTimeout(1200);
+      await demo.close();
+      await screen.video().saveAs(path.join(evidenceDir, "studio.webm"));
+    }
     await page.waitForTimeout(300);
     const seriousConsoleErrors = consoleErrors.filter((text) => !text.includes("Failed to load resource"));
     assert(pageErrors.length === 0, `uncaught page errors: ${pageErrors.join(" | ")}`);
@@ -426,12 +569,12 @@ async function main() {
     console.log(
       JSON.stringify({
         ok: true,
-        flow: "F06 Studio browser acceptance",
+        flow: "F06a Studio browser acceptance",
         base,
         draftId,
         previewJob: job.job_id,
         evidenceDir: evidenceDir ? path.relative(repoRoot, evidenceDir) : null,
-        screenshots: evidenceDir ? 7 : 0,
+        screenshots,
       }),
     );
   } catch (error) {

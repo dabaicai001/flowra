@@ -746,6 +746,19 @@ impl Scheduler {
             }
         }
         self.active.retain(|job| !job.phase.is_terminal());
+        let order = self.scheduling_order(now_ms);
+        for index in order {
+            let job = &mut self.active[index];
+            let count = job.assignments.len();
+            job.plan(nodes, &mut free, now)?;
+            if job.assignments.len() != count {
+                self.store.save(job)?;
+            }
+        }
+        tx.commit().map_err(|_| "cannot commit scheduling decision")
+    }
+
+    fn scheduling_order(&self, now_ms: u64) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.active.len()).collect();
         order.sort_by(|&left, &right| {
             let left_job = &self.active[left];
@@ -756,15 +769,33 @@ impl Scheduler {
                 .then(left_job.enqueued_at_ms.cmp(&right_job.enqueued_at_ms))
                 .then(left_job.run_id.cmp(&right_job.run_id))
         });
-        for index in order {
-            let job = &mut self.active[index];
-            let count = job.assignments.len();
-            job.plan(nodes, &mut free, now)?;
-            if job.assignments.len() != count {
-                self.store.save(job)?;
-            }
-        }
-        tx.commit().map_err(|_| "cannot commit scheduling decision")
+        order
+    }
+
+    /// Page pending jobs in exactly the order used by tick, independent
+    /// of the insertion order (and size) of the persisted job history.
+    pub fn queue(&self, offset: usize, now_ms: u64) -> Value {
+        const PAGE: usize = 25;
+        let pending: Vec<_> = self
+            .scheduling_order(now_ms)
+            .into_iter()
+            .map(|index| &self.active[index])
+            .filter(|job| job.phase == Phase::Pending)
+            .collect();
+        let items: Vec<_> = pending
+            .iter()
+            .skip(offset)
+            .take(PAGE)
+            .enumerate()
+            .map(|(position, job)| {
+                let mut item = job.event(now_ms);
+                item["position"] = json!(offset + position + 1);
+                item
+            })
+            .collect();
+        let end = offset.saturating_add(items.len());
+        json!({"items":items, "total":pending.len(), "snapshotAtMs":now_ms,
+               "nextCursor":(end < pending.len()).then(||end.to_string())})
     }
 
     pub fn poll(
@@ -965,31 +996,56 @@ impl Scheduler {
                 }
             }
         }
+        // Record balances before planning. A named, disconnected Worker
+        // must remain visible even when another node can be used instead.
+        let mut candidates = Vec::new();
+        for id in nodes.keys().chain(
+            trial
+                .placement
+                .worker_ids
+                .iter()
+                .filter(|id| !nodes.contains_key(*id)),
+        ) {
+            let reason = match nodes.get(id) {
+                None => Some("offline"),
+                Some(node) if node.resources.pool != trial.pool => Some("pool_unavailable"),
+                Some(_)
+                    if trial.placement.mode == PlacementMode::Required
+                        && !trial.placement.worker_ids.contains(id) =>
+                {
+                    Some("outside_selection")
+                }
+                Some(node) if !node.resources.capabilities.contains(&trial.capability) => {
+                    Some("capability_unavailable")
+                }
+                Some(node) if !trial.labels_match(node) => Some("labels_unavailable"),
+                Some(node) if !trial.hard_match(node) => Some("plugin_unavailable"),
+                Some(_) if !trial.per_unit.fits(&free[id]) => Some("insufficient_resources"),
+                Some(_)
+                    if trial.capability == EXCHANGE && !trial.has_peer(id, nodes, &free, &[]) =>
+                {
+                    Some("exchange_peer_unavailable")
+                }
+                Some(_) => None,
+            };
+            candidates.push(json!({"worker":id,"free":free.get(id),"reason":reason}));
+        }
         let mut trial = trial;
         trial.plan(nodes, &mut free, Instant::now())?;
-        if trial.assignments.len() == trial.units as usize {
-            let assignments: Vec<_> = trial
-                .assignments
-                .iter()
-                .map(|binding| json!({"unit": binding.unit, "worker": binding.worker}))
-                .collect();
-            return Ok(json!({
-                "valid": true,
-                "existing": false,
-                "wouldStart": true,
-                "waitReason": null,
-                "blocked": null,
-                "assignments": assignments,
-            }));
-        }
+        let full = self.active.len() >= self.limit;
+        let assignments: Vec<_> = trial.assignments.iter().filter(|_| !full)
+            .map(|binding| json!({"unit":binding.unit, "worker":binding.worker,"fallback":binding.fallback}))
+            .collect();
         let wait = trial.wait.as_ref();
         Ok(json!({
             "valid": true,
             "existing": false,
-            "wouldStart": false,
-            "waitReason": wait.map(|wait| wait.reason),
+            "snapshotAtMs": now_ms,
+            "candidates": candidates,
+            "wouldStart": assignments.len() == trial.units as usize,
+            "waitReason": if full {Some("queue_full")} else {wait.map(|wait| wait.reason)},
             "blocked": wait.and_then(|wait| wait.blocked.clone()),
-            "assignments": [],
+            "assignments": assignments,
         }))
     }
 }

@@ -499,6 +499,9 @@ fn serve_api(stream: &mut TcpStream, studio: &Studio, request: &Request) -> std:
                     "server": capabilities["result"]["server"],
                     "caller": capabilities["result"]["caller"],
                     "limits": capabilities["result"]["limits"],
+                    "algorithms": capabilities["result"]["algorithms"],
+                    "priorities": capabilities["result"]["priorities"],
+                    "schedulingDefaults": capabilities["result"]["schedulingDefaults"],
                 });
             }
             capabilities
@@ -541,6 +544,12 @@ fn serve_api(stream: &mut TcpStream, studio: &Studio, request: &Request) -> std:
             &client,
             "resources.list",
             json!({"resourceType":"node"}),
+            &rid,
+        ),
+        ("GET", ["api", "v1", "scheduling", "queue"]) => call_with(
+            &client,
+            "invoke",
+            invoke_params("jobs.queue", None, json!({"cursor":query_string("cursor")})),
             &rid,
         ),
         ("GET", ["api", "v1", "jobs", id]) => call_with(
@@ -627,7 +636,7 @@ fn serve_api(stream: &mut TcpStream, studio: &Studio, request: &Request) -> std:
                 &rid,
             )
         }
-        ("POST", ["api", "v1", "jobs", "validate"]) => {
+        ("POST", ["api", "v1", "jobs", "validate" | "placement-preview"]) => {
             let mut body = match parse_object_body(request) {
                 Ok(body) => body,
                 Err(error) => return json_response(stream, 400, &error),

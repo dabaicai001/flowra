@@ -23,10 +23,14 @@ impl Drop for StudioProcess {
 }
 
 fn start_studio(dir: &Path) -> StudioProcess {
+    studio_as(dir, "admin")
+}
+
+fn studio_as(dir: &Path, identity: &str) -> StudioProcess {
     let mut child = Command::new(STUDIO)
         .arg("--config")
         .arg(dir.join("coordinator.json"))
-        .args(["--listen", "127.0.0.1:0"])
+        .args(["--listen", "127.0.0.1:0", "--identity", identity])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -144,6 +148,94 @@ fn preview_spec(records: Value) -> Value {
         "config": {"column": "name"},
         "input": {"records": records}
     })
+}
+
+#[test]
+fn scheduling_snapshots_and_permissions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("cluster");
+    let mut coordinator = start_cluster(&dir, true);
+    let admin = start_studio(&dir);
+    let viewer = studio_as(&dir, "viewer");
+    let _worker = Process::start(WORKER, &dir.join("worker-a.json"), true);
+    wait_health(&mut coordinator, |v| v["workers"]["worker-a"].is_object());
+    let (_, options) = http_json("GET", &viewer.base, "/api/v1/studio", None);
+    let defaults = &options["result"]["schedulingDefaults"];
+    assert_eq!(defaults["algorithm"]["version"], "1");
+    assert_eq!(options["result"]["algorithms"].as_array().unwrap().len(), 4);
+    let path = "/api/v1/jobs/placement-preview";
+    let invalid = json!({"algorithm":{"id":"spread","version":"9"}});
+    let (status, error) = http_json("POST", &viewer.base, path, Some(&invalid));
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(error["error"]["code"], "unsupported_algorithm");
+    let mut spec = defaults.clone();
+    spec["placement"] = json!({"mode":"preferred","workerIds":["worker-b"]});
+    let (status, trial) = http_json("POST", &viewer.base, path, Some(&spec));
+    assert_eq!(status, 200, "{trial}");
+    assert_eq!(trial["result"]["assignments"][0]["worker"], "worker-a");
+    assert_eq!(
+        trial["result"]["assignments"][0]["fallback"],
+        "preferred_unavailable"
+    );
+    assert_eq!(trial["result"]["candidates"][1]["reason"], "offline");
+    spec["jobId"] = json!("trial");
+    let (code, cli) = flowra(
+        &dir,
+        &["--identity", "viewer", "jobs", "validate"],
+        Some(&spec),
+    );
+    assert_eq!(code, 0, "{cli}");
+    assert_eq!(cli["result"]["candidates"], trial["result"]["candidates"]);
+    assert_eq!(cli["result"]["assignments"], trial["result"]["assignments"]);
+    let (_, jobs) = flowra(&dir, &["resources", "list", "job"], None);
+    assert_eq!(jobs["result"]["items"], json!([]));
+    let draft = json!({"id":"example","name":"example","nodes":[],"scheduling":defaults});
+    for (url, input) in [
+        ("/api/v1/drafts", draft.clone()),
+        (
+            "/api/v1/jobs/preview",
+            json!({"requestId":"viewer-preview","priority":"critical"}),
+        ),
+    ] {
+        let (status, denied) = http_json("POST", &viewer.base, url, Some(&input));
+        assert_eq!(status, 403, "{denied}");
+        assert_eq!(denied["error"]["code"], "permission_denied");
+    }
+    for (key, value) in [
+        ("algorithm", json!({"id":"balanced","version":"2"})),
+        ("placement", json!({"mode":"required"})),
+        ("perUnit", json!({"slots":0,"cpuMillis":100,"memoryMiB":10})),
+    ] {
+        let mut bad = draft.clone();
+        bad["scheduling"][key] = value;
+        let (status, rejected) = http_json("POST", &admin.base, "/api/v1/drafts", Some(&bad));
+        assert_eq!(status, 400, "{rejected}");
+        assert_eq!(rejected["error"]["path"], format!("/scheduling/{key}"));
+    }
+    spec["placement"]["mode"] = json!("required");
+    for level in ["low", "high"] {
+        spec["priority"] = json!(level);
+        spec["jobId"] = json!(level);
+        let (code, saved) = flowra(
+            &dir,
+            &["jobs", "submit", "--request-id", level],
+            Some(&spec),
+        );
+        assert_eq!(code, 0, "{saved}");
+        assert_eq!(saved["result"]["reason"], "placement_unavailable");
+    }
+    let (status, queue) = http_json("GET", &viewer.base, "/api/v1/scheduling/queue", None);
+    assert_eq!(status, 200, "{queue}");
+    assert_eq!(queue["result"]["items"][0]["job_id"], "high");
+    assert_eq!(queue["result"]["items"][1]["position"], 2);
+    let (code, page) = flowra(
+        &dir,
+        &["invoke", "jobs.queue"],
+        Some(&json!({"cursor":"1"})),
+    );
+    assert_eq!(code, 0, "{page}");
+    assert_eq!(page["result"]["items"][0]["job_id"], "low");
+    assert_eq!(page["result"]["items"][0]["effectivePriority"], "low");
 }
 
 #[test]
