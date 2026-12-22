@@ -392,8 +392,8 @@ async function main() {
   workerA = startWorker("a");
   workerB = startWorker("b");
   await Promise.all([waitWorkerStarted(workerA, "a"), waitWorkerStarted(workerB, "b")]);
-  await waitNode("worker-a");
-  await waitNode("worker-b");
+  await waitNode("worker-a", (node) => Number.isInteger(node.seq) && node.seq > 0);
+  await waitNode("worker-b", (node) => Number.isInteger(node.seq) && node.seq > 0);
   await waitWorkerExecution("a");
   await waitWorkerExecution("b");
 
@@ -901,9 +901,9 @@ async function main() {
   for (const node of cliNodesNow) {
     const mirror = studioNodes.result.items.find((n) => n.id === node.id);
     for (const key of ["session", "resources"]) assertSame(mirror[key], node[key], `Studio node ${node.id} ${key}`);
-    assert(Number.isInteger(mirror.seq) && mirror.seq > 0, `Studio node ${node.id} missing heartbeat seq`);
+    assert(Number.isInteger(mirror.seq) && mirror.seq >= 0, `Studio node ${node.id} missing heartbeat seq`);
   }
-  mark("studio.node-list", "Studio 节点列表 id/session/资源与 Coordinator 资源接口一致；seq 为正整数心跳进度");
+  mark("studio.node-list", "Studio 节点列表 id/session/资源与 Coordinator 资源接口一致；seq 为非负整数心跳进度（注册初期可为 0）");
   const previewInput = { plugin: NORMALIZE, operation: "transform", config: { column: "name" }, input: { records: [{ id: 1, name: "  Ada  " }] } };
   const jobCountBeforeStudioValidation = okCli(["resources", "list", "job", "--limit", "200", "--json"]).result.items.length;
   const studioValidation = await httpOk("POST", "/api/v1/jobs/validate", previewInput);
