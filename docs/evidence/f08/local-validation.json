@@ -1,0 +1,119 @@
+{
+  "task": "F08",
+  "title": "计划校验、任务版本、分片分配、键控状态、算子状态及定时器",
+  "branch": "codex/f08-plan-state",
+  "base": "origin/main@c9c0511",
+  "status": "local-pass; remote-ci-pending",
+  "environment": {
+    "os": "Windows 11",
+    "rust": "1.98.0",
+    "cargo": "1.98.0",
+    "node": "24.22.0",
+    "newDependencies": []
+  },
+  "acceptance": {
+    "invalidGraphsAndUnsupportedChangeModesBlocked": {
+      "result": "pass",
+      "unitTests": [
+        "plan::tests::invalid_graphs_are_rejected_with_pointer_paths",
+        "plan::tests::operator_configuration_and_request_fields_are_strictly_validated",
+        "plan::tests::unsupported_change_modes_are_blocked_at_every_lossy_edge",
+        "plan::tests::valid_plans_pin_plugins_normalize_config_and_report_change_modes"
+      ],
+      "processTests": [
+        "control::plan::validate_reports_precise_pointer_paths_for_bad_graphs_and_modes",
+        "control::plan::publish_pins_plugins_dedupes_and_ignores_layout",
+        "control::plan::draft_publish_versioning_permissions_and_restart_persistence"
+      ]
+    },
+    "sameInputPartitionIsRepeatable": {
+      "result": "pass",
+      "unitTests": [
+        "plan::stream::tests::retracting_summary_withdraws_before_images_and_repeats_exactly",
+        "plan::stream::tests::independent_groups_and_cross_key_updates_are_exact",
+        "plan::stream::tests::tumbling_window_fires_timers_once_and_reports_late_records",
+        "plan::stream::tests::snapshot_restore_preserves_window_state_and_pending_timers",
+        "plan::stream::tests::same_input_partition_produces_the_same_outputs_and_state",
+        "plan::key::tests::sharding_is_repeatable_balanced_and_contiguous",
+        "plan::key::tests::canonical_encoding_reference_values_are_stable"
+      ],
+      "processTests": [
+        "control::plan::shards_are_repeatable_and_machine_verifiable"
+      ],
+      "evidence": "Identical outputs, late records, canonical state snapshots and SHA-256 state digests across repeated runs; repeated CLI processes return identical shard assignments."
+    },
+    "draggingCanvasDoesNotChangeStateIdentity": {
+      "result": "pass",
+      "unitTests": [
+        "plan::tests::layout_name_order_and_default_forms_do_not_change_identity_or_digest",
+        "plan::tests::studio_drafts_compile_by_stable_node_id_and_layout_is_ignored"
+      ],
+      "processTests": [
+        "control::plan::publish_pins_plugins_dedupes_and_ignores_layout",
+        "control::plan::draft_publish_versioning_permissions_and_restart_persistence"
+      ],
+      "evidence": "Reversed node/edge order, changed positions, name and explicit defaults keep digest, stateIdentity and node stateId (taskId/nodeId); semantic changes create new versions while stateId/stateIdentity stay stable."
+    },
+    "keyedStateOperatorStateAndTimers": {
+      "result": "pass",
+      "unitTests": [
+        "plan::state::tests::keyed_state_is_isolated_by_operator_key_and_name",
+        "plan::state::tests::operator_state_is_non_keyed_and_independent_of_keyed_state",
+        "plan::state::tests::timers_fire_in_timestamp_then_registration_order",
+        "plan::state::tests::snapshot_round_trip_is_deterministic_and_strict",
+        "plan::state::tests::scoped_store_only_touches_keys_owned_by_its_unit",
+        "plan::state::tests::state_bounds_and_names_are_enforced",
+        "plan::stream::tests::append_sums_accept_insert_only_streams_and_overflow_is_checked"
+      ]
+    }
+  },
+  "localChecks": {
+    "cargoFmtCheck": "pass",
+    "cargoClippyStrict": "pass",
+    "cargoBuildWorkspace": "pass",
+    "cargoTestWorkspace": {
+      "result": "pass",
+      "passed": 134,
+      "ignored": 1,
+      "breakdown": {
+        "library": 83,
+        "libraryF08PlanTests": 25,
+        "processIntegration": 43,
+        "processIntegrationF08": 6,
+        "examplePlugins": 6,
+        "pluginSdk": 4,
+        "sdkDoctestIgnored": 1
+      }
+    },
+    "studioE2eSyntaxCheck": "pass",
+    "f07FullBrowserRegression": {
+      "result": "pass",
+      "command": "npm --prefix studio-e2e run f07",
+      "summary": "F07 ACCEPTANCE OK: 39/39 readables, 19/19 actions, 47 additional checks, 12 screenshots",
+      "scriptAdjustments": [
+        "Assert the 0.1 resource/operation baseline as a subset of the growing catalog.",
+        "Scope 39/19 manifest accounting and unexercised checks to entries tagged F01..F07.",
+        "Verify dry_run operations through the status filter because the unfiltered newest-first list is capped at 200."
+      ]
+    }
+  },
+  "aiCoverage": {
+    "scope": ["F01", "F02", "F03", "F03a", "F03b", "F04", "F05", "F05a", "F06", "F06a", "F08"],
+    "readables": 47,
+    "actions": 22,
+    "resources": 10,
+    "operations": 16,
+    "f08ReadablesAdded": 8,
+    "f08ActionsAdded": 3,
+    "bidirectionalSchemaCheck": "pass"
+  },
+  "limits": [
+    "No real connectors, CDC, stream job scheduling or Worker execution of streaming operators yet (F09-F14).",
+    "StateStore is in-memory with canonical JSON snapshots; no shared snapshot storage, checkpoints or commit decisions yet.",
+    "ReferenceRunner covers built-in operators only, is bounded and deterministic, and is not exposed through the management API.",
+    "Event-time timers only; no processing-time timers.",
+    "Management store migration from schema 1/2 to 3 adds only the plans table; F07 and older binaries reject the v3 store, so rollback restores the pre-upgrade management backup."
+  ],
+  "nextTask": "F09: multi-input barriers, shared snapshots, durable commit decisions, recovery and write fencing (after F08 acceptance).",
+  "remoteCi": null
+}

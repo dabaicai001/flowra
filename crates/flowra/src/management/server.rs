@@ -8,7 +8,10 @@ use super::store::{
 };
 use crate::Role;
 use crate::console::{Command, Submit};
-use crate::dispatch::{AlgorithmRef, DEFAULT_POOL, PLUGIN, Placement, Priority, UnitResources};
+use crate::dispatch::{
+    AlgorithmRef, DEFAULT_POOL, PLUGIN, Placement, Priority, Scheduling, UnitResources,
+};
+use crate::plan::{self, CompiledPlan, PlanError, PluginResolver, ResolvedPlugin};
 use crate::plugin::{
     Package, PluginError, PluginRecord, RunPayload, valid_plugin_id, valid_version,
 };
@@ -680,8 +683,98 @@ fn unavailable_reason(
                 None
             }
         }
+        "plans.validate" | "plans.publish" | "plans.shards" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
+            } else {
+                None
+            }
+        }
         _ => None,
     }
+}
+
+fn plan_failure(error: PlanError) -> ApiError {
+    let mut api = match error.code.as_str() {
+        "plugin_not_found" | "plugin_disabled" | "draft_not_found" | "management_store_error" => {
+            ApiError::failed(error.code.clone())
+        }
+        _ => ApiError::invalid(error.code.clone()),
+    };
+    api = api.path(error.path).message(error.message);
+    api
+}
+
+/// Resolve plugin metadata for plan compilation from the installed catalogue.
+/// This only reads manifests and digests; plugin code is never executed.
+struct RuntimePlugins<'a>(&'a Runtime);
+
+impl PluginResolver for RuntimePlugins<'_> {
+    fn resolve(&self, id: &str, version: &str) -> Result<ResolvedPlugin, PlanError> {
+        let (_, record) = self.0.plugin_record(id, version).map_err(|error| {
+            PlanError::new(
+                error.code,
+                "",
+                error
+                    .message
+                    .unwrap_or_else(|| "plugin catalogue lookup failed".to_owned()),
+            )
+        })?;
+        let Some(record) = record else {
+            return Err(PlanError::new(
+                "plugin_not_found",
+                "",
+                format!("plugin {id}@{version} is not installed"),
+            ));
+        };
+        if !record.enabled {
+            return Err(PlanError::new(
+                "plugin_disabled",
+                "",
+                format!(
+                    "plugin {id}@{version} is disabled; enable that version before publishing a plan that uses it"
+                ),
+            ));
+        }
+        Ok(ResolvedPlugin {
+            digest: record.artifact.digest.clone(),
+            kind: record.manifest.kind,
+            form: record.form.clone(),
+        })
+    }
+}
+
+fn compile_plan_request(
+    runtime: &Runtime,
+    store: &Store,
+    input: &Value,
+) -> Result<(plan::PlanSpec, CompiledPlan), ApiError> {
+    let draft_loader = |draft_id: &str| -> Result<Option<Value>, PlanError> {
+        store.draft(draft_id).map_err(|_| {
+            PlanError::new(
+                "management_store_error",
+                "/draftId",
+                "cannot read the stored draft",
+            )
+        })
+    };
+    plan::compile_request(input, &draft_loader, &RuntimePlugins(runtime)).map_err(plan_failure)
+}
+
+fn plan_summary(value: &Value) -> Value {
+    json!({
+        "planId": value["planId"],
+        "taskId": value["taskId"],
+        "version": value["version"],
+        "name": value["name"],
+        "digest": value["digest"],
+        "stateIdentity": value["stateIdentity"],
+        "stateSchemaVersion": value["stateSchemaVersion"],
+        "sharding": value["sharding"],
+        "nodeCount": value["nodes"].as_array().map_or(0, Vec::len),
+        "publishedAtMs": value["publishedAtMs"],
+        "publishedBy": value["publishedBy"],
+    })
 }
 
 fn handle_capabilities(
@@ -749,6 +842,8 @@ fn handle_capabilities(
             "caller": {"identity": caller.identity, "role": caller.role.as_str()},
             "operation": describe(spec),
             "algorithms": catalog::algorithm_values(),
+            "streamOperators": plan::builtin_operator_values(),
+            "planningDefaults": plan::planning_defaults(),
             "limits": limits(),
         });
         return simple_outcome(
@@ -794,6 +889,8 @@ fn handle_capabilities(
         "algorithms": catalog::algorithm_values(),
         "priorities": catalog::priority_values(),
         "schedulingDefaults": Scheduling::default(),
+        "streamOperators": plan::builtin_operator_values(),
+        "planningDefaults": plan::planning_defaults(),
         "limits": limits(),
     });
     simple_outcome(
@@ -1079,6 +1176,50 @@ fn handle_resources_list(
                 Err(_) => Err(ApiError::failed("management_store_error")),
             }
         }
+        "operator" => {
+            let offset = match parse_offset(params.cursor.as_deref()) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            let items = plan::builtin_operator_values()
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let (items, next) = page_items(items, offset, limit);
+            Ok((
+                "items".into(),
+                json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
+            ))
+        }
+        "plan" => {
+            if runtime.role != Role::Coordinator {
+                Err(ApiError::failed("resource_not_found"))
+            } else {
+                match parse_offset(params.cursor.as_deref()) {
+                    Err(error) => Err(error),
+                    Ok(offset) => match store.list_plans(
+                        params.filter.get("taskId").map(String::as_str),
+                        limit,
+                        offset,
+                    ) {
+                        Ok((records, has_more)) => {
+                            let items: Vec<Value> = records.iter().map(plan_summary).collect();
+                            let next = has_more.then(|| (offset + limit).to_string());
+                            Ok((
+                                "items".into(),
+                                json!({"items": items, "nextCursor": next, "hasMore": has_more}),
+                            ))
+                        }
+                        Err(_) => Err(ApiError::failed("management_store_error")),
+                    },
+                }
+            }
+        }
         "plugin" => {
             let offset = match parse_offset(params.cursor.as_deref()) {
                 Ok(offset) => offset,
@@ -1361,6 +1502,20 @@ fn handle_resources_get(
                 .draft(&params.id)
                 .map_err(|_| ApiError::failed("management_store_error"))?
                 .ok_or_else(|| ApiError::failed("resource_not_found")),
+            "operator" => plan::operator_resource(&params.id)
+                .ok_or_else(|| ApiError::failed("resource_not_found")),
+            "plan" => {
+                if runtime.role != Role::Coordinator {
+                    Err(ApiError::failed("resource_not_found"))
+                } else if !params.id.contains('@') {
+                    Err(ApiError::invalid("invalid_resource_id"))
+                } else {
+                    store
+                        .plan(&params.id)
+                        .map_err(|_| ApiError::failed("management_store_error"))?
+                        .ok_or_else(|| ApiError::failed("resource_not_found"))
+                }
+            }
             "operation" => store
                 .operation(&params.id)
                 .map_err(|_| ApiError::failed("management_store_error"))?
@@ -1828,7 +1983,7 @@ fn handle_invoke_request(
             }
         };
         let made_at = unix_ms();
-        match preview_operation(runtime, spec, &params.input) {
+        match preview_operation(runtime, &*store, spec, &params.input) {
             Ok(preview) => {
                 let mut result = json!({"dryRun": true, "preview": preview});
                 if spec.confirmation_required {
@@ -1948,7 +2103,7 @@ fn handle_invoke_request(
             }
         };
         let made_at = unix_ms();
-        match execute_read(runtime, spec, &params.input) {
+        match execute_read(runtime, &*store, spec, &params.input) {
             Ok(result) => {
                 let operation = OperationRecord {
                     id: op_id.clone(),
@@ -2365,28 +2520,6 @@ fn normalized_submit(submit: &Submit) -> Value {
 
 #[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Scheduling {
-    pool: String,
-    placement: Placement,
-    per_unit: UnitResources,
-    priority: Priority,
-    algorithm: AlgorithmRef,
-}
-
-impl Default for Scheduling {
-    fn default() -> Self {
-        Self {
-            pool: DEFAULT_POOL.to_owned(),
-            placement: Placement::default(),
-            per_unit: UnitResources::default(),
-            priority: Priority::default(),
-            algorithm: AlgorithmRef::default(),
-        }
-    }
-}
-
-#[derive(Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DraftSaveInput {
     #[serde(default)]
     scheduling: Scheduling,
@@ -2570,12 +2703,25 @@ fn validate_job_request(runtime: &Runtime, input: &Value) -> Result<Value, ApiEr
     Ok(result)
 }
 
-fn execute_read(runtime: &Runtime, spec: &OperationSpec, input: &Value) -> Result<Value, ApiError> {
+fn execute_read(
+    runtime: &Runtime,
+    store: &Store,
+    spec: &OperationSpec,
+    input: &Value,
+) -> Result<Value, ApiError> {
     match spec.id {
         "process.health" => {
             empty_input(input)?;
             Ok(runtime.health_snapshot())
         }
+        "plans.validate" => {
+            let (_, compiled) = compile_plan_request(runtime, store, input)?;
+            let mut value =
+                serde_json::to_value(&compiled).map_err(|_| ApiError::failed("invalid_plan"))?;
+            value["valid"] = json!(true);
+            Ok(value)
+        }
+        "plans.shards" => plan::shard_preview(input).map_err(plan_failure),
         "jobs.queue" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -2613,6 +2759,14 @@ fn execute_mutation(
     input: &Value,
 ) -> Result<(Value, Option<PostAction>), ApiError> {
     match spec.id {
+        "plans.publish" => {
+            let (_, compiled) = compile_plan_request(runtime, &*store, input)?;
+            let (mut record, created) = store
+                .publish_plan(&compiled.task_id, &compiled, &caller.identity, unix_ms())
+                .map_err(|_| ApiError::failed("management_store_error"))?;
+            record["created"] = json!(created);
+            Ok((record, None))
+        }
         "jobs.submit" => {
             let submit = submit_from_input(runtime, input)?;
             let response = runtime
@@ -2693,10 +2847,36 @@ fn execute_mutation(
 
 fn preview_operation(
     runtime: &Runtime,
+    store: &Store,
     spec: &OperationSpec,
     input: &Value,
 ) -> Result<Value, ApiError> {
     match spec.id {
+        "plans.publish" => {
+            let (_, compiled) = compile_plan_request(runtime, store, input)?;
+            let latest = store
+                .latest_plan(&compiled.task_id)
+                .map_err(|_| ApiError::failed("management_store_error"))?;
+            let (existing, plan_id, version) = match latest {
+                Some((version, digest, record)) if digest == compiled.digest => (
+                    true,
+                    record["planId"].as_str().unwrap_or_default().to_owned(),
+                    version,
+                ),
+                Some((version, _, _)) => (
+                    false,
+                    format!("{}@{}", compiled.task_id, version + 1),
+                    version + 1,
+                ),
+                None => (false, format!("{}@1", compiled.task_id), 1),
+            };
+            Ok(json!({
+                "existing": existing,
+                "planId": plan_id,
+                "version": version,
+                "plan": compiled,
+            }))
+        }
         "jobs.submit" => validate_job_request(runtime, input),
         "jobs.cancel" => {
             let params: RunIdInput = serde_json::from_value(input.clone())

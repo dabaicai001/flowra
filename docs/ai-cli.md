@@ -2,7 +2,7 @@
 
 [排期](development-plan.md) · [架构](architecture.md) · [插件契约](plugins.md) · [Studio](studio.md)
 
-**同一身份、同一版本、同一环境下，人能在 Flowra 查看什么，AI 就能读取什么。人能完成什么操作，AI 就能完成什么操作，并核对结果。** 这条要求适用于整个产品及后续扩展，覆盖 Studio、管理 API、本地控制台、部署运维工具和插件暴露的能力。**F05a 已交付本机管理 API、统一能力目录与非交互 `flowra` JSON CLI，并补齐 F01–F05 已有能力**（[F05a 实现与取证](f05a.md)、[机器可读覆盖清单](ai-coverage.json)）；现有 `--console` 继续作为开发调试入口。**F06 已把本地 Studio 的插件目录、动态表单、草稿保存/重开、受限只读预览和集群节点列表接入同一管理服务**（[F06 实现与取证](f06.md)），新增 `draft` 资源与 `drafts.save`、`jobs.preview` 操作；[F06a](f06a.md) 加入草稿运行策略、调度试算和队列。**F07 已在全新隔离环境按同一清单逐项实测 AI 读写覆盖、viewer 权限、真实效果与 Studio 双向一致性**（[F07 验收](f07.md)）：39/39 可读项、19/19 动作映射、8/8 资源、13/13 操作。真实连接器和后续动作按各自里程碑接入，未实现的不声明支持。
+**同一身份、同一版本、同一环境下，人能在 Flowra 查看什么，AI 就能读取什么。人能完成什么操作，AI 就能完成什么操作，并核对结果。** 这条要求适用于整个产品及后续扩展，覆盖 Studio、管理 API、本地控制台、部署运维工具和插件暴露的能力。**F05a 已交付本机管理 API、统一能力目录与非交互 `flowra` JSON CLI，并补齐 F01–F05 已有能力**（[F05a 实现与取证](f05a.md)、[机器可读覆盖清单](ai-coverage.json)）；现有 `--console` 继续作为开发调试入口。**F06 已把本地 Studio 的插件目录、动态表单、草稿保存/重开、受限只读预览和集群节点列表接入同一管理服务**（[F06 实现与取证](f06.md)），新增 `draft` 资源与 `drafts.save`、`jobs.preview` 操作；[F06a](f06a.md) 加入草稿运行策略、调度试算和队列。**F07 已在全新隔离环境按同一清单逐项实测 AI 读写覆盖、viewer 权限、真实效果与 Studio 双向一致性**（[F07 验收](f07.md)）：39/39 可读项、19/19 动作映射、8/8 资源、13/13 操作。**F08 已交付计划校验、不可变任务版本、内置流算子契约与确定性分片**（[F08](f08.md)）：新增 `plan`、`operator` 资源与 `plans.validate`、`plans.publish`、`plans.shards` 操作，清单扩展为 47 条可读项与 22 条动作映射（10 资源类型、16 操作），viewer 可校验/试算、仅管理员可发布。真实连接器和后续动作按各自里程碑接入，未实现的不声明支持。
 
 AI 应能从一个入口自行找到资源、字段含义、关联对象和可用动作，获取当前值与历史，规划修改、执行、观察进度、处理失败、验证效果。不能要求 AI 预先知道资源 ID、解析界面文案、模拟点击、直接改库或依赖某款模型。Studio 仍是面向人的主要入口。
 
@@ -68,6 +68,28 @@ flowra resources list draft --json
 - `invoke jobs.preview --request-id …`：提交有界预览作业，输出为普通 job 事件（`job_id` 以 `preview-*` 开头，含 `run_id`、`state`、等待原因/分配与结果）。用 `resources get job <job_id>` 或 `runs.status` 轮询；Worker 未注册插件版本时为 `Pending / plugin_unavailable`，Worker 执行 `process.reload`（CLI `invoke process.reload` 在 Worker 上）后作业可继续。预览作业对 Coordinator 而言是真实作业记录与审计，不是直改 Worker。
 - 页面与 AI 共享同一 `drafts.save` / `jobs.preview` 操作和校验路径；浏览器中显示的身份、禁用原因、错误字段、等待指引与 API 错误码对应。F06 的 HTTP/CLI 集成测试和真实浏览器 E2E 的结果见 [f06.md](f06.md)。
 
+### F08 计划、版本与分片
+
+`capabilities` 新增 `streamOperators`（6 个内置算子的版本、接受的输入/输出变更模式、是否有状态与输入边数量）与 `planningDefaults`（状态 schema/编码/身份版本、键编码版本、默认分片与上限）。`resources list operator` / `resources get operator <id@version>` 读取只读契约，不执行算子。计划操作只在 Coordinator 可用；Worker 返回 `coordinator_only`。viewer 可以调用只读的 `plans.validate`、`plans.shards`，但不能发布。
+
+```sh
+flowra resources list operator --json
+flowra resources list operator --limit 2 --cursor 2 --json
+flowra resources get operator flowra.keyed-sum@1 --json
+flowra invoke plans.validate --json < plan.json
+flowra invoke plans.publish --request-id publish-01 --dry-run --json < plan.json
+flowra invoke plans.publish --request-id publish-01 --json < plan.json
+flowra invoke plans.publish --request-id publish-draft-01 --json <<< '{"draftId":"orders-draft"}'
+flowra resources list plan --filter taskId=orders-pipeline --limit 2 --json
+flowra resources get plan orders-pipeline@1 --json
+flowra invoke plans.shards --json <<< '{"keys":[{"order_id":1},{"order_id":10}],"sharding":{"keyGroups":64,"units":4}}'
+```
+
+- `plans.validate` 返回 `valid:true` 与规范化计划预览（`taskId`、`name`、`digest`、`stateIdentity`、`stateIdentityVersion`、`stateSchemaVersion`、`stateEncoding`、`sharding`、`scheduling`、`nodes`、`edges`、`outputs`），不创建版本、不占资源、不执行插件。节点配置按插件表单补全默认值或按内置算子规则归一化，插件版本固定到 `{id, version, digest}`，节点排序规范化，`position` 等布局数据不进入结果。错误带请求内 JSON Pointer：如环路 `cycle_detected /edges`、自环 `/edges/0`、缺字段 `required_field /nodes/1/config/column`、不兼容变更模式 `unsupported_change_mode /edges/1`、插件禁用/缺失 `/nodes/0/plugin`（`kind:"failed"`，退出码 1）、非法分片 `/sharding/units`。
+- `plans.publish` 需要管理员与 `requestId`。返回存储的任务版本加 `created`：语义内容相同的发布（包括只改位置、顺序、显示名称或默认值写法）幂等返回原版本 `created:false`，语义变化创建 `taskId@2`… 等不可变新版本；同一 `requestId` 同内容重放返回原响应并带 `replayed:true`，不同内容返回 `request_conflict`。`--dry-run` 只返回 `{dryRun:true, preview:{existing, planId, version, plan}}` 且不写库。草稿发布用 `{"draftId":"…"}`，读取草稿的节点、连线、`scheduling` 与名称；可附 `taskId`、`sharding`。节点 `stateId` 为 `{taskId}/{nodeId}`，拖动布局或修改配置不会改变它；`stateIdentity` 只随任务 ID 或节点集合变化。完整字段与限制见 [F08](f08.md)。
+- `plans.shards` 返回规范化 `sharding` 与 `assignments:[{index,keyGroup,unit}]`；只接受 null、布尔、i64、字符串、数组与字符串键对象，拒绝浮点/超出 i64 的整数（`invalid_key /keys/{i}`）。相同键、键组数、并行度在任何进程返回相同结果；不读不写状态。
+- `resources list plan` 摘要含 `planId`、`taskId`、`version`、`name`、`digest`、`stateIdentity`、`stateSchemaVersion`、`sharding`、`nodeCount`、`publishedAtMs`、`publishedBy`，按任务 ID 升序、任务内版本降序分页，可按 `taskId` 过滤；`resources get plan <taskId>@<version>` 返回完整不可变版本（列表/详情无 `created`）。不存在的版本为 `resource_not_found`，缺少 `@` 为 `invalid_resource_id`。计划版本保存在 Coordinator 管理库（schema v3），重启后仍可读取。状态引擎、定时器与内置算子参考执行是 Rust 库能力，不经管理 API 执行，详见 [F08](f08.md)。
+
 当前 `flowra` 默认读取 `run/cluster/coordinator.json`（可用 `--config PATH` 或 `FLOWRA_CONFIG` 覆盖），默认身份 `admin`（`--identity NAME`，或 `FLOWRA_IDENTITY`）；有效身份与令牌文件在进程配置的 `management` 中定义。`--json` 可出现在任意位置，标准输出始终为一个 JSON 对象，日志走标准错误；`capabilities`、`capabilities describe`、`resources list/get`、`invoke`、`operations status`、`events list`、`plugins list/show`、`jobs validate/submit`、`runs status/cancel`、`config validate` 均已提供。`--dry-run` 对写操作只返回预览；需要确认的 `process.shutdown` 还返回一次性 `confirmation.token` 和 `expiresAtMs`，真正执行时用 `--confirm TOKEN`，令牌绑定身份、操作、输入指纹和过期时间。实现响应在 `apiVersion/requestId/ok/result` 或 `error` 之外，invoke 还带 `executionId`，幂等重放带 `replayed: true`。
 
 - 发现接口按调用者权限返回支持的操作、参数模式、资源池、Worker 和算法版本。插件列表返回授权可见的版本、摘要和字段约束，读取描述不执行代码。新增插件不要求修改 CLI。
@@ -94,7 +116,7 @@ flowra resources list draft --json
 
 ## 验收
 
-**每个版本都要提供完整覆盖清单。** 独立盘点页面、控制台、管理接口、运维工具和插件的所有可读内容与动作，逐项映射到资源类型、操作 ID、输入输出模式、权限、确认要求和自动化用例。对照清单与能力目录做双向检查，避免只用目录验证自身。分别计算可读项和可执行项的覆盖率，二者均须达到 100%。缺少映射、字段、实际调用或结果核对时不得验收。新增、变更、废弃操作同步更新清单与兼容性测试。[覆盖清单](ai-coverage.json) 当前覆盖 F01–F06a 的 **39 条可读项与 19 条动作映射**（目录侧 8/8 资源类型、13/13 操作，字段根与 schema 双向核对）；删除任一映射或翻转确认标志会使 `management::tests::coverage_manifest_matches_catalog_both_ways_and_deletion_fails` 失败。F05a 的原始 29/16 条目与说明见 [f05a.md](f05a.md)；F06 的草稿、受限预览、Studio 表单/节点与错误定位条目及证据见 [f06.md](f06.md)。**F07 已用真实环境验收脚本逐项标记 39/19 全部清单 ID、8/8 资源与 13/13 操作并核对运行时响应字段、权限和实际效果**，未发现需要新增、删除或改写的映射；范围与已知限制见 [F07 验收记录](f07.md)。
+**每个版本都要提供完整覆盖清单。** 独立盘点页面、控制台、管理接口、运维工具和插件的所有可读内容与动作，逐项映射到资源类型、操作 ID、输入输出模式、权限、确认要求和自动化用例。对照清单与能力目录做双向检查，避免只用目录验证自身。分别计算可读项和可执行项的覆盖率，二者均须达到 100%。缺少映射、字段、实际调用或结果核对时不得验收。新增、变更、废弃操作同步更新清单与兼容性测试。[覆盖清单](ai-coverage.json) 当前覆盖 F01–F06a 与 F08 的 **47 条可读项与 22 条动作映射**（目录侧 10/10 资源类型、16/16 操作，字段根与 schema 双向核对）；删除任一映射或翻转确认标志会使 `management::tests::coverage_manifest_matches_catalog_both_ways_and_deletion_fails` 失败。F05a 的原始 29/16 条目与说明见 [f05a.md](f05a.md)；F06 的草稿、受限预览、Studio 表单/节点与错误定位条目及证据见 [f06.md](f06.md)。**F07 已用真实环境验收脚本逐项标记其范围内 39/19 全部清单 ID、8/8 资源与 13/13 操作并核对运行时响应字段、权限和实际效果**（F07 脚本按 F01–F07 条目范围计数，后续里程碑新增目录项不改变 0.1 验收结论）；F08 新增的 8 条可读映射与 3 条动作映射由 `control::plan::*` 六个跨进程测试调用真实 Coordinator 与 CLI 核对，范围与已知限制见 [F08](f08.md)。
 
 在隔离环境中用脚本从能力发现开始，逐次启动 CLI，解析退出码和 JSON，核对服务端与实际 Worker 状态。**F07 已用 `npm --prefix studio-e2e run f07` 完成 0.1 的双向对照**（同一 admin/viewer 身份经 CLI、Studio HTTP 与真实 Chromium 页面核对草稿、目录、队列、预览与权限，见 [F07](f07.md)）；后续里程碑继续沿用该方式。以下用例之外，每个模块都要覆盖自己的正常、边界、错误和恢复路径。
 

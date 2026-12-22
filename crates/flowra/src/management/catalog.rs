@@ -81,6 +81,20 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
         filters: &[],
         schema: draft_schema,
     },
+    ResourceSpec {
+        kind: "operator",
+        title: "内置流算子",
+        description: "F08 流计算内核内置算子的版本、输入输出变更模式、是否有状态及配置语义。只读契约，阅读不执行算子；资源 id 为 id@version。",
+        filters: &[],
+        schema: operator_schema,
+    },
+    ResourceSpec {
+        kind: "plan",
+        title: "已发布任务版本",
+        description: "不可变任务版本：逻辑图、固定插件版本与摘要、规范化配置、变更模式、状态身份、分片与调度快照。列表返回摘要，get 返回完整计划；planId 为 taskId@version。",
+        filters: &["taskId"],
+        schema: plan_schema,
+    },
 ];
 
 pub(crate) const OPERATIONS: &[OperationSpec] = &[
@@ -223,6 +237,36 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         dry_run: true,
         input: empty_object,
         output: shutdown_schema,
+    },
+    OperationSpec {
+        id: "plans.validate",
+        title: "校验逻辑计划",
+        description: "在 Coordinator 上校验逻辑图、节点输入、环路、插件引用与固定摘要、表单/算子配置、变更模式兼容、分片与调度，并返回规范化计划预览。忽略节点布局；不发布版本、不占资源、不执行插件。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: plan_request_schema,
+        output: plan_validate_schema,
+    },
+    OperationSpec {
+        id: "plans.publish",
+        title: "发布不可变任务版本",
+        description: "校验并发布任务版本。同一任务与最新版本语义一致（含规范化配置、插件摘要、调度、分片）时幂等返回已有版本且 created=false；节点位置等布局变化不产生新版本；语义变化分配下一个不可变版本。支持 --dry-run 预览而不写入。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: true,
+        input: plan_request_schema,
+        output: plan_schema,
+    },
+    OperationSpec {
+        id: "plans.shards",
+        title: "预览按键分片",
+        description: "按 flowra-keygroup@1 把一组键确定性地映射到键组和并行单元：键字节编码 → SHA-256 前 8 字节取模 keyGroups，单元拥有连续键组区间。相同键、键组数与并行度总是得到相同结果；不读取或写入状态。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: shards_schema,
+        output: shards_output_schema,
     },
 ];
 
@@ -634,6 +678,208 @@ fn draft_save_schema() -> Value {
             "nodes":{"type":"array","maxItems":32,"items":draft_node_schema()},
             "edges":{"type":"array","maxItems":64,"default":[],"items":draft_edge_schema()},
             "expectedRevision":{"type":"integer","minimum":0,"description":"更新时必须是当前 revision；缺失或为 0 可创建新草稿。"}
+        }
+    })
+}
+
+fn operator_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["id","version","resourceId","title","description","accepts","produces","stateful","inputs"],
+        "properties":{
+            "id":{"type":"string","description":"内置流算子 ID；资源 id 形如 id@version。"},
+            "version":{"type":"integer","minimum":1},
+            "resourceId":{"type":"string","description":"resources get operator 使用的稳定 ID，如 flowra.keyed-sum@1。"},
+            "title":{"type":"string"},
+            "description":{"type":"string","description":"算子契约与语义说明，只作数据展示。"},
+            "accepts":{"type":"array","items":{"type":"string","enum":["append","upsert","retract"]},"description":"接受的输入变更模式。"},
+            "produces":{"type":["string","null"],"enum":["append","upsert","retract",null],"description":"产出的变更模式；输出端为 null。"},
+            "stateful":{"type":"boolean","description":"是否使用键控状态或事件时间定时器。"},
+            "inputs":{"type":"integer","enum":[0,1],"description":"可接输入边数量：0 为逻辑输入，1 为算子或输出端。"}
+        }
+    })
+}
+
+fn sharding_property_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "description":"键组布局；缺省 algorithm=flowra-keygroup、version=1、keyGroups=128、units=1。",
+        "properties":{
+            "algorithm":{"type":"string","const":"flowra-keygroup","default":"flowra-keygroup"},
+            "version":{"type":"integer","const":1,"default":1},
+            "keyGroups":{"type":"integer","minimum":1,"maximum":1024,"default":128},
+            "units":{"type":"integer","minimum":1,"maximum":8,"default":1}
+        }
+    })
+}
+
+fn sharding_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["algorithm","version","keyGroups","units"],
+        "properties":{
+            "algorithm":{"type":"string","const":"flowra-keygroup"},
+            "version":{"type":"integer","const":1},
+            "keyGroups":{"type":"integer","minimum":1,"maximum":1024},
+            "units":{"type":"integer","minimum":1,"maximum":8}
+        }
+    })
+}
+
+fn plan_node_input_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["id"],
+        "description":"逻辑节点：plugin 与 operator 必须恰好给出一个。",
+        "properties":{
+            "id":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$","description":"稳定节点 ID；状态身份由它推导。"},
+            "plugin":{
+                "type":"object","additionalProperties":false,"required":["id","version"],
+                "properties":{
+                    "id":{"type":"string","description":"已安装且启用的 source/transform 插件 ID。"},
+                    "version":{"type":"string","description":"精确语义化版本；校验时解析并固定产物摘要。"},
+                    "digest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"可选固定摘要；与目录不一致时返回 plugin_digest_mismatch。"}
+                }
+            },
+            "operator":{
+                "type":"object","additionalProperties":false,"required":["id","version"],
+                "properties":{"id":{"type":"string","description":"内置流算子 ID，如 flowra.keyed-sum。"},"version":{"type":"integer","minimum":1}}
+            },
+            "config":{"type":"object","description":"插件按 form schema 校验并补全默认值；内置算子不接受未知字段。"},
+            "position":{"description":"画布布局数据，可为任意形状；校验与摘要忽略它。"}
+        }
+    })
+}
+
+fn compiled_node_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["id","kind","stateId","plugin","operator","config","accepts","produces","stateful"],
+        "properties":{
+            "id":{"type":"string"},
+            "kind":{"type":"string","enum":["plugin","builtin"]},
+            "stateId":{"type":"string","description":"稳定状态身份 {taskId}/{nodeId}；与布局、版本号和配置无关。"},
+            "plugin":{"type":["object","null"],"description":"固定插件产物 {id, version, digest}；内置算子为 null。"},
+            "operator":{"type":["object","null"],"description":"内置算子 {id, version}；插件节点为 null。"},
+            "config":{"type":"object","description":"规范化配置：插件默认值已补全，算子配置已归一化。"},
+            "accepts":{"type":"array","items":{"type":"string","enum":["append","upsert","retract"]},"description":"该节点接受的输入变更模式。"},
+            "produces":{"type":["string","null"],"enum":["append","upsert","retract",null],"description":"该节点产出的变更模式；输出端为 null。"},
+            "stateful":{"type":"boolean","description":"是否使用键控状态或事件时间定时器。"}
+        }
+    })
+}
+
+fn plan_scheduling_schema() -> Value {
+    let mut spec = scheduling_schema();
+    spec["required"] = json!([]);
+    spec["description"] = json!(
+        "发布版本固定的调度快照；省略使用默认值，给出的字段按调度规则校验。algorithm.version 若给出 algorithm 则必须显式。"
+    );
+    spec
+}
+
+fn plan_request_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "description":"二选一：draftId 编译 Studio 草稿（读取其节点、连线、scheduling 与名称），或 taskId+nodes+edges 内联逻辑图。节点 position 等布局数据被接受但忽略，不进入摘要、版本或状态身份。",
+        "properties":{
+            "taskId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$","description":"任务稳定 ID；使用 draftId 时可省略并默认取草稿 ID。"},
+            "name":{"type":"string","maxLength":120,"description":"显示名称，不进入语义摘要；使用 draftId 时由草稿提供。"},
+            "draftId":{"type":"string","description":"已保存草稿 ID；不能与 nodes/edges/scheduling/name 同用。"},
+            "nodes":{"type":"array","maxItems":64,"items":plan_node_input_schema()},
+            "edges":{"type":"array","maxItems":128,"default":[],"items":draft_edge_schema()},
+            "sharding":sharding_property_schema(),
+            "scheduling":plan_scheduling_schema(),
+            "stateSchemaVersion":{"type":"integer","const":1,"default":1}
+        }
+    })
+}
+
+fn plan_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "description":"已发布任务版本。digest 覆盖任务 ID、规范化节点与连线、插件摘要、配置、分片、调度与状态 schema 版本；planId 为 taskId@version。publish 实际响应额外带 created。",
+        "required":[
+            "planId","taskId","version","name","digest","stateIdentity","stateIdentityVersion",
+            "stateSchemaVersion","stateEncoding","sharding","scheduling","nodes","edges",
+            "outputs","publishedAtMs","publishedBy"
+        ],
+        "properties":{
+            "planId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}@[1-9][0-9]*$"},
+            "taskId":{"type":"string"},
+            "version":{"type":"integer","minimum":1,"description":"同一任务内只增不减的不可变版本号。"},
+            "name":{"type":"string"},
+            "digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "stateIdentity":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"状态身份摘要，只由任务 ID 与稳定节点 ID/stateId 推导；拖动画布或修改配置不改变它。"},
+            "stateIdentityVersion":{"type":"integer","const":1},
+            "stateSchemaVersion":{"type":"integer","const":1},
+            "stateEncoding":{"type":"string","const":"flowra-state@1"},
+            "sharding":sharding_schema(),
+            "scheduling":scheduling_schema(),
+            "nodes":{"type":"array","items":compiled_node_schema()},
+            "edges":{"type":"array","items":draft_edge_schema()},
+            "outputs":{"type":"array","items":object(json!({
+                "node":{"type":"string","description":"末端节点 ID。"},
+                "mode":{"type":"string","enum":["append","upsert","retract"],"description":"该末端节点产出的变更模式。"}
+            }), &["node","mode"])},
+            "publishedAtMs":{"type":"integer"},
+            "publishedBy":{"type":"string","description":"发布者身份。"},
+            "created":{"type":"boolean","description":"仅 plans.publish 实际响应：true 为新版本，false 为幂等返回已有版本。"}
+        }
+    })
+}
+
+fn plan_validate_schema() -> Value {
+    let mut schema = plan_schema();
+    let keep = [
+        "taskId",
+        "name",
+        "digest",
+        "stateIdentity",
+        "stateIdentityVersion",
+        "stateSchemaVersion",
+        "stateEncoding",
+        "sharding",
+        "scheduling",
+        "nodes",
+        "edges",
+        "outputs",
+    ];
+    if let Some(properties) = schema["properties"].as_object_mut() {
+        properties.retain(|key, _| keep.contains(&key.as_str()));
+        properties.insert("valid".into(), json!({"type":"boolean","const":true}));
+    }
+    let mut required = vec!["valid"];
+    required.extend(keep);
+    schema["required"] = json!(required);
+    schema["description"] =
+        json!("plans.validate 的结果：规范化计划预览与摘要；不发布版本、不占资源、不写目标。");
+    schema
+}
+
+fn shards_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["keys"],
+        "properties":{
+            "keys":{
+                "type":"array","minItems":1,"maxItems":256,
+                "description":"键值数组：null、布尔、64 位整数、字符串、数组或字符串键对象；浮点与非字符串键被拒。键按值规范化，不按文本相等。",
+                "items":{}
+            },
+            "sharding":sharding_property_schema()
+        }
+    })
+}
+
+fn shards_output_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["sharding","assignments"],
+        "properties":{
+            "sharding":sharding_schema(),
+            "assignments":{"type":"array","items":object(json!({
+                "index":{"type":"integer","minimum":0,"description":"对应输入 keys 的下标。"},
+                "keyGroup":{"type":"integer","minimum":0,"maximum":1023},
+                "unit":{"type":"integer","minimum":0,"maximum":7}
+            }), &["index","keyGroup","unit"])}
         }
     })
 }

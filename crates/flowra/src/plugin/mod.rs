@@ -10,8 +10,9 @@ mod runtime;
 mod store;
 
 pub(crate) use flowra_plugin_sdk::PluginError;
+pub use manifest::PluginArtifact;
 pub(crate) use manifest::{
-    PluginArtifact, PluginForm, PluginKind, PluginRun, RunPayload, valid_plugin_id, valid_version,
+    PluginForm, PluginKind, PluginRun, RunPayload, valid_plugin_id, valid_version,
 };
 pub(crate) use package::Package;
 pub(crate) use store::{PluginRecord, PluginStore};

@@ -103,6 +103,8 @@ F05 提供了这条路径的目录、调度、Worker 和结果部分：本地共
 - **Source**：`operation` 必填。`discover` 返回 `{"schema":[{"name":"id","type":"integer","nullable":false}]}`；`read` 返回 `{"records":[{...}],"next":null,"done":true}`。schema 为 1–256 列，列名非空唯一，类型限于 `string`、`integer`、`number`、`boolean`、`object`、`array`、`timestamp`；`next` 为 `null`、字符串或数字，`done=true` 时必须为 `null`。宿主检查形状，分页语义由插件和请求约定（示例用 `offset`/`limit`）。
 - **Transform**：操作只能是 `transform`；输入是 `{"records":[{...}]}`，最多 1024 条；输出必须是 `{"records":[{...}]}`。宿主在提交时对每个 `column-select` 字段检查每条输入的列存在且为字符串，路径形如 `/input/records/0/name`。`config` 缺省时使用表单默认值；未知键或错误类型在创建作业前拒绝。
 
+[F08](f08.md) 为 0.2 引入的 `flowra.change-input`、`flowra.keyed-sum`、`flowra.tumbling-window`、`flowra.changelog-encode`、`flowra.append-sink`、`flowra.changelog-sink` 是流计算引擎的版本化内置原语（`resources list operator` 可读其契约），不是插件目录条目，也不代表 CDC、聚合或输出端插件已可执行；插件类型仍只有 SDK v1 的 `source` 与 `transform`。后续插件算子与输出端仍需走同一 SDK、目录与动态表单，并满足 F08 定义的变更模式契约。
+
 当前实现的两个示例：`org.flowra.example.normalize` 0.1.0 去除首尾空白，0.2.0 同时合并内部空白；`org.flowra.example.synthetic` 0.1.0 按 `count`/`prefix` 发现 `id`、`name` 模式并分页生成确定性行。它们都用同一 SDK 和宿主目录协议，没有宿主内写死的插件分支。
 
 Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全量切分和日志位置，Aggregate 的累加/撤回/定时器，以及 Sink 的幂等写入和事务句柄是协议后续职责，不属于 F05 的纯计算子集。跨版本状态编码也尚未实现；未来接入持久状态时必须同时声明状态编码版本和迁移或拒绝规则。

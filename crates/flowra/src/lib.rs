@@ -4,6 +4,7 @@ mod console;
 mod control;
 mod dispatch;
 mod management;
+pub mod plan;
 mod plugin;
 mod queue;
 mod runtime;

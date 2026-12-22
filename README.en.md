@@ -6,6 +6,8 @@ Flowra is an open-source Rust project for distributed stream processing and chan
 
 **0.1 local-development scope · F07 integration acceptance passed** — Independent workers register over mutual TLS. The coordinator matches pools, worker allowlists, labels, capabilities, slots, CPU and memory, queues jobs by priority, dispatches counters and direct synthetic streams between two workers, and runs versioned example plugins inside a bounded WASM sandbox. The loopback management API and non-interactive `flowra` JSON CLI expose capabilities, resources, idempotent actions, confirmations, operation records and audit events. Studio provides the plugin catalog, dynamic forms, saved/reopenable drafts, pinned versions with explicit switch confirmation, bounded read-only previews, field-level error locations, the worker list, per-draft scheduling settings, placement estimates and the pending queue. F07 verifies the complete 0.1 AI read/write coverage manifest and permissions, the real browser flow, last-slot contention, strict and preferred worker constraints, disconnect/reconnect recovery, non-preemptive priority, all four allocation algorithms and resource release in a fresh isolated cluster. See the [F07 acceptance record](docs/f07.md) (Chinese) and the [deployment and operations manual](docs/deployment.md) / [troubleshooting manual](docs/troubleshooting.md) (Chinese); the Windows, Ubuntu and Studio CI jobs for `ea88d15` passed. This remains local development software: CPU and memory are reservation limits, worker and Studio management are loopback-only, and the full connection wizard, credential management, task center, real connectors and CDC are still planned. Acceptance does not authorize a release.
 
+**F08 · plan validation, task versions, sharding and state (local verification passed)** — The same Coordinator management API and `flowra` CLI now expose `plans.validate`, `plans.publish` and `plans.shards`. Publishing creates immutable task versions that pin plugin versions and digests, normalized configuration, scheduling, sharding and state schema versions; dragging nodes on a canvas does not change state identity. The Rust engine library `flowra::plan` provides canonical key encoding, deterministic key-group/unit assignment, keyed and operator state, event-time timers, strict snapshot encoding/decoding and a bounded deterministic reference runner for the built-in operators. Invalid graphs and unsupported change modes are rejected before publishing. State is not yet connected to Worker scheduling, real connectors or persistent snapshots (F09 onward), and 0.2 does not authorize a release. See the [F08 guide](docs/f08.md) (Chinese) and the development plan for CI status.
+
 ## Local smoke test
 
 The complete component topology, configuration reference, stop/backup/upgrade/rollback steps and symptom-to-fix tables are in the Chinese [deployment and operations manual](docs/deployment.md) and [troubleshooting manual](docs/troubleshooting.md). The [F07 acceptance record](docs/f07.md) lists the 0.1 evidence and known limits.
@@ -100,6 +102,20 @@ JSON
 ```
 
 `process.shutdown` requires confirmation: `--dry-run` returns a preview and a one-time token bound to identity, operation, input fingerprint and expiry; `--confirm TOKEN` performs the stop, while expired, mismatched or reused tokens are rejected. Exit codes are 0 for success (including a successful `Pending` query), 2 for input/configuration errors, 3 for denied access or confirmation, 4 for offline/timeout/unavailable and 1 for other failures. See the [F05a API, roles, limitations and evidence](docs/f05a.md) (Chinese), [AI contract](docs/ai-cli.md) and [coverage manifest](docs/ai-coverage.json). The loopback token API is a development interface, not a production remote service.
+
+### Validate plans, publish versions and preview shards (F08)
+
+The Coordinator management API and `flowra` CLI add `plans.validate`, `plans.publish` and `plans.shards`; `resources list operator` exposes the versioned contracts of six built-in streaming operators. Publishing pins plugin versions and digests, materializes normalized configuration, and fixes scheduling, sharding and state schema versions. Node state identity is derived only from the stable node ID, so moving nodes on the canvas or reordering them never changes state identity. Republishing semantically identical content is idempotent and returns the existing version; semantic changes allocate the next immutable version (`taskId@version`) while older versions stay readable. Example (after installing and enabling the example plugins):
+
+```sh
+flowra invoke plans.validate --json < plan.json
+flowra invoke plans.publish --request-id publish-01 --dry-run --json < plan.json
+flowra invoke plans.publish --request-id publish-01 --json < plan.json
+flowra resources get plan orders-summary@1 --json
+flowra invoke plans.shards --json <<< '{"keys":[{"order_id":1},{"order_id":10}],"sharding":{"keyGroups":64,"units":4}}'
+```
+
+Validation rejects cycles, missing fields, unknown or disabled plugins and incompatible change modes: `retract` or `upsert` changes connected directly to an append-only target or an F05 `transform` are blocked; use an operator that supports withdrawals or the explicit `flowra.changelog-encode` operator. F08 also delivers Rust library `flowra::plan` with canonical key encoding and deterministic sharding, keyed state, operator state, event-time timers, strict snapshot encode/decode and a bounded deterministic reference runner for the built-in operators. Real connectors, streaming job scheduling, shared snapshots and commit recovery remain goals of F09–F14. See the [F08 guide](docs/f08.md) (Chinese).
 
 ### Edit nodes and preview in Studio
 
