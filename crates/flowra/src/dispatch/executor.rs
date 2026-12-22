@@ -1,4 +1,5 @@
 use super::{Action, Allocation, MAX_UNITS, Order, Outcome, Receipt, Resources, UnitResources};
+use crate::control::exchange::{Channel, Network};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
@@ -17,6 +18,7 @@ struct Slot {
     amount: UnitResources,
     ticks: Arc<AtomicU64>,
     task: Option<JoinHandle<()>>,
+    channel: Option<Channel>,
 }
 
 impl Drop for Slot {
@@ -29,6 +31,7 @@ impl Drop for Slot {
 
 // Each authenticated connection owns its reservations and live probes.
 pub struct Executor {
+    network: Option<Arc<Network>>,
     resources: Resources,
     slots: BTreeMap<Allocation, Slot>,
     released: BTreeSet<Allocation>,
@@ -37,8 +40,13 @@ pub struct Executor {
 }
 
 impl Executor {
-    pub fn new(resources: Resources) -> Self {
+    pub fn resources(&self) -> &Resources {
+        &self.resources
+    }
+
+    pub fn new(resources: Resources, network: Option<Arc<Network>>) -> Self {
         Self {
+            network,
             resources,
             slots: BTreeMap::new(),
             released: BTreeSet::new(),
@@ -81,6 +89,13 @@ impl Executor {
                         resources,
                     } => self.reserve(&allocation, capability, resources),
                     Action::Start => self.start(&allocation),
+                    Action::Listen { peer } => self.exchange(&allocation, peer, None),
+                    Action::Send { peer, port } => self.exchange(&allocation, peer, Some(port)),
+                    Action::Inspect => self
+                        .slots
+                        .get(&allocation)
+                        .and_then(|slot| slot.channel.as_ref())
+                        .map_or(Outcome::Failed, Channel::inspect),
                     Action::Cancel => {
                         self.slots.remove(&allocation);
                         self.released.insert(allocation.clone());
@@ -141,15 +156,44 @@ impl Executor {
                 amount,
                 ticks: Arc::default(),
                 task: None,
+                channel: None,
             },
         );
         Outcome::Reserved
+    }
+
+    fn exchange(&mut self, id: &Allocation, peer: String, destination: Option<u16>) -> Outcome {
+        let (Some(network), Some(slot)) = (&self.network, self.slots.get_mut(id)) else {
+            return Outcome::Failed;
+        };
+        if slot.capability != super::EXCHANGE || Instant::now() >= *self.deadline.borrow() {
+            return Outcome::Failed;
+        }
+        if let Some(channel) = &slot.channel {
+            return channel.started(&peer, destination);
+        }
+        let Ok(channel) = Channel::start(
+            network.clone(),
+            id.clone(),
+            peer.clone(),
+            destination,
+            self.deadline.subscribe(),
+        ) else {
+            return Outcome::Failed;
+        };
+        let outcome = channel.started(&peer, destination);
+        slot.channel = Some(channel);
+        self.starts += 1;
+        outcome
     }
 
     fn start(&mut self, id: &Allocation) -> Outcome {
         let Some(slot) = self.slots.get_mut(id) else {
             return Outcome::Failed;
         };
+        if slot.capability == super::EXCHANGE {
+            return Outcome::Failed;
+        }
         if slot.task.is_none() {
             let ticks = slot.ticks.clone();
             let deadline = self.deadline.subscribe();
@@ -179,7 +223,8 @@ impl Executor {
             .map(|(id, slot)| {
                 json!({
                     "allocation": id,
-                    "running": slot.task.is_some(),
+                    "running": slot.task.is_some() || slot.channel.as_ref().is_some_and(|c| c.inspect() == Outcome::Running),
+                    "exchange": slot.channel.as_ref().map(Channel::health),
                     "ticks": slot.ticks.load(Ordering::Relaxed),
                     "resources": slot.amount,
                 })
@@ -204,6 +249,7 @@ mod tests {
         Resources {
             slots,
             capabilities: vec!["probe".into()],
+            exchange_peers: vec![],
             pool: "default".into(),
             labels: BTreeMap::new(),
             cpu_millis,
@@ -218,7 +264,7 @@ mod tests {
             .build()
             .unwrap();
         let _guard = rt.enter();
-        let mut worker = Executor::new(resources(1, 2000, 2048));
+        let mut worker = Executor::new(resources(1, 2000, 2048), None);
         let command = |unit, generation, action| Order {
             allocation: Allocation {
                 run_id: "r".into(),
@@ -289,7 +335,7 @@ mod tests {
 
     #[test]
     fn local_quota_rejects_overcommit_and_conflicting_replays() {
-        let mut worker = Executor::new(resources(2, 3000, 2048));
+        let mut worker = Executor::new(resources(2, 3000, 2048), None);
         let heavy = UnitResources {
             slots: 1,
             cpu_millis: 2000,

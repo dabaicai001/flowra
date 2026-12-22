@@ -47,15 +47,15 @@ impl Credentials {
     }
 
     pub fn server(
-        self,
+        &self,
         base: &Path,
-        settings: &Settings,
+        workers: &BTreeMap<String, std::path::PathBuf>,
     ) -> Result<(TlsAcceptor, Pins), &'static str> {
-        if !(1..=32).contains(&settings.workers.len()) {
+        if !(1..=32).contains(&workers.len()) {
             return Err("expected 1..=32 worker certificates");
         }
         let mut pins = Pins::new();
-        for (id, path) in &settings.workers {
+        for (id, path) in workers {
             let cert = CertificateDer::from(load(&base.join(path))?);
             if !valid_id(id) || self.chain.contains(&cert) || pins.values().any(|c| c == &cert) {
                 return Err("invalid worker ID or reused certificate");
@@ -63,26 +63,28 @@ impl Credentials {
             pins.insert(id.clone(), cert);
         }
         let provider = Arc::new(default_provider());
-        let verifier =
-            WebPkiClientVerifier::builder_with_provider(Arc::new(self.roots), provider.clone())
-                .build()
-                .map_err(|_| "invalid client trust store")?;
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(self.roots.clone()),
+            provider.clone(),
+        )
+        .build()
+        .map_err(|_| "invalid client trust store")?;
         let mut server = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&TLS13])
             .map_err(|_| "TLS 1.3 unavailable")?
             .with_client_cert_verifier(verifier)
-            .with_single_cert(self.chain, self.key)
+            .with_single_cert(self.chain.clone(), self.key.clone_key())
             .map_err(|_| "invalid server certificate or key")?;
         server.send_tls13_tickets = 0;
         Ok((TlsAcceptor::from(Arc::new(server)), pins))
     }
 
-    pub fn client(self) -> Result<TlsConnector, &'static str> {
+    pub fn client(&self) -> Result<TlsConnector, &'static str> {
         let client = ClientConfig::builder_with_provider(Arc::new(default_provider()))
             .with_protocol_versions(&[&TLS13])
             .map_err(|_| "TLS 1.3 unavailable")?
-            .with_root_certificates(self.roots)
-            .with_client_auth_cert(self.chain, self.key)
+            .with_root_certificates(self.roots.clone())
+            .with_client_auth_cert(self.chain.clone(), self.key.clone_key())
             .map_err(|_| "invalid worker certificate or key")?;
         Ok(TlsConnector::from(Arc::new(client)))
     }

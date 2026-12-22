@@ -1,7 +1,9 @@
+use super::exchange::Network;
 use super::wire::{Message, Rejection, VERSION, read, write};
 use super::{HANDSHAKE, LEASE, Lease, Result, Shared, before};
-use crate::dispatch::{Executor, PROTOCOL, Resources};
+use crate::dispatch::{Executor, Resources};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep, sleep_until};
@@ -14,6 +16,7 @@ pub(super) async fn connect(
     instance: String,
     state: Shared,
     resources: Option<Resources>,
+    exchange: Option<Arc<Network>>,
 ) {
     let mut backoff = 100_u64;
     loop {
@@ -24,7 +27,9 @@ pub(super) async fn connect(
             &instance,
             &state,
             &mut backoff,
-            resources.as_ref(),
+            resources
+                .as_ref()
+                .map(|r| Executor::new(r.clone(), exchange.clone())),
         )
         .await;
         state.lock().unwrap().last_error = result.err();
@@ -41,8 +46,9 @@ async fn session(
     instance: &str,
     state: &Shared,
     backoff: &mut u64,
-    resources: Option<&Resources>,
+    mut executor: Option<Executor>,
 ) -> Result<()> {
+    let resources = executor.as_ref().map(Executor::resources);
     let deadline = Instant::now() + HANDSHAKE;
     let mut stream = before(deadline, async {
         let socket = TcpStream::connect(address)
@@ -55,11 +61,7 @@ async fn session(
     .await?;
     // Start the local lease at send time so a late ACK cannot extend it.
     let mut sent = Instant::now();
-    let protocol = if resources.is_some() {
-        PROTOCOL
-    } else {
-        VERSION
-    };
+    let protocol = resources.map_or(VERSION, Resources::protocol);
     before(
         deadline,
         write(
@@ -107,7 +109,6 @@ async fn session(
     )
     .ok_or("expired")?;
     state.lock().unwrap().last_error = None;
-    let mut executor = resources.cloned().map(Executor::new);
     let interval = if executor.is_some() {
         Duration::from_millis(200)
     } else {

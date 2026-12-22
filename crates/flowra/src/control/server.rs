@@ -1,7 +1,7 @@
 use super::tls::Pins;
 use super::wire::{Message, Rejection, VERSION, read, write};
 use super::{Dispatch, HANDSHAKE, LEASE, Lease, Result, Shared, before, identifier};
-use crate::dispatch::{PROTOCOL, matches_batch};
+use crate::dispatch::{Resources, matches_batch};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -81,16 +81,11 @@ async fn handle(
     if pins.get(&node_id) != Some(peer) || !crate::config::valid_id(&instance) {
         return before(deadline, reject(&mut stream, Rejection::IdentityMismatch)).await;
     }
-    let version = if resources.is_some() {
-        PROTOCOL
-    } else {
-        VERSION
-    };
+    let version = resources.as_ref().map_or(VERSION, Resources::protocol);
     if resources.as_ref().is_some_and(|r| !r.valid()) {
         return before(deadline, reject(&mut stream, Rejection::InvalidMessage)).await;
     }
-    if !(min_version..=max_version).contains(&version)
-        || (version == PROTOCOL && dispatch.is_none())
+    if !(min_version..=max_version).contains(&version) || (version != VERSION && dispatch.is_none())
     {
         return before(
             deadline,
@@ -130,7 +125,7 @@ async fn handle(
                 session,
                 seq,
                 results,
-            } if version == PROTOCOL && matches_batch(&previous, &results) => {
+            } if version != VERSION && matches_batch(&previous, &results) => {
                 (session, seq, Some(results))
             }
             _ => return before(expires, reject(&mut stream, Rejection::InvalidMessage)).await,

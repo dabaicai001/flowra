@@ -1,4 +1,5 @@
 mod dispatch;
+pub(crate) mod exchange;
 mod server;
 mod tls;
 mod wire;
@@ -34,6 +35,8 @@ pub(crate) struct Settings {
     job_store: Option<PathBuf>,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
     resources: Option<Resources>,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    exchange: Option<exchange::Config>,
 }
 
 #[derive(Serialize)]
@@ -150,7 +153,7 @@ impl Control {
     pub fn start(
         role: Role,
         node: &str,
-        settings: Settings,
+        mut settings: Settings,
         base: &Path,
         limit: Option<usize>,
     ) -> Result<Self> {
@@ -168,10 +171,10 @@ impl Control {
         let mut dispatch = None;
         match role {
             Role::Coordinator => {
-                if settings.resources.is_some() {
+                if settings.resources.is_some() || settings.exchange.is_some() {
                     return Err("resources are worker-only");
                 }
-                let (acceptor, pins) = credentials.server(base, &settings)?;
+                let (acceptor, pins) = credentials.server(base, &settings.workers)?;
                 let listener = runtime
                     .block_on(tokio::net::TcpListener::bind(address))
                     .map_err(|_| "control bind failed")?;
@@ -197,6 +200,24 @@ impl Control {
                 ));
             }
             Role::Worker => {
+                if settings
+                    .resources
+                    .as_ref()
+                    .is_some_and(|r| !r.exchange_peers.is_empty())
+                {
+                    return Err("exchangePeers is derived from exchange.peers");
+                }
+                let exchange = if let Some(config) = settings.exchange {
+                    let resources = settings
+                        .resources
+                        .as_mut()
+                        .ok_or("exchange requires resources")?;
+                    let network = exchange::Network::new(config, node, base, &credentials)?;
+                    resources.exchange_peers = network.peers();
+                    Some(Arc::new(network))
+                } else {
+                    None
+                };
                 if settings.job_store.is_some()
                     || settings.resources.as_ref().is_some_and(|r| !r.valid())
                 {
@@ -212,6 +233,7 @@ impl Control {
                     identifier()?,
                     state.clone(),
                     settings.resources,
+                    exchange,
                 ));
             }
         }

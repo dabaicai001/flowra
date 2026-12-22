@@ -81,3 +81,27 @@ pub async fn write(
     stream.write_all(&frame).await.map_err(|_| "disconnected")?;
     stream.flush().await.map_err(|_| "disconnected")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn control_messages_reject_data_even_inside_exchange_receipts() {
+        let mut poll = json!({"type":"poll","seq":1,"session":"s","results":[{
+            "allocation":{"run_id":"r","generation":1,"unit":1},
+            "outcome":{"listening":{"port":1234}}
+        }]});
+        assert!(serde_json::from_value::<Message>(poll.clone()).is_ok());
+        poll["results"][0]["outcome"]["listening"]["records"] = json!([1, 2, 3]);
+        assert!(serde_json::from_value::<Message>(poll).is_err());
+        for message in [
+            json!({"type":"poll","seq":1,"session":"s","results":[],"records":[1]}),
+            json!({"type":"batch","seq":1,"session":"s","orders":[],"payload":[1]}),
+            json!({"type":"data","records":[1]}),
+        ] {
+            assert!(serde_json::from_value::<Message>(message).is_err());
+        }
+    }
+}
