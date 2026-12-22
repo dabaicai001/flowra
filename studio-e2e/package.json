@@ -1,0 +1,13 @@
+{
+  "name": "flowra-studio-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "check": "node --check ../studio/app.js && node --check run.mjs",
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.60.0"
+  }
+}

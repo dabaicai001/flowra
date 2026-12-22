@@ -18,6 +18,7 @@ mod dispatch;
 mod plugin;
 mod resources;
 mod scheduling;
+mod studio;
 
 fn cluster(dir: &Path) -> Process {
     start_cluster(dir, false)

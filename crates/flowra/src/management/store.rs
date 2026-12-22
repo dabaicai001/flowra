@@ -146,13 +146,37 @@ impl Store {
                         expires_at_ms INTEGER NOT NULL,
                         consumed INTEGER NOT NULL
                     );
+                    CREATE TABLE drafts (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        created_at_ms INTEGER NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX drafts_updated ON drafts(updated_at_ms DESC, id);
                     PRAGMA application_id=1179406170;
-                    PRAGMA user_version=1;
+                    PRAGMA user_version=2;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot initialize management store")?;
             }
-            (1, APPLICATION_ID) => {}
+            (1, APPLICATION_ID) => {
+                db.execute_batch(
+                    "BEGIN IMMEDIATE;
+                    CREATE TABLE drafts (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        created_at_ms INTEGER NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX drafts_updated ON drafts(updated_at_ms DESC, id);
+                    PRAGMA user_version=2;
+                    COMMIT;",
+                )
+                .map_err(|_| "cannot migrate management store")?;
+            }
+            (2, APPLICATION_ID) => {}
             _ => return Err("unsupported management store version"),
         }
         Ok(Self { db })
@@ -472,6 +496,118 @@ impl Store {
             .map_err(|_| "cannot consume confirmation")?;
         Ok(changed == 1)
     }
+
+    pub fn draft(&self, id: &str) -> Result<Option<Value>, &'static str> {
+        let record: Option<String> = self
+            .db
+            .query_row("SELECT record FROM drafts WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|_| "cannot read draft")?;
+        record
+            .map(|record| serde_json::from_str(&record).map_err(|_| "invalid draft record"))
+            .transpose()
+    }
+
+    /// Return full records; the management layer projects list summaries so
+    /// large drafts do not inflate list responses.
+    pub fn list_drafts(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<Value>, bool), &'static str> {
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT record FROM drafts
+                 ORDER BY updated_at_ms DESC, id ASC LIMIT ?1 OFFSET ?2",
+            )
+            .map_err(|_| "cannot read drafts")?;
+        let rows = statement
+            .query_map(params![(limit + 1) as i64, offset as i64], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|_| "cannot read drafts")?;
+        let mut items = Vec::new();
+        for row in rows {
+            let record = row.map_err(|_| "cannot read drafts")?;
+            items.push(serde_json::from_str(&record).map_err(|_| "invalid draft record")?);
+        }
+        let has_more = items.len() > limit;
+        items.truncate(limit);
+        Ok((items, has_more))
+    }
+
+    /// Save one draft with optimistic concurrency. A missing draft may be
+    /// created with no expected revision or revision 0.
+    pub fn save_draft(
+        &mut self,
+        id: &str,
+        record: Value,
+        expected_revision: Option<u64>,
+        now_ms: u64,
+    ) -> Result<Value, &'static str> {
+        let tx = self
+            .db
+            .transaction()
+            .map_err(|_| "cannot begin draft write")?;
+        let existing: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT revision, record FROM drafts WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| "cannot read draft")?;
+        let (revision, created_at_ms) = match existing {
+            Some((revision, record)) => {
+                let revision = revision.max(0) as u64;
+                if expected_revision != Some(revision) {
+                    return Err("draft_conflict");
+                }
+                let old: Value =
+                    serde_json::from_str(&record).map_err(|_| "invalid draft record")?;
+                (
+                    revision.checked_add(1).ok_or("draft revision exhausted")?,
+                    old["createdAtMs"].as_u64().unwrap_or(now_ms),
+                )
+            }
+            None => {
+                if expected_revision.is_some_and(|value| value != 0) {
+                    return Err("draft_not_found");
+                }
+                (1, now_ms)
+            }
+        };
+        let mut value = record;
+        let Some(object) = value.as_object_mut() else {
+            return Err("invalid draft");
+        };
+        object.insert("id".into(), Value::String(id.to_owned()));
+        object.insert("revision".into(), Value::from(revision));
+        object.insert("createdAtMs".into(), Value::from(created_at_ms));
+        object.insert("updatedAtMs".into(), Value::from(now_ms));
+        let text = serde_json::to_string(&value).map_err(|_| "cannot encode draft")?;
+        tx.execute(
+            "INSERT INTO drafts(id, revision, created_at_ms, updated_at_ms, record)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                revision=excluded.revision,
+                updated_at_ms=excluded.updated_at_ms,
+                record=excluded.record",
+            params![
+                id,
+                revision as i64,
+                created_at_ms as i64,
+                now_ms as i64,
+                text
+            ],
+        )
+        .map_err(|_| "cannot store draft")?;
+        tx.commit().map_err(|_| "cannot commit draft")?;
+        Ok(value)
+    }
 }
 
 fn event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Value, &'static str>> {
@@ -636,5 +772,82 @@ mod tests {
         assert!(!more);
         assert_eq!(db.get_event(1).unwrap().unwrap()["outcome"], "ok");
         assert_eq!(db.get_event(99).unwrap(), None);
+    }
+
+    #[test]
+    fn drafts_use_optimistic_concurrency_and_persist_raw_configuration() {
+        let mut db = store();
+        let record = json!({
+            "name": "规范字段草稿",
+            "nodes": [{
+                "id": "node-1",
+                "plugin": {"id": "org.flowra.example.normalize", "version": "0.1.0"},
+                "config": {"output": "", "extra": 0, "flag": false, "nested": {"keep": true}}
+            }],
+            "edges": []
+        });
+        let first = db.save_draft("draft-1", record.clone(), None, 100).unwrap();
+        assert_eq!(first["revision"], 1);
+        assert_eq!(first["createdAtMs"], 100);
+        assert_eq!(first["updatedAtMs"], 100);
+        assert_eq!(first["nodes"][0]["config"]["extra"], 0);
+        assert_eq!(first["nodes"][0]["config"]["flag"], false);
+        assert_eq!(first["nodes"][0]["config"]["output"], "");
+        assert_eq!(
+            db.save_draft("draft-1", record.clone(), None, 200)
+                .unwrap_err(),
+            "draft_conflict"
+        );
+        let second = db
+            .save_draft("draft-1", record.clone(), Some(1), 200)
+            .unwrap();
+        assert_eq!(second["revision"], 2);
+        assert_eq!(second["createdAtMs"], 100);
+        assert_eq!(second["updatedAtMs"], 200);
+        assert_eq!(
+            db.save_draft("draft-missing", record.clone(), Some(1), 300)
+                .unwrap_err(),
+            "draft_not_found"
+        );
+        let created = db
+            .save_draft("draft-missing", record.clone(), Some(0), 300)
+            .unwrap();
+        assert_eq!(created["revision"], 1);
+        let (items, more) = db.list_drafts(1, 0).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(more);
+        assert_eq!(items[0]["id"], "draft-missing");
+        assert_eq!(
+            db.draft("draft-1").unwrap().unwrap()["nodes"][0]["config"]["nested"]["keep"],
+            true
+        );
+    }
+
+    #[test]
+    fn version_one_store_gains_the_drafts_table_on_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v1.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA application_id=1179406170;
+             PRAGMA user_version=1;
+             CREATE TABLE legacy_marker (value INTEGER);
+             INSERT INTO legacy_marker VALUES (7);",
+        )
+        .unwrap();
+        drop(db);
+        let mut store = Store::open(&path).unwrap();
+        let record = json!({"name": "迁移草稿", "nodes": [], "edges": []});
+        let saved = store.save_draft("draft-migrated", record, None, 1).unwrap();
+        assert_eq!(saved["revision"], 1);
+        let db = Connection::open(&path).unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let marker: i64 = db
+            .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(marker, 7);
     }
 }

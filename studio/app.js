@@ -1,0 +1,1498 @@
+// Flowra Studio F06 — dependency-free single-page client.
+// All plugin and draft text is inserted as text nodes, never as HTML.
+
+const viewEl = document.getElementById("view");
+const sessionEl = document.getElementById("session");
+const bannerEl = document.getElementById("banner");
+const toastEl = document.getElementById("toast");
+
+const state = {
+  boot: null,
+  bootError: null,
+  plugins: [],
+  catalogRevision: null,
+  pluginDetails: new Map(),
+  drafts: [],
+  draft: null,
+  selectedNodeId: null,
+  nodes: [],
+  nodesError: null,
+  nodesLoading: false,
+  route: parseRoute(),
+  samples: new Map(),
+  validations: new Map(),
+  previews: new Map(),
+  search: "",
+  dirty: false,
+  saving: false,
+  banner: null,
+  versionPrompt: null,
+  loadingDraft: false,
+};
+
+class ApiError extends Error {
+  constructor(error, status = 0) {
+    super(error && error.message ? error.message : (error && error.code) || "请求失败");
+    this.name = "ApiError";
+    this.code = (error && error.code) || "request_failed";
+    this.kind = (error && error.kind) || "failed";
+    this.path = error && error.path;
+    this.retryable = Boolean(error && error.retryable);
+    this.details = error && error.details;
+    this.status = status;
+  }
+}
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === "class") el.className = value;
+    else if (key === "text") el.textContent = value;
+    else if (key === "dataset") Object.assign(el.dataset, value);
+    else if (key.startsWith("on") && typeof value === "function") {
+      el.addEventListener(key.slice(2).toLowerCase(), value);
+    } else if (key === "value" || key === "checked" || key === "disabled" || key === "selected") {
+      el[key] = value;
+    } else if (value === true) el.setAttribute(key, "");
+    else el.setAttribute(key, String(value));
+  }
+  const append = (child) => {
+    if (child === null || child === undefined || child === false) return;
+    if (Array.isArray(child)) child.forEach(append);
+    else if (child instanceof Node) el.appendChild(child);
+    else el.appendChild(document.createTextNode(String(child)));
+  };
+  children.forEach(append);
+  return el;
+}
+
+async function apiRequest(method, path, body) {
+  const init = { method, headers: {} };
+  if (body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  let response;
+  try {
+    response = await fetch(path, init);
+  } catch {
+    throw new ApiError({ code: "studio_unreachable", kind: "unavailable", retryable: true, message: "无法连接 Studio 服务，请确认 flowra-studio 仍在运行。" });
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new ApiError({ code: "invalid_response", kind: "failed", message: `Studio 返回了无法解析的响应（HTTP ${response.status}）。` }, response.status);
+  }
+  if (!response.ok || data.ok === false) throw new ApiError(data.error || { code: `http_${response.status}` }, response.status);
+  return data;
+}
+
+const api = {
+  studio: () => apiRequest("GET", "/api/v1/studio"),
+  plugins: (cursor = null) => apiRequest("GET", `/api/v1/plugins?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
+  plugin: (id, version) => apiRequest("GET", `/api/v1/plugins/${encodeURIComponent(`${id}@${version}`)}`),
+  nodes: () => apiRequest("GET", "/api/v1/nodes"),
+  job: (id) => apiRequest("GET", `/api/v1/jobs/${encodeURIComponent(id)}`),
+  drafts: () => apiRequest("GET", "/api/v1/drafts?limit=200"),
+  draft: (id) => apiRequest("GET", `/api/v1/drafts/${encodeURIComponent(id)}`),
+  createDraft: (payload) => apiRequest("POST", "/api/v1/drafts", payload),
+  updateDraft: (id, payload) => apiRequest("PUT", `/api/v1/drafts/${encodeURIComponent(id)}`, payload),
+  validate: (spec) => apiRequest("POST", "/api/v1/jobs/validate", spec),
+  preview: (spec) => apiRequest("POST", "/api/v1/jobs/preview", spec),
+  cancelRun: (runId, requestId) => apiRequest("POST", `/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { requestId }),
+};
+
+function parseRoute() {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const [path, query = ""] = raw.split("?");
+  const params = new URLSearchParams(query);
+  const view = ["builder", "drafts", "nodes"].includes(path) ? path : "builder";
+  return { view, draftId: params.get("draft"), nodeId: params.get("node") };
+}
+
+function routeHash(view, { draftId = null, nodeId = null } = {}) {
+  const params = new URLSearchParams();
+  if (draftId) params.set("draft", draftId);
+  if (nodeId) params.set("node", nodeId);
+  const query = params.toString();
+  return `#/${view}${query ? `?${query}` : ""}`;
+}
+
+function go(view, options = {}, replace = false) {
+  const target = routeHash(view, options);
+  if (location.hash === target) {
+    onRoute();
+  } else if (replace) {
+    history.replaceState(null, "", target);
+    onRoute();
+  } else {
+    location.hash = target;
+  }
+}
+
+function randomHex(bytes = 6) {
+  const data = new Uint8Array(bytes);
+  crypto.getRandomValues(data);
+  return Array.from(data, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function formatTime(ms) {
+  if (!ms) return "—";
+  return new Date(ms).toLocaleString("zh-CN", { hour12: false });
+}
+
+function shortDigest(value) {
+  if (!value) return "";
+  return `${value.slice(0, 12)}…`;
+}
+
+function nodeIdFor(prefix = "node") {
+  return `${prefix}-${randomHex(6)}`;
+}
+
+function isTerminal(stateName) {
+  return ["Completed", "Failed", "Cancelled"].includes(stateName);
+}
+
+function pluginTypeLabel(type) {
+  return { source: "数据源", transform: "转换算子" }[type] || type || "插件";
+}
+
+function placementLabel(placement) {
+  return { connections: "数据源", operators: "算子" }[placement] || placement || "插件";
+}
+
+function setToast(message, tone = "") {
+  state.toast = message ? { message, tone } : null;
+  renderToast();
+  if (state.toastTimer) clearTimeout(state.toastTimer);
+  if (message) state.toastTimer = setTimeout(() => { state.toast = null; renderToast(); }, 5000);
+}
+
+function renderToast() {
+  if (!state.toast) { toastEl.hidden = true; toastEl.textContent = ""; return; }
+  toastEl.hidden = false;
+  toastEl.className = `toast ${state.toast.tone || ""}`;
+  toastEl.textContent = state.toast.message;
+}
+
+function setBanner(banner) {
+  state.banner = banner;
+  renderBanner();
+}
+
+function renderBanner() {
+  bannerEl.replaceChildren();
+  if (!state.banner) { bannerEl.hidden = true; return; }
+  bannerEl.hidden = false;
+  bannerEl.className = `banner ${state.banner.tone || "warning"}`;
+  const actions = h("div", { class: "banner-actions" });
+  if (state.banner.action === "reload-draft") {
+    actions.appendChild(h("button", { class: "btn small", type: "button", onClick: reloadCurrentDraft, text: "重新加载草稿" }));
+  }
+  if (state.banner.dismissible !== false) {
+    actions.appendChild(h("button", { class: "btn small ghost", type: "button", onClick: () => setBanner(null), text: "关闭" }));
+  }
+  bannerEl.appendChild(h("div", { class: "banner-text", text: state.banner.text }));
+  bannerEl.appendChild(actions);
+}
+
+async function refreshPlugins() {
+  let items = [];
+  let cursor = null;
+  let revision = state.catalogRevision;
+  for (let page = 0; page < 10; page += 1) {
+    const response = await api.plugins(cursor);
+    items.push(...(response.result.items || []));
+    if (typeof response.result.revision === "number") revision = response.result.revision;
+    if (!response.result.hasMore) break;
+    cursor = response.result.nextCursor;
+    if (!cursor) break;
+  }
+  items.sort((a, b) => `${a.id}@${a.version}`.localeCompare(`${b.id}@${b.version}`));
+  state.plugins = items;
+  state.catalogRevision = revision;
+  state.pluginDetails.clear();
+}
+
+async function refreshDrafts() {
+  const response = await api.drafts();
+  state.drafts = response.result.items || [];
+}
+
+async function getPluginDetail(pluginRef) {
+  const key = `${pluginRef.id}@${pluginRef.version}`;
+  if (state.pluginDetails.has(key)) return state.pluginDetails.get(key);
+  try {
+    const response = await api.plugin(pluginRef.id, pluginRef.version);
+    const detail = response.result.resource;
+    state.pluginDetails.set(key, detail);
+    return detail;
+  } catch (error) {
+    if (error.status === 404) {
+      state.pluginDetails.set(key, null);
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function loadDraftDetails(draft) {
+  if (!draft) return;
+  for (const node of draft.nodes || []) {
+    try {
+      await getPluginDetail(node.plugin);
+    } catch {
+      // The panel renders a recoverable missing-plugin state; initialization
+      // itself must keep working when one draft references an absent plugin.
+    }
+  }
+}
+
+function currentDraft() {
+  return state.draft;
+}
+
+function selectedNode() {
+  if (!state.draft) return null;
+  const wanted = state.selectedNodeId || state.route.nodeId;
+  return state.draft.nodes.find((node) => node.id === wanted) || state.draft.nodes[0] || null;
+}
+
+async function reloadCurrentDraft() {
+  const id = state.route.draftId || (state.draft && state.draft.id);
+  if (!id) return;
+  try {
+    const response = await api.draft(id);
+    state.draft = response.result.resource;
+    state.selectedNodeId = state.route.nodeId || state.draft.nodes[0]?.id || null;
+    await loadDraftDetails(state.draft);
+    state.dirty = false;
+    state.validations.clear();
+    state.previews.forEach(clearPreviewTimer);
+    state.previews.clear();
+    state.versionPrompt = null;
+    setBanner(null);
+    render();
+  } catch (error) {
+    setBanner({ tone: "error", text: `重新加载草稿失败：${error.code} ${error.message || ""}` });
+  }
+}
+
+function updateSession() {
+  sessionEl.replaceChildren();
+  if (state.bootError) {
+    sessionEl.appendChild(h("span", { class: "pill" }, h("span", { class: "dot offline" }), "Studio 离线"));
+    return;
+  }
+  const target = state.boot?.target;
+  if (!target) return;
+  sessionEl.appendChild(h("span", { class: "pill" }, h("span", { class: "dot" }), "Coordinator ", h("strong", { text: target.nodeId })));
+  sessionEl.appendChild(h("span", { class: "pill" }, "身份 ", h("strong", { text: target.identity }), h("span", { class: "muted", text: ` · ${target.role}` })));
+  if (state.catalogRevision !== null) {
+    sessionEl.appendChild(h("span", { class: "pill", title: "插件目录修订号；新增或启停插件后点击“刷新目录”" }, "目录修订 ", h("strong", { text: String(state.catalogRevision) })));
+  }
+}
+
+function updateNav() {
+  document.querySelectorAll("[data-nav]").forEach((link) => {
+    link.classList.toggle("active", link.dataset.nav === state.route.view);
+  });
+}
+
+function renderOffline() {
+  const error = state.bootError;
+  const action = h("button", { class: "btn primary", type: "button", onClick: retryBoot, text: "重新连接" });
+  const code = error?.code || "service_unavailable";
+  const detail = error?.message || "无法连接本地 Coordinator 的管理接口。";
+  viewEl.replaceChildren(
+    h("section", { class: "card card-pad stack", "data-testid": "offline-view" },
+      h("p", { class: "eyebrow", text: "F06 · STUDIO" }),
+      h("h1", { text: "Studio 暂时无法连接 Coordinator" }),
+      h("div", { class: "notice error" },
+        h("div", {}, h("strong", { text: `${code} ` }), detail,
+          h("div", { class: "small muted", text: "请确认 Coordinator 已启动、配置文件路径正确，且 management 配置与令牌文件有效。" }))),
+      h("div", { class: "small muted" }, "启动示例：cargo run --locked --bin flowra-studio -- --config run/cluster/coordinator.json --listen 127.0.0.1:9752"),
+      h("div", { class: "row" }, action)
+    )
+  );
+}
+
+async function retryBoot() {
+  state.bootError = null;
+  state.boot = null;
+  viewEl.replaceChildren(h("section", { class: "loading-card" }, h("h1", { text: "正在重新连接" }), h("p", { class: "muted", text: "读取本地 Coordinator 与插件目录…" })));
+  await init();
+}
+
+let bootPromise = null;
+async function init() {
+  try {
+    const response = await api.studio();
+    state.boot = response.result;
+    state.bootError = null;
+    await Promise.all([refreshPlugins(), refreshDrafts()]);
+    render();
+    await onRoute();
+  } catch (error) {
+    state.bootError = error;
+    state.boot = null;
+    render();
+  }
+}
+
+async function onRoute() {
+  state.route = parseRoute();
+  updateNav();
+  if (state.bootError) { render(); return; }
+  try {
+    if (state.route.view === "builder") {
+      if (state.route.draftId) {
+        if (!state.draft || state.draft.id !== state.route.draftId) {
+          state.loadingDraft = true;
+          render();
+          try {
+            const response = await api.draft(state.route.draftId);
+            state.draft = response.result.resource;
+            state.selectedNodeId = state.route.nodeId || state.draft.nodes[0]?.id || null;
+            await loadDraftDetails(state.draft);
+            state.dirty = false;
+            state.versionPrompt = null;
+          } catch (error) {
+            state.draft = null;
+            setBanner({ tone: "error", text: `打开草稿失败：${error.code} ${error.message || ""}` });
+          } finally {
+            state.loadingDraft = false;
+          }
+        } else if (state.route.nodeId) {
+          state.selectedNodeId = state.route.nodeId;
+        }
+      }
+      render();
+    } else if (state.route.view === "drafts") {
+      await refreshDrafts();
+      render();
+    } else if (state.route.view === "nodes") {
+      await refreshNodes();
+      render();
+    }
+  } catch (error) {
+    setBanner({ tone: "error", text: `加载失败：${error.code} ${error.message || ""}` });
+    render();
+  }
+}
+
+async function refreshNodes() {
+  state.nodesLoading = true;
+  state.nodesError = null;
+  try {
+    const response = await api.nodes();
+    state.nodes = response.result.items || [];
+  } catch (error) {
+    state.nodesError = error;
+    state.nodes = [];
+  } finally {
+    state.nodesLoading = false;
+  }
+}
+
+function render() {
+  updateSession();
+  renderBanner();
+  renderToast();
+  viewEl.replaceChildren();
+  if (state.bootError) { renderOffline(); return; }
+  if (state.route.view === "builder") renderBuilder();
+  else if (state.route.view === "drafts") renderDrafts();
+  else renderNodes();
+}
+
+/* ------------------------------ Builder ------------------------------ */
+
+function renderBuilder() {
+  const head = h("div", { class: "page-head" },
+    h("div", {},
+      h("p", { class: "eyebrow", text: "F06 · STUDIO" }),
+      h("h1", { text: "节点编辑" }),
+      h("p", { text: "从插件目录添加节点，按描述生成动态表单；保存草稿后可重新打开，并在独立 Worker 上运行受限预览。" })),
+    h("div", { class: "head-actions" },
+      h("button", { class: "btn", type: "button", onClick: refreshCatalogAndRender, "data-testid": "refresh-catalog", text: "刷新目录" }),
+      h("button", { class: "btn", type: "button", onClick: newDraft, "data-testid": "new-draft", text: "新建草稿" }))
+  );
+  const catalog = h("aside", { class: "card catalog-panel", "aria-label": "插件目录" },
+    h("div", { class: "catalog-head" },
+      h("div", { class: "row between" }, h("h2", { text: "插件目录" }), h("span", { class: "badge accent", text: `${state.plugins.length} 个版本` })),
+      h("input", { class: "search-input", type: "search", placeholder: "搜索名称、ID、类别或说明…", "aria-label": "搜索插件目录", value: state.search, onInput: (event) => { state.search = event.target.value; renderCatalogList(); } })
+    ),
+    h("div", { class: "catalog-scroll", id: "catalog-scroll" })
+  );
+  const editor = h("section", { class: "editor-column", "aria-label": "草稿编辑" });
+  if (!state.draft) {
+    if (state.loadingDraft) editor.appendChild(h("div", { class: "card card-pad muted", text: "正在读取草稿…" }));
+    else editor.appendChild(renderNoDraft());
+  } else {
+    editor.appendChild(renderDraftBar());
+    editor.appendChild(renderNodeStrip());
+    editor.appendChild(renderNodePanel());
+  }
+  viewEl.appendChild(head);
+  viewEl.appendChild(h("div", { class: "builder-grid" }, catalog, editor));
+  renderCatalogList();
+}
+
+function renderNoDraft() {
+  return h("div", { class: "card empty-state", "data-testid": "no-draft" },
+    h("h2", { text: "还没有打开草稿" }),
+    h("p", { text: "从左侧插件目录点击“添加节点”会自动创建并保存草稿；也可以新建一个空白草稿，或从草稿列表重新打开已有工作。" }),
+    h("div", { class: "actions" },
+      h("button", { class: "btn primary", type: "button", onClick: newDraft, text: "新建草稿" }),
+      h("a", { class: "btn", href: "#/drafts", text: "查看草稿列表" }))
+  );
+}
+
+function renderCatalogList() {
+  const scroll = document.getElementById("catalog-scroll");
+  if (!scroll) return;
+  scroll.replaceChildren();
+  const query = state.search.trim().toLowerCase();
+  const filtered = state.plugins.filter((plugin) => !query || [plugin.name, plugin.id, plugin.version, plugin.category, plugin.description].some((value) => String(value || "").toLowerCase().includes(query)));
+  if (filtered.length === 0) {
+    scroll.appendChild(h("div", { class: "empty-state small" },
+      h("p", { text: state.plugins.length === 0 ? "插件目录为空。请在 Coordinator 安装插件后刷新目录。" : "没有匹配的插件版本。" }),
+      h("p", { class: "small", text: "安装命令示例：flowra --config run/cluster/coordinator.json invoke plugins.install --request-id install-01 --json <<< '{\"path\":\"examples/plugins/normalize\"}'" })
+    ));
+    return;
+  }
+  const placements = [...new Set(filtered.map((plugin) => plugin.placement))];
+  for (const placement of placements) {
+    const header = h("div", { class: "catalog-group-title" }, h("span", { text: placementLabel(placement) }), h("span", { text: `${filtered.filter((p) => p.placement === placement).length} 项` }));
+    scroll.appendChild(header);
+    const categories = [...new Set(filtered.filter((p) => p.placement === placement).map((p) => p.category))];
+    for (const category of categories) {
+      scroll.appendChild(h("div", { class: "catalog-category", text: category }));
+      for (const plugin of filtered.filter((p) => p.placement === placement && p.category === category)) {
+        const addDisabled = !plugin.enabled;
+        const card = h("article", { class: "plugin-card", "data-testid": `plugin-card-${plugin.id}@${plugin.version}` },
+          h("div", { class: "row between" },
+            h("span", { class: "plugin-title", text: plugin.name }),
+            !plugin.enabled ? h("span", { class: "badge warn", text: "已停用" }) : null),
+          h("div", { class: "plugin-meta" },
+            h("span", { class: "badge muted mono", text: plugin.id }),
+            h("span", { class: "badge accent", text: `v${plugin.version}` }),
+            h("span", { class: "badge info", text: pluginTypeLabel(plugin.type) })),
+          h("p", { class: "desc", text: plugin.description }),
+          h("div", { class: "digest", title: `SHA-256 ${plugin.digest}`, text: `sha256:${shortDigest(plugin.digest)}` }),
+          h("div", { class: "plugin-foot" },
+            h("span", { class: "small muted", text: plugin.permissions?.length ? `权限：${plugin.permissions.join("、")}` : "无需额外宿主权限" }),
+            h("button", { class: "btn small primary", type: "button", disabled: addDisabled, "data-testid": `add-node-${plugin.id}@${plugin.version}`, onClick: () => addPluginNode(plugin), text: addDisabled ? "不可添加" : "添加节点" }))
+        );
+        scroll.appendChild(card);
+      }
+    }
+  }
+}
+
+async function refreshCatalogAndRender() {
+  try {
+    await refreshPlugins();
+    await refreshDrafts();
+    await loadDraftDetails(state.draft);
+    setToast(`目录已刷新：${state.plugins.length} 个版本`, "ok");
+    render();
+  } catch (error) {
+    setBanner({ tone: "error", text: `刷新目录失败：${error.code} ${error.message || ""}` });
+  }
+}
+
+async function newDraft() {
+  try {
+    const response = await api.createDraft({ name: "未命名草稿", nodes: [], edges: [] });
+    state.draft = response.result;
+    state.selectedNodeId = null;
+    state.dirty = false;
+    state.versionPrompt = null;
+    clearAllPreviews();
+    state.validations.clear();
+    setBanner(null);
+    history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id }));
+    state.route = parseRoute();
+    await refreshDrafts();
+    render();
+    setToast("已创建草稿", "ok");
+  } catch (error) {
+    setBanner({ tone: "error", text: `新建草稿失败：${error.code} ${error.message || ""}` });
+  }
+}
+
+function renderDraftBar() {
+  const nameInput = h("input", { class: "draft-name-input", type: "text", maxlength: "120", value: state.draft.name, placeholder: "草稿名称", "aria-label": "草稿名称", "data-testid": "draft-name", onInput: (event) => { state.draft.name = event.target.value; markDirty(); } });
+  const saveState = h("span", { class: "save-state", id: "save-state" });
+  const saveButton = h("button", { class: "btn primary", type: "button", id: "save-draft", "data-testid": "save-draft", onClick: saveDraft, text: "保存草稿" });
+  const bar = h("div", { class: "card draft-bar" },
+    nameInput,
+    h("span", { class: "badge", id: "draft-revision", text: `修订 ${state.draft.revision}` }),
+    h("span", { class: "badge muted mono", title: state.draft.id, text: state.draft.id }),
+    saveState,
+    saveButton
+  );
+  queueMicrotask(updateSaveState);
+  return bar;
+}
+
+function updateSaveState() {
+  const el = document.getElementById("save-state");
+  const button = document.getElementById("save-draft");
+  if (el) {
+    if (state.saving) { el.textContent = "正在保存…"; el.className = "save-state"; }
+    else if (state.dirty) { el.textContent = "有未保存更改"; el.className = "save-state dirty"; }
+    else { el.textContent = "已保存"; el.className = "save-state"; }
+  }
+  if (button) { button.disabled = state.saving; button.textContent = state.saving ? "保存中…" : "保存草稿"; }
+  const rev = document.getElementById("draft-revision");
+  if (rev && state.draft) rev.textContent = `修订 ${state.draft.revision}`;
+}
+
+function markDirty() {
+  state.dirty = true;
+  updateSaveState();
+}
+
+async function saveDraft() {
+  if (!state.draft || state.saving) return false;
+  if (!state.draft.name || !state.draft.name.trim()) {
+    setBanner({ tone: "error", text: "草稿名称不能为空。" });
+    return false;
+  }
+  state.saving = true;
+  updateSaveState();
+  try {
+    const payload = { name: state.draft.name, nodes: state.draft.nodes, edges: state.draft.edges || [], expectedRevision: state.draft.revision };
+    const response = await api.updateDraft(state.draft.id, payload);
+    state.draft = response.result;
+    state.dirty = false;
+    setBanner(null);
+    await refreshDrafts();
+    updateSaveState();
+    setToast("草稿已保存", "ok");
+    return true;
+  } catch (error) {
+    if (error.code === "draft_conflict") {
+      setBanner({ tone: "error", text: "草稿已被其他会话更新，当前修改尚未保存。为避免覆盖，请重新加载草稿后再编辑。", action: "reload-draft" });
+    } else {
+      setBanner({ tone: "error", text: `保存失败：${error.code}${error.message ? ` — ${error.message}` : ""}` });
+    }
+    return false;
+  } finally {
+    state.saving = false;
+    updateSaveState();
+  }
+}
+
+function renderNodeStrip() {
+  if (!state.draft.nodes.length) {
+    return h("div", { class: "card card-pad small muted", "data-testid": "node-strip-empty", text: "此草稿还没有节点。在左侧选择插件并点击“添加节点”。" });
+  }
+  const strip = h("div", { class: "nodes-strip", "aria-label": "草稿节点列表", "data-testid": "node-strip" });
+  for (const node of state.draft.nodes) {
+    const summary = state.plugins.find((p) => p.id === node.plugin.id && p.version === node.plugin.version);
+    const name = summary ? summary.name : "未安装插件";
+    const validation = state.validations.get(node.id);
+    const preview = state.previews.get(node.id);
+    let dotClass = "state-dot";
+    if (validation?.status === "error" || preview?.status === "Failed") dotClass += " danger";
+    else if (preview && !isTerminal(preview.status) && preview.status !== "error") dotClass += " warn";
+    else if (validation?.status !== "ok") dotClass += " warn";
+    strip.appendChild(h("button", {
+      class: `node-pill ${selectedNode()?.id === node.id ? "active" : ""}`,
+      type: "button", "data-testid": `node-pill-${node.id}`,
+      onClick: () => selectNode(node.id),
+    }, h("span", { class: dotClass }), `${name} · ${node.plugin.version}`, h("span", { class: "muted mono", text: node.id })));
+  }
+  return strip;
+}
+
+function selectNode(id) {
+  state.selectedNodeId = id;
+  state.versionPrompt = null;
+  history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id, nodeId: id }));
+  state.route = parseRoute();
+  render();
+}
+
+function renderNodePanel() {
+  const node = selectedNode();
+  if (!node) {
+    return h("div", { class: "card empty-state", "data-testid": "no-node-selected" },
+      h("h2", { text: "从插件目录添加一个节点" }),
+      h("p", { text: "选择左侧插件后，表单会按 plugin.toml 与 schema.json 自动生成。节点 ID、插件版本与原始配置会随草稿保存。" }));
+  }
+  const detail = state.pluginDetails.get(`${node.plugin.id}@${node.plugin.version}`) || null;
+  const panel = h("article", { class: "card card-pad node-panel", "data-testid": "node-panel" });
+  const summary = state.plugins.find((p) => p.id === node.plugin.id && p.version === node.plugin.version);
+  const title = summary?.name || node.plugin.id;
+  const versions = state.plugins.filter((p) => p.id === node.plugin.id).map((p) => p.version);
+  if (!versions.includes(node.plugin.version)) versions.unshift(node.plugin.version);
+  const versionSelect = h("select", { class: "input", "aria-label": "插件版本", "data-testid": "version-select", onChange: (event) => requestVersionSwitch(node, event.target.value) },
+    ...versions.map((version) => h("option", { value: version, selected: version === node.plugin.version, text: state.plugins.some((p) => p.id === node.plugin.id && p.version === version) ? `v${version}` : `v${version}（未安装）` })));
+  const head = h("div", { class: "panel-head" },
+    h("div", {},
+      h("div", { class: "title-row" },
+        h("h2", { text: title }),
+        h("span", { class: "badge accent mono", text: node.plugin.id }),
+        h("span", { class: "badge info", text: pluginTypeLabel(detail?.type || summary?.type) }),
+        h("span", { class: "badge muted mono", text: node.id })),
+      h("div", { class: "sub", text: detail?.description || "目录中缺少这个插件版本；草稿原始配置仍被保留。" })),
+    h("div", { class: "row" },
+      h("label", { class: "small muted", for: "version-select" }, "版本"),
+      versionSelect)
+  );
+  panel.appendChild(head);
+
+  if (state.versionPrompt && state.versionPrompt.nodeId === node.id) panel.appendChild(renderVersionPrompt());
+
+  if (!detail) {
+    panel.appendChild(h("div", { class: "notice warn", "data-testid": "missing-plugin" },
+      h("div", {}, h("strong", { text: "插件版本未安装。 " }), "表单描述不可用，配置保持原样且不会重置。请安装对应 id@version 后点击“刷新目录”，或在上方切换到已安装版本。" )));
+    panel.appendChild(renderRawConfig(node));
+    return panel;
+  }
+
+  const sample = ensureSample(node, detail);
+  const fields = detail.form?.fields || [];
+  const form = h("div", { class: "form-grid", "data-testid": "plugin-form" });
+  for (const field of fields) form.appendChild(renderField(node, field, sample));
+  panel.appendChild(form);
+
+  const unknownKeys = Object.keys(node.config || {}).filter((key) => !fields.some((field) => field.key === key));
+  if (unknownKeys.length) {
+    panel.appendChild(h("div", { class: "section-title" }, h("h3", { text: "草稿保留的未声明字段" })));
+    panel.appendChild(h("div", { class: "unknown-box", "data-testid": "unknown-config" },
+      h("div", { text: "这些字段不在当前表单描述中。草稿会原样保留；校验或预览时若插件不接受它们，会返回可定位的错误。" }),
+      ...unknownKeys.map((key) => h("div", { class: "mono", text: `${key}: ${JSON.stringify(node.config[key])}` }))));
+  }
+
+  panel.appendChild(h("div", { class: "section-title" }, h("h3", { text: "示例输入（仅用于校验与预览）" })));
+  panel.appendChild(renderSampleInput(node, detail, sample));
+  panel.appendChild(h("div", { class: "notice info", role: "note" },
+    h("div", {}, h("strong", { text: "预览保持只读。 " }), "预览只运行数据源或转换算子，不会实例化写入端，也不会修改任何目标；执行由匹配的独立 Worker 完成，并受 32 KiB 传输与燃料上限约束。" )));
+  panel.appendChild(h("div", { class: "validation-block", id: "validation-summary", "data-testid": "validation-summary" }));
+  panel.appendChild(h("div", { class: "actions-row" },
+    h("button", { class: "btn", type: "button", id: "btn-validate", "data-testid": "validate-button", onClick: () => validateAndUpdate(node.id), text: "校验配置" }),
+    h("button", { class: "btn primary", type: "button", id: "btn-preview", "data-testid": "preview-button", onClick: () => startPreview(node.id), text: "运行预览" }),
+    h("button", { class: "btn ghost danger", type: "button", "data-testid": "remove-node", onClick: () => removeNode(node.id), text: "移除节点" })
+  ));
+  panel.appendChild(h("div", { class: "preview-panel", id: "preview-container", "data-testid": "preview-panel" }));
+  queueMicrotask(() => {
+    updateValidationDom(node.id);
+    updatePreviewDom(node.id);
+    updateEditorButtons(node.id);
+  });
+  return panel;
+}
+
+function renderVersionPrompt() {
+  const prompt = state.versionPrompt;
+  const lines = [];
+  if (prompt.diff.added.length) lines.push(h("div", {}, h("strong", { text: "新增字段：" }), prompt.diff.added.join("、")));
+  if (prompt.diff.removed.length) lines.push(h("div", {}, h("strong", { text: "移除字段（草稿仍保留原值）：" }), prompt.diff.removed.join("、")));
+  if (prompt.diff.changed.length) lines.push(h("div", {}, h("strong", { text: "类型或默认值变化：" }), prompt.diff.changed.join("、")));
+  if (!lines.length) lines.push(h("div", { text: "两个版本的表单字段描述相同。" }));
+  return h("div", { class: "notice warn", "data-testid": "version-prompt" },
+    h("div", { class: "grow" },
+      h("strong", { text: `切换到 v${prompt.to}？` }),
+      h("div", { class: "small", text: "请先确认配置影响；切换后草稿保留原始配置与未识别字段，不会静默重置。" }),
+      ...lines),
+    h("div", { class: "row" },
+      h("button", { class: "btn small primary", type: "button", "data-testid": "confirm-version-switch", onClick: confirmVersionSwitch, text: "确认切换" }),
+      h("button", { class: "btn small", type: "button", onClick: cancelVersionSwitch, text: "取消" })));
+}
+
+async function requestVersionSwitch(node, version) {
+  if (version === node.plugin.version) return;
+  try {
+    const detail = await getPluginDetail({ id: node.plugin.id, version });
+    const current = await getPluginDetail(node.plugin);
+    if (!detail) {
+      setToast("目标版本未安装，无法切换；请先安装插件并刷新目录。", "error");
+      render();
+      return;
+    }
+    const oldFields = new Map(((current && current.form && current.form.fields) || []).map((field) => [field.key, field]));
+    const newFields = new Map(((detail.form && detail.form.fields) || []).map((field) => [field.key, field]));
+    const diff = { added: [], removed: [], changed: [] };
+    for (const key of newFields.keys()) if (!oldFields.has(key)) diff.added.push(key);
+    for (const [key, field] of oldFields) {
+      if (!newFields.has(key)) diff.removed.push(key);
+      else if (JSON.stringify(field) !== JSON.stringify(newFields.get(key))) diff.changed.push(key);
+    }
+    state.versionPrompt = { nodeId: node.id, from: node.plugin.version, to: version, diff };
+    render();
+  } catch (error) {
+    setBanner({ tone: "error", text: `读取插件版本失败：${error.code} ${error.message || ""}` });
+  }
+}
+
+function confirmVersionSwitch() {
+  const prompt = state.versionPrompt;
+  const node = state.draft?.nodes.find((item) => item.id === prompt?.nodeId);
+  if (!prompt || !node) return;
+  node.plugin.version = prompt.to;
+  state.versionPrompt = null;
+  state.validations.delete(node.id);
+  resetPreview(node.id);
+  markDirty();
+  render();
+  setToast(`已切换到 v${prompt.to}；保存草稿后保留该版本选择。`, "ok");
+}
+
+function cancelVersionSwitch() {
+  state.versionPrompt = null;
+  render();
+}
+
+function fieldValue(field, config) {
+  if (Object.prototype.hasOwnProperty.call(config, field.key)) return config[field.key];
+  if (Object.prototype.hasOwnProperty.call(field, "default") && field.default !== null && field.default !== undefined) return field.default;
+  return "";
+}
+
+function displayText(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function sampleFromState(node) {
+  return state.samples.get(node.id);
+}
+
+function sampleValue(sample) {
+  const text = sample?.text?.trim() || "{}";
+  return JSON.parse(text);
+}
+
+function columnOptions(node, sample) {
+  try {
+    const value = sampleValue(sample);
+    const records = Array.isArray(value) ? value : Array.isArray(value?.records) ? value.records : [];
+    const first = records.find((record) => record && typeof record === "object" && !Array.isArray(record));
+    return first ? Object.keys(first) : [];
+  } catch {
+    return [];
+  }
+}
+
+function ensureSample(node, detail) {
+  if (!state.samples.has(node.id)) {
+    const operation = detail.kind === "source" || detail.type === "source" ? "discover" : "transform";
+    let input = {};
+    if (detail.type === "transform") {
+      const record = { id: 1, name: "  Ada  ", text: "  sample text  " };
+      for (const field of detail.form?.fields || []) {
+        if (field.component === "column-select") {
+          const selected = node.config?.[field.key];
+          if (typeof selected === "string" && selected && !(selected in record)) record[selected] = "  sample  ";
+        }
+      }
+      input = { records: [record] };
+    }
+    state.samples.set(node.id, { text: JSON.stringify(input, null, 2), operation });
+  }
+  return state.samples.get(node.id);
+}
+
+function fieldPathMatches(errorPath, key) {
+  return errorPath === `/config/${key}` || errorPath.startsWith(`/config/${key}/`);
+}
+
+function fieldErrorFor(nodeId, key) {
+  const validation = state.validations.get(nodeId);
+  const node = state.draft?.nodes.find((item) => item.id === nodeId);
+  if (!validation || validation.status !== "error" || !node) return null;
+  const errorPath = validation.error.path || "";
+  if (fieldPathMatches(errorPath, key)) return validation.error;
+  // Host form validation points at /input/records/<i>/<selected-column>. Map
+  // that back to the column-select field that selected the missing column.
+  if (errorPath.startsWith("/input/records/")) {
+    const parts = errorPath.split("/");
+    const column = decodePointer(parts[4] || "");
+    const detail = state.pluginDetails.get(`${node.plugin.id}@${node.plugin.version}`);
+    const field = (detail?.form?.fields || []).find((item) => item.key === key);
+    if (field?.component === "column-select" && node.config?.[key] === column) return validation.error;
+  }
+  return null;
+}
+
+function decodePointer(text) {
+  return text.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+function renderField(node, field, sample) {
+  const value = fieldValue(field, node.config || {});
+  const wrapper = h("div", { class: "field", "data-field": field.key });
+  const label = h("label", { for: `field-${node.id}-${field.key}` },
+    field.label || field.key,
+    field.required ? h("span", { class: "req", title: "必填", text: "*" }) : null,
+    h("span", { class: "badge muted", text: field.component }));
+  const hint = h("div", { class: "hint", text: `字段键：${field.key}` });
+  const errorSlot = h("div", { class: "field-error", "data-error-for": field.key, role: "alert" });
+  let control;
+  const id = `field-${node.id}-${field.key}`;
+  const commit = (valueToStore, { remove = false } = {}) => {
+    if (remove) delete node.config[field.key];
+    else node.config[field.key] = valueToStore;
+    markDirty();
+    invalidateForEdit(node.id);
+  };
+  if (field.component === "text") {
+    control = h("input", { class: "input", id, type: "text", value: displayText(value), "data-testid": `field-${field.key}`, onInput: (event) => commit(event.target.value) });
+  } else if (field.component === "number") {
+    control = h("input", { class: "input", id, type: "number", step: "any", value: value === "" || value === null || value === undefined ? "" : String(value), "data-testid": `field-${field.key}`, onInput: (event) => {
+      const raw = event.target.value;
+      if (raw === "") commit(null, { remove: true });
+      else { const number = Number(raw); commit(Number.isFinite(number) ? number : raw); }
+    } });
+  } else if (field.component === "column-select") {
+    const options = columnOptions(node, sample);
+    const current = typeof value === "string" ? value : "";
+    control = h("select", { id, "data-testid": `field-${field.key}`, "data-field-key": field.key, onChange: (event) => commit(event.target.value) },
+      h("option", { value: "", selected: !current, text: "请选择上游字段…" }),
+      ...options.map((option) => h("option", { value: option, selected: current === option, text: option })),
+      current && !options.includes(current) ? h("option", { value: current, selected: true, text: `${current}（上游不存在）` }) : null);
+  } else if (field.component === "secret-ref") {
+    control = h("input", { class: "input", id, type: "text", value: displayText(value), disabled: true, placeholder: "凭证库尚未启用", "data-testid": `field-${field.key}` });
+    hint.textContent = "凭证通过受控引用管理；F06 尚未接入凭证库，不会要求或显示明文。";
+  } else {
+    control = h("input", { class: "input", id, type: "text", value: displayText(value), "data-testid": `field-${field.key}`, onInput: (event) => commit(event.target.value) });
+  }
+  wrapper.appendChild(label);
+  wrapper.appendChild(control);
+  wrapper.appendChild(hint);
+  wrapper.appendChild(errorSlot);
+  return wrapper;
+}
+
+function refreshColumnSelects(nodeId) {
+  const node = state.draft?.nodes.find((item) => item.id === nodeId);
+  const detail = state.pluginDetails.get(`${node?.plugin.id}@${node?.plugin.version}`);
+  if (!node || !detail) return;
+  const sample = sampleFromState(node);
+  const columns = columnOptions(node, sample);
+  const selects = viewEl.querySelectorAll("select[data-field-key]");
+  for (const select of selects) {
+    const key = select.dataset.fieldKey;
+    const field = (detail.form?.fields || []).find((item) => item.key === key);
+    if (!field) continue;
+    const current = node.config?.[key] ?? field.default ?? "";
+    const options = [...columns];
+    if (current && !options.includes(current)) options.push(current);
+    select.replaceChildren(
+      h("option", { value: "", selected: !current, text: "请选择上游字段…" }),
+      ...options.map((option) => h("option", { value: option, selected: String(current) === option, text: option }))
+    );
+  }
+}
+
+function renderSampleInput(node, detail, sample) {
+  const operationId = `operation-${node.id}`;
+  const operation = sample.operation || "discover";
+  const operationRow = detail.type === "source"
+    ? h("div", { class: "row", style: null },
+        h("label", { for: operationId, class: "small muted", text: "数据源操作" }),
+        h("select", { id: operationId, "data-testid": "source-operation", onChange: (event) => { sample.operation = event.target.value; invalidateForEdit(node.id); } },
+          h("option", { value: "discover", selected: operation === "discover", text: "discover · 发现模式" }),
+          h("option", { value: "read", selected: operation === "read", text: "read · 读取一页" })))
+    : h("div", { class: "small muted", text: "转换算子操作：transform" });
+  const textarea = h("textarea", { id: "sample-input", "aria-label": "示例输入 JSON", "data-testid": "sample-input", spellcheck: "false", onInput: (event) => {
+    sample.text = event.target.value;
+    refreshColumnSelects(node.id);
+    invalidateForEdit(node.id);
+  } });
+  textarea.value = sample.text;
+  return h("div", { class: "field wide" },
+    operationRow,
+    h("label", { for: "sample-input", text: "输入 JSON（不保存到草稿，不传给目标）" }),
+    textarea,
+    h("div", { class: "hint", text: "transform 输入形如 {\"records\":[...]}；数据源可填写分页参数（例如 {\"offset\":0,\"limit\":2}）。" }));
+}
+
+function renderRawConfig(node) {
+  const pre = h("pre", { "data-testid": "raw-config", text: JSON.stringify(node.config || {}, null, 2) });
+  return h("div", {}, h("div", { class: "section-title" }, h("h3", { text: "已保留的原始配置" })), pre);
+}
+
+function currentSampleFor(node, detail) {
+  return ensureSample(node, detail);
+}
+
+function buildJobSpec(node, detail, sample, { forPreview = false } = {}) {
+  const input = sampleValue(sample);
+  const plugin = { id: node.plugin.id, version: node.plugin.version };
+  const spec = { plugin, config: node.config || {}, input };
+  spec.operation = detail.type === "source" ? (sample.operation || "discover") : "transform";
+  if (!forPreview) spec.jobId = `validate-${node.id}`;
+  return spec;
+}
+
+function invalidateForEdit(nodeId) {
+  const node = state.draft?.nodes.find((item) => item.id === nodeId);
+  if (!node) return;
+  state.validations.delete(nodeId);
+  resetPreview(nodeId);
+  updateValidationDom(nodeId);
+  updatePreviewDom(nodeId);
+  updateEditorButtons(nodeId);
+}
+
+function resetPreview(nodeId) {
+  const current = state.previews.get(nodeId);
+  if (current) clearPreviewTimer(current);
+  state.previews.delete(nodeId);
+}
+
+function clearPreviewTimer(preview) {
+  if (preview && preview.timer) clearTimeout(preview.timer);
+}
+
+function clearAllPreviews() {
+  for (const preview of state.previews.values()) clearPreviewTimer(preview);
+  state.previews.clear();
+}
+
+function setValidationError(nodeId, error) {
+  state.validations.set(nodeId, { status: "error", error: { code: error.code || "error", path: error.path, message: error.message } });
+  updateValidationDom(nodeId);
+  updateEditorButtons(nodeId);
+}
+
+async function validateAndUpdate(nodeId) {
+  const node = state.draft?.nodes.find((item) => item.id === nodeId);
+  if (!node) return false;
+  let detail;
+  try { detail = await getPluginDetail(node.plugin); } catch (error) { setValidationError(nodeId, error); return false; }
+  if (!detail) { setValidationError(nodeId, { code: "plugin_not_found", message: `目录中没有 ${node.plugin.id}@${node.plugin.version}，请安装并刷新目录。` }); return false; }
+  const sample = currentSampleFor(node, detail);
+  let spec;
+  try { spec = buildJobSpec(node, detail, sample); } catch (error) { setValidationError(nodeId, { code: "invalid_input", path: "/input", message: "示例输入不是合法 JSON。" }); return false; }
+  state.validations.set(nodeId, { status: "checking" });
+  updateValidationDom(nodeId);
+  updateEditorButtons(nodeId);
+  try {
+    const response = await api.validate(spec);
+    const current = state.draft?.nodes.find((item) => item.id === nodeId);
+    if (!current) return false;
+    state.validations.set(nodeId, { status: "ok", result: response.result });
+    updateValidationDom(nodeId);
+    updateEditorButtons(nodeId);
+    return true;
+  } catch (error) {
+    state.validations.set(nodeId, { status: "error", error: { code: error.code, path: error.path, message: error.message } });
+    updateValidationDom(nodeId);
+    updateEditorButtons(nodeId);
+    return false;
+  }
+}
+
+function waitReasonText(reason) {
+  return {
+    plugin_unavailable: "没有在线 Worker 注册这个插件版本与摘要。请确认插件已启用并在 Worker 上执行 reload，或启动新的 Worker；作业会自动恢复。",
+    placement_unavailable: "执行范围限定的节点当前不可用；不会自动放宽到其他节点。",
+    insufficient_resources: "在线 Worker 的槽位、CPU 或内存余量不足；释放资源或增加容量后会继续调度。",
+    pool_unavailable: "所选资源池没有在线 Worker。",
+    capability_unavailable: "没有声明所需能力或插件约架的在线 Worker。",
+    labels_unavailable: "没有满足标签约束的在线 Worker。",
+    exchange_peer_unavailable: "缺少互信且满足约束的对端 Worker。",
+    no_available_worker: "当前没有在线 Worker。",
+    preferred_unavailable: "优先节点不可用，备份节点也不可用。",
+    preferred_insufficient_resources: "优先节点余量不足且没有合适的备选节点。",
+  }[reason] || `当前等待原因：${reason || "未知"}。`;
+}
+
+function previewStateLabel(status) {
+  return {
+    submitting: "提交中",
+    Pending: "等待调度",
+    Reserving: "预留资源",
+    Starting: "启动中",
+    Running: "运行中",
+    Completed: "已完成",
+    Failed: "失败",
+    Cancelled: "已取消",
+    error: "提交失败",
+    query_error: "查询失败",
+  }[status] || status || "未知";
+}
+
+function statusBadgeTone(stateName) {
+  if (stateName === "Completed") return "ok";
+  if (stateName === "Failed") return "danger";
+  if (stateName === "Cancelled") return "muted";
+  if (stateName === "Pending" || stateName === "Reserving" || stateName === "Starting" || stateName === "Running") return "warn";
+  if (stateName === "error" || stateName === "query_error") return "danger";
+  return "info";
+}
+
+function updateValidationDom(nodeId) {
+  if (selectedNode()?.id !== nodeId) return;
+  const summary = document.getElementById("validation-summary");
+  const validation = state.validations.get(nodeId);
+  if (summary) {
+    summary.className = "validation-block";
+    summary.replaceChildren();
+    if (!validation) {
+      summary.appendChild(h("span", { class: "muted", text: "尚未校验。保存草稿不会触发插件执行；点击“校验配置”或“运行预览”进行校验。" }));
+    } else if (validation.status === "checking") {
+      summary.appendChild(h("span", {}, h("span", { class: "spin" }), " 正在校验配置与当前调度约束…"));
+    } else if (validation.status === "ok") {
+      const result = validation.result || {};
+      summary.classList.add("ok");
+      const assign = Array.isArray(result.assignments) && result.assignments.length
+        ? `预计放置：${result.assignments.map((a) => `unit ${a.unit} → ${a.worker}`).join("，")}`
+        : "";
+      summary.appendChild(h("div", { class: "code-line" }, h("span", { class: "badge ok", text: "校验通过" }), result.wouldStart ? h("span", { class: "badge ok", text: "可立即调度" }) : h("span", { class: "badge warn", text: "当前需等待" })));
+      if (result.existing) summary.appendChild(h("div", { class: "small", text: `已存在相同 jobId 的作业，当前状态：${result.state || "—"}` }));
+      else if (result.wouldStart) summary.appendChild(h("div", { class: "small", text: assign || "校验通过。" }));
+      else summary.appendChild(h("div", { class: "small", text: waitReasonText(result.waitReason) }));
+    } else {
+      const error = validation.error || {};
+      summary.classList.add("error");
+      summary.appendChild(h("div", { class: "code-line" }, h("span", { class: "badge danger", text: error.code || "invalid" }), error.path ? h("code", { text: error.path }) : null));
+      if (error.message) summary.appendChild(h("div", { class: "small", text: error.message }));
+      else summary.appendChild(h("div", { class: "small", text: "请根据标出的字段修正后重新校验。" }));
+    }
+  }
+  const wrappers = viewEl.querySelectorAll(".field[data-field]");
+  for (const wrapper of wrappers) {
+    const key = wrapper.dataset.field;
+    const error = fieldErrorFor(nodeId, key);
+    wrapper.classList.toggle("invalid", Boolean(error));
+    const slot = wrapper.querySelector(`[data-error-for="${CSS.escape(key)}"]`);
+    if (slot) {
+      slot.textContent = error ? `${error.code}${error.path ? ` · ${error.path}` : ""}${error.message ? ` — ${error.message}` : ""}` : "";
+      if (error) slot.setAttribute("role", "alert"); else slot.removeAttribute("role");
+    }
+  }
+}
+
+function updateEditorButtons(nodeId) {
+  if (selectedNode()?.id !== nodeId) return;
+  const node = state.draft?.nodes.find((item) => item.id === nodeId);
+  const detail = node ? state.pluginDetails.get(`${node.plugin.id}@${node.plugin.version}`) : null;
+  const validateButton = document.getElementById("btn-validate");
+  const previewButton = document.getElementById("btn-preview");
+  const validation = state.validations.get(nodeId);
+  const preview = state.previews.get(nodeId);
+  if (validateButton) {
+    validateButton.disabled = !detail || validation?.status === "checking";
+    validateButton.textContent = validation?.status === "checking" ? "校验中…" : "校验配置";
+  }
+  if (previewButton) {
+    const active = preview && !isTerminal(preview.status) && preview.status !== "error" && preview.status !== "query_error" && preview.status !== "Completed" && preview.status !== "Cancelled";
+    previewButton.disabled = !detail || validation?.status === "error" || preview?.status === "submitting" || Boolean(active);
+    previewButton.textContent = active ? "预览进行中…" : "运行预览";
+    previewButton.title = validation?.status === "error"
+      ? "当前配置未通过校验；请修正标出的字段后重新校验。"
+      : active
+        ? "已有预览作业正在执行或等待；可等待 Worker 恢复、刷新状态或取消。"
+        : "";
+  }
+}
+
+function updatePreviewDom(nodeId) {
+  if (selectedNode()?.id !== nodeId) return;
+  const container = document.getElementById("preview-container");
+  if (!container) return;
+  const node = state.draft?.nodes.find((item) => item.id === nodeId);
+  if (!node) { container.replaceChildren(); return; }
+  const preview = state.previews.get(nodeId);
+  const head = h("div", { class: "preview-head" }, h("h3", { text: "受限预览结果" }));
+  const body = h("div", { class: "preview-body" });
+  body.appendChild(h("div", { class: "notice info" }, h("div", {}, h("strong", { text: "无目标写入。 " }), "预览只在独立 Worker 上运行 source/transform，不创建目标连接或写入端；返回的样本最多 32 KiB。")));
+
+  if (!preview) {
+    body.appendChild(h("p", { class: "muted small", text: "尚未运行预览。点击“运行预览”后会先校验配置，再把预览作业提交到匹配的 Worker。" }));
+  } else if (preview.status === "submitting") {
+    body.appendChild(h("div", { class: "notice", text: "正在提交预览作业…" }));
+  } else if (preview.status === "error") {
+    body.appendChild(h("div", { class: "notice error" }, h("div", {}, h("strong", { text: `${preview.error?.code || "preview_failed"} ` }), preview.error?.path ? h("code", { text: preview.error.path }) : null, preview.error?.message ? ` — ${preview.error.message}` : "")));
+    body.appendChild(h("div", { class: "actions-row" }, h("button", { class: "btn small primary", type: "button", onClick: () => startPreview(nodeId), text: "重试预览" })));
+  } else if (preview.status === "query_error") {
+    body.appendChild(h("div", { class: "notice error" }, h("div", {}, h("strong", { text: "查询预览状态失败： " }), preview.error?.message || preview.error?.code || "未知错误")));
+    body.appendChild(h("div", { class: "actions-row" }, h("button", { class: "btn small", type: "button", onClick: () => { refreshPreview(nodeId); }, text: "刷新状态" })));
+  } else {
+    const job = preview.job || {};
+    const stateName = job.state || preview.status;
+    const tone = statusBadgeTone(stateName);
+    const meta = h("div", { class: "preview-meta" },
+      h("span", { class: `badge ${tone}`, "data-testid": "preview-status", text: previewStateLabel(stateName) }),
+      job.job_id ? h("span", { class: "badge mono", text: `job ${job.job_id}` }) : null,
+      job.run_id ? h("span", { class: "badge mono", text: `run ${job.run_id}` }) : null,
+      job.generation ? h("span", { class: "badge muted", text: `代次 ${job.generation}` }) : null);
+    body.appendChild(meta);
+    if (["Pending", "Reserving", "Starting", "Running"].includes(stateName)) {
+      body.appendChild(h("div", { class: "notice warn", "data-testid": "preview-wait" },
+        h("div", {}, h("strong", { text: stateName === "Pending" ? "预览作业等待调度。 " : "预览作业已提交，正在执行。 " }), stateName === "Running" ? "匹配的 Worker 正在执行预览。" : waitReasonText(job.reason)),
+        h("div", { class: "small muted", text: job.blocked ? JSON.stringify(job.blocked) : "页面会自动轮询；Worker 恢复后等待中的作业会继续。也可以点击刷新状态。" })));
+      body.appendChild(h("div", { class: "actions-row" },
+        h("button", { class: "btn small", type: "button", "data-testid": "refresh-preview", onClick: () => refreshPreview(nodeId), text: "刷新状态" }),
+        job.run_id ? h("button", { class: "btn small danger", type: "button", onClick: () => cancelPreview(nodeId), text: "取消预览" }) : null));
+    } else if (stateName === "Completed") {
+      renderResult(body, job.result);
+    } else if (stateName === "Failed") {
+      const error = job.error || {};
+      body.appendChild(h("div", { class: "notice error", "data-testid": "preview-error" },
+        h("div", {}, h("strong", { text: `${error.code || "plugin_failed"} ` }), error.path ? h("code", { text: error.path }) : null, error.message ? ` — ${error.message}` : "")));
+      body.appendChild(h("div", { class: "actions-row" }, h("button", { class: "btn small primary", type: "button", onClick: () => startPreview(nodeId), text: "重试预览" })));
+    } else if (stateName === "Cancelled") {
+      body.appendChild(h("div", { class: "notice", text: "预览已取消，资源已释放。" }));
+      body.appendChild(h("div", { class: "actions-row" }, h("button", { class: "btn small primary", type: "button", onClick: () => startPreview(nodeId), text: "再次预览" })));
+    }
+    if (job.result && stateName === "Completed") {
+      body.appendChild(h("details", {}, h("summary", { text: "查看原始结果 JSON" }), h("pre", { text: JSON.stringify(job.result, null, 2) })));
+    }
+  }
+  container.replaceChildren(head, body);
+}
+
+function renderResult(container, result) {
+  if (!result || typeof result !== "object") {
+    container.appendChild(h("div", { class: "notice", text: "插件返回了空结果。" }));
+    return;
+  }
+  if (Array.isArray(result.schema)) {
+    container.appendChild(h("h4", { text: "发现的模式" }));
+    const wrap = h("div", { class: "result-table-wrap" });
+    const table = h("table", { "data-testid": "preview-schema-table" }, h("thead", {}, h("tr", {}, h("th", { text: "列名" }), h("th", { text: "类型" }), h("th", { text: "可空" }))));
+    const tbody = h("tbody");
+    for (const column of result.schema) {
+      tbody.appendChild(h("tr", {}, h("td", { class: "mono", text: displayText(column.name) }), h("td", { text: displayText(column.type) }), h("td", { text: column.nullable === true ? "是" : column.nullable === false ? "否" : "—" })));
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+    if (Array.isArray(result.records)) renderRecords(container, result.records);
+    return;
+  }
+  if (Array.isArray(result.records)) {
+    renderRecords(container, result.records);
+    const extras = [];
+    if ("next" in result) extras.push(`next = ${displayText(result.next)}`);
+    if ("done" in result) extras.push(`done = ${String(result.done)}`);
+    if (extras.length) container.appendChild(h("div", { class: "small muted", text: extras.join(" · ") }));
+    return;
+  }
+  container.appendChild(h("pre", { text: JSON.stringify(result, null, 2) }));
+}
+
+function renderRecords(container, records) {
+  const limit = 100;
+  const shown = records.slice(0, limit);
+  if (records.length > limit) container.appendChild(h("div", { class: "notice warn", text: `结果共 ${records.length} 条，页面仅显示前 ${limit} 条；完整响应仍受 Worker 32 KiB 上限约束。` }));
+  if (shown.length === 0) {
+    container.appendChild(h("div", { class: "empty-state small", text: "本次预览没有返回记录。" }));
+    return;
+  }
+  const columns = [];
+  for (const record of shown) {
+    if (record && typeof record === "object" && !Array.isArray(record)) {
+      for (const key of Object.keys(record)) if (!columns.includes(key)) columns.push(key);
+    }
+  }
+  if (!columns.length) {
+    container.appendChild(h("pre", { text: JSON.stringify(shown, null, 2) }));
+    return;
+  }
+  const table = h("table", { "data-testid": "preview-result-table" }, h("thead", {}, h("tr", {}, ...columns.map((column) => h("th", { class: "mono", text: column })))));
+  const tbody = h("tbody");
+  for (const record of shown) {
+    tbody.appendChild(h("tr", {}, ...columns.map((column) => {
+      const value = record && typeof record === "object" ? record[column] : undefined;
+      return h("td", { class: value !== null && typeof value === "object" ? "mono" : "", text: displayText(value) });
+    })));
+  }
+  table.appendChild(tbody);
+  container.appendChild(h("div", { class: "result-table-wrap" }, table));
+  container.appendChild(h("div", { class: "small muted", text: `显示 ${shown.length} 条${records.length > shown.length ? `，共 ${records.length} 条` : ""}。` }));
+}
+
+async function startPreview(nodeId) {
+  const node = state.draft?.nodes.find((item) => item.id === nodeId);
+  if (!node) return;
+  const current = state.previews.get(nodeId);
+  if (current && ["submitting", "Pending", "Reserving", "Starting", "Running"].includes(current.status)) return;
+  let detail;
+  try { detail = await getPluginDetail(node.plugin); } catch (error) { setPreviewError(nodeId, error); return; }
+  if (!detail) { setPreviewError(nodeId, { code: "plugin_not_found", path: "/plugin", message: `目录中没有 ${node.plugin.id}@${node.plugin.version}，请安装并刷新目录。` }); return; }
+  const sample = currentSampleFor(node, detail);
+  let spec;
+  try { spec = buildJobSpec(node, detail, sample, { forPreview: true }); } catch (error) {
+    state.validations.set(nodeId, { status: "error", error: { code: "invalid_input", path: "/input", message: "示例输入不是合法 JSON。" } });
+    updateValidationDom(nodeId);
+    return;
+  }
+  const validationOk = await validateAndUpdate(nodeId);
+  if (!validationOk) return;
+  const requestId = `studio-${randomHex(12)}`;
+  setPreview(nodeId, { status: "submitting", requestId });
+  try {
+    const response = await api.preview({ ...spec, requestId });
+    const job = response.result;
+    const preview = { status: job.state, job, jobId: job.job_id, runId: job.run_id, requestId, error: null, timer: null };
+    state.previews.set(nodeId, preview);
+    updatePreviewDom(nodeId);
+    updateEditorButtons(nodeId);
+    if (!isTerminal(job.state)) schedulePreviewPoll(nodeId, job.job_id);
+    else if (job.state === "Failed") markPreviewFailure(nodeId, job);
+  } catch (error) {
+    setPreviewError(nodeId, error);
+  }
+}
+
+function setPreviewError(nodeId, error) {
+  resetPreview(nodeId);
+  state.previews.set(nodeId, { status: "error", error: { code: error.code, path: error.path, message: error.message }, timer: null });
+  if (error.kind === "invalid" && error.path) {
+    state.validations.set(nodeId, { status: "error", error: { code: error.code, path: error.path, message: error.message } });
+    updateValidationDom(nodeId);
+  }
+  updatePreviewDom(nodeId);
+  updateEditorButtons(nodeId);
+}
+
+function setPreview(nodeId, preview) {
+  const old = state.previews.get(nodeId);
+  if (old) clearPreviewTimer(old);
+  state.previews.set(nodeId, { ...preview, timer: null });
+  updatePreviewDom(nodeId);
+  updateEditorButtons(nodeId);
+}
+
+function schedulePreviewPoll(nodeId, jobId) {
+  const preview = state.previews.get(nodeId);
+  if (!preview || preview.jobId !== jobId) return;
+  clearPreviewTimer(preview);
+  preview.timer = setTimeout(() => pollPreview(nodeId, jobId), 500);
+}
+
+async function pollPreview(nodeId, jobId) {
+  const preview = state.previews.get(nodeId);
+  if (!preview || preview.jobId !== jobId) return;
+  try {
+    const response = await api.job(jobId);
+    const job = response.result.resource;
+    const current = state.previews.get(nodeId);
+    if (!current || current.jobId !== jobId) return;
+    current.job = job;
+    current.status = job.state;
+    current.error = null;
+    if (isTerminal(job.state)) {
+      current.timer = null;
+      if (job.state === "Failed") markPreviewFailure(nodeId, job);
+      updatePreviewDom(nodeId);
+      updateEditorButtons(nodeId);
+      renderNodeStripRefresh();
+    } else {
+      updatePreviewDom(nodeId);
+      updateEditorButtons(nodeId);
+      schedulePreviewPoll(nodeId, jobId);
+    }
+  } catch (error) {
+    const current = state.previews.get(nodeId);
+    if (!current || current.jobId !== jobId) return;
+    current.status = "query_error";
+    current.error = { code: error.code, message: error.message || error.code };
+    updatePreviewDom(nodeId);
+    updateEditorButtons(nodeId);
+  }
+}
+
+async function refreshPreview(nodeId) {
+  const preview = state.previews.get(nodeId);
+  if (!preview?.jobId) return;
+  clearPreviewTimer(preview);
+  preview.status = preview.job?.state || preview.status;
+  await pollPreview(nodeId, preview.jobId);
+}
+
+function markPreviewFailure(nodeId, job) {
+  const error = job.error || {};
+  if (error && error.path) {
+    state.validations.set(nodeId, { status: "error", error: { code: error.code || "plugin_error", path: error.path, message: error.message } });
+    updateValidationDom(nodeId);
+  }
+}
+
+async function cancelPreview(nodeId) {
+  const preview = state.previews.get(nodeId);
+  if (!preview?.runId) return;
+  try {
+    await api.cancelRun(preview.runId, `studio-cancel-${randomHex(12)}`);
+    clearPreviewTimer(preview);
+    preview.status = preview.job?.state || preview.status;
+    await pollPreview(nodeId, preview.jobId);
+    if (!isTerminal(state.previews.get(nodeId)?.status)) {
+      preview.timer = setTimeout(() => pollPreview(nodeId, preview.jobId), 300);
+    }
+    setToast("已请求取消预览作业", "ok");
+  } catch (error) {
+    setToast(`取消预览失败：${error.code} ${error.message || ""}`, "error");
+  }
+}
+
+function renderNodeStripRefresh() {
+  const existing = document.querySelector("[data-testid='node-strip']");
+  if (!existing || !state.draft) return;
+  const replacement = renderNodeStrip();
+  existing.replaceWith(replacement);
+}
+
+async function removeNode(nodeId) {
+  if (!state.draft) return;
+  const index = state.draft.nodes.findIndex((node) => node.id === nodeId);
+  if (index < 0) return;
+  state.draft.nodes.splice(index, 1);
+  state.draft.edges = (state.draft.edges || []).filter((edge) => edge.from !== nodeId && edge.to !== nodeId);
+  state.samples.delete(nodeId);
+  state.validations.delete(nodeId);
+  resetPreview(nodeId);
+  state.selectedNodeId = state.draft.nodes[0]?.id || null;
+  state.versionPrompt = null;
+  markDirty();
+  await saveDraft();
+  history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id, nodeId: state.selectedNodeId || undefined }));
+  state.route = parseRoute();
+  render();
+}
+
+async function addPluginNode(pluginSummary) {
+  try {
+    let detail = await getPluginDetail(pluginSummary);
+    if (!detail) detail = await getPluginDetail({ id: pluginSummary.id, version: pluginSummary.version });
+    if (!detail) throw new ApiError({ code: "plugin_not_found", message: "插件版本不在目录中。" });
+    if (!state.draft) {
+      const created = await api.createDraft({ name: `${pluginSummary.name} 草稿`, nodes: [], edges: [] });
+      state.draft = created.result;
+      state.dirty = false;
+      state.validations.clear();
+      clearAllPreviews();
+    }
+    const id = nodeIdFor("node");
+    const index = state.draft.nodes.length;
+    const node = {
+      id,
+      plugin: { id: detail.id, version: detail.version },
+      config: {},
+      position: { x: 40 + (index % 4) * 220, y: 40 + Math.floor(index / 4) * 130 },
+    };
+    state.draft.nodes.push(node);
+    state.selectedNodeId = id;
+    state.samples.delete(id);
+    state.validations.delete(id);
+    resetPreview(id);
+    state.versionPrompt = null;
+    state.dirty = true;
+    const saved = await saveDraft();
+    if (!saved) {
+      render();
+      return;
+    }
+    history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id, nodeId: id }));
+    state.route = parseRoute();
+    await refreshDrafts();
+    render();
+    setToast(`已添加节点 ${pluginSummary.name} v${pluginSummary.version}`, "ok");
+  } catch (error) {
+    setBanner({ tone: "error", text: `添加节点失败：${error.code} ${error.message || ""}` });
+    render();
+  }
+}
+
+/* ------------------------------ Drafts ------------------------------ */
+
+function renderDrafts() {
+  viewEl.appendChild(h("div", { class: "page-head" },
+    h("div", {},
+      h("p", { class: "eyebrow", text: "F06 · STUDIO" }),
+      h("h1", { text: "草稿" }),
+      h("p", { text: "草稿保存稳定节点 ID、插件版本、原始配置与边。重新打开时不会因目录变化而重置未知字段。" })),
+    h("div", { class: "head-actions" },
+      h("button", { class: "btn", type: "button", onClick: async () => { await refreshDrafts(); render(); }, text: "刷新" }),
+      h("button", { class: "btn primary", type: "button", onClick: newDraft, text: "新建草稿" }))));
+  viewEl.appendChild(h("div", { class: "toolbar" }, h("span", { class: "muted small", text: `共 ${state.drafts.length} 个草稿` })));
+  if (!state.drafts.length) {
+    viewEl.appendChild(h("div", { class: "card empty-state", "data-testid": "drafts-empty" },
+      h("h2", { text: "还没有草稿" }),
+      h("p", { text: "在“节点编辑”中从插件目录添加节点；草稿会自动保存在本地 Coordinator 的管理数据库中。" }),
+      h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onClick: newDraft, text: "新建草稿" }))));
+    return;
+  }
+  const list = h("div", { class: "draft-list", "data-testid": "draft-list" });
+  for (const draft of state.drafts) {
+    list.appendChild(h("article", { class: "card draft-card", "data-testid": `draft-card-${draft.id}` },
+      h("div", { class: "row between" }, h("h3", { text: draft.name }), h("span", { class: "badge", text: `修订 ${draft.revision}` })),
+      h("div", { class: "meta" }, h("span", { class: "mono", text: draft.id }), h("span", { text: `· ${draft.nodeCount} 个节点` })),
+      h("p", { class: "small muted", text: `最近更新：${formatTime(draft.updatedAtMs)}` }),
+      h("div", { class: "card-actions" },
+        h("a", { class: "btn primary small", href: routeHash("builder", { draftId: draft.id }), "data-testid": `open-draft-${draft.id}`, text: "打开草稿" }))));
+  }
+  viewEl.appendChild(list);
+}
+
+/* ------------------------------- Nodes ------------------------------- */
+
+function renderNodes() {
+  viewEl.appendChild(h("div", { class: "page-head" },
+    h("div", {},
+      h("p", { class: "eyebrow", text: "F06 · STUDIO" }),
+      h("h1", { text: "集群节点" }),
+      h("p", { text: "查看 Coordinator 当前注册的 Worker、资源池、标签、能力与已注册的插件摘要。Worker 自身的执行指标可通过其本地管理 API 查询。" })),
+    h("div", { class: "head-actions" },
+      h("button", { class: "btn", type: "button", onClick: async () => { await refreshNodes(); render(); }, "data-testid": "refresh-nodes", text: state.nodesLoading ? "刷新中…" : "刷新节点" }))));
+  if (state.nodesError) {
+    viewEl.appendChild(h("div", { class: "notice error" }, h("div", {}, h("strong", { text: `${state.nodesError.code} ` }), state.nodesError.message || "读取节点失败。")));
+  }
+  if (state.nodesLoading) {
+    viewEl.appendChild(h("div", { class: "card card-pad muted", text: "正在读取节点…" }));
+    return;
+  }
+  if (!state.nodes.length) {
+    viewEl.appendChild(h("div", { class: "card empty-state", "data-testid": "nodes-empty" },
+      h("h2", { text: "暂无在线 Worker" }),
+      h("p", { text: "启动 Worker 并等待注册完成后刷新。没有匹配 Worker 时预览作业会保持 Pending，并在 Worker 上线或 reload 后自动继续。" }),
+      h("div", { class: "actions small muted" }, "cargo run --locked --bin flowra-worker -- --config run/cluster/worker-a.json --console")));
+    return;
+  }
+  const grid = h("div", { class: "nodes-grid", "data-testid": "nodes-grid" });
+  for (const node of state.nodes) {
+    const resources = node.resources || {};
+    const plugins = resources.plugins || [];
+    const labels = resources.labels || {};
+    const capabilities = resources.capabilities || [];
+    const metrics = h("div", { class: "metric-row" },
+      h("span", { class: "metric" }, "槽位 ", h("strong", { text: String(resources.slots ?? "—") })),
+      h("span", { class: "metric" }, "CPU ", h("strong", { text: `${resources.cpuMillis ?? "—"}m` })),
+      h("span", { class: "metric" }, "内存 ", h("strong", { text: `${resources.memoryMiB ?? "—"} MiB` })));
+    grid.appendChild(h("article", { class: "card node-card", "data-testid": `node-card-${node.id}` },
+      h("div", { class: "node-head" }, h("h3", { class: "mono", text: node.id }), h("span", { class: "badge ok", text: "在线" })),
+      h("div", { class: "small muted mono", text: `session ${String(node.session || "").slice(0, 12)}… · seq ${node.seq ?? "—"}` }),
+      metrics,
+      h("dl", { class: "kv" },
+        h("dt", { text: "资源池" }), h("dd", { text: resources.pool || "—" }),
+        h("dt", { text: "标签" }), h("dd", { class: "chip-list" }, ...(Object.entries(labels).length ? Object.entries(labels).map(([key, value]) => h("span", { class: "badge", text: `${key}:${value}` })) : [h("span", { class: "muted", text: "无" })])),
+        h("dt", { text: "能力" }), h("dd", { class: "chip-list" }, ...(capabilities.length ? capabilities.map((cap) => h("span", { class: "badge accent", text: cap })) : [h("span", { class: "muted", text: "无" })])),
+        h("dt", { text: "已注册插件" }), h("dd", { class: "chip-list" }, ...(plugins.length ? plugins.map((plugin) => h("span", { class: "badge info mono", title: `摘要 ${plugin.digest}`, text: `${plugin.id}@${plugin.version}` })) : [h("span", { class: "muted", text: "尚未注册插件（安装插件后在 Worker 控制台执行 reload）" })]))),
+      h("div", { class: "small muted", text: "节点快照中的 execution 可能为空；请通过该 Worker 的本地管理 API 查看 tasks 与直传指标。" })
+    ));
+  }
+  viewEl.appendChild(grid);
+}
+
+/* ------------------------------- Boot ------------------------------- */
+
+window.addEventListener("hashchange", onRoute);
+window.addEventListener("beforeunload", (event) => {
+  if (state.dirty) { event.preventDefault(); event.returnValue = ""; }
+});
+init();

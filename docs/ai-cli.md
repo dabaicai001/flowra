@@ -2,7 +2,7 @@
 
 [排期](development-plan.md) · [架构](architecture.md) · [插件契约](plugins.md) · [Studio](studio.md)
 
-**同一身份、同一版本、同一环境下，人能在 Flowra 查看什么，AI 就能读取什么。人能完成什么操作，AI 就能完成什么操作，并核对结果。** 这条要求适用于整个产品及后续扩展，覆盖 Studio、管理 API、本地控制台、部署运维工具和插件暴露的能力。**F05a 已交付本机管理 API、统一能力目录与非交互 `flowra` JSON CLI，并补齐 F01–F05 已有能力**（[F05a 实现与取证](f05a.md)、[机器可读覆盖清单](ai-coverage.json)）；现有 `--console` 继续作为开发调试入口。F06 起的页面、真实连接器与后续动作按各自里程碑接入，未实现的不声明支持。
+**同一身份、同一版本、同一环境下，人能在 Flowra 查看什么，AI 就能读取什么。人能完成什么操作，AI 就能完成什么操作，并核对结果。** 这条要求适用于整个产品及后续扩展，覆盖 Studio、管理 API、本地控制台、部署运维工具和插件暴露的能力。**F05a 已交付本机管理 API、统一能力目录与非交互 `flowra` JSON CLI，并补齐 F01–F05 已有能力**（[F05a 实现与取证](f05a.md)、[机器可读覆盖清单](ai-coverage.json)）；现有 `--console` 继续作为开发调试入口。**F06 已把本地 Studio 的插件目录、动态表单、草稿保存/重开、受限只读预览和集群节点列表接入同一管理服务**（[F06 实现与取证](f06.md)），新增 `draft` 资源与 `drafts.save`、`jobs.preview` 操作；真实连接器、运行设置（F06a）和后续动作按各自里程碑接入，未实现的不声明支持。
 
 AI 应能从一个入口自行找到资源、字段含义、关联对象和可用动作，获取当前值与历史，规划修改、执行、观察进度、处理失败、验证效果。不能要求 AI 预先知道资源 ID、解析界面文案、模拟点击、直接改库或依赖某款模型。Studio 仍是面向人的主要入口。
 
@@ -24,7 +24,7 @@ AI 应能从一个入口自行找到资源、字段含义、关联对象和可�
 
 ## 放在 F05 与 F06 之间（F05a 已实现）
 
-F05a 已交付统一能力目录、回环管理接口和非交互 `flowra` JSON CLI，补齐 F01 到 F05 已有功能，包括无控制连接开发模式、各进程健康与确认关闭、校验/提交/取消/状态、直传指标及插件管理。实现采用本地令牌身份（`admin`/`viewer`）、持久幂等索引/操作记录/审计事件流与能力 schema；`docs/ai-coverage.json` 以 29 条可读项、16 条动作映射覆盖 F01–F05a，双向对照目录并通过字段 schema 校验。F06 起每项功能随实现同步交付 AI 入口和测试。未来功能在对应里程碑落地，不能提前声明支持。CLI 先行，可按需要增加 MCP 适配器，共用目录、权限、执行路径和验收用例。无需绑定特定模型。
+F05a 已交付统一能力目录、回环管理接口和非交互 `flowra` JSON CLI，补齐 F01 到 F05 已有功能，包括无控制连接开发模式、各进程健康与确认关闭、校验/提交/取消/状态、直传指标及插件管理。实现采用本地令牌身份（`admin`/`viewer`）、持久幂等索引/操作记录/审计事件流与能力 schema。F06 在此基础上增加草稿资源、草稿幂等保存与受限预览作业操作，浏览器 Studio 通过本机回环 HTTP 代理调用同一管理 API；`docs/ai-coverage.json` 扩展为 **35 条可读项、18 条动作映射**，覆盖 F01–F06，双向对照目录（8/8 资源类型、12/12 操作）并通过字段 schema 校验。F06 起每项功能随实现同步交付 AI 入口和测试。未来功能在对应里程碑落地，不能提前声明支持。CLI 先行，可按需要增加 MCP 适配器，共用目录、权限、执行路径和验收用例。无需绑定特定模型。
 
 ## 发现、调用和验证
 
@@ -36,7 +36,7 @@ F05a 已交付统一能力目录、回环管理接口和非交互 `flowra` JSON 
 
 ## 一次调用的约定
 
-以下命令与字段现已由 F05a 的 `flowra` 实现；其中分配预览、数据预览、暂停/恢复等仍需对应里程碑实现，不会被伪装成成功。在线操作使用共享管理服务。初始化、服务尚未启动和离线诊断通过受权的本地配置校验/发现流程完成，受相同的配置校验与约束；业务执行和数据预览始终由调度选中的独立 Worker 完成。F05a 的具体传输、身份、确认与幂等约定见 [f05a.md](f05a.md)。
+以下命令与字段现已由 `flowra` 实现；其中分配预览、暂停/恢复等仍需对应里程碑实现，不会被伪装成成功。F06 已交付受限数据预览（`jobs.preview`），只接受已启用的 source/transform 插件，`transform` 输入最多 100 条，经调度在匹配 Worker 上执行，受 32 KiB 结果与燃料上限约束，不实例化写入端，详见 [f06.md](f06.md)。在线操作使用共享管理服务。初始化、服务尚未启动和离线诊断通过受权的本地配置校验/发现流程完成，受相同的配置校验与约束；业务执行和数据预览始终由调度选中的独立 Worker 完成。F05a 的具体传输、身份、确认与幂等约定见 [f05a.md](f05a.md)。
 
 ```sh
 flowra capabilities --json
@@ -52,12 +52,22 @@ flowra jobs validate --json < job.json
 flowra jobs submit --json --request-id demo-01 < job.json
 flowra runs status --json --run-id RUN_ID
 flowra runs cancel --json --run-id RUN_ID --request-id demo-stop-01
+flowra invoke jobs.preview --json --request-id preview-01 < preview.json
+flowra invoke drafts.save --json --request-id draft-save-01 < draft.json
+flowra resources list draft --json
 ```
+
+### F06 新增的 AI 入口
+
+- `resources list draft` / `resources get draft <id>`：列表返回摘要，详情返回稳定节点 ID、固定插件 `id@version`、原始配置（包括显式空串、`0`、`false` 与未知字段）、位置、边和修订号。可与 Studio 草稿列表/节点编辑互相核对。
+- `invoke drafts.save --request-id …`：写入草稿；用当前 `expectedRevision` 防止并发覆盖，冲突错误为 `draft_conflict`。相同 requestId/内容重放返回原响应；同键不同内容为 `request_conflict`。保存只做结构校验，不执行插件、不丢弃缺插件草稿的原始配置。
+- `invoke jobs.preview --request-id …`：提交有界预览作业，输出为普通 job 事件（`job_id` 以 `preview-*` 开头，含 `run_id`、`state`、等待原因/分配与结果）。用 `resources get job <job_id>` 或 `runs.status` 轮询；Worker 未注册插件版本时为 `Pending / plugin_unavailable`，Worker 执行 `process.reload`（CLI `invoke process.reload` 在 Worker 上）后作业可继续。预览作业对 Coordinator 而言是真实作业记录与审计，不是直改 Worker。
+- 页面与 AI 共享同一 `drafts.save` / `jobs.preview` 操作和校验路径；浏览器中显示的身份、禁用原因、错误字段、等待指引与 API 错误码对应。F06 的 HTTP/CLI 集成测试和真实浏览器 E2E 的结果见 [f06.md](f06.md)。
 
 当前 `flowra` 默认读取 `run/cluster/coordinator.json`（可用 `--config PATH` 或 `FLOWRA_CONFIG` 覆盖），默认身份 `admin`（`--identity NAME`，或 `FLOWRA_IDENTITY`）；有效身份与令牌文件在进程配置的 `management` 中定义。`--json` 可出现在任意位置，标准输出始终为一个 JSON 对象，日志走标准错误；`capabilities`、`capabilities describe`、`resources list/get`、`invoke`、`operations status`、`events list`、`plugins list/show`、`jobs validate/submit`、`runs status/cancel`、`config validate` 均已提供。`--dry-run` 对写操作只返回预览；需要确认的 `process.shutdown` 还返回一次性 `confirmation.token` 和 `expiresAtMs`，真正执行时用 `--confirm TOKEN`，令牌绑定身份、操作、输入指纹和过期时间。实现响应在 `apiVersion/requestId/ok/result` 或 `error` 之外，invoke 还带 `executionId`，幂等重放带 `replayed: true`。
 
 - 发现接口按调用者权限返回支持的操作、参数模式、资源池、Worker 和算法版本。插件列表返回授权可见的版本、摘要和字段约束，读取描述不执行代码。新增插件不要求修改 CLI。
-- `validate` 只校验配置、引用和调度约束，不占用资源、不启动作业、不写目标。提交再次校验权限与版本。0.1 只开放已实现的任务类型。分配预览、数据预览、暂停和恢复在相应能力验收后才可声明支持。
+- `validate` 只校验配置、引用和调度约束，不占用资源、不启动作业、不写目标。提交再次校验权限与版本。0.1 只开放已实现的任务类型。分配预览、暂停和恢复在相应能力验收后才可声明支持；受限数据预览已在 F06 提供，边界见 [f06.md](f06.md)。
 - `--json` 在标准输出写一个有大小上限的 JSON 对象，日志走标准错误。响应含接口版本、请求标识、成功标志和结果或错误；错误对象含 `code`、`kind`、`retryable`、可选 `message/path/details`。列表按光标分页且 `hasMore` 明确，调用有超时（默认 10 秒，`--timeout-ms` 可调）。成功退出码为 0，输入错误为 2，拒绝访问为 3，暂时不可用为 4，其他失败为 1。查询成功且作业处于 `Pending` 时返回 0 和等待原因。F05a 的实际响应形状、边界和离线/超时错误以 [f05a.md](f05a.md) 为准。
 - 写操作显式指定目标与请求标识。相同主体、操作、请求标识与内容重试返回原结果，同键不同内容返回冲突。响应丢失后可用原键重试，再按返回的运行 ID 查询。取消仅作用于指定运行。读权限不能写入，服务端记录调用者、请求、目标和结果。
 - 凭证通过受控引用和专用密钥管理流程处理。参数、标准输出、日志和审计不含明文密钥。插件说明、数据、日志和错误详情按不可信文本处理，不能触发命令或赋予权限。删除、覆盖、授权和恢复等操作沿用产品自身的权限与确认机制。
@@ -80,7 +90,7 @@ flowra runs cancel --json --run-id RUN_ID --request-id demo-stop-01
 
 ## 验收
 
-**每个版本都要提供完整覆盖清单。** 独立盘点页面、控制台、管理接口、运维工具和插件的所有可读内容与动作，逐项映射到资源类型、操作 ID、输入输出模式、权限、确认要求和自动化用例。对照清单与能力目录做双向检查，避免只用目录验证自身。分别计算可读项和可执行项的覆盖率，二者均须达到 100%。缺少映射、字段、实际调用或结果核对时不得验收。新增、变更、废弃操作同步更新清单与兼容性测试。F05a 的 [覆盖清单](ai-coverage.json) 已覆盖 F01–F05a 的 29 条可读项与 16 条动作映射（目录侧 7/7 资源类型、10/10 操作，字段根与 schema 双向核对）；删除任一映射或翻转确认标志会使 `management::tests::coverage_manifest_matches_catalog_both_ways_and_deletion_fails` 失败。
+**每个版本都要提供完整覆盖清单。** 独立盘点页面、控制台、管理接口、运维工具和插件的所有可读内容与动作，逐项映射到资源类型、操作 ID、输入输出模式、权限、确认要求和自动化用例。对照清单与能力目录做双向检查，避免只用目录验证自身。分别计算可读项和可执行项的覆盖率，二者均须达到 100%。缺少映射、字段、实际调用或结果核对时不得验收。新增、变更、废弃操作同步更新清单与兼容性测试。[覆盖清单](ai-coverage.json) 当前覆盖 F01–F06 的 **35 条可读项与 18 条动作映射**（目录侧 8/8 资源类型、12/12 操作，字段根与 schema 双向核对）；删除任一映射或翻转确认标志会使 `management::tests::coverage_manifest_matches_catalog_both_ways_and_deletion_fails` 失败。F05a 的原始 29/16 条目与说明见 [f05a.md](f05a.md)；F06 的草稿、受限预览、Studio 表单/节点与错误定位条目及证据见 [f06.md](f06.md)。
 
 在隔离环境中用脚本从能力发现开始，逐次启动 CLI，解析退出码和 JSON，核对服务端与实际 Worker 状态。F07 和后续里程碑还要用相同身份双向对照 Studio。以下用例之外，每个模块都要覆盖自己的正常、边界、错误和恢复路径。
 

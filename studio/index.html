@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Flowra Studio</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <a class="brand" href="#/builder" aria-label="Flowra Studio 首页">
+        <span class="brand-mark" aria-hidden="true">F</span>
+        <span class="brand-text"><strong>Flowra Studio</strong><small>本地开发控制台</small></span>
+      </a>
+      <nav class="tabs" aria-label="主导航">
+        <a href="#/builder" data-nav="builder">节点编辑</a>
+        <a href="#/drafts" data-nav="drafts">草稿</a>
+        <a href="#/nodes" data-nav="nodes">集群节点</a>
+      </nav>
+      <div id="session" class="session" aria-live="polite"></div>
+    </header>
+    <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
+    <main id="view" class="view" tabindex="-1">
+      <section class="loading-card">
+        <h1>正在打开 Studio</h1>
+        <p>读取本地 Coordinator 与插件目录…</p>
+      </section>
+    </main>
+    <footer class="footnote">
+      <span>Flowra 0.1 开发预览</span>
+      <span>预览样本只经调度到独立 Worker 执行；不会实例化写入端，也不会修改目标。</span>
+    </footer>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+  <noscript>
+    <p class="noscript">Flowra Studio 需要启用 JavaScript 才能读取目录和编辑草稿。</p>
+  </noscript>
+</body>
+</html>

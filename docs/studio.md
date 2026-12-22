@@ -4,6 +4,8 @@
 
 Studio 是计划中的默认操作入口。用户完成首次同步时无需终端、SQL 或手写配置文件。首屏优先展示需要处理的异常和创建任务入口，已有任务按异常、等待资源、运行中、已暂停、已完成筛选。
 
+> **当前交付范围（F06）**：已实现本地开发版 Studio 的单页 Web 入口 `flowra-studio`，包括插件目录与节点列表、动态表单、草稿保存/重开与乐观并发、版本固定与切换确认、受限只读预览、错误定位和集群 Worker 列表；详见 [F06 实现与验收](f06.md)。本文其余“新建同步”“作业运行设置”“画布”和“任务中心”仍是目标设计，未实现的向导、连接/凭证管理、分配预览、暂停/恢复和回滚不会在页面或 API 中伪装成可用。
+
 ## 新建同步
 
 | 步骤 | 用户操作 | 系统反馈与保护 |
@@ -41,21 +43,33 @@ Studio 是计划中的默认操作入口。用户完成首次同步时无需终�
 4. 保存时写入节点 ID、插件 ID、版本、参数和边。切换插件版本时先预览配置变化；未知字段或缺失插件保持原草稿可读，禁止静默重置。
 5. 新插件启用后按目录修订刷新列表。编辑中的任务保留已选版本，避免后台安装改变当前配置。
 
-### 计划中的管理 API
+### F06 已交付的本地 Studio API
 
-[F05a 的 AI 与自动化 CLI](ai-cli.md) 和 Studio 共用管理服务。每个页面同步提供全部可见信息和可执行动作的机器接口，包括图表数值、画布布局、动态选项、禁用原因和恢复步骤。用同一身份双向验证页面与 AI 的操作结果。下表仅列举部分接口。
+[F05a 的 AI 与自动化 CLI](ai-cli.md) 和 Studio 共用同一管理服务。页面只访问本地 `flowra-studio` 的同源 HTTP 代理；代理固定白名单读取配置中的令牌后调用 Coordinator 的 F05a 单行 JSON 管理协议。AI/脚本仍用 `flowra` 的 `resources`/`invoke` 访问同一资源、权限、幂等与审计，执行和预览不在 Coordinator 或 Studio 内运行。实现、字段与限制见 [f06.md](f06.md)。
 
 | 请求 | 用途 | 约束 |
 | --- | --- | --- |
-| `GET /api/v1/plugins` | 获取目录条目 | 条目沿用插件目录协议，服务端过滤权限 |
+| `GET /api/v1/plugins`、`GET /api/v1/plugins/{id@version}` | 获取插件摘要、目录 `revision` 与表单字段 | 条目沿用插件目录协议；目录描述读取不执行插件代码 |
+| `GET /api/v1/nodes` | 集群 Worker 节点列表 | 展示资源池、标签、能力、资源与已注册插件快照 |
+| `GET /api/v1/drafts`、`POST /api/v1/drafts`、`GET/PUT /api/v1/drafts/{id}` | 列出、新建、读取、保存草稿 | 通过 `resources.list/get draft` 与 `invoke drafts.save`；`PUT` 必须带 `expectedRevision`，冲突返回 `draft_conflict` |
+| `POST /api/v1/jobs/validate` | 校验插件作业草稿与当前调度约束 | 不创建作业、不占用资源；错误码和 `/config/...` / `/input/records/...` 路径回显到表单字段 |
+| `POST /api/v1/jobs/preview` | 提交受限只读预览作业 | 服务端分配 `preview-*` jobId；`transform` 输入最多 100 条；仅启用且已注册 Worker 的 source/transform 经调度执行；无目标写入 |
+| `GET /api/v1/jobs/{id}`、`GET /api/v1/runs/{runId}` | 查询预览/运行状态与等待原因 | 页面轮询；Worker 恢复后等待作业可继续，不静默放宽节点约束 |
+| `POST /api/v1/runs/{runId}/cancel` | 取消指定运行/预览 | 走 `jobs.cancel` 的权限、幂等与审计；只作用于指定运行 |
+| `GET /api/v1/studio` | 读取页面显示的 Coordinator、身份与角色 | Coordinator 离线时返回 `service_unavailable`，静态页面仍可打开并显示重试入口 |
+
+**本地开发边界**：`flowra-studio` 仅接受回环监听地址，默认使用配置中的管理身份文件；浏览器不保存管理令牌，没有登录会话来区分多个浏览器用户，不能当生产服务或经由端口转发暴露。严格 CSP 与不信任文本只作文本节点渲染，是所有动态内容的默认处理规则。
+
+### 后续里程碑计划中的 API
+
+以下接口属于后续设计，未在 F06 交付；字段和语义届时应与 AI 覆盖清单同步更新。
+
+| 请求 | 用途 | 约束 |
+| --- | --- | --- |
 | `POST /api/v1/connections/test` | 测试连接 | 使用凭证引用、限制目标和超时 |
-| `POST /api/v1/jobs/validate` | 校验草稿 | 返回节点、字段、错误代码和修复建议 |
 | `GET /api/v1/scheduling/options` | 查询可选池、节点、资源、优先级及算法 | 按权限过滤，返回算法版本和参数描述 |
 | `POST /api/v1/jobs/placement-preview` | 试算草稿分配 | 返回快照时刻、预计分配和原因，不占用槽位 |
-| `POST /api/v1/jobs/preview` | 样本预览 | 限行、限时、脱敏，不实例化写入端 |
 | `POST /api/v1/jobs/{id}/runs` | 启动发布版本 | 幂等请求键绑定任务与版本 |
-| `GET /api/v1/runs/{id}` | 查询运行状态快照 | 按权限返回等待原因和分配 |
-| `POST /api/v1/runs/{id}/cancel` | 取消指定运行 | 校验权限和幂等键，记录审计 |
 | `GET /api/v1/runs/{id}/events` | 订阅进度和运行事件 | 断线重连后可重新获取状态快照 |
 
 ## Worker 管理
