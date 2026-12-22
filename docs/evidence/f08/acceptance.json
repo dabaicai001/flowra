@@ -3,7 +3,7 @@
   "title": "计划校验、任务版本、分片分配、键控状态、算子状态及定时器",
   "branch": "codex/f08-plan-state",
   "base": "origin/main@c9c0511",
-  "status": "local-pass; remote-ci-pending",
+  "status": "accepted-local-and-remote-ci",
   "environment": {
     "os": "Windows 11",
     "rust": "1.98.0",
@@ -98,7 +98,19 @@
     }
   },
   "aiCoverage": {
-    "scope": ["F01", "F02", "F03", "F03a", "F03b", "F04", "F05", "F05a", "F06", "F06a", "F08"],
+    "scope": [
+      "F01",
+      "F02",
+      "F03",
+      "F03a",
+      "F03b",
+      "F04",
+      "F05",
+      "F05a",
+      "F06",
+      "F06a",
+      "F08"
+    ],
     "readables": 47,
     "actions": 22,
     "resources": 10,
@@ -115,5 +127,20 @@
     "Management store migration from schema 1/2 to 3 adds only the plans table; F07 and older binaries reject the v3 store, so rollback restores the pre-upgrade management backup."
   ],
   "nextTask": "F09: multi-input barriers, shared snapshots, durable commit decisions, recovery and write fencing (after F08 acceptance).",
-  "remoteCi": null
+  "remoteCi": {
+    "workflow": "Rust",
+    "runId": 51020903850,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51020903850",
+    "event": "push",
+    "headSha": "9eccd7a6156b1abfc2a0aa03d99db62dbe70e53a",
+    "status": "completed",
+    "conclusion": "success",
+    "jobs": {
+      "check (windows-latest)": "success",
+      "check (ubuntu-latest)": "success",
+      "studio": "success"
+    }
+  },
+  "codeCommit": "9eccd7a6156b1abfc2a0aa03d99db62dbe70e53a",
+  "cleanup": "No background jobs or fixtures retained; F07 full regression removed its temporary cluster; the kept-tmp directory from diagnosing the skipped-browser run was deleted."
 }
