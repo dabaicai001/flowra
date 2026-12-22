@@ -2,34 +2,60 @@ use super::exchange::Network;
 use super::wire::{Message, Rejection, VERSION, read, write};
 use super::{HANDSHAKE, LEASE, Lease, Result, Shared, before};
 use crate::dispatch::{Executor, Resources};
+use crate::plugin::PluginStore;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_rustls::{TlsConnector, rustls::pki_types::ServerName};
 
-pub(super) async fn connect(
-    address: SocketAddr,
-    tls: TlsConnector,
-    id: String,
-    instance: String,
-    state: Shared,
-    resources: Option<Resources>,
-    exchange: Option<Arc<Network>>,
-) {
+pub(super) struct WorkerConnection {
+    pub address: SocketAddr,
+    pub tls: TlsConnector,
+    pub id: String,
+    pub instance: String,
+    pub state: Shared,
+    pub resources: Option<Resources>,
+    pub plugins: Option<Arc<Mutex<PluginStore>>>,
+    pub exchange: Option<Arc<Network>>,
+    pub reload: Arc<AtomicBool>,
+}
+
+pub(super) async fn connect(setup: WorkerConnection) {
+    let WorkerConnection {
+        address,
+        tls,
+        id,
+        instance,
+        state,
+        mut resources,
+        plugins,
+        exchange,
+        reload,
+    } = setup;
     let mut backoff = 100_u64;
     loop {
+        if let (Some(store), Some(resources)) = (&plugins, &mut resources)
+            && let Ok(store) = store.lock()
+            && let Ok(artifacts) = store.advertised_artifacts()
+        {
+            resources.plugins = artifacts;
+        }
         let result = session(
-            address,
-            &tls,
-            &id,
-            &instance,
-            &state,
-            &mut backoff,
+            SessionContext {
+                address,
+                tls: &tls,
+                id: &id,
+                instance: &instance,
+                state: &state,
+                backoff: &mut backoff,
+                reload: &reload,
+            },
             resources
                 .as_ref()
-                .map(|r| Executor::new(r.clone(), exchange.clone())),
+                .map(|r| Executor::new(r.clone(), exchange.clone(), plugins.clone())),
         )
         .await;
         state.lock().unwrap().last_error = result.err();
@@ -39,15 +65,26 @@ pub(super) async fn connect(
     }
 }
 
-async fn session(
+struct SessionContext<'a> {
     address: SocketAddr,
-    tls: &TlsConnector,
-    id: &str,
-    instance: &str,
-    state: &Shared,
-    backoff: &mut u64,
-    mut executor: Option<Executor>,
-) -> Result<()> {
+    tls: &'a TlsConnector,
+    id: &'a str,
+    instance: &'a str,
+    state: &'a Shared,
+    backoff: &'a mut u64,
+    reload: &'a AtomicBool,
+}
+
+async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) -> Result<()> {
+    let SessionContext {
+        address,
+        tls,
+        id,
+        instance,
+        state,
+        backoff,
+        reload,
+    } = context;
     let resources = executor.as_ref().map(Executor::resources);
     let deadline = Instant::now() + HANDSHAKE;
     let mut stream = before(deadline, async {
@@ -116,6 +153,9 @@ async fn session(
     };
     let mut results = vec![];
     for seq in 1..=u64::MAX {
+        if reload.swap(false, Ordering::Acquire) {
+            return Err("reload_requested");
+        }
         sleep_until(sent + interval).await;
         sent = Instant::now();
         if sent >= expires {

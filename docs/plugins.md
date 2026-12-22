@@ -1,8 +1,8 @@
 # 插件契约与扩展设计
 
-[项目首页](../README.md) · [架构](architecture.md) · [Studio](studio.md)
+[项目首页](../README.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)
 
-目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。以下字段和示例是协议设计草案。
+目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。动态 Studio 表单、CDC、聚合、输出端、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注。当前实现细节和逐项实测见 [F05](f05.md)。
 
 ## 1. 从描述到表单
 
@@ -17,6 +17,8 @@ type = "transform"
 category = "数据清洗"
 description = "选择需要清理首尾空白的字段。"
 sdk_version = 1
+# 仅当插件确实需要宿主能力时才添加：
+# permissions = ["clock"]
 ```
 
 同目录的 `schema.json` 描述表单。
@@ -30,44 +32,30 @@ sdk_version = 1
 }
 ```
 
-Hub 计划返回 `{plugin, placement, form}`。本例的 `placement` 为 `operators`，`form.fields` 保持声明顺序。用户打开“数据清洗 → 规范字段”，页面应依次展示上游字段选择器和默认值为 `clean_name` 的文本框。两个字段的 `key` 重复时，注册阶段应指出冲突并拒绝启用。
+本地目录的 `plugin show ID@VERSION` 返回 `{plugin, placement, form}`；`form.fields` 保持声明顺序。本例的 `placement` 为 `operators`，字段依次为上游字段选择器和默认值为 `clean_name` 的文本框。空目录返回 `plugins: []`；读取清单和表单只解析数据，不实例化插件。
 
-数据源沿用相同的结构。例如一个 MySQL 插件声明 `type = "source"`，Hub 将其放入 `connections`。页面按下表生成连接参数。
+数据源沿用相同结构。例如数据源插件声明 `type = "source"`，放置位置为 `connections`，页面按组件生成连接参数。[合成行示例](../examples/plugins/synthetic-source) 的 `count` 是 `number`，`prefix` 是 `text`。
 
-| 字段键 | 显示名 | 组件 | 默认值 |
-| --- | --- | --- | --- |
-| `host` | 主机 | `text` | 无，必填 |
-| `port` | 端口 | `number` | 3306 |
-| `credential` | 访问凭证 | `secret-ref` | 无，必填 |
+## 2. 描述协议 v1（F05 已实现）
 
-## 2. 描述协议草案 v1
+- 清单必须有 `[plugin]` 表；该表和根均使用 `deny_unknown_fields`，未知字段（含 TOML 层重复键）直接报 `invalid_manifest`。
+- 必填字段：`id`、`name`、`version`、`type`、`category`、`description`、`sdk_version`；`permissions` 可省略，默认空列表。
+- `id` 至少两段，以点分隔，每段 1–63 字节，以小写 ASCII 字母开始，后续只允许小写字母、数字、`_`、`-`；整串最多 128 字节。每段和表单键都禁止保留名 `constructor`、`prototype`。
+- `version` 是合法的语义化版本，不接受构建元数据（`+...`）；版本字符串最多 64 字节。`sdk_version` 必须是整数 1。名称、类别和说明不得为空白；名称最多 120 字符、类别 80、说明 2000。
+- F05 接受 `type = "source"`（`connections`）和 `type = "transform"`（`operators`）。协议表保留 `cdc`、`aggregate`、`sink` 的位置（`sync-sources`、`operators`、`outputs`），但当前安装返回 `unsupported_plugin_type`，不会声称它们可执行。
+- `permissions` 是权限名列表，最多 8 项且不得重复。SDK v1 唯一支持的权限名是 `clock`；其他值返回 `unsupported_permission`。标记为 `clock` 只允许导入一个返回毫秒的宿主函数，不授予文件、网络或凭证访问。
+- 表单根只允许 `fields`，最多 64 个字段。字段键以小写 ASCII 字母开头，只允许小写字母、数字、下划线，最多 64 字节，表单内唯一；`label` 非空白且最多 120 字符。
+- `required` 默认 `false`。`default` 缺省或为 JSON `null` 表示无默认值；`text`/`column-select` 默认必须是字符串，`number` 默认必须是数字，`secret-ref` 禁止设置具体默认值。未知组件返回 `unsupported_field_component`。
+- 配置在提交时按表单校验并补全默认值：未知键、缺少必填、类型不符、空列名分别返回带 JSON Pointer 的稳定错误。`secret-ref` 只保留协议形状；F05 没有凭证库，配置任何非空引用以 `credential_unavailable` 拒绝，不伪造授权检查。
 
-所有清单字段均必填，未知字段直接报错。`id` 至少两段，以点分隔，每段以小写 ASCII 字母开始，后续允许小写字母、数字、下划线和连字符。`version` 使用语义化版本，`sdk_version` 是整数 1。名称、类别、说明不得为空白。
+`plugin list` / `plugin show` 的 `plugin` 对象包含 `id`、`name`、`version`、`type`、`category`、`description`、`digest`、`sdkVersion`、`permissions`、`placement`、`enabled`、`installedAtMs`。`digest` 是 `plugin.wasm` 的 SHA-256 十六进制小写值。
 
-| 类型 | placement | 页面入口 |
-| --- | --- | --- |
-| `source` | `connections` | 数据源 |
-| `cdc` | `sync-sources` | 实时同步来源 |
-| `transform` / `aggregate` | `operators` | 画布算子库 |
-| `sink` | `outputs` | 输出节点 |
-
-表单字段 `key` 以小写 ASCII 字母开头，只允许小写字母、数字和下划线，表单内唯一。字段键和插件 ID 各段保留 `constructor` 与 `prototype`。`label` 用于显示，不作为持久化标识。`required` 默认为 false，代表后续提交配置时的约束。`default` 缺省或为 null 时表示无默认值。
-
-| component | 默认值 | Studio 语义 |
-| --- | --- | --- |
-| `text` | 字符串 | 普通文本 |
-| `number` | JSON 数字 | 数值输入 |
-| `column-select` | 字符串 | 从上游模式选择列 |
-| `secret-ref` | 禁止设置具体默认值 | 从凭证库选择有权使用的引用 |
-
-注册时验证描述结构。服务端在配置实例时另行校验端口范围、所选列和凭证访问权限。
-
-## 3. 从代码到页面的计划路径
+## 3. 从代码到页面的目标路径
 
 ```mermaid
 sequenceDiagram
     participant D as 开发者
-    participant H as Hub
+    participant H as Hub / 本地目录
     participant S as Studio
     participant C as Coordinator
     participant W as Worker
@@ -77,35 +65,62 @@ sequenceDiagram
     S->>H: 获取可见插件、配置表单和能力
     S->>S: 按 placement 展示并绑定字段
     S->>H: 提交配置并校验输入输出
-    H->>C: 提交受限预览与作业调度条件
-    C->>W: 在合格节点的隔离环境执行预览
-    W-->>S: 经管理服务返回脱敏样本或诊断
+    H->>C: 提交有界输入与固定产物的作业快照
+    C->>W: 按摘要预留并在匹配节点执行
+    W-->>C: 有界的成功结果或失败原因
 ```
 
-目录按插件 ID、版本和包摘要标识。原有任务固定不可变产物，升级生成新任务版本。仍被任务或保留恢复点引用的产物禁止直接清除。停用会阻止新任务选用；紧急撤销时明确列出需要停机的实例。
+F05 提供了这条路径的目录、调度、Worker 和结果部分：本地共享 SQLite 目录以 `revision` 暴露变化，Worker 在 `reload` 后重新扫描目录；作业只会在匹配摘要的 Worker 上执行。Studio 页面、登录权限、向导、画布和预览界面仍属于 F06；AI 的统一能力目录与非交互 JSON CLI 属于 F05a。
 
-插件公开的全部可读状态、配置和自定义操作同步进入 [AI 能力目录](ai-cli.md)，提供输入输出模式、权限、影响和确认要求。既有客户端可直接发现和调用，读取描述不能触发执行。常规新增插件只扩充目录。新的表单控件必须经过宿主支持和版本协商。优先用声明式条件、联动选项、字段映射和受限预览表达复杂界面。不得将清单内的 HTML 或脚本直接注入管理页面。专用 UI 另行设计隔离来源、权限和消息白名单。
+目录按插件 ID、版本和包摘要标识。同一 `(id, version)` 的产物、清单和表单不可覆盖；升级安装新版本，已发布作业固定 `{id, version, digest}`，升级不会改变它。停用阻止新任务准备，但不抹除历史记录。仍被任务引用的产物禁止直接清除（F05 的目录接口不提供删除操作）；正式 Hub 的紧急撤销、来源签名与共享对象存储仍待实现。
 
-## 4. 可执行 SDK 的职责
+## 4. 可执行 SDK v1（F05 已实现）
 
-| 角色 | 需要实现的行为 | 恢复信息 |
+公开 SDK 位于 [crates/flowra-plugin-sdk](../crates/flowra-plugin-sdk/src/lib.rs)。插件是 `wasm32-unknown-unknown` 的 cdylib，不链接 WASI；示例通过 `flowra_plugin_sdk::export_plugin!(handler)` 导出。
+
+| 边界 | 形状 | 约束 |
 | --- | --- | --- |
-| Source | 测试连接、发现模式、枚举分片、限速读 | 分片分配、读取位置 |
-| CDC | 全量切分、订阅变更、输出结构事件 | 事务边界、日志位置、模式历史 |
-| Transform | 推导输出、处理批次、声明可接受的变更类型 | 自定义状态、定时器 |
-| Aggregate | 初始化、累加、撤回、合并、输出 | 分组累加器与模式版本 |
-| Sink | 校验目标、批写、准备、提交或中止 | 幂等键或事务句柄 |
+| 导出 `memory` | WebAssembly 线性内存 | 唯一数据交换区域 |
+| 导出 `flowra_alloc(len: i32) -> i32` | 宿主写入请求 | `len` 为 1–32 KiB；返回 0 视为失败 |
+| 导出 `flowra_entry(ptr: i32, len: i32) -> i64` | 读取请求并返回响应 | 返回值高 32 位是响应指针，低 32 位是长度（不超过 32 KiB），均检查边界 |
+| 可选导入 `flowra_host.clock_ms() -> i64` | 当前 Unix 毫秒时间 | 只有清单含 `clock` 时链接器才注册；静态安装检查和运行时都核对 |
 
-宿主管理初始化、取消、超时、检查点、恢复和资源回收。可执行协议需要区分配置版本、SDK 主版本、状态编码版本及插件发行版本。不同状态编码之间必须有显式迁移或拒绝恢复。UDF、格式、告警、存储及认证扩展将按职责增加独立接口，暂未列入 v1 元数据枚举。
+请求信封：
 
-### 调度算法扩展
+```json
+{
+  "apiVersion": "v1",
+  "operation": "transform",
+  "config": { "column": "name", "output": "clean_name" },
+  "input": { "records": [{ "name": "  Ada  " }] }
+}
+```
 
-首版先提供[四种内置算法](scheduling.md)。后续用独立的调度策略接口注册算法 ID、版本、说明与参数表单，启用后在作业「运行设置」回显。该扩展不属于数据算子，不进入计算画布。
+成功响应 `{"apiVersion":"v1","ok":true,"result":{...}}`；插件可返回 `{"apiVersion":"v1","ok":false,"error":{"code":"...","path":"...","message":"..."}}`。两者均禁止未知信封字段。宿主将插件错误包装为 `plugin_error`，限制 `path`/`message` 长度并去除控制字符；无效信封、错误版本、越界指针、越界读取和超大响应映射为 `invalid_response` 或 `response_too_large`。
 
-策略只接收经过授权和硬约束过滤的候选快照、资源请求和必要的放置历史，返回节点排序与选择依据。宿主验证结果并执行预留。外部策略在受限环境运行，不授予提交分配、修改队列或读取业务数据的权限。超时、候选越界、版本缺失时显示失败原因，不得改用未选算法。
+角色契约（F05）：
 
-## 5. 隔离与验收
+- **Source**：`operation` 必填。`discover` 返回 `{"schema":[{"name":"id","type":"integer","nullable":false}]}`；`read` 返回 `{"records":[{...}],"next":null,"done":true}`。schema 为 1–256 列，列名非空唯一，类型限于 `string`、`integer`、`number`、`boolean`、`object`、`array`、`timestamp`；`next` 为 `null`、字符串或数字，`done=true` 时必须为 `null`。宿主检查形状，分页语义由插件和请求约定（示例用 `offset`/`limit`）。
+- **Transform**：操作只能是 `transform`；输入是 `{"records":[{...}]}`，最多 1024 条；输出必须是 `{"records":[{...}]}`。宿主在提交时对每个 `column-select` 字段检查每条输入的列存在且为字符串，路径形如 `/input/records/0/name`。`config` 缺省时使用表单默认值；未知键或错误类型在创建作业前拒绝。
 
-- 内置 Rust 插件静态链接，第三方纯计算插件优先评估 WASM，需要外部驱动的连接器使用独立进程和版本化协议。跨语言接口避免暴露 Rust 内存布局。
-- 安装前限制解包大小、条目数和路径，拒绝越界路径和符号链接，校验来源与摘要。默认禁止访问宿主文件、任意网络及无关凭证。独立进程还需操作系统级权限和资源限制。
-- 验收至少覆盖无前端改动注册新数据源和算子、升级后旧任务仍可运行、恶意描述被拒绝、预览无写入、插件崩溃后按承诺恢复。
+当前实现的两个示例：`org.flowra.example.normalize` 0.1.0 去除首尾空白，0.2.0 同时合并内部空白；`org.flowra.example.synthetic` 0.1.0 按 `count`/`prefix` 发现 `id`、`name` 模式并分页生成确定性行。它们都用同一 SDK 和宿主目录协议，没有宿主内写死的插件分支。
+
+Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全量切分和日志位置，Aggregate 的累加/撤回/定时器，以及 Sink 的幂等写入和事务句柄是协议后续职责，不属于 F05 的纯计算子集。跨版本状态编码也尚未实现；未来接入持久状态时必须同时声明状态编码版本和迁移或拒绝规则。
+
+## 5. 安装、权限与隔离（F05 已实现）
+
+- **安装来源**：`plugin install <path>` 接受目录或普通 `.tar`。必需文件名固定为 `plugin.toml`、`schema.json`、`plugin.wasm`。清单 ≤ 32 KiB、表单 ≤ 64 KiB、WASM ≤ 4 MiB；归档 ≤ 8 MiB、最多 64 个条目、声明的解包总量 ≤ 16 MiB。归档条目必须是根级常规文件（允许目录条目，可选的其他常规文件不会保存或执行）；拒绝绝对路径、`..`、符号链接、硬链接和特殊文件。目录内三个必需文件不得是符号链接。
+- **静态检查**：安装前用 wasmi 编译 WASM 并检查版本、导入和导出签名。除声明了 `clock` 权限的 `flowra_host.clock_ms () -> i64` 外，任何导入（包括全部 WASI、任意其他模块和错误签名）返回 `import_denied`；缺少合法导出返回 `missing_export`/`invalid_export`。安装过程中不调用插件入口。
+- **不可变与完整性**：产物按 SHA-256 存入内容寻址目录。同 `(id, version)` 完全一致重装是幂等的 `created=false`；清单、表单或摘要任一改变返回 `version_conflict`。Worker 每次运行前核对启用状态、固定摘要和磁盘字节：`plugin_disabled`、`missing_artifact`、`artifact_digest_mismatch`、`artifact_mismatch` 都终止本次运行，不隐式换版本。
+- **运行时隔离**：每个请求创建全新的 wasmi `Store` 和实例，结束后丢弃线性内存和表状态。线性内存上限 16 MiB，表 1 个/16,384 元素，实例 1 个，燃料 60,000,000；无文件、网络、环境变量或凭据导入。`fuel_exhausted` 和 `plugin_trap` 成为作业 `Failed` 的可读错误，Worker 不退出、槽位归还。后续作业重新从全新状态启动。
+- **容量边界**：本地 payload 文件 ≤ 24 KiB，请求/响应各 ≤ 32 KiB，控制指令中的 `PluginRun` ≤ 32 KiB，控制帧上限 128 KiB（协议 v5）。每批最多 1024 条输入记录；结果在回传前再次按 schema 检查。超限错误明确，不截断数据。
+- **部署边界**：F05 的目录是 HTTP 之外的共享本地 SQLite + 文件目录（WAL），适合本机一个 Coordinator 与两个开发 Worker。它不是生产级 Hub：没有账号权限、来源签名、远端同步或对象存储；Worker 在注册时快照启用产物，目录变化后用 `reload` 重新连接并刷新，不静默更改运行中的快照。WASM 边界不是 OS 级 CPU 配额；`cpuMillis`/`memoryMiB` 仍为调度预留，真正的进程级资源隔离仍在路线图。
+
+## 6. 验收与交接
+
+F05 的逐项输入、故障、预期结果、测试名和本地输出摘要见 [F05 实现与验收](f05.md)。后续任务必须保持的边界：
+
+- 普通数据源、CDC、算子和输出端继续走统一 SDK、目录与动态表单。不要把具体插件 ID、数据库驱动或字段写死在通用内核和页面中；元数据发现不能执行插件代码。
+- 插件公开的全部可读状态、配置和自定义操作同步进入 [AI 能力目录](ai-cli.md)，提供输入输出模式、权限、影响和确认要求。读取描述不能触发执行。F05a 将补齐现有控制台与目录的统一非交互 JSON CLI；F06 起每项变更同步交付机器接口、覆盖清单与测试。
+- 新的表单控件必须经过宿主支持和版本协商。优先用声明式条件、联动选项、字段映射和受限预览表达复杂界面。不得将清单内的 HTML 或脚本直接注入管理页面。
+- 新增外部连接器应使用独立进程和版本化协议并施加 OS 限制；纯计算插件优先沿用受限 WASM 路径。验收至少覆盖无前端改动注册新类型、升级后旧任务仍运行、恶意描述和未授权导入被拒、缺失或篡改产物可见、插件崩溃被隔离并释放资源。

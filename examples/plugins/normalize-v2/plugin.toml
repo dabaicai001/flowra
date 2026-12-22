@@ -1,0 +1,8 @@
+[plugin]
+id = "org.flowra.example.normalize"
+name = "规范字段"
+version = "0.2.0"
+type = "transform"
+category = "数据清洗"
+description = "去掉首尾空白并把连续空白合并为一个空格，再写入指定输出字段。"
+sdk_version = 1

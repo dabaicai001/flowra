@@ -1,0 +1,8 @@
+[plugin]
+id = "org.flowra.example.synthetic"
+name = "合成行数据源"
+version = "0.1.0"
+type = "source"
+category = "示例数据"
+description = "按配置生成确定性的合成行，用于验证发现模式和分页读取。"
+sdk_version = 1

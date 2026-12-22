@@ -4,7 +4,7 @@
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **0.1 开发中 · F04** 本机可通过双向 TLS 注册 Worker，按资源池、节点名单、标签和声明的槽位、CPU、内存预留派发计数任务和两个独立 Worker 之间的合成记录直传任务；作业按优先级排队并可选四种分配算法，取消任务并在协调端重启后核对分配。当前仅供开发验证，CPU、内存为预留账本上限，尚非操作系统级隔离。真实算子、Studio 和 CDC 仍在计划中。
+> **0.1 开发中 · F05** 本机可通过双向 TLS 注册 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个独立 Worker 之间直传合成记录。F05 加入公开插件 SDK、本地插件目录、清单与表单校验、不可变版本与 SHA-256 摘要、WASM 沙箱执行和示例数据源/转换算子；作业固定插件版本与摘要，Worker 在受限燃料和内存内运行并返回有界结果。当前仅供开发验证，CPU、内存为预留账本上限；Studio、真实连接器和 CDC 仍在计划中。
 
 ## 本地试运行
 
@@ -47,6 +47,33 @@ status stream
 
 进入 `Running` 后，在两个 Worker 输入 `health`。核对 `lease.execution.tasks[0].exchange` 中的方向、对端、递增的记录数和发送端的在途字节峰值。默认每批 128 条，最多 32 KiB 未确认载荷。在 Coordinator 输入 `cancel stream` 释放资源。旧配置要在新目录生成开发证书和配置，详见 [F04 直传与压测](docs/f04.md)。
 
+### 安装示例插件并运行有界算子
+
+新的开发配置带有共享的 `run/cluster/plugins` 目录，Worker 的 `plugin` 能力随已启用插件摘要注册。在 Coordinator 输入以下命令安装并查看两个示例：
+
+```text
+plugin install examples/plugins/normalize
+plugin install examples/plugins/synthetic-source
+plugin list
+plugin show org.flowra.example.normalize@0.1.0
+```
+
+在 Worker 启动前完成安装，之后启动即可；已运行的 Worker 输入 `reload` 重新扫描目录并重连。把下面内容保存为 `run/cluster/normalize.json`，然后在 Coordinator 提交并查询：
+
+```json
+{
+  "config": { "column": "name" },
+  "input": { "records": [{ "id": 1, "name": "  Ada  " }] }
+}
+```
+
+```text
+submit trim 1 plugin=org.flowra.example.normalize@0.1.0 payload=run/cluster/normalize.json
+status trim
+```
+
+作业进入 `Completed` 后，`result.records[0].clean_name` 为 `Ada`，`plugin` 显示固定版本和摘要。路径含空格时用双引号包住整个 `payload=...` 片段。再安装 `examples/plugins/normalize-v2` 并 `reload`，0.2.0 会合并内部空白，旧作业仍保持 0.1.0 的摘要与结果；`plugin disable ID@VERSION` 阻止新提交。完整的数据源分页、权限、包限制、sandbox 边界和失败码见 [F05 插件与隔离执行](docs/f05.md) 及 [插件契约](docs/plugins.md)。
+
 优先级与分配算法按作业指定，默认 `priority=normal`、`algorithm=balanced@1`：
 
 ```text
@@ -78,7 +105,7 @@ flowchart LR
 ```
 
 - **操作路径** · Web 完成日常任务，计划让 AI 和脚本通过[统一入口](docs/ai-cli.md)查看全部可见信息、执行全部可用操作并核对结果，权限与同一身份的人工操作一致。
-- **扩展路径** · 数据源、CDC、算子和输出端使用统一的元数据协议。普通扩展无需为每个插件单写页面。
+- **扩展路径** · F05 已实现纯计算 `source` 与 `transform` 的 SDK v1、严格清单/表单校验、内容寻址目录与 WASM 隔离执行；CDC、聚合、输出端、持久状态和动态 Studio 表单继续沿用同一协议目标。
 - **作业调度** · 按作业选择 Worker 和资源规格，设置排队优先级，并选择负载均衡、分散部署、集中部署或轮询算法。
 - **部署目标** · 从首版起采用 Coordinator + 独立 Worker。任务只在 Worker 上执行；没有匹配的 Worker 时等待资源。
 

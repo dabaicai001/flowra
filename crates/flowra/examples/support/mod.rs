@@ -62,6 +62,7 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
                 json!({"worker-a":"worker-a.der","worker-b":"worker-b.der"});
         }
         if dispatch {
+            config["control"]["plugins"] = json!("plugins");
             if server {
                 config["control"]["job_store"] = json!("jobs.sqlite");
             } else {
@@ -81,7 +82,7 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
                 });
                 config["control"]["resources"] = json!({
                     "slots": 2,
-                    "capabilities": ["probe", extra, "exchange"],
+                    "capabilities": ["probe", extra, "exchange", "plugin"],
                     "pool": "default",
                     "labels": {"tier": "dev", "zone": zone},
                     "cpuMillis": 2000,

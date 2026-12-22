@@ -1,0 +1,6 @@
+{
+  "fields": [
+    { "key": "column", "label": "输入字段", "component": "column-select", "required": true },
+    { "key": "output", "label": "输出字段", "component": "text", "default": "clean_name", "required": true }
+  ]
+}

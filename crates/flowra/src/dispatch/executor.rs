@@ -1,9 +1,12 @@
-use super::{Action, Allocation, MAX_UNITS, Order, Outcome, Receipt, Resources, UnitResources};
+use super::{
+    Action, Allocation, MAX_UNITS, Order, Outcome, PLUGIN, Receipt, Resources, UnitResources,
+};
 use crate::control::exchange::{Channel, Network};
+use crate::plugin::{PluginError, PluginRun, PluginStore};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
@@ -37,6 +40,8 @@ pub struct Executor {
     released: BTreeSet<Allocation>,
     deadline: watch::Sender<Instant>,
     starts: u64,
+    plugins: Option<Arc<Mutex<PluginStore>>>,
+    plugin_runs: u64,
 }
 
 impl Executor {
@@ -44,7 +49,11 @@ impl Executor {
         &self.resources
     }
 
-    pub fn new(resources: Resources, network: Option<Arc<Network>>) -> Self {
+    pub fn new(
+        resources: Resources,
+        network: Option<Arc<Network>>,
+        plugins: Option<Arc<Mutex<PluginStore>>>,
+    ) -> Self {
         Self {
             network,
             resources,
@@ -52,6 +61,8 @@ impl Executor {
             released: BTreeSet::new(),
             deadline: watch::channel(Instant::now()).0,
             starts: 0,
+            plugins,
+            plugin_runs: 0,
         }
     }
 
@@ -89,6 +100,7 @@ impl Executor {
                         resources,
                     } => self.reserve(&allocation, capability, resources),
                     Action::Start => self.start(&allocation),
+                    Action::StartPlugin { run } => self.run_plugin(&allocation, run),
                     Action::Listen { peer } => self.exchange(&allocation, peer, None),
                     Action::Send { peer, port } => self.exchange(&allocation, peer, Some(port)),
                     Action::Inspect => self
@@ -191,7 +203,7 @@ impl Executor {
         let Some(slot) = self.slots.get_mut(id) else {
             return Outcome::Failed;
         };
-        if slot.capability == super::EXCHANGE {
+        if slot.capability == super::EXCHANGE || slot.capability == PLUGIN {
             return Outcome::Failed;
         }
         if slot.task.is_none() {
@@ -211,6 +223,48 @@ impl Executor {
         Outcome::Running
     }
 
+    /// Run a pinned plugin in the Worker-owned sandbox. A run is terminal:
+    /// success, a guest error or a trap all release the slot before the
+    /// receipt is returned. The interpreter is in-process, and a fresh store
+    /// isolates every invocation.
+    fn run_plugin(&mut self, id: &Allocation, run: PluginRun) -> Outcome {
+        let Some(slot) = self.slots.get(id) else {
+            return Outcome::Failed;
+        };
+        if slot.capability != PLUGIN
+            || !self.resources.plugins.contains(&run.plugin)
+            || Instant::now() >= *self.deadline.borrow()
+        {
+            return Outcome::Failed;
+        }
+        let Some(plugins) = &self.plugins else {
+            return Outcome::PluginFailed {
+                error: PluginError::new("plugins_unavailable"),
+            };
+        };
+        self.starts += 1;
+        self.plugin_runs += 1;
+        let result = match plugins.lock() {
+            Ok(store) => store.execute(&run),
+            Err(_) => Err(PluginError::new("runtime_unavailable")),
+        };
+        // A terminal result cannot be acknowledged twice: replaying the start
+        // order sees no slot and returns Failed.
+        self.slots.remove(id);
+        self.released.insert(id.clone());
+        match result {
+            Ok(result) => match serde_json::to_vec(&result) {
+                Ok(bytes) if bytes.len() <= flowra_plugin_sdk::MAX_RESPONSE_BYTES => {
+                    Outcome::Completed { result }
+                }
+                _ => Outcome::PluginFailed {
+                    error: PluginError::new("response_too_large"),
+                },
+            },
+            Err(error) => Outcome::PluginFailed { error },
+        }
+    }
+
     pub fn health(&self) -> Value {
         let capacity = self.resources.capacity();
         let reserved = self.reserved();
@@ -224,6 +278,7 @@ impl Executor {
                 json!({
                     "allocation": id,
                     "running": slot.task.is_some() || slot.channel.as_ref().is_some_and(|c| c.inspect() == Outcome::Running),
+                    "capability": slot.capability,
                     "exchange": slot.channel.as_ref().map(Channel::health),
                     "ticks": slot.ticks.load(Ordering::Relaxed),
                     "resources": slot.amount,
@@ -232,6 +287,7 @@ impl Executor {
             .collect();
         json!({
             "starts": self.starts,
+            "pluginRuns": self.plugin_runs,
             "tasks": tasks,
             "capacity": capacity,
             "reserved": reserved,
@@ -250,6 +306,7 @@ mod tests {
             slots,
             capabilities: vec!["probe".into()],
             exchange_peers: vec![],
+            plugins: vec![],
             pool: "default".into(),
             labels: BTreeMap::new(),
             cpu_millis,
@@ -264,7 +321,7 @@ mod tests {
             .build()
             .unwrap();
         let _guard = rt.enter();
-        let mut worker = Executor::new(resources(1, 2000, 2048), None);
+        let mut worker = Executor::new(resources(1, 2000, 2048), None, None);
         let command = |unit, generation, action| Order {
             allocation: Allocation {
                 run_id: "r".into(),
@@ -335,7 +392,7 @@ mod tests {
 
     #[test]
     fn local_quota_rejects_overcommit_and_conflicting_replays() {
-        let mut worker = Executor::new(resources(2, 3000, 2048), None);
+        let mut worker = Executor::new(resources(2, 3000, 2048), None, None);
         let heavy = UnitResources {
             slots: 1,
             cpu_millis: 2000,

@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const VERSION: u16 = 1;
-const MAX_FRAME: usize = 4096;
+/// Frames up to v4 were small control messages. v5 carries one bounded
+/// plugin request or result (at most 32 KiB payload each) plus a receipt.
+/// 128 KiB leaves headroom for JSON escaping while staying bounded.
+const MAX_FRAME: usize = 128 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

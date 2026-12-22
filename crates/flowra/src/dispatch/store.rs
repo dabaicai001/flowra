@@ -1,4 +1,4 @@
-use super::scheduler::{Job, Phase};
+use super::scheduler::Job;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::Path;
 use std::time::Duration;
@@ -59,7 +59,7 @@ impl Store {
         for row in rows {
             let (id, record) = row.map_err(|_| "cannot read job")?;
             let job = decode(&id, &record)?;
-            if job.phase == Phase::Cancelled || jobs.len() == limit {
+            if job.phase.is_terminal() || jobs.len() == limit {
                 return Err("invalid active job or capacity below stored jobs");
             }
             jobs.push(job);
@@ -88,7 +88,7 @@ impl Store {
             .execute(
                 "INSERT INTO jobs(job_id,active,record) VALUES(?1,?2,?3)
             ON CONFLICT(job_id) DO UPDATE SET active=excluded.active,record=excluded.record",
-                params![job.job_id, job.phase != Phase::Cancelled, data],
+                params![job.job_id, !job.phase.is_terminal(), data],
             )
             .map_err(|_| "cannot commit job")?;
         Ok(())
