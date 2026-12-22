@@ -12,7 +12,7 @@
 flowchart TB
     subgraph clients["入口"]
         UI["Studio / Vue + TypeScript"]
-        CLI["可选 CLI"]
+        CLI["AI 与自动化 CLI"]
     end
     subgraph control["控制面"]
         API["管理 API / Axum"]
@@ -41,7 +41,7 @@ flowchart TB
     Coord --> Store
 ```
 
-用户提交的配置从管理 API 进入。数据记录直接在执行节点之间传输。服务端推送聚合指标和受限预览，浏览器不参与持续的数据交换。
+Studio 和计划中的 [AI 操作 CLI](ai-cli.md) 共用管理 API、授权、校验与审计。数据记录直接在执行节点之间传输。服务端推送聚合指标和受限预览，浏览器不参与持续的数据交换。
 
 | 组件 | 职责 | 边界 |
 | --- | --- | --- |

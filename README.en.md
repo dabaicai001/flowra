@@ -54,6 +54,7 @@ Records persist in `run/cluster/jobs.sqlite`. Reusing an ID returns the original
 
 - **Browser-first workflows.** The first planned workflow copies a MySQL table, follows subsequent changes and shows recovery progress in Studio.
 - **One execution model.** Change events, keyed state and checkpoints are shared across synchronization and computation.
+- **AI and automation.** A planned [JSON CLI](docs/ai-cli.md) will let agents discover plugins, validate configurations, submit jobs, check status and cancel runs using the same management service as Studio.
 - **Extensibility.** New sources and operators declare their forms. A job revision will pin the exact plugin artifacts it uses.
 - **[Per-job scheduling](docs/scheduling.md).** Select eligible or preferred workers, CPU, memory, slots and queue priority. Choose balanced, spread, pack or round-robin placement for each job.
 - **Rust runtime.** The coordinator assigns tasks to separate worker processes. If no worker matches, the task waits.
