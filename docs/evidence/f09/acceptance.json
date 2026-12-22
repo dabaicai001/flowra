@@ -3,7 +3,7 @@
   "title": "多输入屏障、共享快照、持久提交决议、恢复与写入隔离",
   "branch": "codex/f09-checkpoint-recovery",
   "base": "origin/main@9761c60",
-  "status": "local-verified-pending-remote-ci",
+  "status": "accepted-local-and-remote-ci",
   "environment": {
     "os": "Windows 11",
     "rust": "1.98.0",
@@ -109,6 +109,21 @@
     "management.checkpointDir is a new optional field; old F08 binaries reject configs that explicitly include it, so rollback must restore pre-upgrade config and preserve/remove checkpoints directory with backup."
   ],
   "nextTask": "F10: MySQL connection, permission and binlog preflight, table discovery, primary-key sharding and consistent snapshot (after F09 acceptance).",
-  "codeCommit": null,
-  "remoteCi": null
+  "codeCommit": "a85d5c49e727cdf54bd9e50143fec7f19f812ebb",
+  "remoteCi": {
+    "workflow": "Rust",
+    "runId": 51033332525,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51033332525",
+    "event": "push",
+    "headSha": "a85d5c49e727cdf54bd9e50143fec7f19f812ebb",
+    "status": "completed",
+    "conclusion": "success",
+    "jobs": {
+      "check (windows-latest)": "success",
+      "check (ubuntu-latest)": "success",
+      "studio": "success"
+    }
+  },
+  "closingCommit": null,
+  "closingRemoteCi": null
 }
