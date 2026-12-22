@@ -124,6 +124,74 @@
       "studio": "success"
     }
   },
-  "closingCommit": null,
-  "closingRemoteCi": null
+  "pullRequestCiForCodeCommit": {
+    "workflow": "Rust",
+    "runId": 51033782904,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51033782904",
+    "event": "pull_request",
+    "headSha": "a85d5c49e727cdf54bd9e50143fec7f19f812ebb",
+    "status": "completed",
+    "conclusion": "failure",
+    "jobs": {
+      "check (windows-latest)": "failure",
+      "check (ubuntu-latest)": "success",
+      "studio": "success"
+    },
+    "failureReason": "Two pre-existing F05 plugin process tests hit tests/processes.rs:84 Process::event 5s timeout while 48 process tests ran in parallel; all 95 library tests and all 5 F09 checkpoint process tests passed in the same job. Same commit push CI and all subsequent push/PR runs passed.",
+    "resolution": "Added .cargo/config.toml RUST_TEST_THREADS=4 to bound libtest concurrency for process-heavy integration tests; no assertions, skips or timeouts were removed or relaxed. Verified in commit 9b8fcd68ee21073bebdf5c2bb09648edde3a33a3 push/PR CI runs 51036378469 and 51036387623 (all three jobs success)."
+  },
+  "acceptanceRecordCommit": "1426eba6685a96225487f2364644f22e6e018456",
+  "acceptanceRecordCi": [
+    {
+      "runId": 51034434591,
+      "event": "push",
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51034434591",
+      "headSha": "1426eba6685a96225487f2364644f22e6e018456",
+      "conclusion": "success",
+      "jobs": {
+        "check (windows-latest)": "success",
+        "check (ubuntu-latest)": "success",
+        "studio": "success"
+      }
+    },
+    {
+      "runId": 51034440739,
+      "event": "pull_request",
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51034440739",
+      "headSha": "1426eba6685a96225487f2364644f22e6e018456",
+      "conclusion": "success",
+      "jobs": {
+        "check (windows-latest)": "success",
+        "check (ubuntu-latest)": "success",
+        "studio": "success"
+      }
+    }
+  ],
+  "closingCommit": "9b8fcd68ee21073bebdf5c2bb09648edde3a33a3",
+  "closingRemoteCi": [
+    {
+      "runId": 51036378469,
+      "event": "push",
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51036378469",
+      "headSha": "9b8fcd68ee21073bebdf5c2bb09648edde3a33a3",
+      "conclusion": "success",
+      "jobs": {
+        "check (windows-latest)": "success",
+        "check (ubuntu-latest)": "success",
+        "studio": "success"
+      }
+    },
+    {
+      "runId": 51036387623,
+      "event": "pull_request",
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51036387623",
+      "headSha": "9b8fcd68ee21073bebdf5c2bb09648edde3a33a3",
+      "conclusion": "success",
+      "jobs": {
+        "check (windows-latest)": "success",
+        "check (ubuntu-latest)": "success",
+        "studio": "success"
+      }
+    }
+  ]
 }
