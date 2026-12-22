@@ -67,6 +67,65 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+const ICON_PATHS = {
+  add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
+  refresh: "M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
+  save: "M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z",
+  play: "M8 5v14l11-7z",
+  check: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z",
+  delete: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
+  search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
+  dns: "M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z",
+  article: "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zM6 20V4h7v5h5v11H6zm2-3h8v2H8v-2zm0-4h8v2H8v-2z",
+  tune: "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z",
+  close: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+  info: "M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z",
+  warning: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
+};
+
+function icon(name, size = 20) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "md-icon");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("d", ICON_PATHS[name] || ICON_PATHS.info);
+  svg.appendChild(path);
+  return svg;
+}
+
+const MATERIAL_THEMES = [
+  { id: "teal", label: "青瓷" },
+  { id: "iris", label: "鸢尾" },
+  { id: "amber", label: "琥珀" },
+];
+
+function applyMaterialTheme(id, { persist = false } = {}) {
+  const theme = MATERIAL_THEMES.find((item) => item.id === id) || MATERIAL_THEMES[0];
+  document.documentElement.dataset.theme = theme.id;
+  const button = document.getElementById("theme-toggle");
+  if (button) {
+    const label = `Material You 配色：${theme.label}（点击切换）`;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+  if (persist) {
+    try { localStorage.setItem("flowra-studio-theme", theme.id); } catch { /* storage may be unavailable */ }
+  }
+}
+
+function cycleMaterialTheme() {
+  const current = document.documentElement.dataset.theme || "teal";
+  const index = MATERIAL_THEMES.findIndex((item) => item.id === current);
+  const next = MATERIAL_THEMES[(index + 1 + MATERIAL_THEMES.length) % MATERIAL_THEMES.length];
+  applyMaterialTheme(next.id, { persist: true });
+  setToast(`Material You 配色：${next.label}`, "ok");
+}
+
 async function apiRequest(method, path, body) {
   const init = { method, headers: {} };
   if (body !== undefined) {
@@ -418,13 +477,13 @@ function renderBuilder() {
       h("h1", { text: "节点编辑" }),
       h("p", { text: "从插件目录添加节点，按描述生成动态表单；保存草稿后可重新打开，并在独立 Worker 上运行受限预览。" })),
     h("div", { class: "head-actions" },
-      h("button", { class: "btn", type: "button", onClick: refreshCatalogAndRender, "data-testid": "refresh-catalog", text: "刷新目录" }),
-      h("button", { class: "btn", type: "button", onClick: newDraft, "data-testid": "new-draft", text: "新建草稿" }))
+      h("button", { class: "btn", type: "button", onClick: refreshCatalogAndRender, "data-testid": "refresh-catalog" }, icon("refresh"), h("span", { text: "刷新目录" })),
+      h("button", { class: "btn", type: "button", onClick: newDraft, "data-testid": "new-draft" }, icon("add"), h("span", { text: "新建草稿" })))
   );
   const catalog = h("aside", { class: "card catalog-panel", "aria-label": "插件目录" },
     h("div", { class: "catalog-head" },
       h("div", { class: "row between" }, h("h2", { text: "插件目录" }), h("span", { class: "badge accent", text: `${state.plugins.length} 个版本` })),
-      h("input", { class: "search-input", type: "search", placeholder: "搜索名称、ID、类别或说明…", "aria-label": "搜索插件目录", value: state.search, onInput: (event) => { state.search = event.target.value; renderCatalogList(); } })
+      h("label", { class: "search-field" }, icon("search", 20), h("input", { class: "search-input", type: "search", placeholder: "搜索名称、ID、类别或说明…", "aria-label": "搜索插件目录", value: state.search, onInput: (event) => { state.search = event.target.value; renderCatalogList(); } }))
     ),
     h("div", { class: "catalog-scroll", id: "catalog-scroll" })
   );
@@ -444,10 +503,11 @@ function renderBuilder() {
 
 function renderNoDraft() {
   return h("div", { class: "card empty-state", "data-testid": "no-draft" },
+    h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("article", 32)),
     h("h2", { text: "还没有打开草稿" }),
     h("p", { text: "从左侧插件目录点击“添加节点”会自动创建并保存草稿；也可以新建一个空白草稿，或从草稿列表重新打开已有工作。" }),
     h("div", { class: "actions" },
-      h("button", { class: "btn primary", type: "button", onClick: newDraft, text: "新建草稿" }),
+      h("button", { class: "btn primary", type: "button", onClick: newDraft }, icon("add"), h("span", { text: "新建草稿" })),
       h("a", { class: "btn", href: "#/drafts", text: "查看草稿列表" }))
   );
 }
@@ -486,7 +546,7 @@ function renderCatalogList() {
           h("div", { class: "digest", title: `SHA-256 ${plugin.digest}`, text: `sha256:${shortDigest(plugin.digest)}` }),
           h("div", { class: "plugin-foot" },
             h("span", { class: "small muted", text: plugin.permissions?.length ? `权限：${plugin.permissions.join("、")}` : "无需额外宿主权限" }),
-            h("button", { class: "btn small primary", type: "button", disabled: addDisabled, "data-testid": `add-node-${plugin.id}@${plugin.version}`, onClick: () => addPluginNode(plugin), text: addDisabled ? "不可添加" : "添加节点" }))
+            h("button", { class: "btn small primary", type: "button", disabled: addDisabled, "data-testid": `add-node-${plugin.id}@${plugin.version}`, onClick: () => addPluginNode(plugin) }, icon("add", 16), h("span", { text: addDisabled ? "不可添加" : "添加节点" })))
         );
         scroll.appendChild(card);
       }
@@ -529,7 +589,7 @@ async function newDraft() {
 function renderDraftBar() {
   const nameInput = h("input", { class: "draft-name-input", type: "text", maxlength: "120", value: state.draft.name, placeholder: "草稿名称", "aria-label": "草稿名称", "data-testid": "draft-name", onInput: (event) => { state.draft.name = event.target.value; markDirty(); } });
   const saveState = h("span", { class: "save-state", id: "save-state" });
-  const saveButton = h("button", { class: "btn primary", type: "button", id: "save-draft", "data-testid": "save-draft", onClick: saveDraft, text: "保存草稿" });
+  const saveButton = h("button", { class: "btn primary", type: "button", id: "save-draft", "data-testid": "save-draft", onClick: saveDraft }, icon("save", 18), h("span", { id: "save-draft-label", text: "保存草稿" }));
   const bar = h("div", { class: "card draft-bar" },
     nameInput,
     h("span", { class: "badge", id: "draft-revision", text: `修订 ${state.draft.revision}` }),
@@ -549,7 +609,12 @@ function updateSaveState() {
     else if (state.dirty) { el.textContent = "有未保存更改"; el.className = "save-state dirty"; }
     else { el.textContent = "已保存"; el.className = "save-state"; }
   }
-  if (button) { button.disabled = state.saving; button.textContent = state.saving ? "保存中…" : "保存草稿"; }
+  if (button) {
+    button.disabled = state.saving;
+    button.setAttribute("aria-busy", state.saving ? "true" : "false");
+    const label = document.getElementById("save-draft-label");
+    if (label) label.textContent = state.saving ? "保存中…" : "保存草稿";
+  }
   const rev = document.getElementById("draft-revision");
   if (rev && state.draft) rev.textContent = `修订 ${state.draft.revision}`;
 }
@@ -625,6 +690,7 @@ function renderNodePanel() {
   const node = selectedNode();
   if (!node) {
     return h("div", { class: "card empty-state", "data-testid": "no-node-selected" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("add", 32)),
       h("h2", { text: "从插件目录添加一个节点" }),
       h("p", { text: "选择左侧插件后，表单会按 plugin.toml 与 schema.json 自动生成。节点 ID、插件版本与原始配置会随草稿保存。" }));
   }
@@ -679,9 +745,9 @@ function renderNodePanel() {
     h("div", {}, h("strong", { text: "预览保持只读。 " }), "预览只运行数据源或转换算子，不会实例化写入端，也不会修改任何目标；执行由匹配的独立 Worker 完成，并受 32 KiB 传输与燃料上限约束。" )));
   panel.appendChild(h("div", { class: "validation-block", id: "validation-summary", "data-testid": "validation-summary" }));
   panel.appendChild(h("div", { class: "actions-row" },
-    h("button", { class: "btn", type: "button", id: "btn-validate", "data-testid": "validate-button", onClick: () => validateAndUpdate(node.id), text: "校验配置" }),
-    h("button", { class: "btn primary", type: "button", id: "btn-preview", "data-testid": "preview-button", onClick: () => startPreview(node.id), text: "运行预览" }),
-    h("button", { class: "btn ghost danger", type: "button", "data-testid": "remove-node", onClick: () => removeNode(node.id), text: "移除节点" })
+    h("button", { class: "btn tonal", type: "button", id: "btn-validate", "data-testid": "validate-button", onClick: () => validateAndUpdate(node.id) }, icon("check", 18), h("span", { id: "validate-label", text: "校验配置" })),
+    h("button", { class: "btn primary", type: "button", id: "btn-preview", "data-testid": "preview-button", onClick: () => startPreview(node.id) }, icon("play", 18), h("span", { id: "preview-label", text: "运行预览" })),
+    h("button", { class: "btn ghost danger", type: "button", "data-testid": "remove-node", onClick: () => removeNode(node.id) }, icon("delete", 18), h("span", { text: "移除节点" }))
   ));
   panel.appendChild(h("div", { class: "preview-panel", id: "preview-container", "data-testid": "preview-panel" }));
   queueMicrotask(() => {
@@ -1086,12 +1152,16 @@ function updateEditorButtons(nodeId) {
   const preview = state.previews.get(nodeId);
   if (validateButton) {
     validateButton.disabled = !detail || validation?.status === "checking";
-    validateButton.textContent = validation?.status === "checking" ? "校验中…" : "校验配置";
+    validateButton.setAttribute("aria-busy", validation?.status === "checking" ? "true" : "false");
+    const label = document.getElementById("validate-label");
+    if (label) label.textContent = validation?.status === "checking" ? "校验中…" : "校验配置";
   }
   if (previewButton) {
     const active = preview && !isTerminal(preview.status) && preview.status !== "error" && preview.status !== "query_error" && preview.status !== "Completed" && preview.status !== "Cancelled";
     previewButton.disabled = !detail || validation?.status === "error" || preview?.status === "submitting" || Boolean(active);
-    previewButton.textContent = active ? "预览进行中…" : "运行预览";
+    previewButton.setAttribute("aria-busy", active ? "true" : "false");
+    const label = document.getElementById("preview-label");
+    if (label) label.textContent = active ? "预览进行中…" : "运行预览";
     previewButton.title = validation?.status === "error"
       ? "当前配置未通过校验；请修正标出的字段后重新校验。"
       : active
@@ -1423,6 +1493,7 @@ function renderDrafts() {
   viewEl.appendChild(h("div", { class: "toolbar" }, h("span", { class: "muted small", text: `共 ${state.drafts.length} 个草稿` })));
   if (!state.drafts.length) {
     viewEl.appendChild(h("div", { class: "card empty-state", "data-testid": "drafts-empty" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("article", 32)),
       h("h2", { text: "还没有草稿" }),
       h("p", { text: "在“节点编辑”中从插件目录添加节点；草稿会自动保存在本地 Coordinator 的管理数据库中。" }),
       h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onClick: newDraft, text: "新建草稿" }))));
@@ -1459,6 +1530,7 @@ function renderNodes() {
   }
   if (!state.nodes.length) {
     viewEl.appendChild(h("div", { class: "card empty-state", "data-testid": "nodes-empty" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("dns", 32)),
       h("h2", { text: "暂无在线 Worker" }),
       h("p", { text: "启动 Worker 并等待注册完成后刷新。没有匹配 Worker 时预览作业会保持 Pending，并在 Worker 上线或 reload 后自动继续。" }),
       h("div", { class: "actions small muted" }, "cargo run --locked --bin flowra-worker -- --config run/cluster/worker-a.json --console")));
@@ -1475,7 +1547,9 @@ function renderNodes() {
       h("span", { class: "metric" }, "CPU ", h("strong", { text: `${resources.cpuMillis ?? "—"}m` })),
       h("span", { class: "metric" }, "内存 ", h("strong", { text: `${resources.memoryMiB ?? "—"} MiB` })));
     grid.appendChild(h("article", { class: "card node-card", "data-testid": `node-card-${node.id}` },
-      h("div", { class: "node-head" }, h("h3", { class: "mono", text: node.id }), h("span", { class: "badge ok", text: "在线" })),
+      h("div", { class: "node-head" },
+        h("div", { class: "node-identity" }, h("span", { class: "node-avatar", "aria-hidden": "true" }, icon("dns", 24)), h("h3", { class: "mono", text: node.id })),
+        h("span", { class: "badge ok" }, icon("check", 14), h("span", { text: "在线" }))),
       h("div", { class: "small muted mono", text: `session ${String(node.session || "").slice(0, 12)}… · seq ${node.seq ?? "—"}` }),
       metrics,
       h("dl", { class: "kv" },
@@ -1495,4 +1569,8 @@ window.addEventListener("hashchange", onRoute);
 window.addEventListener("beforeunload", (event) => {
   if (state.dirty) { event.preventDefault(); event.returnValue = ""; }
 });
+let savedTheme = "teal";
+try { savedTheme = localStorage.getItem("flowra-studio-theme") || "teal"; } catch { /* storage may be unavailable */ }
+applyMaterialTheme(savedTheme);
+document.getElementById("theme-toggle")?.addEventListener("click", cycleMaterialTheme);
 init();

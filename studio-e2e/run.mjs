@@ -403,6 +403,18 @@ async function main() {
     assert((await page.getByTestId("field-column").inputValue()) === "name", "reopening from drafts lost the saved column");
     assert((await page.getByTestId("version-select").inputValue()) === "0.2.0", "reopening from drafts lost the pinned version");
 
+    // Material You tonal palettes are switchable and persisted locally.
+    assert((await page.locator("html").getAttribute("data-theme")) === "teal", "default Material You palette missing");
+    await page.getByTestId("theme-toggle").click();
+    assert((await page.locator("html").getAttribute("data-theme")) === "iris", "Material You theme toggle did not advance");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByTestId("node-panel").waitFor({ state: "visible" });
+    assert((await page.locator("html").getAttribute("data-theme")) === "iris", "selected Material You palette was not persisted");
+    await page.getByTestId("theme-toggle").click();
+    assert((await page.locator("html").getAttribute("data-theme")) === "amber", "third Material You palette missing");
+    await page.getByTestId("theme-toggle").click();
+    assert((await page.locator("html").getAttribute("data-theme")) === "teal", "Material You palette cycle did not return to teal");
+
     await page.waitForTimeout(300);
     const seriousConsoleErrors = consoleErrors.filter((text) => !text.includes("Failed to load resource"));
     assert(pageErrors.length === 0, `uncaught page errors: ${pageErrors.join(" | ")}`);
