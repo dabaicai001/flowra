@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const DEFAULT_STORE: &str = "management.sqlite";
 pub(crate) const DEFAULT_CONFIRMATION_TTL_MS: u64 = 60_000;
+pub(crate) const DEFAULT_CHECKPOINT_DIR: &str = "checkpoints";
 const MAX_TOKEN_BYTES: u64 = 4096;
 const MAX_IDENTITIES: usize = 8;
 
@@ -45,6 +46,8 @@ pub(crate) struct Settings {
     pub discovery: Option<PathBuf>,
     #[serde(default = "default_store")]
     pub store: PathBuf,
+    #[serde(default = "default_checkpoint_dir")]
+    pub checkpoint_dir: PathBuf,
     pub identities: BTreeMap<String, IdentitySettings>,
     #[serde(default = "default_ttl")]
     pub confirmation_ttl_ms: u64,
@@ -52,6 +55,10 @@ pub(crate) struct Settings {
 
 fn default_store() -> PathBuf {
     PathBuf::from(DEFAULT_STORE)
+}
+
+fn default_checkpoint_dir() -> PathBuf {
+    PathBuf::from(DEFAULT_CHECKPOINT_DIR)
 }
 
 fn default_ttl() -> u64 {
@@ -65,6 +72,12 @@ impl Settings {
         }
         if self.store.as_os_str().is_empty() || self.store == Path::new(":memory:") {
             return Err("management.store requires a file".into());
+        }
+        if self.checkpoint_dir.as_os_str().is_empty()
+            || self.checkpoint_dir == Path::new(":memory:")
+            || self.checkpoint_dir.components().count() > 8
+        {
+            return Err("management.checkpointDir requires a bounded directory path".into());
         }
         if self
             .discovery
@@ -175,6 +188,21 @@ mod tests {
         let mut short = settings();
         short.confirmation_ttl_ms = 1;
         assert!(short.validate().is_err());
+    }
+
+    #[test]
+    fn checkpoint_directory_defaults_and_is_bounded() {
+        let value = settings();
+        assert_eq!(value.checkpoint_dir, PathBuf::from("checkpoints"));
+        let mut missing = value.clone();
+        missing.checkpoint_dir = PathBuf::new();
+        assert!(missing.validate().is_err());
+        let mut memory = value.clone();
+        memory.checkpoint_dir = PathBuf::from(":memory:");
+        assert!(memory.validate().is_err());
+        let mut deep = value;
+        deep.checkpoint_dir = PathBuf::from("a/b/c/d/e/f/g/h/i");
+        assert!(deep.validate().is_err());
     }
 
     #[test]

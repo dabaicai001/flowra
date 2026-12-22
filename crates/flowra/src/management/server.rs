@@ -11,7 +11,10 @@ use crate::console::{Command, Submit};
 use crate::dispatch::{
     AlgorithmRef, DEFAULT_POOL, PLUGIN, Placement, Priority, Scheduling, UnitResources,
 };
-use crate::plan::{self, CompiledPlan, PlanError, PluginResolver, ResolvedPlugin};
+use crate::plan::checkpoint::{
+    MAX_CHECKPOINT_PARTICIPANTS, Participant, ParticipantKind, SnapshotUpload, checkpoint_defaults,
+};
+use crate::plan::{self, CompiledPlan, EngineError, PlanError, PluginResolver, ResolvedPlugin};
 use crate::plugin::{
     Package, PluginError, PluginRecord, RunPayload, valid_plugin_id, valid_version,
 };
@@ -59,7 +62,9 @@ pub(crate) fn start(
     settings.validate()?;
     let tokens = settings.load_tokens(base)?;
     let store_path = base.join(&settings.store);
-    let store = Store::open(&store_path).map_err(str::to_owned)?;
+    let checkpoint_dir = (role == Role::Coordinator).then(|| base.join(&settings.checkpoint_dir));
+    let store = Store::open_with_checkpoints(&store_path, checkpoint_dir.as_deref())
+        .map_err(str::to_owned)?;
     let listener = TcpListener::bind(settings.address)
         .map_err(|e| format!("management bind failed: {}", e.kind()))?;
     let address = listener
@@ -690,6 +695,19 @@ fn unavailable_reason(
                 None
             }
         }
+        "checkpoints.open"
+        | "checkpoints.start"
+        | "checkpoints.snapshot"
+        | "checkpoints.prepare"
+        | "checkpoints.resolve"
+        | "checkpoints.recover"
+        | "checkpoints.ackOutput" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -702,6 +720,38 @@ fn plan_failure(error: PlanError) -> ApiError {
         _ => ApiError::invalid(error.code.clone()),
     };
     api = api.path(error.path).message(error.message);
+    api
+}
+
+fn checkpoint_failure(error: EngineError) -> ApiError {
+    let kind = match error.code {
+        "stale_generation"
+        | "generation_mismatch"
+        | "run_conflict"
+        | "checkpoint_in_progress"
+        | "outputs_pending"
+        | "checkpoint_incomplete"
+        | "checkpoint_closed"
+        | "checkpoint_aborted"
+        | "snapshot_conflict"
+        | "prepare_conflict"
+        | "snapshot_not_uploaded"
+        | "handle_not_committable" => "conflict",
+        "run_not_found"
+        | "checkpoint_not_found"
+        | "handle_not_found"
+        | "snapshot_not_found"
+        | "snapshot_missing"
+        | "snapshot_corrupt"
+        | "storage_error"
+        | "randomness_unavailable"
+        | "generation_exhausted" => "failed",
+        _ => "invalid",
+    };
+    let mut api = ApiError::new(error.code, kind).message(error.message);
+    if matches!(error.code, "storage_error" | "randomness_unavailable") {
+        api = api.retryable(true);
+    }
     api
 }
 
@@ -844,6 +894,7 @@ fn handle_capabilities(
             "algorithms": catalog::algorithm_values(),
             "streamOperators": plan::builtin_operator_values(),
             "planningDefaults": plan::planning_defaults(),
+            "checkpointDefaults": checkpoint_defaults(),
             "limits": limits(),
         });
         return simple_outcome(
@@ -891,6 +942,7 @@ fn handle_capabilities(
         "schedulingDefaults": Scheduling::default(),
         "streamOperators": plan::builtin_operator_values(),
         "planningDefaults": plan::planning_defaults(),
+        "checkpointDefaults": checkpoint_defaults(),
         "limits": limits(),
     });
     simple_outcome(
@@ -1220,6 +1272,52 @@ fn handle_resources_list(
                 }
             }
         }
+        "checkpointRun" | "checkpoint" | "snapshot" => {
+            if runtime.role != Role::Coordinator {
+                Err(ApiError::failed("resource_not_found"))
+            } else {
+                let offset = match parse_offset(params.cursor.as_deref()) {
+                    Ok(offset) => offset,
+                    Err(error) => {
+                        return simple_outcome(
+                            error_response(request_id, &error, None),
+                            audit("error", Some(error.code.clone())),
+                        );
+                    }
+                };
+                let Some(checkpoints) = store.checkpoints() else {
+                    return simple_outcome(
+                        error_response(
+                            request_id,
+                            &ApiError::unavailable("checkpoints_unavailable"),
+                            None,
+                        ),
+                        audit("error", Some("checkpoints_unavailable".into())),
+                    );
+                };
+                let result = match params.resource_type.as_str() {
+                    "checkpointRun" => checkpoints.list_runs(limit, offset),
+                    "checkpoint" => checkpoints.list_checkpoints(
+                        params.filter.get("runId").map(String::as_str),
+                        params.filter.get("state").map(String::as_str),
+                        limit,
+                        offset,
+                    ),
+                    _ => checkpoints.list_snapshots(limit, offset),
+                }
+                .map_err(checkpoint_failure);
+                match result {
+                    Ok((items, has_more)) => {
+                        let next = has_more.then(|| (offset + limit).to_string());
+                        Ok((
+                            "items".into(),
+                            json!({"items": items, "nextCursor": next, "hasMore": has_more}),
+                        ))
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+        }
         "plugin" => {
             let offset = match parse_offset(params.cursor.as_deref()) {
                 Ok(offset) => offset,
@@ -1514,6 +1612,29 @@ fn handle_resources_get(
                         .plan(&params.id)
                         .map_err(|_| ApiError::failed("management_store_error"))?
                         .ok_or_else(|| ApiError::failed("resource_not_found"))
+                }
+            }
+            "checkpointRun" | "checkpoint" | "snapshot" => {
+                if runtime.role != Role::Coordinator {
+                    Err(ApiError::failed("resource_not_found"))
+                } else {
+                    let checkpoints = store
+                        .checkpoints()
+                        .ok_or_else(|| ApiError::unavailable("checkpoints_unavailable"))?;
+                    match params.resource_type.as_str() {
+                        "checkpointRun" => checkpoints.run_detail(&params.id),
+                        "checkpoint" => {
+                            let Some((run_id, checkpoint_id)) = params.id.rsplit_once('@') else {
+                                return Err(ApiError::invalid("invalid_resource_id"));
+                            };
+                            let Ok(checkpoint_id) = checkpoint_id.parse::<u64>() else {
+                                return Err(ApiError::invalid("invalid_resource_id"));
+                            };
+                            checkpoints.checkpoint_detail(run_id, checkpoint_id)
+                        }
+                        _ => checkpoints.snapshot_detail(&params.id),
+                    }
+                    .map_err(checkpoint_failure)
                 }
             }
             "operation" => store
@@ -1842,6 +1963,12 @@ fn injective_target(
     }
     if spec_id.starts_with("process.") {
         return Some(("process", runtime.node_id.clone()));
+    }
+    if spec_id.starts_with("checkpoints.") {
+        if let Some(run_id) = input.get("runId").and_then(Value::as_str) {
+            return Some(("checkpointRun", run_id.to_owned()));
+        }
+        return None;
     }
     None
 }
@@ -2841,7 +2968,293 @@ fn execute_mutation(
                 Some(PostAction::Shutdown),
             ))
         }
+        "checkpoints.open" => checkpoint_open(store, input),
+        "checkpoints.start" => {
+            let params: CheckpointStartInput = parse_checkpoint_input(input)?;
+            let connector = checkpoint_connector_mut(store)?;
+            let value = connector
+                .start_checkpoint(&params.run_id, params.generation, unix_ms())
+                .map_err(checkpoint_failure)?;
+            Ok((value, None))
+        }
+        "checkpoints.snapshot" => {
+            let params: CheckpointSnapshotInput = parse_checkpoint_input(input)?;
+            let connector = checkpoint_connector_mut(store)?;
+            let (value, _) = connector
+                .upload_snapshot(
+                    SnapshotUpload {
+                        run_id: params.run_id,
+                        generation: params.generation,
+                        checkpoint_id: params.checkpoint_id,
+                        participant_id: params.participant_id,
+                        state: params.state,
+                    },
+                    unix_ms(),
+                )
+                .map_err(checkpoint_failure)?;
+            Ok((value, None))
+        }
+        "checkpoints.prepare" => checkpoint_prepare(store, input).map(|value| (value, None)),
+        "checkpoints.resolve" => {
+            let params: CheckpointCheckpointInput = parse_checkpoint_input(input)?;
+            let connector = checkpoint_connector_mut(store)?;
+            let (value, _) = connector
+                .resolve_checkpoint(
+                    &params.run_id,
+                    params.generation,
+                    params.checkpoint_id,
+                    unix_ms(),
+                )
+                .map_err(checkpoint_failure)?;
+            Ok((value, None))
+        }
+        "checkpoints.recover" => {
+            let params: CheckpointRecoverInput = parse_checkpoint_input(input)?;
+            let connector = checkpoint_connector_mut(store)?;
+            let value = connector
+                .recover(&params.run_id, unix_ms())
+                .map_err(checkpoint_failure)?;
+            Ok((value, None))
+        }
+        "checkpoints.ackOutput" => {
+            let params: CheckpointAckInput = parse_checkpoint_input(input)?;
+            let connector = checkpoint_connector_mut(store)?;
+            let value = connector
+                .ack_output(
+                    &params.run_id,
+                    params.generation,
+                    &params.handle_id,
+                    &params.outcome,
+                    unix_ms(),
+                )
+                .map_err(checkpoint_failure)?;
+            Ok((value, None))
+        }
         _ => Err(ApiError::failed("operation_not_implemented")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointParticipantInput {
+    id: String,
+    kind: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointOpenInput {
+    run_id: String,
+    plan_id: String,
+    participants: Vec<CheckpointParticipantInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointStartInput {
+    run_id: String,
+    generation: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointSnapshotInput {
+    run_id: String,
+    generation: u64,
+    checkpoint_id: u64,
+    participant_id: String,
+    state: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointCheckpointInput {
+    run_id: String,
+    generation: u64,
+    checkpoint_id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointPrepareInput {
+    run_id: String,
+    generation: u64,
+    checkpoint_id: u64,
+    participant_id: String,
+    #[serde(default)]
+    position: Option<Value>,
+    #[serde(default)]
+    snapshot_digest: Option<String>,
+    #[serde(default)]
+    output_handle: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointRecoverInput {
+    run_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointAckInput {
+    run_id: String,
+    generation: u64,
+    handle_id: String,
+    outcome: String,
+}
+
+fn parse_checkpoint_input<T: serde::de::DeserializeOwned>(input: &Value) -> Result<T, ApiError> {
+    serde_json::from_value(input.clone()).map_err(|_| ApiError::invalid("invalid_input").path("/"))
+}
+
+fn checkpoint_connector_mut(
+    store: &mut Store,
+) -> Result<&mut crate::plan::checkpoint::CheckpointCoordinator, ApiError> {
+    store
+        .checkpoints_mut()
+        .ok_or_else(|| ApiError::unavailable("checkpoints_unavailable").retryable(false))
+}
+
+fn checkpoint_open(
+    store: &mut Store,
+    input: &Value,
+) -> Result<(Value, Option<PostAction>), ApiError> {
+    let params: CheckpointOpenInput = parse_checkpoint_input(input)?;
+    if params.participants.len() > MAX_CHECKPOINT_PARTICIPANTS {
+        return Err(ApiError::invalid("invalid_participants").path("/participants"));
+    }
+    let plan = store
+        .plan(&params.plan_id)
+        .map_err(|_| ApiError::failed("management_store_error"))?
+        .ok_or_else(|| ApiError::failed("plan_not_found").path("/planId"))?;
+    let field = |name: &str| -> Result<String, ApiError> {
+        plan.get(name)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::failed("invalid_plan_record"))
+    };
+    let task_id = field("taskId")?;
+    let plan_digest = field("digest")?;
+    let state_identity = field("stateIdentity")?;
+    let state_encoding = field("stateEncoding")?;
+    let sharding: crate::plan::key::ShardingSpec =
+        serde_json::from_value(plan.get("sharding").cloned().unwrap_or(Value::Null))
+            .map_err(|_| ApiError::failed("invalid_plan_record"))?;
+    let mut participants = Vec::with_capacity(params.participants.len());
+    for (index, participant) in params.participants.iter().enumerate() {
+        let kind = match participant.kind.as_str() {
+            "source" => ParticipantKind::Source,
+            "operator" => ParticipantKind::Operator,
+            "sink" => ParticipantKind::Sink,
+            _ => {
+                return Err(ApiError::invalid("invalid_participant_kind")
+                    .path(format!("/participants/{index}/kind")));
+            }
+        };
+        participants.push(Participant {
+            id: participant.id.clone(),
+            kind,
+        });
+    }
+    let connector = checkpoint_connector_mut(store)?;
+    let (mut value, created) = connector
+        .open_run(
+            crate::plan::checkpoint::OpenRun {
+                run_id: params.run_id,
+                task_id,
+                plan_id: params.plan_id,
+                plan_digest,
+                state_identity,
+                state_encoding,
+                sharding,
+                participants,
+            },
+            unix_ms(),
+        )
+        .map_err(checkpoint_failure)?;
+    value["created"] = json!(created);
+    Ok((value, None))
+}
+
+fn checkpoint_prepare(store: &mut Store, input: &Value) -> Result<Value, ApiError> {
+    let params: CheckpointPrepareInput = parse_checkpoint_input(input)?;
+    let kind = {
+        let connector = store
+            .checkpoints()
+            .ok_or_else(|| ApiError::unavailable("checkpoints_unavailable").retryable(false))?;
+        let run = connector
+            .run_detail(&params.run_id)
+            .map_err(checkpoint_failure)?;
+        let found = run["participants"]
+            .as_array()
+            .and_then(|participants| {
+                participants.iter().find(|participant| {
+                    participant["id"].as_str() == Some(params.participant_id.as_str())
+                })
+            })
+            .and_then(|participant| participant["kind"].as_str())
+            .map(str::to_owned);
+        found.ok_or_else(|| ApiError::invalid("unknown_participant").path("/participantId"))?
+    };
+    let now_ms = unix_ms();
+    let connector = checkpoint_connector_mut(store)?;
+    match kind.as_str() {
+        "source" => {
+            if params.snapshot_digest.is_some() || params.output_handle.is_some() {
+                return Err(ApiError::invalid("invalid_input").path("/"));
+            }
+            let position = params
+                .position
+                .ok_or_else(|| ApiError::invalid("required_field").path("/position"))?;
+            connector
+                .prepare_source(
+                    &params.run_id,
+                    params.generation,
+                    params.checkpoint_id,
+                    &params.participant_id,
+                    position,
+                    now_ms,
+                )
+                .map_err(checkpoint_failure)
+        }
+        "operator" => {
+            if params.position.is_some() || params.output_handle.is_some() {
+                return Err(ApiError::invalid("invalid_input").path("/"));
+            }
+            let digest = params
+                .snapshot_digest
+                .ok_or_else(|| ApiError::invalid("required_field").path("/snapshotDigest"))?;
+            connector
+                .prepare_operator(
+                    &params.run_id,
+                    params.generation,
+                    params.checkpoint_id,
+                    &params.participant_id,
+                    &digest,
+                    now_ms,
+                )
+                .map_err(checkpoint_failure)
+        }
+        "sink" => {
+            if params.position.is_some() || params.snapshot_digest.is_some() {
+                return Err(ApiError::invalid("invalid_input").path("/"));
+            }
+            let handle = params
+                .output_handle
+                .ok_or_else(|| ApiError::invalid("required_field").path("/outputHandle"))?;
+            connector
+                .prepare_sink(
+                    &params.run_id,
+                    params.generation,
+                    params.checkpoint_id,
+                    &params.participant_id,
+                    handle,
+                    now_ms,
+                )
+                .map_err(checkpoint_failure)
+        }
+        _ => Err(ApiError::failed("invalid_participant_kind")),
     }
 }
 

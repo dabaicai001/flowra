@@ -85,6 +85,7 @@ fn config_summary(
             })).collect::<Vec<_>>(),
             "confirmationTtlMs": settings.confirmation_ttl_ms,
             "store": settings.store,
+            "checkpointDir": settings.checkpoint_dir,
             "discovery": settings.discovery_path(std::path::Path::new(""), &config.node_id),
         })),
     })

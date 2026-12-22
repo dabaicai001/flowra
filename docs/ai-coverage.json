@@ -11,7 +11,8 @@
     "F05a",
     "F06",
     "F06a",
-    "F08"
+    "F08",
+    "F09"
   ],
   "readables": [
     {
@@ -45,7 +46,8 @@
         "config.controlConfigured",
         "config.pluginsConfigured",
         "config.management.identities",
-        "config.management.confirmationTtlMs"
+        "config.management.confirmationTtlMs",
+        "config.management.checkpointDir"
       ],
       "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
     },
@@ -882,6 +884,141 @@
         "inputs"
       ],
       "test": "control::plan::plan_catalog_and_builtin_contracts_are_discoverable"
+    },
+    {
+      "id": "checkpoint.run-list",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "management:resources.list checkpointRun; flowra resources list checkpointRun",
+      "resourceType": "checkpointRun",
+      "fields": [
+        "runId",
+        "taskId",
+        "planId",
+        "planDigest",
+        "stateIdentity",
+        "stateEncoding",
+        "sharding",
+        "currentGeneration",
+        "lastCommittedCheckpoint",
+        "state",
+        "checkpointCount",
+        "createdAtMs",
+        "updatedAtMs"
+      ],
+      "test": "control::checkpoint::checkpoint_catalog_and_plan_pinning_are_discoverable_and_permissioned"
+    },
+    {
+      "id": "checkpoint.run-detail",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "management:resources.get checkpointRun; flowra resources get checkpointRun RID",
+      "resourceType": "checkpointRun",
+      "fields": [
+        "participants",
+        "activeCheckpoint",
+        "pendingOutputHandles",
+        "currentGeneration",
+        "lastCommittedCheckpoint",
+        "state"
+      ],
+      "test": "control::checkpoint::killed_process_during_snapshot_and_before_decision_rolls_back_and_fences_old_generation"
+    },
+    {
+      "id": "checkpoint.list",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "management:resources.list checkpoint --filter runId=... --filter state=...",
+      "resourceType": "checkpoint",
+      "fields": [
+        "runId",
+        "checkpointId",
+        "generation",
+        "state",
+        "preparedParticipants",
+        "totalParticipants",
+        "pendingParticipants",
+        "decision",
+        "manifestDigest",
+        "createdAtMs",
+        "decidedAtMs"
+      ],
+      "test": "control::checkpoint::checkpoint_lifecycle_commits_manifest_and_acknowledges_outputs"
+    },
+    {
+      "id": "checkpoint.reports-manifest-handles",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "management:resources.get checkpoint RID@N; flowra resources get checkpoint RID@N",
+      "resourceType": "checkpoint",
+      "fields": [
+        "participants",
+        "reports",
+        "reports[].participantId",
+        "reports[].kind",
+        "reports[].position",
+        "reports[].snapshotDigest",
+        "reports[].handleId",
+        "reports[].outputHandle",
+        "manifest",
+        "manifest.positions",
+        "manifest.snapshots",
+        "manifest.outputHandles",
+        "outputHandles",
+        "outputHandles[].state"
+      ],
+      "test": "control::checkpoint::checkpoint_lifecycle_commits_manifest_and_acknowledges_outputs"
+    },
+    {
+      "id": "checkpoint.snapshot-detail",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "management:resources.list snapshot; resources.get snapshot DIGEST",
+      "resourceType": "snapshot",
+      "fields": [
+        "snapshotId",
+        "digest",
+        "sizeBytes",
+        "stateEncoding",
+        "createdAtMs",
+        "referenceCount",
+        "state",
+        "state.encoding",
+        "state.keyedValues",
+        "state.timers"
+      ],
+      "test": "control::checkpoint::checkpoint_lifecycle_commits_manifest_and_acknowledges_outputs"
+    },
+    {
+      "id": "checkpoint.recovery-plan",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "invoke checkpoints.recover; recovery output",
+      "evidence": "checkpoints.recover result: action, restore point positions/snapshots/handles, pending/aborted output handles and cleanup count",
+      "operation": "checkpoints.recover",
+      "fields": [
+        "runId",
+        "previousGeneration",
+        "generation",
+        "action",
+        "abortedCheckpointId",
+        "restore",
+        "restore.checkpointId",
+        "restore.manifestDigest",
+        "restore.positions",
+        "restore.snapshots",
+        "restore.outputHandles",
+        "pendingOutputs",
+        "abortedHandles",
+        "orphanTempFilesRemoved"
+      ],
+      "test": "control::checkpoint::killed_process_after_decision_completes_pending_outputs_and_rejects_stale_writes"
     }
   ],
   "actions": [
@@ -1164,6 +1301,90 @@
       "mutating": false,
       "confirmation": false,
       "test": "control::plan::shards_are_repeatable_and_machine_verifiable"
+    },
+    {
+      "id": "checkpoints.open",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "flowra invoke checkpoints.open --request-id ...",
+      "operation": "checkpoints.open",
+      "resourceType": "checkpointRun",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::checkpoint::checkpoint_catalog_and_plan_pinning_are_discoverable_and_permissioned"
+    },
+    {
+      "id": "checkpoints.start",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "flowra invoke checkpoints.start --request-id ...",
+      "operation": "checkpoints.start",
+      "resourceType": "checkpoint",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::checkpoint::checkpoint_lifecycle_commits_manifest_and_acknowledges_outputs"
+    },
+    {
+      "id": "checkpoints.snapshot",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "flowra invoke checkpoints.snapshot --request-id ...",
+      "operation": "checkpoints.snapshot",
+      "resourceType": "snapshot",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::checkpoint::checkpoint_lifecycle_commits_manifest_and_acknowledges_outputs"
+    },
+    {
+      "id": "checkpoints.prepare",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "flowra invoke checkpoints.prepare --request-id ... (source position / operator snapshotDigest / sink outputHandle)",
+      "operation": "checkpoints.prepare",
+      "resourceType": "checkpoint",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::checkpoint::checkpoint_lifecycle_commits_manifest_and_acknowledges_outputs"
+    },
+    {
+      "id": "checkpoints.resolve",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "flowra invoke checkpoints.resolve --request-id ...",
+      "operation": "checkpoints.resolve",
+      "resourceType": "checkpoint",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::checkpoint::checkpoint_lifecycle_commits_manifest_and_acknowledges_outputs"
+    },
+    {
+      "id": "checkpoints.recover",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "flowra invoke checkpoints.recover --request-id ...",
+      "operation": "checkpoints.recover",
+      "resourceType": "checkpointRun",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::checkpoint::killed_process_after_decision_completes_pending_outputs_and_rejects_stale_writes"
+    },
+    {
+      "id": "checkpoints.ackOutput",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "flowra invoke checkpoints.ackOutput --request-id ...",
+      "operation": "checkpoints.ackOutput",
+      "resourceType": "checkpointRun",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::checkpoint::killed_process_after_decision_completes_pending_outputs_and_rejects_stale_writes"
     }
   ]
 }
