@@ -100,3 +100,4 @@
 | F04 | 已验收 | Codex / `codex/f04-worker-exchange` | [Windows 51 项测试、三组直传压测及端口核对](f04.md)和 [9cbdc9f 的双平台 CI](https://github.com/dabaicai001/flowra/actions/runs/50947200463) 均通过 | F05 插件 SDK 与目录 |
 | F05 | 已验收 | Codex / `codex/f05-plugin-sdk` | [本地验证](f05.md)：48 项单元、26 项进程、6 项示例与 2 项 SDK 测试，格式与 Clippy 通过；[`2e1efed` 的 Windows、Ubuntu CI](https://github.com/dabaicai001/flowra/actions/runs/50956541386) 全部通过 | F05a 统一 AI 能力目录与非交互 JSON CLI |
 | F05a | 待验证 | Codex / `codex/f05a-ai-cli` | [本地验证](f05a.md)与[覆盖清单](ai-coverage.json)：54 项 `flowra` 单元、33 项进程测试（含 7 项真实 CLI/管理 API）、6 项示例和 2 项 SDK 测试；格式与严格 Clippy 通过；29 条可读项/16 条动作映射双向及字段 schema 核对通过；远端双平台 CI 待推送确认 | F06 Studio 节点列表、动态表单与受限预览 |
+
