@@ -1,4 +1,5 @@
-"""F10 real local MySQL 8.0 fixture. Use only a disposable server."""
+"""F10/F11 MySQL 8.0 fixture. Purges logs! Use only a disposable server."""
+from bisect import bisect_right
 from contextlib import closing, contextmanager, ExitStack
 import hashlib
 import json
@@ -17,7 +18,7 @@ import pymysql
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/debug"
 PACKAGE = ROOT / "connectors/mysql-source"
-PLUGIN = {"id": "org.flowra.mysql.snapshot", "version": "0.1.0"}
+PLUGIN = {"id": "org.flowra.mysql.snapshot", "version": "0.2.0"}
 ROWS = 180_000
 
 
@@ -95,6 +96,169 @@ def process(directory, name, *args, policy=None):
 def spec(op, table="", profile="reader", **params):
     return dict(plugin=PLUGIN, operation=op, config=dict(profile=profile, table=table),
                 input=params, placement=dict(mode="required", workerIds=["worker-a"]))
+
+
+def test_cdc(cur, stage, submit, finish, invoke, cli, status, reader_holds_table):
+    def job(cursor, snapshot_id="live", table="orders", follow=0):
+        request = spec("snapshot", table, snapshotId=snapshot_id)
+        request["config"].update(cdc=cursor, follow_seconds=follow)
+        return request
+
+    def position_reads():
+        cur.execute("SHOW GLOBAL STATUS LIKE 'Com_show_master_status'")
+        return int(cur.fetchone()[1])
+
+    def head():
+        cur.execute("SHOW MASTER STATUS")
+        name, offset, *_ = cur.fetchone()
+        return dict(file=name, offset=offset)
+
+    def preview(handle):
+        return invoke("jobs.preview", dict(job(handle), operation="discover", input={}))
+
+    def write(i):
+        cur.execute("BEGIN")
+        cur.execute("UPDATE orders SET id=%s WHERE id=%s", (-100 - i, 10000 + i))
+        cur.execute("UPDATE orders SET amount=%s, note=NULL WHERE id=%s", (-i, 20001 + i))
+        cur.execute("INSERT INTO orders VALUES(%s, 1.25, '新增')", (5000000 + i,))
+        cur.execute("DELETE FROM orders WHERE id=%s", (30000 + i,))
+        cur.execute("INSERT INTO empty_table VALUES(%s)", (i,))
+        cur.execute("COMMIT")
+
+    def journal(batch, covered=False):
+        with closing(sqlite3.connect(stage)) as db:
+            params = (batch["handle"], covered)
+            commits = db.execute("""SELECT tx,file,offset,xid,changes FROM cdc_commits
+                                    WHERE handle=? AND covered=? ORDER BY tx""", params).fetchall()
+            result = []
+            for index, (tx, file, offset, xid, count) in enumerate(commits):
+                assert tx == index and int(xid) > 0
+                changes = db.execute("""SELECT seq,data FROM cdc_changes
+                                        WHERE handle=? AND covered=? AND tx=? ORDER BY seq""",
+                                     (*params, tx)).fetchall()
+                assert [n for n, _ in changes] == list(range(count))
+                result.append((dict(file=file, offset=offset), [json.loads(b) for _, b in changes]))
+            return result
+
+    def assert_rows(base, *batches):
+        with closing(sqlite3.connect(stage)) as db:
+            rows = {int(pk): (shard, json.loads(data)) for pk, shard, data in db.execute(
+                "SELECT pk,shard,data FROM cdc_rows WHERE handle=?", (base["handle"],))}
+            assert len(rows) == base["base"]["rowCount"]
+            for batch in (base, *batches):
+                for _, changes in journal(batch):
+                    for change in changes:
+                        if before := change["before"]:
+                            assert rows.pop(before[1]["id"]) == tuple(before)
+                        if after := change["after"]:
+                            assert after[1]["id"] not in rows
+                            rows[after[1]["id"]] = tuple(after)
+            cur.execute("SELECT id, amount, note FROM orders")
+            for pk, amount, note in cur:
+                shard = bisect_right(cuts, pk)
+                assert rows.pop(pk) == (shard, dict(id=pk, amount=str(amount) if amount is not None
+                                                    else None, note=note)), pk
+            assert not rows
+
+    cur.execute("SELECT id FROM orders ORDER BY id")
+    cuts = [pk for i, (pk,) in enumerate(cur) if i and i % 1000 == 0]
+    initial = job("start", follow=2)
+    plugin = cli("resources", "get", "plugin", PLUGIN["id"] + "@" + PLUGIN["version"])["resource"]
+    assert [field["key"] for field in plugin["form"]["fields"]][-2:] == ["cdc", "follow_seconds"]
+    invoke("jobs.preview", initial, error="unsupported_operation")
+    cli("--identity", "viewer", "invoke", "jobs.submit", "--request-id", "denied-cdc",
+        data=dict(initial, jobId="denied-cdc"), error="permission_denied")
+    finish(submit("invalid-cdc", job("../bad")), "invalid_cdc_cursor")
+    finish(submit("invalid-follow", job("start", follow=11)), "invalid_follow_seconds")
+    finish(submit("missing-cdc", job("0" * 32)), "cdc_cursor_missing")
+    empty = finish(submit("cdc-empty", job("start", "blank", "empty_table")))["snapshot"]
+    assert empty["base"]["rowCount"] == empty["changes"] == 0
+    # Ensure cancellation happens between the plan commit and publication.
+    interrupted = submit("cdc-interrupt", initial)
+    with closing(sqlite3.connect(stage)) as db:
+        plan = wait(lambda: db.execute("SELECT digest FROM plans WHERE id='live'").fetchone())
+        invoke("jobs.cancel", {"runId": interrupted["run_id"]})
+        wait(lambda: status(interrupted)["state"] == "Cancelled")
+        assert db.execute("SELECT count(*) FROM cdc_batches").fetchone() == (1,)
+        assert not db.execute("SELECT 1 FROM cdc_rows").fetchone()
+    with closing(sqlite3.connect(stage)) as gate:
+        gate.execute("BEGIN IMMEDIATE")
+        first = submit("cdc-start", initial)
+        wait(reader_holds_table)
+        reads = position_reads()
+        write(0)
+        gate.rollback()
+    for i in range(1, 16):
+        write(i)
+        time.sleep(.015)
+    cur.execute("BEGIN")
+    cur.execute("DELETE FROM orders WHERE id=1")
+    cur.execute("ROLLBACK")
+    # High and first tail head are both fixed. These writes must be consumed
+    # by the live subscription, never folded into the snapshot.
+    wait(lambda: position_reads() >= reads + 2)
+    write(16)
+    live_position = head()
+    base = finish(first)["snapshot"]
+    assert base["planDigest"] == plan[0] and base["parent"] is None
+    assert base["base"]["low"] != base["base"]["high"] == base["start"]
+    assert base["base"]["merged"] == {"transactions": 16, "changes": 64}, base
+    merged = journal(base, True)
+    assert len(merged) == 16
+    for i, (_, changes) in enumerate(merged):
+        assert len(changes) == 4
+        assert changes[0]["before"][0] == 10 and changes[0]["after"][0] == 0
+        assert changes[0]["after"][1]["id"] == -100 - i
+        assert changes[2]["before"] is None and changes[3]["after"] is None
+    assert base["position"] == head() == live_position
+    assert base["transactions"] == 1 and base["changes"] == 4
+    assert [pos for pos, _ in journal(base)] == [live_position]
+    assert_rows(base)
+    resume = job(base["handle"])
+    preflight = finish(preview(base["handle"]))["preflight"]
+    assert preflight["resume"] == base["position"]
+    assert preflight["rowMetadata"] == "FULL" and preflight["checksum"] == "CRC32"
+    finish(submit("mismatch", job(base["handle"], "other")), "cdc_cursor_mismatch")
+    write(17)
+    pos1 = head()
+    cur.execute("FLUSH BINARY LOGS")
+    write(18)
+    pos2 = head()
+    assert pos1["file"] != pos2["file"]
+    delta = finish(submit("cdc-continue", resume))["snapshot"]
+    assert delta["parent"] == base["handle"] and delta["base"] == base["base"]
+    assert delta["start"] == base["position"] and delta["position"] == pos2
+    assert delta["transactions"] == 2 and delta["changes"] == 8
+    assert [pos for pos, _ in journal(delta)] == [pos1, pos2]
+    assert_rows(base, delta)
+    retry = finish(submit("cdc-replay", resume))["snapshot"]
+    assert retry["handle"] != delta["handle"] and journal(retry) == journal(delta)
+    idle = finish(submit("cdc-idle", job(delta["handle"])))["snapshot"]
+    assert idle["position"] == pos2 and idle["transactions"] == idle["changes"] == 0
+    # A session can override FULL even if global preflight still succeeds.
+    write(19)
+    cur.execute("SET SESSION binlog_row_image='MINIMAL'")
+    try:
+        cur.execute("UPDATE orders SET amount=3 WHERE id=1")
+    finally:
+        cur.execute("SET SESSION binlog_row_image='FULL'")
+    finish(submit("cdc-partial", job(idle["handle"])), "incomplete_row_image")
+    cur.execute("PURGE BINARY LOGS TO %s", (pos2["file"],))
+    finish(submit("cdc-gap", resume), "binlog_gap")
+    finish(preview(base["handle"]), "binlog_gap")
+    with closing(sqlite3.connect(stage)) as db:
+        assert db.execute("SELECT count(*) FROM cdc_batches").fetchone() == (5,)
+        assert db.execute("SELECT count(*) FROM cdc_commits").fetchone() == (21,)
+        db.execute("UPDATE cdc_batches SET body=? WHERE handle=?", (b"{}", retry["handle"]))
+        db.commit()
+    finish(submit("cdc-corrupt", job(retry["handle"])), "cdc_cursor_corrupt")
+    cur.execute("CREATE TABLE child(id INT PRIMARY KEY, parent BIGINT, "
+                "FOREIGN KEY(parent) REFERENCES orders(id) ON DELETE CASCADE)")
+    finish(submit("cdc-fk", job("start", "child", "child")), "foreign_key_unsupported")
+    cur.execute("DROP TABLE child")
+    cur.execute("ALTER TABLE orders ADD COLUMN added INT")
+    finish(submit("cdc-ddl", job(idle["handle"])), "plan_mismatch")
+    print("F11 OK", base["base"]["rowCount"], "rows, 19 transactions, 76 changes", flush=True)
 
 
 def main(directory):
@@ -283,13 +447,13 @@ else:
                                                       "note": "测试" if i % 2 else None}], i
             assert next(records, None) is None
         assert status(retry)["generation"] == 1
-        cur.execute("ALTER TABLE orders ADD COLUMN extra INT")
-        finish(submit("changed", snapshot), "plan_mismatch")
         if os.environ.get("FLOWRA_F10_BROWSER"):
             url = f"127.0.0.1:{port()}"
             stack.enter_context(process(directory, "flowra-studio", "--config",
                                         cluster / "coordinator.json", "--listen", url))
             subprocess.run(["node", ROOT / "studio-e2e/f10.mjs", "http://" + url], check=True)
+        test_cdc(cur, stage, submit, finish, invoke, cli, status, reader_holds_table)
+        finish(submit("changed", snapshot), "plan_mismatch")
         print("F10 OK", meta["rowCount"], "rows", meta["shardCount"], "shards")
 
 

@@ -2,6 +2,8 @@
   "fields": [
     {"key":"profile","label":"Worker 连接别名（勿填密码）","component":"text","required":true},
     {"key":"table","label":"表名（留空发现表）","component":"text"},
-    {"key":"shard_rows","label":"每片行数（1 至 10000）","component":"number","default":1000}
+    {"key":"shard_rows","label":"每片行数（1 至 10000）","component":"number","default":1000},
+    {"key":"cdc","label":"增量（留空仅快照，首次填 start，续读填上次成功句柄）","component":"text"},
+    {"key":"follow_seconds","label":"追平后继续订阅秒数（0 至 10，仅用于增量）","component":"number","default":0}
   ]
 }

@@ -1,4 +1,5 @@
 """Flowra SDK v1 trusted source. Local MySQL 8.0, single integer primary key."""
+from bisect import bisect_right
 import contextlib
 import hashlib
 import json
@@ -7,9 +8,14 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
 import uuid
 
 import pymysql
+from pymysqlreplication import BinLogStreamReader
+from pymysqlreplication.constants import BINLOG
+from pymysqlreplication.event import FormatDescriptionEvent, QueryEvent, RotateEvent, XidEvent
+from pymysqlreplication.row_event import DeleteRowsEvent, TableMapEvent, UpdateRowsEvent, WriteRowsEvent
 
 
 class Failure(Exception):
@@ -87,7 +93,7 @@ INTEGERS = {"tinyint", "smallint", "mediumint", "int", "bigint"}
 STRINGS = {"varchar", "char", "decimal", "date", "datetime", "timestamp"}
 
 
-def describe(cur, table):
+def describe(cur, table, incremental=False):
     # Take a metadata lock before reading the column definitions. Explicit
     # projections below include invisible columns; SELECT * would omit them.
     cur.execute(f"SELECT * FROM {identifier(table)} LIMIT 0")
@@ -101,6 +107,13 @@ def describe(cur, table):
                    ORDER BY ORDINAL_POSITION LIMIT 257""", (table,))
     columns = cur.fetchall()
     require(0 < len(columns) <= 256, "unsupported_columns", "/config/table")
+    if incremental:
+        require(not any(col[7] for col in columns), "generated_column_unsupported", "/config/table")
+        # InnoDB cascades may modify child rows without separate row events.
+        cur.execute("""SELECT 1 FROM information_schema.KEY_COLUMN_USAGE
+                       WHERE TABLE_SCHEMA=DATABASE() AND BINARY TABLE_NAME=%s
+                       AND REFERENCED_TABLE_NAME IS NOT NULL LIMIT 1""", (table,))
+        require(not cur.fetchone(), "foreign_key_unsupported", "/config/table")
     # COLUMN_KEY alone may label a non-null UNIQUE index PRI on a keyless table.
     cur.execute("""SELECT COLUMN_NAME FROM information_schema.STATISTICS
                    WHERE TABLE_SCHEMA=DATABASE() AND BINARY TABLE_NAME=%s
@@ -212,10 +225,249 @@ def snapshot(source, cur, profile, identity, key, columns, low, snapshot_id):
     return {"snapshot": metadata}
 
 
+def check_cdc(cur, cursor):
+    require(cursor == "start" or re.fullmatch("[0-9a-f]{32}", cursor),
+            "invalid_cdc_cursor", "/config/cdc")
+    cur.execute("SELECT @@binlog_row_metadata, @@binlog_checksum, @@lower_case_table_names")
+    metadata, checksum, case = cur.fetchone()
+    require(metadata == "FULL", "full_metadata_required")
+    require(checksum == "CRC32", "crc32_required")
+    require(case == 0, "case_sensitive_names_required")
+
+
+def log_ranges(cur, low, high):
+    """Freeze the exact byte intervals, including intervening rotated files."""
+    cur.execute("SHOW BINARY LOGS")
+    ranges = []
+    for name, length, *extra in cur:
+        if not ranges and name != low["file"]:
+            continue
+        if ranges:
+            prefix, number = ranges[-1][0].rsplit(".", 1)
+            require(name == f"{prefix}.{int(number) + 1:06d}", "binlog_gap")
+        start = 4 if ranges else low["offset"]
+        end = high["offset"] if name == high["file"] else length
+        require(4 <= start <= end <= length, "binlog_gap")
+        require(not extra or extra[0] == "No", "encrypted_log_unsupported")
+        require(len(ranges) < 64, "binlog_limit_exceeded")
+        ranges.append((name, start, end))
+        if name == high["file"]:
+            return ranges
+    raise Failure("binlog_gap")
+
+
+def intervals(cur, low, high, follow):
+    """Sample only committed heads. Bound the entire phase, including live polls."""
+    total = 0
+    deadline = None
+    while True:
+        for name, start, end in log_ranges(cur, low, high):
+            total += end - start
+            require(total <= 32 * 1024 * 1024, "binlog_limit_exceeded")
+            yield name, start, end
+        if deadline is None:
+            deadline = time.monotonic() + follow
+        if time.monotonic() >= deadline:
+            return
+        low = high
+        while time.monotonic() < deadline and low == high:
+            time.sleep(.25)
+            high = position(cur)
+        if low == high:
+            return
+
+
+def events(profile, name, start, end):
+    if start == end:
+        return
+    settings = dict(host="127.0.0.1", port=profile["port"], user=profile["user"],
+                    passwd=profile["password"], charset="utf8mb4", connect_timeout=3,
+                    read_timeout=10, write_timeout=5)
+    # Nonblocking dump, like mysqlbinlog. No event filters: even skipped bytes
+    # from a different table must be accounted for before advancing the cursor.
+    with contextlib.closing(BinLogStreamReader(
+            connection_settings=settings, server_id=0, log_file=name, log_pos=start,
+            resume_stream=True, blocking=False, filter_non_implemented_events=False,
+            verify_checksum=True, enable_logging=False)) as stream:
+        offset = start
+        for event in stream:
+            packet = event.packet
+            if not packet.log_pos and isinstance(event, (RotateEvent, FormatDescriptionEvent)):
+                # Synthetic rotate and format at the beginning of a dump.
+                require(offset == start and stream.log_file == name, "binlog_gap")
+                continue
+            require(packet.log_pos == offset + packet.event_size and packet.log_pos <= end,
+                    "binlog_gap")
+            require(event._is_event_valid is True, "binlog_checksum_failed")
+            offset = packet.log_pos
+            yield event
+            if offset == end:
+                return
+        raise Failure("binlog_gap")
+
+
+def row_changes(event, key, cuts):
+    def image(row, prefix):
+        require(all(reason == "null" for reason in row[prefix + "none_sources"].values()),
+                "incomplete_row_image")
+        values = row[prefix + "values"]
+        require(type(values[key]) is int and not any(isinstance(v, bytes) for v in values.values()),
+                "invalid_row_image", "/config/table")
+        return [bisect_right(cuts, values[key]), values]
+
+    require(event.packet.event_size <= 1024 * 1024, "binlog_event_too_large")
+    for row in event.rows:
+        if type(event) is WriteRowsEvent:
+            yield None, image(row, "")
+        elif type(event) is DeleteRowsEvent:
+            yield image(row, ""), None
+        else:
+            yield image(row, "before_"), image(row, "after_")
+
+
+def merge_row(db, handle, key, before, after):
+    # The low position can precede creation of the read view. Idempotent
+    # delete + replace handles this overlap, even across a shard boundary.
+    if before:
+        db.execute("DELETE FROM cdc_rows WHERE handle=? AND pk=?",
+                   (handle, str(before[1][key])))
+    if after:
+        db.execute("INSERT OR REPLACE INTO cdc_rows VALUES(?,?,?,?)",
+                   (handle, str(after[1][key]), after[0], encode(after[1])))
+
+
+def replay(db, profile, identity, schema, cuts, handle, ranges, covered):
+    tx_count = change_count = total = 0
+    names = [col["name"] for col in schema]
+    for name, start, end in ranges:
+        begun = False
+        pending = False
+        seq = 0
+        for event in events(profile, name, start, end):
+            if event.event_type in (BINLOG.GTID_LOG_EVENT, BINLOG.ANONYMOUS_GTID_LOG_EVENT):
+                require(not begun and not pending, "invalid_transaction")
+                pending = True
+            elif isinstance(event, QueryEvent):
+                # Includes DDL and statement-logged writes. Never guess whether
+                # a statement affects this table by parsing SQL text.
+                require(event.query == "BEGIN", "unsupported_binlog_statement", "/config/table")
+                require(not begun, "invalid_transaction")
+                begun = True
+            elif isinstance(event, TableMapEvent):
+                require(begun, "invalid_transaction")
+                if (event.schema, event.table) == (identity["database"], identity["table"]):
+                    require([c.name for c in event.columns] == names,
+                            "binlog_schema_mismatch", "/config/table")
+            elif type(event) in (WriteRowsEvent, DeleteRowsEvent, UpdateRowsEvent):
+                require(begun, "invalid_transaction")
+                if (event.schema, event.table) != (identity["database"], identity["table"]):
+                    continue
+                for before, after in row_changes(event, identity["key"], cuts):
+                    data = encode(dict(before=before, after=after, timestamp=event.timestamp))
+                    total += len(data)
+                    change_count += 1
+                    require(change_count <= 100_000 and total <= 64 * 1024 * 1024,
+                            "change_limit_exceeded")
+                    if covered:
+                        merge_row(db, handle, identity["key"], before, after)
+                    db.execute("INSERT INTO cdc_changes VALUES(?,?,?,?,?)",
+                               (handle, covered, tx_count, seq, data))
+                    seq += 1
+            elif isinstance(event, XidEvent):
+                require(begun, "invalid_transaction")
+                if seq:
+                    db.execute("INSERT INTO cdc_commits VALUES(?,?,?,?,?,?,?)",
+                               (handle, covered, tx_count, name, event.packet.log_pos,
+                                str(event.xid), seq))
+                    tx_count += 1
+                begun = pending = False
+                seq = 0
+            else:
+                require(not begun and not pending and event.event_type in
+                        (BINLOG.ROTATE_EVENT, BINLOG.FORMAT_DESCRIPTION_EVENT,
+                         BINLOG.PREVIOUS_GTIDS_LOG_EVENT, BINLOG.STOP_EVENT),
+                        "unsupported_binlog_event")
+        require(not begun and not pending, "incomplete_transaction")
+    return dict(transactions=tx_count, changes=change_count, position=dict(file=name, offset=end))
+
+
+def load_cursor(db, cursor, identity):
+    exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cdc_batches'")
+    require(exists.fetchone(), "cdc_cursor_missing", "/config/cdc")
+    saved = db.execute("SELECT body,digest FROM cdc_batches WHERE handle=?", (cursor,)).fetchone()
+    require(saved, "cdc_cursor_missing", "/config/cdc")
+    require(hashlib.sha256(saved[0]).hexdigest() == saved[1], "cdc_cursor_corrupt", "/config/cdc")
+    previous = json.loads(saved[0])
+    require(previous["handle"] == cursor, "cdc_cursor_corrupt", "/config/cdc")
+    plan = db.execute("SELECT body,digest FROM plans WHERE id=?", (previous["snapshotId"],)).fetchone()
+    require(plan and hashlib.sha256(plan[0]).hexdigest() == plan[1] == previous["planDigest"],
+            "plan_corrupt", "/input/snapshotId")
+    saved_plan = json.loads(plan[0])
+    require(saved_plan["identity"] == identity, "plan_mismatch", "/input/snapshotId")
+    return previous, saved_plan["cuts"]
+
+
+def cdc(source, cur, profile, identity, schema, columns, low, snapshot_id, cursor, follow):
+    path = Path(profile["stage"]) / "snapshots.sqlite"
+    initial = cursor == "start"
+    require(initial or path.is_file(), "cdc_cursor_missing", "/config/cdc")
+    handle = uuid.uuid4().hex
+    key = identity["key"]
+    with contextlib.closing(sqlite3.connect(path, timeout=4)) as db:
+        db.execute("PRAGMA synchronous=FULL")
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS cdc_rows(handle TEXT, pk TEXT, shard INTEGER, data BLOB,
+                PRIMARY KEY(handle,pk)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS cdc_changes(handle TEXT, covered INTEGER, tx INTEGER,
+                seq INTEGER, data BLOB, PRIMARY KEY(handle,covered,tx,seq)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS cdc_commits(handle TEXT, covered INTEGER, tx INTEGER,
+                file TEXT, offset INTEGER, xid TEXT, changes INTEGER,
+                PRIMARY KEY(handle,covered,tx)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS cdc_batches(handle TEXT PRIMARY KEY, body BLOB, digest TEXT);
+        """)
+        if initial:
+            cuts, checksum = plan_ranges(db, source, identifier(key), identity["shardRows"],
+                                         identity, snapshot_id)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if initial:
+                query = f"SELECT {columns} FROM {identifier(identity['table'])} ORDER BY {identifier(key)}"
+                total = 0
+                with source.cursor(pymysql.cursors.SSDictCursor) as stream:
+                    stream.execute(query)
+                    for i, row in enumerate(stream):
+                        total += len(encode(row))
+                        require(i < 1_000_000 and total <= 128 * 1024 * 1024,
+                                "snapshot_limit_exceeded", "/config/table")
+                        merge_row(db, handle, key, None, [bisect_right(cuts, row[key]), row])
+                high = position(cur)
+                merged = replay(db, profile, identity, schema, cuts, handle,
+                                intervals(cur, low, high, 0), covered=True)
+                count = db.execute("SELECT count(*) FROM cdc_rows WHERE handle=?", (handle,)).fetchone()[0]
+                start = merged.pop("position")
+                base = dict(handle=handle, low=low, high=start, rowCount=count, merged=merged)
+            else:
+                previous, cuts = load_cursor(db, cursor, identity)
+                require(previous["snapshotId"] == snapshot_id, "cdc_cursor_mismatch", "/config/cdc")
+                checksum = previous["planDigest"]
+                base, start = previous["base"], previous["position"]
+            delta = replay(db, profile, identity, schema, cuts, handle,
+                           intervals(cur, start, position(cur), follow), covered=False)
+            metadata = dict(snapshotId=snapshot_id, handle=handle, parent=None if initial else cursor,
+                            planDigest=checksum, schemaDigest=identity["schema"], table=identity["table"],
+                            shardCount=len(cuts) + 1, base=base, start=start, **delta)
+            db.execute("INSERT INTO cdc_batches VALUES(?,?,?)", (handle, encode(metadata), digest(metadata)))
+    return {"snapshot": metadata}
+
+
 def run(request):
     require(request["apiVersion"] == "v1", "unsupported_api")
     op, config, params = request["operation"], request["config"], request["input"] or {}
     table = config.get("table", "")
+    cursor = config.get("cdc", "")
+    follow = config["follow_seconds"]
+    require(type(follow) is int and 0 <= follow <= 10 and (cursor or not follow),
+            "invalid_follow_seconds", "/config/follow_seconds")
     size = config["shard_rows"]
     require(type(size) is int and 1 <= size <= 10000, "invalid_shard_size", "/config/shard_rows")
     if table:
@@ -229,13 +481,26 @@ def run(request):
                          read_timeout=10, write_timeout=5, local_infile=False) as source:
         with source.cursor() as cur:
             info = preflight(cur)
+            if cursor:
+                check_cdc(cur, cursor)
+                info["rowMetadata"] = "FULL"
+                info["checksum"] = "CRC32"
             if not table:
                 return dict(tables(cur, params), preflight=info)
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             cur.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
-            key, schema, fingerprint = describe(cur, table)
+            key, schema, fingerprint = describe(cur, table, incremental=bool(cursor))
+            identity = dict(encoding=2 if cursor else 1, server=info["server"], database=profile["database"],
+                            table=table, key=key, schema=fingerprint, shardRows=size)
             if op == "discover":
                 require(not params, "invalid_input", "/input")
+                if cursor and cursor != "start":
+                    path = Path(profile["stage"]) / "snapshots.sqlite"
+                    require(path.is_file(), "cdc_cursor_missing", "/config/cdc")
+                    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                        previous, _ = load_cursor(db, cursor, identity)
+                    log_ranges(cur, previous["position"], position(cur))
+                    info["resume"] = previous["position"]
                 return dict(schema=schema, preflight=info, schemaDigest=fingerprint)
             columns = ",".join(identifier(col["name"]) for col in schema)
             if op == "read":
@@ -255,8 +520,9 @@ def run(request):
                 return dict(records=records[:limit], done=not more, preflight=info,
                             next=str(records[limit - 1][key]) if more else None)
             require(op == "snapshot", "unsupported_operation", "/operation")
-            identity = dict(encoding=1, server=info["server"], database=profile["database"],
-                            table=table, key=key, schema=fingerprint, shardRows=size)
+            if cursor:
+                return cdc(source, cur, profile, identity, schema, columns, info["low"],
+                           params["snapshotId"], cursor, follow)
             return snapshot(source, cur, profile, identity, identifier(key), columns,
                             info["low"], params["snapshotId"])
 
@@ -276,7 +542,7 @@ def main():
         code = {1045: "authentication_failed", 1044: "permission_denied", 1142: "permission_denied",
                 1143: "permission_denied", 1227: "permission_denied", 1146: "table_not_found",
                 2003: "connection_failed", 2013: "connection_lost", 1205: "lock_timeout",
-                3024: "query_timeout"}.get(error.args[0], "mysql_error")
+                1236: "binlog_gap", 3024: "query_timeout"}.get(error.args[0], "mysql_error")
         failure = Failure(code, "/config/table" if error.args[0] == 1146 else "/config/profile")
     except (OSError, sqlite3.Error):
         failure = Failure("source_storage_error")

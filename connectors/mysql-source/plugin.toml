@@ -1,9 +1,9 @@
 [plugin]
 id = "org.flowra.mysql.snapshot"
 name = "MySQL 一致快照"
-version = "0.1.0"
+version = "0.2.0"
 type = "source"
 category = "数据库"
-description = "MySQL 8.0 本地只读源。discover 留空表名列出表，填表名检查主键和模式。read 预览最多 20 行。用 jobs.submit 的 snapshot 与 input.snapshotId 在 Worker 暂存整表分片，不写目标。"
+description = "MySQL 8.0 本地只读源。discover 留空表名列出表，填表名检查主键和模式。read 预览最多 20 行。正式 jobs.submit 使用 snapshot、固定 input.snapshotId 和单台 required Worker。cdc 留空仅快照，start 建立全量并切增量，之后填上次成功的 result.snapshot.handle 追平下一批。需 FULL 行元数据和 CRC32。断档停止，保留原句柄并核对日志。"
 sdk_version = 1
 permissions = ["python-source-v1"]
