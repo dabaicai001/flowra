@@ -1,1 +1,2 @@
 PyMySQL[rsa]==1.2.4
+mysql-replication==1.0.17

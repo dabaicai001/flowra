@@ -16,17 +16,22 @@ try {
   }
   await page.goto(base);
   const field = name => page.getByTestId(name);
-  await field("add-node-org.flowra.mysql.snapshot@0.1.0").click();
+  await field("add-node-org.flowra.mysql.snapshot@0.2.0").click();
   await field("field-profile").fill("reader");
   assert.equal(await field("field-shard_rows").inputValue(), "1000");
   await field("preview-button").click();
   await field("preview-result-table").getByText("orders").waitFor();
   await field("field-table").fill("orders");
+  assert.equal(await field("field-cdc").inputValue(), "");
+  await field("field-cdc").fill("start");
+  await field("field-follow_seconds").fill("2");
   await field("save-draft").click();
   await page.waitForFunction(() => document.querySelector("#save-state")?.textContent === "已保存");
   await page.reload();
   assert.equal(await field("field-profile").inputValue(), "reader");
   assert.equal(await field("field-table").inputValue(), "orders");
+  assert.equal(await field("field-cdc").inputValue(), "start");
+  assert.equal(await field("field-follow_seconds").inputValue(), "2");
   await field("source-operation").selectOption("read");
   await field("preview-button").click();
   await field("preview-result-table").getByText("0.01", { exact: true }).waitFor();

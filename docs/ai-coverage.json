@@ -13,7 +13,8 @@
     "F06a",
     "F08",
     "F09",
-    "F10"
+    "F10",
+    "F11"
   ],
   "readables": [
     {
@@ -1040,6 +1041,31 @@
         "error"
       ],
       "test": "scripts/test_mysql_source.py"
+    },
+    {
+      "id": "source.cdc",
+      "tasks": ["F11"],
+      "surface": "resources get job, plugins and Studio source form",
+      "resourceType": "job",
+      "fields": [
+        "result.preflight.rowMetadata",
+        "result.preflight.checksum",
+        "result.preflight.resume",
+        "result.snapshot.handle",
+        "result.snapshot.parent",
+        "result.snapshot.base",
+        "result.snapshot.start",
+        "result.snapshot.position",
+        "result.snapshot.transactions",
+        "result.snapshot.changes",
+        "result.snapshot.table",
+        "result.snapshot.snapshotId",
+        "result.snapshot.planDigest",
+        "result.snapshot.schemaDigest",
+        "result.snapshot.shardCount",
+        "error"
+      ],
+      "test": "scripts/test_mysql_source.py"
     }
   ],
   "actions": [
@@ -1413,6 +1439,16 @@
         "F10"
       ],
       "surface": "source discover/read via jobs.submit or jobs.preview, snapshot via jobs.submit",
+      "operation": "jobs.submit",
+      "resourceType": "job",
+      "mutating": true,
+      "confirmation": false,
+      "test": "scripts/test_mysql_source.py"
+    },
+    {
+      "id": "source.cdc",
+      "tasks": ["F11"],
+      "surface": "jobs.submit snapshot with config.cdc=start or previous handle",
       "operation": "jobs.submit",
       "resourceType": "job",
       "mutating": true,
