@@ -229,6 +229,19 @@ impl Manifest {
         self.process_source() || self.process_sink()
     }
 
+    /// Trusted Rust connector executed as a resident native process.
+    pub fn native_source(&self) -> bool {
+        self.kind == PluginKind::Source && self.permissions == [flowra_plugin_sdk::NATIVE_SOURCE]
+    }
+
+    pub fn native_sink(&self) -> bool {
+        self.kind == PluginKind::Sink && self.permissions == [flowra_plugin_sdk::NATIVE_SINK]
+    }
+
+    pub fn native_plugin(&self) -> bool {
+        self.native_source() || self.native_sink()
+    }
+
     pub fn parse(text: &str) -> Result<Self, PluginError> {
         let raw: RawManifest = toml::from_str(text).map_err(|_| invalid_manifest())?;
         let plugin = raw.plugin;
@@ -294,6 +307,18 @@ impl Manifest {
             {
                 continue;
             }
+            if permission == flowra_plugin_sdk::NATIVE_SOURCE
+                && kind == PluginKind::Source
+                && plugin.permissions.len() == 1
+            {
+                continue;
+            }
+            if permission == flowra_plugin_sdk::NATIVE_SINK
+                && kind == PluginKind::Sink
+                && plugin.permissions.len() == 1
+            {
+                continue;
+            }
             if permission != flowra_plugin_sdk::PERMISSION_CLOCK {
                 return Err(PluginError::at(
                     "unsupported_permission",
@@ -301,7 +326,10 @@ impl Manifest {
                 ));
             }
         }
-        if kind == PluginKind::Sink && !(plugin.permissions == [flowra_plugin_sdk::PROCESS_SINK]) {
+        if kind == PluginKind::Sink
+            && !(plugin.permissions == [flowra_plugin_sdk::PROCESS_SINK]
+                || plugin.permissions == [flowra_plugin_sdk::NATIVE_SINK])
+        {
             return Err(PluginError::at(
                 "unsupported_permission",
                 "/plugin/permissions",
@@ -622,6 +650,59 @@ sdk_version = 1
                 "{level}"
             );
         }
+    }
+
+    #[test]
+    fn native_source_and_sink_require_role_specific_rust_permission() {
+        let source = MANIFEST
+            .replace("org.example.normalize", "org.example.native-source")
+            .replace("type = \"transform\"", "type = \"source\"")
+            .replace(
+                "sdk_version = 1",
+                "sdk_version = 1\npermissions = [\"rust-source-v1\"]",
+            );
+        let parsed = Manifest::parse(&source).unwrap();
+        assert!(parsed.native_source() && parsed.native_plugin());
+        assert!(!parsed.process_source() && !parsed.native_sink());
+        assert_eq!(
+            Manifest::parse(&source.replace("rust-source-v1", "rust-sink-v1"))
+                .unwrap_err()
+                .code,
+            "unsupported_permission"
+        );
+
+        let sink = MANIFEST
+            .replace("org.example.normalize", "org.example.native-sink")
+            .replace("type = \"transform\"", "type = \"sink\"")
+            .replace(
+                "sdk_version = 1",
+                "sdk_version = 1\npermissions = [\"rust-sink-v1\"]\n\
+                 output_level = \"at_least_once\"",
+            );
+        let parsed = Manifest::parse(&sink).unwrap();
+        assert_eq!(parsed.kind, PluginKind::Sink);
+        assert!(parsed.native_sink() && parsed.native_plugin());
+        assert!(!parsed.process_sink() && !parsed.native_source());
+        assert_eq!(
+            Manifest::parse(&sink.replace("output_level = \"at_least_once\"\n", ""))
+                .unwrap_err()
+                .code,
+            "invalid_output_level"
+        );
+        assert_eq!(
+            Manifest::parse(&sink.replace("rust-sink-v1", "rust-source-v1"))
+                .unwrap_err()
+                .code,
+            "unsupported_permission"
+        );
+        let transform_native = MANIFEST.replace(
+            "sdk_version = 1",
+            "sdk_version = 1\npermissions = [\"rust-source-v1\"]",
+        );
+        assert_eq!(
+            Manifest::parse(&transform_native).unwrap_err().code,
+            "unsupported_permission"
+        );
     }
 
     #[test]

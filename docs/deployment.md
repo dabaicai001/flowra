@@ -1,5 +1,7 @@
 # Flowra 0.1 部署与运行手册
 
+[P01a 宿主](p01.md) 本地验证通过、待远端 CI，使用 Worker 独立授权和内核隔离。此处的 0.1 生成配置未启用原生信任。P02b、P03、P11 和 P12 完成前不要将本手册用于生产。
+
 [项目首页](../README.md) · [路线图](roadmap.md) · [开发排期](development-plan.md) · [排障手册](troubleshooting.md) · [F07 验收记录](f07.md)
 
 **适用范围：** Flowra 0.1 本地开发环境（F01–F07）。本手册描述能够从空目录构建、生成隔离开发配置、启动一个 Coordinator、多个独立 Worker、Studio 和管理 CLI 的步骤。**0.1 不是生产发行版**：只支持回环地址、单 Coordinator、本地 SQLite 与本地文件凭据，未实现高可用、远程访问、多用户登录或操作系统级资源隔离。目标部署架构见[系统架构](architecture.md)。

@@ -1,10 +1,15 @@
 [workspace]
 members = [
     "crates/flowra",
+    "crates/flowra-native-runtime",
+    "crates/flowra-native-sdk",
     "crates/flowra-plugin-sdk",
+    "crates/flowra-resource",
     "examples/plugins/normalize",
     "examples/plugins/normalize-v2",
     "examples/plugins/synthetic-source",
+    "examples/plugins/native-source",
+    "examples/plugins/native-sink",
 ]
 resolver = "3"
 

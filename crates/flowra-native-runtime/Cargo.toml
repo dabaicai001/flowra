@@ -1,0 +1,25 @@
+[package]
+name = "flowra-native-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+flowra-native-sdk = { path = "../flowra-native-sdk" }
+flowra-plugin-sdk = { path = "../flowra-plugin-sdk" }
+flowra-resource = { path = "../flowra-resource" }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "time", "rt", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"

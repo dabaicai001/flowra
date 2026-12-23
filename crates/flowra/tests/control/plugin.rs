@@ -586,3 +586,218 @@ fn catalog_commands_are_coordinator_only_on_workers() {
     a.stop("shutdown");
     c.stop("shutdown");
 }
+
+fn native_fixture(directory: &Path, folder: &str, binary_name: &str) -> PathBuf {
+    let source = examples().join(folder);
+    fs::create_dir_all(directory).unwrap();
+    fs::copy(source.join("plugin.toml"), directory.join("plugin.toml")).unwrap();
+    fs::copy(source.join("schema.json"), directory.join("schema.json")).unwrap();
+    let package = if binary_name == "flowra-native-source" {
+        "flowra-example-native-source"
+    } else {
+        "flowra-example-native-sink"
+    };
+    let executable = super::package_binary(package, binary_name, "--bin");
+    fs::copy(executable, directory.join("plugin.bin")).unwrap();
+    directory.to_owned()
+}
+
+#[test]
+fn native_rust_source_and_sink_run_without_python_and_release_slots_after_crash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("cluster");
+    let mut c = start_cluster(&dir, true);
+    let packages = tmp.path().join("packages");
+    let source_pkg = native_fixture(
+        &packages.join("native-source"),
+        "native-source",
+        "flowra-native-source",
+    );
+    let sink_pkg = native_fixture(
+        &packages.join("native-sink"),
+        "native-sink",
+        "flowra-native-sink",
+    );
+    let source = install(&mut c, &source_pkg);
+    assert_eq!(source["ok"], true, "{source}");
+    assert_eq!(source["plugin"]["placement"], "connections");
+    assert_eq!(source["plugin"]["permissions"], json!(["rust-source-v1"]));
+    let source_digest = source["plugin"]["digest"].as_str().unwrap().to_owned();
+    let sink = install(&mut c, &sink_pkg);
+    assert_eq!(sink["ok"], true, "{sink}");
+    assert_eq!(sink["plugin"]["placement"], "outputs");
+    assert_eq!(sink["plugin"]["permissions"], json!(["rust-sink-v1"]));
+    assert_eq!(sink["plugin"]["outputLevel"], "at_least_once");
+    let sink_digest = sink["plugin"]["digest"].as_str().unwrap().to_owned();
+    assert_ne!(source_digest, sink_digest);
+
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    write_json(
+        &dir,
+        "native-policy.json",
+        &json!([
+            {"artifact":{"id":"org.flowra.example.native-source","version":"0.1.0","digest":source_digest},"permission":"rust-source-v1","platform":platform},
+            {"artifact":{"id":"org.flowra.example.native-sink","version":"0.1.0","digest":sink_digest},"permission":"rust-sink-v1","platform":platform}
+        ]),
+    );
+    for worker in ["worker-a.json", "worker-b.json"] {
+        let mut config: Value =
+            serde_json::from_slice(&fs::read(dir.join(worker)).unwrap()).unwrap();
+        config["control"]["native_policy"] = json!("native-policy.json");
+        write_json(&dir, worker, &config);
+    }
+    let (mut a, mut b) = both_workers(&mut c, &dir);
+    let online = wait_health(&mut c, |v| {
+        ["worker-a", "worker-b"].iter().all(|id| {
+            v["workers"][id]["resources"]["plugins"]
+                .as_array()
+                .is_some_and(|plugins| plugins.len() == 2)
+        })
+    });
+    for worker in ["worker-a", "worker-b"] {
+        let plugins = online["workers"][worker]["resources"]["plugins"]
+            .as_array()
+            .unwrap();
+        for (id, digest) in [
+            ("org.flowra.example.native-source", &source_digest),
+            ("org.flowra.example.native-sink", &sink_digest),
+        ] {
+            assert!(
+                plugins
+                    .iter()
+                    .any(|p| p["id"] == id && p["digest"] == *digest && p["version"] == "0.1.0")
+            );
+        }
+    }
+
+    let read_payload = write_json(
+        &dir,
+        "native-read.json",
+        &json!({
+            "operation": "read",
+            "config": {"rows": 4, "prefix": "rust"},
+            "input": {"offset": 0, "limit": 2}
+        }),
+    );
+    let started = c.send(&submit_line(
+        "native-read",
+        "org.flowra.example.native-source@0.1.0",
+        &read_payload,
+    ));
+    assert_eq!(started["event"], "job", "{started}");
+    assert_eq!(started["plugin"]["digest"], json!(source_digest));
+    let done = wait_state(&mut c, "native-read", "Completed");
+    assert_eq!(done["result"]["records"].as_array().unwrap().len(), 2);
+    assert_eq!(done["result"]["records"][0]["name"], "rust-0");
+    assert_eq!(done["result"]["records"][0]["residentCalls"], 1);
+    assert_eq!(done["plugin"]["digest"], json!(source_digest));
+
+    let spec = json!({"jobId":"native-pages","plugin":{"id":"org.flowra.example.native-source","version":"0.1.0"},
+        "operation":"read","config":{"rows":6},"input":{"offset":0,"limit":6,"pageSize":2}});
+    let submitted = super::api::ok_cli(
+        &dir,
+        "coordinator.json",
+        None,
+        &["jobs", "submit", "--request-id", "native-pages"],
+        Some(&spec),
+    );
+    let pages = super::api::wait_run(
+        &dir,
+        submitted["result"]["run_id"].as_str().unwrap(),
+        "Completed",
+    );
+    assert_eq!(pages["plugin"]["digest"], source_digest);
+    let records = pages["result"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 6);
+    for (i, row) in records.iter().enumerate() {
+        assert_eq!(row["id"], i);
+        assert_eq!(row["residentCalls"], 1 + i / 2);
+        assert_eq!(row["pid"], records[0]["pid"]);
+        assert!(row["pid"].as_u64().unwrap() > 0);
+    }
+    let apply_payload = write_json(
+        &dir,
+        "native-apply.json",
+        &json!({
+            "operation": "apply",
+            "config": {"schema_policy": "block"},
+            "input": {"batch": "b".repeat(32)}
+        }),
+    );
+    c.send(&format!(
+        "submit native-apply 1 mode=required workers=worker-a plugin=org.flowra.example.native-sink@0.1.0 \"payload={}\"",
+        apply_payload.display()
+    ));
+    let done = wait_state(&mut c, "native-apply", "Completed");
+    assert_eq!(done["result"]["sink"]["applied"], true);
+    assert_eq!(done["result"]["sink"]["output"]["level"], "at_least_once");
+    assert_eq!(done["plugin"]["digest"], json!(sink_digest));
+
+    let crash_payload = write_json(
+        &dir,
+        "native-crash.json",
+        &json!({
+            "operation": "read",
+            "config": {"rows": 1, "behavior": "crash"},
+            "input": {}
+        }),
+    );
+    c.send(&submit_line(
+        "native-crash",
+        "org.flowra.example.native-source@0.1.0",
+        &crash_payload,
+    ));
+    let failed = wait_state(&mut c, "native-crash", "Failed");
+    assert_eq!(failed["error"]["code"], "source_process_failed");
+
+    let oom_payload = write_json(
+        &dir,
+        "native-oom.json",
+        &json!({
+            "operation": "read",
+            "config": {"rows": 1, "behavior": "oom", "bytes": 268435456_u64},
+            "input": {}
+        }),
+    );
+    c.send(&format!(
+        "submit native-oom 1 plugin=org.flowra.example.native-source@0.1.0 unit=1,1000,96 \"payload={}\"",
+        oom_payload.display()
+    ));
+    let failed = wait_state(&mut c, "native-oom", "Failed");
+    assert_eq!(failed["error"]["code"], "source_process_failed");
+
+    for process in [&mut a, &mut b] {
+        let health = process.send("health");
+        assert_eq!(health["registered"], true);
+        assert_eq!(health["lease"]["execution"]["free"]["slots"], 2);
+    }
+    let hanging = write_json(
+        &dir,
+        "native-cancel.json",
+        &json!({
+            "operation":"read","config":{"rows":1,"behavior":"hang"},"input":{}
+        }),
+    );
+    c.send(&submit_line(
+        "native-cancel",
+        "org.flowra.example.native-source@0.1.0",
+        &hanging,
+    ));
+    wait_state(&mut c, "native-cancel", "Running");
+    c.send("cancel native-cancel");
+    wait_state(&mut c, "native-cancel", "Cancelled");
+    for process in [&mut a, &mut b] {
+        wait_health(process, |v| v["lease"]["execution"]["free"]["slots"] == 2);
+    }
+    // A healthy job still works after crash and quota exhaustion.
+    c.send(&submit_line(
+        "native-after-fault",
+        "org.flowra.example.native-source@0.1.0",
+        &read_payload,
+    ));
+    let done = wait_state(&mut c, "native-after-fault", "Completed");
+    assert_eq!(done["result"]["records"][0]["name"], "rust-0");
+    a.stop("shutdown");
+    b.stop("shutdown");
+    c.stop("shutdown");
+}

@@ -1,0 +1,8 @@
+{
+  "fields": [
+    { "key": "schema_policy", "label": "结构策略", "component": "text", "default": "block", "required": true },
+    { "key": "behavior", "label": "验收模式（normal/crash/hang/oom/burn/huge）", "component": "text", "default": "normal" },
+    { "key": "delay_ms", "label": "延迟毫秒（验收）", "component": "number", "default": 0 },
+    { "key": "bytes", "label": "字节数（验收）", "component": "number", "default": 0 }
+  ]
+}
