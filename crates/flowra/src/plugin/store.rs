@@ -41,6 +41,7 @@ impl PluginRecord {
         match self.manifest.kind.placement() {
             super::manifest::Placement::Connections => "connections",
             super::manifest::Placement::Operators => "operators",
+            super::manifest::Placement::Outputs => "outputs",
         }
     }
 }
@@ -342,7 +343,7 @@ impl PluginStore {
         if count >= MAX_VERSIONS as i64 {
             return Err(PluginError::new("catalog_full"));
         }
-        self.write_artifact(&digest, &bytes, manifest.process_source())?;
+        self.write_artifact(&digest, &bytes, manifest.process_plugin())?;
         let installed_at_ms = now_ms();
         let stored = StoredPlugin {
             manifest: manifest.clone(),
@@ -417,8 +418,8 @@ impl PluginStore {
             if !record.enabled {
                 continue;
             }
-            let process = record.manifest.process_source();
-            if process && Policy::authorized(&record.artifact).is_err() {
+            let process = record.manifest.process_plugin();
+            if process && Policy::authorized(record.kind(), &record.artifact).is_err() {
                 continue;
             }
             match self.read_verified_artifact(&record.artifact.digest, process) {
@@ -447,7 +448,7 @@ impl PluginStore {
         }
         let (operation, config) = validate_request(
             record.kind(),
-            record.manifest.process_source(),
+            record.manifest.process_plugin(),
             &record.form,
             payload.operation.as_deref(),
             &payload.config,
@@ -488,13 +489,13 @@ impl PluginStore {
         }
         let (operation, config) = validate_request(
             record.kind(),
-            record.manifest.process_source(),
+            record.manifest.process_plugin(),
             &record.form,
             Some(&run.operation),
             &run.config,
             &run.input,
         )?;
-        let process = record.manifest.process_source();
+        let process = record.manifest.process_plugin();
         let bytes = self
             .read_verified_artifact(&run.plugin.digest, process)?
             .ok_or_else(|| PluginError::new("missing_artifact"))?;
@@ -505,7 +506,11 @@ impl PluginStore {
             input: run.input.clone(),
         };
         if process {
-            return Policy::authorized(&run.plugin)?.start(bytes, request);
+            return Policy::authorized(record.kind(), &run.plugin)?.start(
+                bytes,
+                request,
+                record.kind(),
+            );
         }
         let result = runtime::invoke(&bytes, &record.manifest.permissions, &request)?;
         runtime::validate_result(record.kind(), &run.operation, &result)?;
@@ -636,6 +641,20 @@ mod tests {
         assert_eq!(
             catalog.execute(&run).unwrap_err().code,
             "artifact_digest_mismatch"
+        );
+    }
+
+    #[test]
+    fn sink_package_is_process_only_and_declares_output_level() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../connectors/mysql-sink");
+        let package = Package::load(&path).expect("sink package");
+        assert_eq!(package.manifest.kind, PluginKind::Sink);
+        assert!(package.manifest.process_sink() && package.manifest.process_plugin());
+        assert!(!package.manifest.process_source());
+        assert_eq!(package.manifest.permissions, ["python-sink-v1"]);
+        assert_eq!(
+            package.manifest.output_level,
+            Some(crate::output::OutputLevel::EndToEndExactlyOnce)
         );
     }
 

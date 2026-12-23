@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)
 
-目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。[F06](f06.md) 已实现动态表单，CDC、聚合、输出端、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注。当前实现细节和逐项实测见 [F05](f05.md)。
+目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。[F06](f06.md) 已实现动态表单；F10–F12 增加显式 Worker 授权的受信 Python 进程接口，F12 起 `sink` 类型经 `python-sink-v1` 可执行并声明 `output_level`（见 [F12](f12.md)）。CDC、聚合、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注。当前实现细节和逐项实测见 [F05](f05.md)。
 
 ## 1. 从描述到表单
 
@@ -42,7 +42,7 @@ sdk_version = 1
 - 必填字段：`id`、`name`、`version`、`type`、`category`、`description`、`sdk_version`；`permissions` 可省略，默认空列表。
 - `id` 至少两段，以点分隔，每段 1–63 字节，以小写 ASCII 字母开始，后续只允许小写字母、数字、`_`、`-`；整串最多 128 字节。每段和表单键都禁止保留名 `constructor`、`prototype`。
 - `version` 是合法的语义化版本，不接受构建元数据（`+...`）；版本字符串最多 64 字节。`sdk_version` 必须是整数 1。名称、类别和说明不得为空白；名称最多 120 字符、类别 80、说明 2000。
-- F05 接受 `type = "source"`（`connections`）和 `type = "transform"`（`operators`）。协议表保留 `cdc`、`aggregate`、`sink` 的位置（`sync-sources`、`operators`、`outputs`），但当前安装返回 `unsupported_plugin_type`，不会声称它们可执行。
+- F05 接受 `type = "source"`（`connections`）和 `type = "transform"`（`operators`）。F12 起 `type = "sink"`（`outputs`）仅接受 `permissions = ["python-sink-v1"]` 并要求声明 `output_level`（`at_least_once`、`per_key_eventual`、`end_to_end_exactly_once`）；非 sink 声明 `output_level` 或 sink 缺少该字段、使用其他权限均被拒绝。`cdc`、`aggregate` 仍返回 `unsupported_plugin_type`。当前 sink 只支持受信进程脚本，不声称 WASM 沙箱内可执行。
 - `permissions` 是权限名列表，最多 8 项且不得重复。SDK v1 唯一支持的权限名是 `clock`；其他值返回 `unsupported_permission`。标记为 `clock` 只允许导入一个返回毫秒的宿主函数，不授予文件、网络或凭证访问。
 - 表单根只允许 `fields`，最多 64 个字段。字段键以小写 ASCII 字母开头，只允许小写字母、数字、下划线，最多 64 字节，表单内唯一；`label` 非空白且最多 120 字符。
 - `required` 默认 `false`。`default` 缺省或为 JSON `null` 表示无默认值；`text`/`column-select` 默认必须是字符串，`number` 默认必须是数字，`secret-ref` 禁止设置具体默认值。未知组件返回 `unsupported_field_component`。
@@ -102,8 +102,9 @@ F05 提供了这条路径的目录、调度、Worker 和结果部分：本地共
 
 - **Source**：`operation` 必填。`discover` 返回 `{"schema":[{"name":"id","type":"integer","nullable":false}]}`；`read` 返回 `{"records":[{...}],"next":null,"done":true}`。schema 为 1–256 列，列名非空唯一，类型限于 `string`、`integer`、`number`、`boolean`、`object`、`array`、`timestamp`；`next` 为 `null`、字符串或数字，`done=true` 时必须为 `null`。宿主检查形状，分页语义由插件和请求约定（示例用 `offset`/`limit`）。
 - **Transform**：操作只能是 `transform`；输入是 `{"records":[{...}]}`，最多 1024 条；输出必须是 `{"records":[{...}]}`。宿主在提交时对每个 `column-select` 字段检查每条输入的列存在且为字符串，路径形如 `/input/records/0/name`。`config` 缺省时使用表单默认值；未知键或错误类型在创建作业前拒绝。
+- **Sink**：F12 仅支持可信进程 `sink`，操作只能是 `apply` 或 `inspect`，`input` 必须只含 32 位小写十六进制 `batch`；`config.schema_policy` 只接受插件表单默认的 `block` 或 `additive`。宿主检查 `apply` 结果含 `sink.handle`、布尔 `applied`/`alreadyApplied` 与合法 `output.level`，`inspect` 结果含 `sink.schemaStatus` 与 `output.level`。`snapshot`/`apply`/`inspect` 必须是 `required` 单 Worker；`apply` 与 `snapshot` 禁止 `jobs.preview`，`inspect` 可只读预览。
 
-[F08](f08.md) 为 0.2 引入的 `flowra.change-input`、`flowra.keyed-sum`、`flowra.tumbling-window`、`flowra.changelog-encode`、`flowra.append-sink`、`flowra.changelog-sink` 是流计算引擎的版本化内置原语（`resources list operator` 可读其契约），不是插件目录条目，也不代表 CDC、聚合或输出端插件已可执行；插件类型仍只有 SDK v1 的 `source` 与 `transform`。后续插件算子与输出端仍需走同一 SDK、目录与动态表单，并满足 F08 定义的变更模式契约。
+[F08](f08.md) 为 0.2 引入的 `flowra.change-input`、`flowra.keyed-sum`、`flowra.tumbling-window`、`flowra.changelog-encode`、`flowra.append-sink`、`flowra.changelog-sink` 是流计算引擎的版本化内置原语（`resources list operator` 可读其契约），不是插件目录条目；F12 的 MySQL sink 是受信进程作业，尚未接入逻辑计划图节点（计划编译显式返回 `unsupported_plugin_kind`）。后续插件算子与输出端仍需走同一 SDK、目录与动态表单，并满足 F08 定义的变更模式契约。
 
 当前实现的两个示例：`org.flowra.example.normalize` 0.1.0 去除首尾空白，0.2.0 同时合并内部空白；`org.flowra.example.synthetic` 0.1.0 按 `count`/`prefix` 发现 `id`、`name` 模式并分页生成确定性行。它们都用同一 SDK 和宿主目录协议，没有宿主内写死的插件分支。
 
@@ -126,11 +127,15 @@ Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全
 
 [F11](f11.md) 使用同一进程源接口。MySQL 插件 0.2.0 在动态配置中声明 `cdc` 和 `follow_seconds`，在 `result.snapshot` 中返回本批句柄、父句柄、全量高低位与事务进度。升级需单独安装并授权新版本与脚本摘要。旧作业继续固定原产物，SDK v1、控制协议 v6 与只读预览限制不变。
 
+## F12 受信进程目标
+
+[F12](f12.md) 增加 `type = "sink"` 与权限 `python-sink-v1`，目录或 tar 内仍用 `plugin.py`；授权文件由独立的 Worker 环境变量 `FLOWRA_SINK_POLICY` 指定，条目仍为 `{plugin, python, profiles}`，子进程只接收 `FLOWRA_SINK_PROFILES`，看不到源端授权文件。未授权、摘要不匹配、崩溃、超时（`sink_timeout`）与超大回复分别被拒绝或以 `process_sink_denied`、`sink_process_failed`、`response_too_large` 失败；宿主只接受满足 sink 契约的信封与结果。`org.flowra.mysql.sink@0.1.0` 声明 `output_level = "end_to_end_exactly_once"`，范围为本地单表批次；其授权示例、账本表、结构门禁与回退见 [F12](f12.md)。旧作业固定 `{id, version, digest}`，升级源插件到 0.3.0 不会替换 0.2.0 作业。
+
 ## 6. 验收与交接
 
 F05 的逐项输入、故障、预期结果、测试名和本地输出摘要见 [F05 实现与验收](f05.md)。后续任务必须保持的边界：
 
 - 普通数据源、CDC、算子和输出端继续走统一 SDK、目录与动态表单。不要把具体插件 ID、数据库驱动或字段写死在通用内核和页面中；元数据发现不能执行插件代码。
-- 插件公开的全部可读状态、配置和自定义操作同步进入 [AI 能力目录](ai-cli.md)，提供输入输出模式、权限、影响和确认要求。读取描述不能触发执行。F05a 已补齐现有控制台与目录的统一非交互 JSON CLI、回环管理 API、权限/幂等/审计和插件覆盖项；F06 起每项变更同步交付机器接口、覆盖清单与测试。
+- 插件公开的全部可读状态、配置和自定义操作同步进入 [AI 能力目录](ai-cli.md)，提供输入输出模式、权限、影响和确认要求。读取描述不能触发执行。F05a 已补齐现有控制台与目录的统一非交互 JSON CLI、回环管理 API、权限/幂等/审计和插件覆盖项；F06 起每项变更同步交付机器接口、覆盖清单与测试。F12 的插件摘要新增可选 `outputLevel`，只由声明了 `output_level` 的 sink 返回。
 - 新的表单控件必须经过宿主支持和版本协商。优先用声明式条件、联动选项、字段映射和受限预览表达复杂界面。不得将清单内的 HTML 或脚本直接注入管理页面。
 - 新增外部连接器应使用独立进程和版本化协议并施加 OS 限制；纯计算插件优先沿用受限 WASM 路径。验收至少覆盖无前端改动注册新类型、升级后旧任务仍运行、恶意描述和未授权导入被拒、缺失或篡改产物可见、插件崩溃被隔离并释放资源。

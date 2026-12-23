@@ -571,6 +571,9 @@ impl ApiError {
             | "unsupported_sdk_version"
             | "unsupported_permission"
             | "invalid_permissions"
+            | "invalid_output_level"
+            | "invalid_batch_handle"
+            | "invalid_schema_policy"
             | "invalid_field_key"
             | "duplicate_field_key"
             | "invalid_field_label"
@@ -1486,7 +1489,9 @@ fn handle_resources_list(
 fn job_failure(reason: &'static str) -> ApiError {
     match reason {
         "job_conflict" => ApiError::conflict("job_conflict"),
-        "snapshot_worker_required" => ApiError::invalid(reason).path("/placement"),
+        "snapshot_worker_required" | "sink_worker_required" => {
+            ApiError::invalid(reason).path("/placement")
+        }
         "unsupported_algorithm" | "invalid_job" => ApiError::invalid(reason),
         "dispatch_unavailable" => ApiError::unavailable("dispatch_unavailable"),
         "queue_full" => ApiError::unavailable("queue_full"),
@@ -2800,7 +2805,7 @@ fn preview_job(runtime: &Runtime, input: &Value) -> Result<Value, ApiError> {
     let Some(run) = &submit.plugin else {
         return Err(ApiError::invalid("preview_requires_plugin").path("/plugin"));
     };
-    if run.operation == "snapshot" {
+    if matches!(run.operation.as_str(), "snapshot" | "apply") {
         return Err(ApiError::invalid("unsupported_operation").path("/operation"));
     }
     if run.operation == "transform"
@@ -2911,6 +2916,7 @@ fn execute_mutation(
                     "job_conflict" => "job_conflict",
                     "unsupported_algorithm" => "unsupported_algorithm",
                     "snapshot_worker_required" => "snapshot_worker_required",
+                    "sink_worker_required" => "sink_worker_required",
                     "dispatch_unavailable" => "dispatch_unavailable",
                     "queue_full" => "queue_full",
                     _ => "invalid_job",

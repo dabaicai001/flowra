@@ -238,12 +238,28 @@ pub(crate) fn validate_operation(
     let valid = match kind {
         super::PluginKind::Transform => operation == "transform",
         super::PluginKind::Source => matches!(operation, "discover" | "read"),
+        super::PluginKind::Sink => matches!(operation, "apply" | "inspect"),
     };
     if valid {
         Ok(())
     } else {
         Err(PluginError::at("unsupported_operation", "/operation"))
     }
+}
+
+fn valid_batch_input(input: &Value) -> bool {
+    input.as_object().is_some_and(|object| {
+        object.len() == 1
+            && object
+                .get("batch")
+                .and_then(Value::as_str)
+                .is_some_and(|batch| {
+                    batch.len() == 32
+                        && batch
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                })
+    })
 }
 
 /// Validate a run request against the installed form and the role contract.
@@ -262,8 +278,16 @@ pub(crate) fn validate_request(
         (None, super::PluginKind::Source) => {
             return Err(PluginError::at("required_field", "/operation"));
         }
+        (None, super::PluginKind::Sink) => {
+            return Err(PluginError::at("required_field", "/operation"));
+        }
     };
-    if process_source && operation == "snapshot" {
+    if kind == super::PluginKind::Sink {
+        validate_operation(kind, &operation)?;
+        if !valid_batch_input(input) {
+            return Err(PluginError::at("invalid_batch_handle", "/input/batch"));
+        }
+    } else if process_source && operation == "snapshot" {
         if !input.as_object().is_some_and(|obj| {
             obj.len() == 1
                 && obj
@@ -277,6 +301,17 @@ pub(crate) fn validate_request(
         validate_operation(kind, &operation)?;
     }
     let config = form.validate(config)?;
+    if kind == super::PluginKind::Sink {
+        match config.get("schema_policy").and_then(Value::as_str) {
+            Some("block" | "additive") => {}
+            _ => {
+                return Err(PluginError::at(
+                    "invalid_schema_policy",
+                    "/config/schema_policy",
+                ));
+            }
+        }
+    }
     match kind {
         super::PluginKind::Transform => {
             let object = input
@@ -324,6 +359,7 @@ pub(crate) fn validate_request(
                 return Err(PluginError::at("invalid_input", "/input"));
             }
         }
+        super::PluginKind::Sink => {}
     }
     Ok((operation, config))
 }
@@ -455,6 +491,57 @@ pub(crate) fn validate_result(
             }
             if done && !next.is_null() {
                 return Err(invalid_result("/result/next", "invalid_response"));
+            }
+        }
+        (super::PluginKind::Sink, "apply") => {
+            let sink = result
+                .get("sink")
+                .and_then(Value::as_object)
+                .ok_or_else(|| invalid_result("/result/sink", "invalid_response"))?;
+            for field in ["applied", "alreadyApplied"] {
+                if !sink.get(field).is_some_and(Value::is_boolean) {
+                    return Err(invalid_result(
+                        &format!("/result/sink/{field}"),
+                        "invalid_response",
+                    ));
+                }
+            }
+            if !sink.get("handle").and_then(Value::as_str).is_some() {
+                return Err(invalid_result("/result/sink/handle", "invalid_response"));
+            }
+            let level = sink
+                .get("output")
+                .and_then(|output| output.get("level"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid_result("/result/sink/output", "invalid_response"))?;
+            if level.parse::<crate::output::OutputLevel>().is_err() {
+                return Err(invalid_result(
+                    "/result/sink/output/level",
+                    "invalid_response",
+                ));
+            }
+        }
+        (super::PluginKind::Sink, "inspect") => {
+            let sink = result
+                .get("sink")
+                .and_then(Value::as_object)
+                .ok_or_else(|| invalid_result("/result/sink", "invalid_response"))?;
+            if !sink.get("schemaStatus").and_then(Value::as_str).is_some() {
+                return Err(invalid_result(
+                    "/result/sink/schemaStatus",
+                    "invalid_response",
+                ));
+            }
+            let level = sink
+                .get("output")
+                .and_then(|output| output.get("level"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid_result("/result/sink/output", "invalid_response"))?;
+            if level.parse::<crate::output::OutputLevel>().is_err() {
+                return Err(invalid_result(
+                    "/result/sink/output/level",
+                    "invalid_response",
+                ));
             }
         }
         _ => return Err(PluginError::at("unsupported_operation", "/operation")),
@@ -693,6 +780,129 @@ mod tests {
             assert_eq!(
                 (error.code.as_str(), error.path.as_deref()),
                 (code, Some(path))
+            );
+        }
+    }
+
+    #[test]
+    fn sink_requests_and_results_use_bounded_batch_contract() {
+        let form = super::super::PluginForm::parse(
+            r#"{"fields":[
+                {"key":"profile","label":"目标","component":"text","required":true},
+                {"key":"schema_policy","label":"策略","component":"text","default":"block"}
+            ]}"#,
+        )
+        .unwrap();
+        let handle = "a".repeat(32);
+        let (operation, config) = validate_request(
+            super::super::PluginKind::Sink,
+            true,
+            &form,
+            Some("apply"),
+            &json!({"profile":"writer"}),
+            &json!({"batch": handle}),
+        )
+        .unwrap();
+        assert_eq!(operation, "apply");
+        assert_eq!(config, json!({"profile":"writer","schema_policy":"block"}));
+        for (operation, input, code, path) in [
+            (
+                None,
+                json!({"batch": handle}),
+                "required_field",
+                "/operation",
+            ),
+            (
+                Some("discover"),
+                json!({"batch": handle}),
+                "unsupported_operation",
+                "/operation",
+            ),
+            (
+                Some("apply"),
+                json!({}),
+                "invalid_batch_handle",
+                "/input/batch",
+            ),
+            (
+                Some("inspect"),
+                json!({"batch": "A".repeat(32)}),
+                "invalid_batch_handle",
+                "/input/batch",
+            ),
+            (
+                Some("apply"),
+                json!({"batch": handle, "extra": 1}),
+                "invalid_batch_handle",
+                "/input/batch",
+            ),
+        ] {
+            let error = validate_request(
+                super::super::PluginKind::Sink,
+                true,
+                &form,
+                operation,
+                &json!({"profile":"writer"}),
+                &input,
+            )
+            .unwrap_err();
+            assert_eq!(
+                (error.code.as_str(), error.path.as_deref()),
+                (code, Some(path))
+            );
+        }
+        let error = validate_request(
+            super::super::PluginKind::Sink,
+            true,
+            &form,
+            Some("apply"),
+            &json!({"profile":"writer","schema_policy":"auto"}),
+            &json!({"batch": handle}),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.path.as_deref()),
+            ("invalid_schema_policy", Some("/config/schema_policy"))
+        );
+        assert!(
+            validate_result(
+                super::super::PluginKind::Sink,
+                "apply",
+                &json!({"sink":{"handle":handle,"applied":true,"alreadyApplied":false,
+                    "output":{"level":"end_to_end_exactly_once"}}})
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_result(
+                super::super::PluginKind::Sink,
+                "inspect",
+                &json!({"sink":{"schemaStatus":"in_sync",
+                    "output":{"level":"end_to_end_exactly_once"}}})
+            )
+            .is_ok()
+        );
+        for (operation, result) in [
+            (
+                "apply",
+                json!({"sink":{"handle":handle,"applied":true,"alreadyApplied":false,
+                    "output":{"level":"maybe"}}}),
+            ),
+            (
+                "apply",
+                json!({"sink":{"handle":handle,"applied":"yes","alreadyApplied":false,
+                    "output":{"level":"at_least_once"}}}),
+            ),
+            (
+                "inspect",
+                json!({"sink":{"output":{"level":"at_least_once"}}}),
+            ),
+        ] {
+            assert_eq!(
+                validate_result(super::super::PluginKind::Sink, operation, &result)
+                    .unwrap_err()
+                    .code,
+                "invalid_response"
             );
         }
     }

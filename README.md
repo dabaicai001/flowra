@@ -12,7 +12,9 @@
 
 **F10 · MySQL 8.0 单表快照（本地开发范围已验收）** [源插件](connectors/mysql-source)通过现有目录和动态表单发现表、预检日志和权限、预览数据。管理员用 `jobs.submit` 的 `snapshot` 操作在指定 Worker 的独立 Python 进程读取 InnoDB 一致视图，按整数主键分片并暂存到本机 SQLite。需显式配置可信摘要和连接别名。插件控制协议升至 v6，请同时升级两端。见 [F10 配置、故障与取证](docs/f10.md)。
 
-**F11 · MySQL 单表增量** [源插件 0.2.0](docs/f11.md) 沿用 `snapshot`。首次设置 `config.cdc="start"`，合并快照期间的事务后继续读取增量。续读时填入上一次成功的 `result.snapshot.handle`，保留同一台 Worker 和 `input.snapshotId`。每次提交有时限，数据仅存于本机，日志断档时停止。目标端写入、共享检查点联动和同步向导仍待交付。
+**F11 · MySQL 单表增量** [源插件](docs/f11.md)（F12 起当前版本 `0.3.0`，旧 `0.2.0` 句柄仍按原产物运行）沿用 `snapshot`。首次设置 `config.cdc="start"`，合并快照期间的事务后继续读取增量。续读时填入上一次成功的 `result.snapshot.handle`，保留同一台 Worker 和 `input.snapshotId`。每次提交有时限，数据仅存于本机，日志断档时停止。共享检查点联动和同步向导仍待交付。
+
+**F12 · MySQL 幂等目标批写（已验收：本地与 [`384ade6` 的 Windows、Ubuntu、Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51229277163)）** [目标插件](connectors/mysql-sink) `org.flowra.mysql.sink@0.1.0` 在另一被授权 Worker 进程中消费 F11 句柄：`apply` 在一个 InnoDB 事务内完成全量对账删除多余行或按序号删除旧键并覆写新键，同时写入 `_flowra_sink_*` 批次账本；同句柄重试幂等返回 `alreadyApplied`，旧写入/分支被 `stale_batch` 拒绝。新增 `python-sink-v1` 权限、Worker 的 `FLOWRA_SINK_POLICY` 目标授权、`outputLevel`（本插件声明 `end_to_end_exactly_once`，范围限本地单表批次）和目标结构契约：兼容新增列按 `additive` 策略自动应用，`block` 或删列、改类型、改主键等危险变化被 `schema_change_blocked` 阻止并留痕。详见 [F12 指南与实测](docs/f12.md)。
 
 ## 本地试运行
 
@@ -187,7 +189,7 @@ flowchart LR
 ```
 
 - **操作路径** · Web 是日常主入口；F06 已交付本地 Studio 的节点表单、草稿、受限预览与节点列表。F05a 已让 AI 和脚本通过[统一 JSON CLI](docs/ai-cli.md)发现并读写本地已有能力，带身份权限、幂等、确认、审计与覆盖清单；F06 新增的草稿与预览同步提供机器入口。后续页面功能继续同步提供机器入口。
-- **扩展路径** · F05 已实现纯计算 `source` 与 `transform` 的 SDK v1、严格清单/表单校验、内容寻址目录与 WASM 隔离执行；F06 已让这些插件的表单由页面动态渲染。CDC、聚合、输出端、持久状态和更多 Studio 工作流继续沿用同一协议目标。
+- **扩展路径** · F05 已实现纯计算 `source` 与 `transform` 的 SDK v1、严格清单/表单校验、内容寻址目录与 WASM 隔离执行；F06 已让这些插件的表单由页面动态渲染。F10–F12 通过显式 Worker 授权接入受信 Python 进程源与 `sink` 输出端（`python-source-v1` / `python-sink-v1`），并强制声明输出等级；CDC、聚合、持久状态和更多 Studio 工作流继续沿用同一协议目标。
 - **作业调度** · 按作业选择 Worker 和资源规格，设置排队优先级，并选择负载均衡、分散部署、集中部署或轮询算法。
 - **部署目标** · 从首版起采用 Coordinator + 独立 Worker。任务只在 Worker 上执行；没有匹配的 Worker 时等待资源。
 

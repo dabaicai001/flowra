@@ -18,7 +18,7 @@ import pymysql
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/debug"
 PACKAGE = ROOT / "connectors/mysql-source"
-PLUGIN = {"id": "org.flowra.mysql.snapshot", "version": "0.2.0"}
+PLUGIN = {"id": "org.flowra.mysql.snapshot", "version": "0.3.0"}
 ROWS = 180_000
 
 

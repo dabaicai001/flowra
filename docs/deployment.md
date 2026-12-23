@@ -142,6 +142,8 @@ flowra --config run\cluster\coordinator.json --identity viewer plugins list --js
 - 新安装或启停插件后，**运行中的 Worker 不会自动更新已注册快照**。在 Worker 控制台输入 `reload`，或以管理员身份调用 Worker 的管理接口：`flowra --config run/cluster/worker-a.json invoke process.reload --request-id reload-a --json`。等待其重新连接并注册插件摘要。未 reload 的作业会以 `plugin_unavailable` 等待，不会换版本或绕过约束。
 - Studio 点“刷新目录”或用 `GET /api/v1/plugins` 读取同一目录；在页面完成节点表单、草稿保存、运行设置、试算与受限预览。完整的交互见 [Studio 指南](f06.md)、[F06a 运行设置](f06a.md)。
 
+F10–F12 的 MySQL 可信进程插件不是 WASM 示例：源插件 `org.flowra.mysql.snapshot@0.3.0` 需要 Worker 私有源连接别名文件与 `FLOWRA_SOURCE_POLICY`，目标插件 `org.flowra.mysql.sink@0.1.0` 需要独立的目标别名文件与 `FLOWRA_SINK_POLICY`（条目中 `sourceStage` 指向同一 Worker 的源暂存目录）。两份授权文件只在 Worker 私有目录保存，安装后分别核对 `plugin.py` 摘要并 `reload`。配置、所需数据库权限与回退见 [F10](f10.md)、[F11](f11.md) 与 [F12](f12.md)。未授权的 Worker 不会通告对应插件，也不得使用生产账号或共享/生产数据。
+
 ### 4.4 正常停止
 
 按 **先 Studio（可选）→ Worker → Coordinator** 的顺序停止：

@@ -117,6 +117,11 @@ Coordinator 的 `health.last_control_error` 只保留最近一次控制错误摘
 | 插件升级后仍运行旧行为 | 0.1 的作业在提交时固定 `id/version/digest`；已提交/已完成作业保持旧摘要，这是预期。草稿切换版本需在页面确认并保存；让新作业使用新版本则确保 Worker reload 后注册了新版本并提交新作业 |
 | `plugins.disable` 已停用但仍有旧作业在运行 | 停用阻止新作业准备/执行前复核，不删除历史；已进入执行的任务可能完成到已有边界。可用 `jobs.cancel` 取消具体 run；不要删除目录文件 |
 | Studio 页面显示表单默认值与预期不同 | 只有缺失字段才用默认值；显式空串 `""`、`0`、`false` 应保留。切换样本列后出现 `unknown_column` 是输入约束；改回存在的列并重新校验。不要手改 SQLite 草稿 |
+| MySQL 源/目标插件作业等待或报 `process_source_denied`/`process_sink_denied` | 安装的是 F10–F12 进程插件但 Worker 缺少对应策略文件、路径非绝对、Python/摘要不匹配或未 `reload`。源用 `FLOWRA_SOURCE_POLICY`，目标用独立 `FLOWRA_SINK_POLICY`；核对 `resources list node` 的插件摘要与策略条目完全一致 |
+| 目标作业 `source_stage_missing` / `source_batch_missing` / `source_schema_missing` | 目标别名 `sourceStage` 必须指向同一 Worker 的源暂存目录且 `snapshots.sqlite` 存在；句柄须来自已完成源作业且由 0.3.0 源插件产生（0.2.0 旧句柄没有 `schemas` 行）；重新建立基线，勿编辑 SQLite |
+| 目标作业 `stale_batch` / `batch_out_of_order` | 目标账本已有更新的 `head` 或该句柄已应用在更早序号：从当前 `result.sink.handle` 续读，勿重放旧基线或并行分支。`alreadyApplied=true` 是提交响应丢失后重试成功的正常幂等结果，不要删账本强行重写 |
+| 目标作业 `schema_change_blocked` | 查看 `resources get job` 错误中的分类与 change id，或 `jobs.preview` 的 `inspect` 返回 `schemaStatus/schemaClassification`。兼容新增列可显式使用 `schema_policy=additive`；删列/改名/类型或主键变化属于危险 DDL，不能用策略放行，需停作业、核对并人工修复目标结构或显式重建契约/基线 |
+| 目标作业 `permission_denied` / `lock_timeout` / `sink_process_failed` | 核对目标账号是否具备目标库 SELECT/INSERT/UPDATE/DELETE/CREATE/CREATE TEMPORARY TABLES；同表其他作业持锁时按退避重试；`sink_process_failed` 后先用同句柄重试并核对账本（可能已提交），不要直接改目标行 |
 
 插件权限拒绝 `permission_denied` 是正常的越权防护；目录读取不执行插件代码。插件运行全部在独立 Worker，Coordinator 或 Studio 中看不到插件执行是设计边界，不是配置遗漏。
 

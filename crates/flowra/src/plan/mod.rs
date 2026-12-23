@@ -1085,6 +1085,13 @@ fn compile_node(
                 PluginKind::Transform => {
                     (vec![ChangeMode::Append], Some(ChangeMode::Append), false, 1)
                 }
+                PluginKind::Sink => {
+                    return Err(PlanError::new(
+                        "unsupported_plugin_kind",
+                        format!("{base}/plugin"),
+                        "sink plugins are executed as bounded jobs in 0.2 and are not logical plan nodes yet",
+                    ));
+                }
             };
             RawNode {
                 id: &node.id,

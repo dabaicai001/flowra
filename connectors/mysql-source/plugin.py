@@ -147,10 +147,18 @@ def tables(cur, params):
             "next": items[-1]["table"] if len(rows) > 20 else None}
 
 
-def plan_ranges(db, source, key, size, identity, snapshot_id):
+def plan_ranges(db, source, key, size, identity, snapshot_id, schema):
     """Durable half-open ranges with unbounded ends, including an empty table."""
     db.execute("CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, body BLOB, digest TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS schemas(id TEXT PRIMARY KEY, body BLOB, digest TEXT)")
     db.execute("BEGIN IMMEDIATE")
+    schema_body = encode(schema)
+    saved_schema = db.execute("SELECT body,digest FROM schemas WHERE id=?",
+                              (snapshot_id,)).fetchone()
+    if saved_schema:
+        require(hashlib.sha256(saved_schema[0]).hexdigest() == saved_schema[1],
+                "plan_corrupt", "/input/snapshotId")
+        require(saved_schema[0] == schema_body, "plan_mismatch", "/input/snapshotId")
     saved = db.execute("SELECT body,digest FROM plans WHERE id=?", (snapshot_id,)).fetchone()
     if saved:
         body, checksum = saved
@@ -169,17 +177,23 @@ def plan_ranges(db, source, key, size, identity, snapshot_id):
         plan = dict(identity=identity, cuts=cuts)
         checksum = digest(plan)
         db.execute("INSERT INTO plans VALUES(?,?,?)", (snapshot_id, encode(plan), checksum))
+    if not saved_schema:
+        # Durable column contract for target connectors. Kept beside the plan
+        # so old immutable plans remain readable without changing their digest.
+        db.execute("INSERT INTO schemas VALUES(?,?,?)",
+                   (snapshot_id, schema_body, hashlib.sha256(schema_body).hexdigest()))
     db.commit()
     return plan["cuts"], checksum
 
 
-def snapshot(source, cur, profile, identity, key, columns, low, snapshot_id):
+def snapshot(source, cur, profile, identity, schema, key, columns, low, snapshot_id):
     stage = Path(profile["stage"])
     require(stage.is_dir(), "stage_unavailable")
     handle = uuid.uuid4().hex
     with contextlib.closing(sqlite3.connect(stage / "snapshots.sqlite", timeout=4)) as db:
         db.execute("PRAGMA synchronous=FULL")
-        cuts, checksum = plan_ranges(db, source, key, identity["shardRows"], identity, snapshot_id)
+        cuts, checksum = plan_ranges(db, source, key, identity["shardRows"], identity, snapshot_id,
+                                     schema)
         db.executescript("""
             CREATE TABLE IF NOT EXISTS snapshots(handle TEXT PRIMARY KEY, metadata BLOB);
             CREATE TABLE IF NOT EXISTS shards(handle TEXT, seq INTEGER, data BLOB,
@@ -427,7 +441,7 @@ def cdc(source, cur, profile, identity, schema, columns, low, snapshot_id, curso
         """)
         if initial:
             cuts, checksum = plan_ranges(db, source, identifier(key), identity["shardRows"],
-                                         identity, snapshot_id)
+                                         identity, snapshot_id, schema)
         with db:
             db.execute("BEGIN IMMEDIATE")
             if initial:
@@ -523,7 +537,7 @@ def run(request):
             if cursor:
                 return cdc(source, cur, profile, identity, schema, columns, info["low"],
                            params["snapshotId"], cursor, follow)
-            return snapshot(source, cur, profile, identity, identifier(key), columns,
+            return snapshot(source, cur, profile, identity, schema, identifier(key), columns,
                             info["low"], params["snapshotId"])
 
 
