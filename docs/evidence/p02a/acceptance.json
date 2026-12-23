@@ -5,8 +5,8 @@
   "branch": "codex/p02a-production-storage",
   "baseline": "7329cbe",
   "date": "2026-12-23",
-  "status": "local_verified_remote_ci_pending",
-  "conclusion": "P02a adapter contract, versioned migrations, integrity checks, retries, cache and real-service live evidence passed locally on Windows and WSL Linux against PostgreSQL 16 plus two S3-compatible implementations (RustFS and rclone). Remote CI is pending. P02 parent remains incomplete until P02b; F14 stays paused; no production readiness or release is claimed.",
+  "status": "accepted_local_and_remote_ci",
+  "conclusion": "P02a accepted for the adapter scope: local Windows/WSL checks, live evidence against PostgreSQL 16 plus two S3-compatible implementations (RustFS and rclone), and remote CI all passed on code commit 2aad608. P02 parent remains incomplete until P02b (which requires P03); F14 stays paused; no production readiness or release is claimed.",
   "risks": ["R05", "R06", "R07", "R08", "R10", "R11", "R19"],
   "scope": [
     "flowra-store crate: versioned PostgreSQL metadata adapter with plans, jobs, sync tasks, commit decisions, idempotency records, append-only audit and schema v2 content-addressed object references",
@@ -93,6 +93,26 @@
     "MySQL metadata backend: PostgreSQL is implemented; the adapter boundary does not claim a MySQL metadata implementation",
     "real Rust MySQL connectors, end-to-end checkpoint recovery, throughput/latency benchmarks or >=72h soak (P04/P05/P06/P12)"
   ],
+  "known_limitations": [
+    "ObjectStore::put takes a complete byte slice and copies multipart chunks; bounded by max_object_bytes but not a streaming/backpressure upload API. Streaming integration and performance are P04/P05/P06/P12, not claimed here.",
+    "PgSslMode::VerifyFull, HTTPS and optional CA wiring compile but live fixtures used explicitly acknowledged loopback plaintext; production TLS identity/rotation is P03.",
+    "An orphan invisible multipart upload may remain after a lost CreateMultipartUpload response until bucket lifecycle cleanup (P10)."
+  ],
+  "remote_ci_record": {
+    "head_sha": "2aad608b332665f14b11d6a006d4f7a413d4a3df",
+    "push": {
+      "run_id": 51295839735,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51295839735",
+      "event": "push",
+      "conclusion": "success",
+      "jobs": [
+        {"name": "storage", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51295839735/job/158458229690", "notes": "scripts/test_p02a_storage.py --s3-backend rustfs against disposable PostgreSQL 16 + RustFS container; 9/9 live cases"},
+        {"name": "check (windows-latest)", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51295839735/job/158458230295"},
+        {"name": "check (ubuntu-latest)", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51295839735/job/158458230300"},
+        {"name": "studio", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51295839735/job/158458230366"}
+      ]
+    }
+  },
   "rollback": "Stop new writes and keep the old storage as a read-only copy; no unaudited dual writes. Metadata downgrade uses explicit migrate_to after backup with migration checksum verification: v2->v1 only drops P02a v2 object references and preserves v1 metadata/audit; v1->v0 drops Flowra tables and is only for stopped/serviced or disposable environments. Incompatible newer format/schema/tampered migrations fail closed. Object data is recovered/verified by content digest and immutable key; never overwrite an unverified existing object. Never fall back to local SQLite, local directories, Python connectors or loopback plaintext as production paths. A failed migration transaction rolls back; retain the read-only copy and restore from a verified backup before retrying.",
-  "next": "Push branch and obtain remote CI for P02a; P02b must wait for P03. P01a remains accepted only for host-side scope; P01b waits for P06. P02/P01 parents and P12 remain incomplete; F14 stays paused and no release is authorized."
+  "next": "P02a is accepted for the adapter scope. P03 may proceed independently; P02b must wait for P03 and then perform cross-host cutover/cache-clear/failover exercises. P02 parent remains incomplete until P02b. P01a remains accepted only for host-side scope; P01b waits for P06. P12 remains incomplete; F14 stays paused and no release is authorized."
 }
