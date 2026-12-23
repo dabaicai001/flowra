@@ -146,6 +146,32 @@ try {
   await waitText("sync-lag-state", "空闲（没有新事件）");
   assert.match(await field("sync-history").textContent(), /calibration_started/);
   assert.match(await field("sync-diagnostics").innerText(), /同步/);
+  // Routine polling must patch values in place instead of rebuilding the view
+  // (rebuilding replays the enter animation and looks like a flicker).
+  await page.evaluate(() => {
+    window.__f13Progress = document.querySelector('[data-testid="sync-progress"]');
+    window.__f13Diagnostics = document.querySelector('[data-testid="sync-diagnostics"]');
+    window.__f13Seq = document.querySelector('[data-testid="sync-applied-seq"]')?.textContent;
+  });
+  await page.waitForFunction(
+    (previous) => document.querySelector('[data-testid="sync-applied-seq"]')?.textContent !== previous,
+    await page.evaluate(() => window.__f13Seq),
+    { timeout: 12000 },
+  );
+  assert.equal(await page.evaluate(() =>
+    window.__f13Progress === document.querySelector('[data-testid="sync-progress"]')
+    && window.__f13Diagnostics === document.querySelector('[data-testid="sync-diagnostics"]')), true,
+  "dashboard polling must not replace the view");
+  await field("sync-back").click();
+  await field("sync-list").waitFor({ state: "visible", timeout: 15000 });
+  await page.evaluate(() => { window.__f13Cards = [...document.querySelectorAll('[data-testid="sync-list"] article')]; });
+  await delay(2400);
+  assert.equal(await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('[data-testid="sync-list"] article')];
+    return cards.length === window.__f13Cards.length && cards.every((card, index) => card === window.__f13Cards[index]);
+  }), true, "list polling must not replace cards");
+  await page.goBack();
+  await field("sync-progress").waitFor({ state: "visible", timeout: 15000 });
   assert.deepEqual(errors, []);
   if (process.env.FLOWRA_F13_SCREENSHOT) {
     await delay(500);

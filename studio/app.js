@@ -1933,10 +1933,14 @@ function scheduleSyncsPoll() {
   if (state.route.view !== "syncs") return;
   state.syncPollTimer = setTimeout(async () => {
     if (state.route.view !== "syncs") return;
-    const before = JSON.stringify(state.syncs);
+    const beforeItems = state.syncs;
+    const before = JSON.stringify(beforeItems);
     try {
       await refreshSyncs();
-      if (JSON.stringify(state.syncs) !== before) render();
+      if (JSON.stringify(state.syncs) !== before) {
+        if (canPatchSyncsList(beforeItems, state.syncs)) updateSyncsListDom(state.syncs);
+        else render();
+      }
     } catch { /* offline state is shown by the next explicit refresh */ }
     scheduleSyncsPoll();
   }, 1600);
@@ -1957,9 +1961,19 @@ function scheduleSyncPoll() {
       if (state.route.view !== "sync" || state.route.syncId !== id) return;
       const fresh = response.result.resource || response.result;
       if (JSON.stringify(fresh) !== before) {
+        const sameDashboard = state.sync
+          && state.sync.id === fresh.id
+          && state.sync.status === fresh.status
+          && fresh.status !== "draft";
         state.sync = fresh;
         if (state.sync.status !== "draft" && state.syncForm) state.syncForm = null;
-        render();
+        state.syncDiagnosis = null;
+        if (sameDashboard && updateSyncDashboardDom(fresh)) {
+          // Routine polling only patches the values that changed. Rebuilding
+          // the whole view would replay the enter animation on every API call.
+        } else {
+          render();
+        }
       }
     } catch (error) {
       if (error.status === 404) {
@@ -2402,15 +2416,64 @@ function renderSyncs() {
         h("span", { class: "mono", text: item.table || "未选表" }),
         h("span", { text: " · " }),
         h("span", { class: "mono", text: item.workerId || "未选 Worker" })),
-      h("p", { class: "small", text: `阶段：${syncPhaseLabel(item.phase)} · 已应用目标序号 ${item.appliedSeq ?? 0} · 增量变更 ${item.incrementalChanges ?? 0}` }),
+      h("p", { class: "small", "data-testid": `sync-card-${item.id}-summary`, text: `阶段：${syncPhaseLabel(item.phase)} · 已应用目标序号 ${item.appliedSeq ?? 0} · 增量变更 ${item.incrementalChanges ?? 0}` }),
       h("div", { class: "row", "data-testid": `sync-card-${item.id}-lag` },
-        h("span", { class: `badge ${syncLagTone(lag.state)}`, text: `延迟：${syncLagLabel(lag.state)}` }),
-        lag.backlogChanges ? h("span", { class: "badge warn", text: `待应用 ${lag.backlogChanges} 条变更` }) : null),
-      h("div", { class: "small muted", text: `更新于 ${formatTime(item.updatedAtMs)}` }),
+        h("span", { class: `badge ${syncLagTone(lag.state)}`, "data-testid": `sync-card-${item.id}-lag-badge`, text: `延迟：${syncLagLabel(lag.state)}` }),
+        h("span", { class: `badge warn ${lag.backlogChanges ? "" : "hidden"}`, "data-testid": `sync-card-${item.id}-backlog`, text: `待应用 ${lag.backlogChanges ?? 0} 条变更` })),
+      h("div", { class: "small muted", "data-testid": `sync-card-${item.id}-updated`, text: `更新于 ${formatTime(item.updatedAtMs)}` }),
       h("div", { class: "card-actions" },
         h("a", { class: "btn primary small", href: routeHash("sync", { syncId: item.id }), "data-testid": `open-sync-${item.id}`, text: "打开同步" }))));
   }
   viewEl.appendChild(grid);
+}
+
+function setSyncText(testid, value) {
+  const element = document.querySelector(`[data-testid="${testid}"]`);
+  const next = String(value);
+  if (element && element.textContent !== next) element.textContent = next;
+}
+
+function setSyncBadge(testid, text, tone) {
+  const element = document.querySelector(`[data-testid="${testid}"]`);
+  if (!element) return;
+  const target = element.querySelector("span") || element;
+  if (target.textContent !== text) target.textContent = text;
+  const className = `badge ${tone}`;
+  if (element.className !== className) element.className = className;
+}
+
+function syncListItemSummary(item) {
+  return `阶段：${syncPhaseLabel(item.phase)} · 已应用目标序号 ${item.appliedSeq ?? 0} · 增量变更 ${item.incrementalChanges ?? 0}`;
+}
+
+function canPatchSyncsList(beforeItems, freshItems) {
+  if (!Array.isArray(beforeItems) || beforeItems.length !== freshItems.length) return false;
+  const beforeIds = beforeItems.map((item) => item.id).sort().join("\u0000");
+  const freshIds = freshItems.map((item) => item.id).sort().join("\u0000");
+  if (beforeIds !== freshIds) return false;
+  return freshItems.every((item) => Boolean(document.querySelector(`[data-testid="sync-card-${item.id}"]`)));
+}
+
+function updateSyncsListDom(items) {
+  for (const item of items) {
+    const lag = item.lag || {};
+    setSyncText(`sync-card-${item.id}-status`, syncStatusLabel(item.status));
+    const statusBadge = document.querySelector(`[data-testid="sync-card-${item.id}-status"]`);
+    if (statusBadge) {
+      const className = `badge ${syncStatusTone(item.status)}`;
+      if (statusBadge.className !== className) statusBadge.className = className;
+    }
+    setSyncText(`sync-card-${item.id}-summary`, syncListItemSummary(item));
+    setSyncBadge(`sync-card-${item.id}-lag-badge`, `延迟：${syncLagLabel(lag.state)}`, syncLagTone(lag.state));
+    const backlog = document.querySelector(`[data-testid="sync-card-${item.id}-backlog"]`);
+    if (backlog) {
+      const count = lag.backlogChanges ?? 0;
+      const text = `待应用 ${count} 条变更`;
+      if (backlog.textContent !== text) backlog.textContent = text;
+      backlog.classList.toggle("hidden", !count);
+    }
+    setSyncText(`sync-card-${item.id}-updated`, `更新于 ${formatTime(item.updatedAtMs)}`);
+  }
 }
 
 function syncStepper(record, current) {
@@ -2732,6 +2795,129 @@ function renderCalibrationPanel() {
   return card;
 }
 
+function syncDiagnosticTone(status) {
+  if (status === "error") return "danger";
+  if (status === "waiting" || status === "pausing" || status === "paused") return "warn";
+  if (status === "incomplete") return "muted";
+  return "ok";
+}
+
+function syncDiagnosticLiveText(live) {
+  if (!live?.state) return "";
+  return `当前子作业 ${live.jobId || "—"}：${live.state}${live.reason ? ` · 等待原因 ${live.reason}` : ""}${live.waitedMs !== undefined ? ` · 已等待 ${live.waitedMs} ms` : ""}`;
+}
+
+function syncDiagnosticIssuesNodes(record, diagnostics) {
+  const canCalibrate = record.status === "paused" || record.status === "failed";
+  const nodes = [];
+  for (const item of diagnostics.issues || []) {
+    const tone = item.severity === "error" ? "error" : item.severity === "warning" ? "warn" : "info";
+    const box = h("div", { class: `notice ${tone}`, "data-testid": `sync-issue-${item.code}` },
+      icon(item.severity === "error" || item.severity === "warning" ? "warning" : "info", 18),
+      h("div", { class: "stack sync-issue" },
+        h("div", {}, h("strong", { class: "mono", text: item.code || "issue" }), item.message ? ` · ${item.message}` : ""),
+        item.path ? h("div", { class: "small mono", text: item.path }) : null,
+        Array.isArray(item.actions) && item.actions.length
+          ? h("ul", { class: "sync-actions" }, ...item.actions.map((action) => h("li", { text: action.title || action.id })))
+          : null));
+    if (canWrite() && (item.code === "paused" || item.code === "binlog_gap" || item.code === "schema_change_blocked")) {
+      const quick = h("div", { class: "row" });
+      if (item.actions?.some((action) => action.id === "resume") && record.status === "paused") {
+        quick.appendChild(h("button", { class: "btn small primary", type: "button", "data-testid": "sync-issue-resume", disabled: state.syncBusy, onClick: syncResume }, icon("play", 14), "恢复同步"));
+      }
+      if (canCalibrate) {
+        quick.appendChild(h("button", { class: "btn small outlined", type: "button", "data-testid": "sync-issue-calibrate", disabled: state.syncBusy, onClick: openSyncCalibration }, icon("heal", 14), "查看校准范围"));
+      }
+      if (quick.childNodes.length) box.querySelector(".sync-issue").appendChild(quick);
+    }
+    nodes.push(box);
+  }
+  return nodes;
+}
+
+function renderSyncIssuesInto(container, record, diagnostics) {
+  if (!container) return;
+  const signature = JSON.stringify({
+    issues: diagnostics.issues || [],
+    status: record.status,
+    canWrite: canWrite(),
+  });
+  if (container.dataset.syncSignature === signature) return;
+  container.replaceChildren(...syncDiagnosticIssuesNodes(record, diagnostics));
+  container.dataset.syncSignature = signature;
+}
+
+function syncHistoryNodes(record) {
+  return (record.history || []).slice(-8).reverse().map((entry) => h("li", {},
+    h("span", { class: "mono small muted", text: formatTime(entry.atMs) }),
+    h("span", { class: "mono small", text: entry.event }),
+    h("span", { class: "small", text: entry.message || "" }),
+    entry.jobId ? h("span", { class: "mono small muted", text: entry.jobId }) : null));
+}
+
+function renderSyncHistoryInto(container, record) {
+  if (!container) return;
+  const entries = (record.history || []).slice(-8).reverse();
+  const signature = JSON.stringify(entries.map((entry) => [entry.seq, entry.atMs, entry.event, entry.message || "", entry.jobId || ""]));
+  if (container.dataset.syncSignature === signature) return;
+  container.replaceChildren(...syncHistoryNodes(record));
+  container.dataset.syncSignature = signature;
+}
+
+function updateSyncDashboardDom(record) {
+  if (!document.querySelector('[data-testid="sync-progress"]')) return false;
+  const progress = record.progress || {};
+  const base = progress.base || {};
+  const incremental = progress.incremental || {};
+  const applied = progress.applied || {};
+  const source = progress.source || {};
+  const lag = progress.lag || {};
+  const baseNote = base.state === "done" ? "精确测量值（基线提交后）" : base.state === "pending" ? "尚未开始" : base.state === "failed" ? "基线失败" : "读取/写入中（提交后给出精确值）";
+  setSyncBadge("sync-status", syncStatusLabel(record.status), syncStatusTone(record.status));
+  setSyncText("sync-summary-line", `${record.id} · ${syncModeLabel(record.mode)} · ${record.table || "未选表"} · Worker ${record.workerId || "—"} · 代次 ${progress.generation ?? "—"}`);
+  setSyncBadge("sync-phase", syncPhaseLabel(progress.phase), "info");
+  setSyncText("sync-active-job", `阶段：${syncPhaseLabel(progress.phase)}${progress.activeJobId ? ` · 子作业 ${progress.activeJobId}` : ""}`);
+  setSyncText("sync-base-rows", base.rowsRead === null || base.rowsRead === undefined ? "—" : String(base.rowsRead));
+  setSyncText("sync-base-shards", base.shards === null || base.shards === undefined ? "—" : String(base.shards));
+  setSyncText("sync-applied-seq", String(applied.seq ?? 0));
+  setSyncText("sync-applied-rows", String(applied.rows ?? 0));
+  setSyncText("sync-applied-written", String(applied.written ?? 0));
+  setSyncText("sync-applied-deleted", String(applied.deleted ?? 0));
+  setSyncText("sync-schema-version", String(applied.schemaVersion ?? 0));
+  setSyncText("sync-generation", String(progress.generation ?? 0));
+  setSyncText("sync-base-note-text", baseNote + "。" + (base.completedAtMs ? ` 基线完成于 ${formatTime(base.completedAtMs)}。` : ""));
+  setSyncText("sync-incremental-batches", String(incremental.batches ?? 0));
+  setSyncText("sync-incremental-transactions", String(incremental.transactions ?? 0));
+  setSyncText("sync-incremental-changes", String(incremental.changes ?? 0));
+  setSyncText("sync-incremental-empty", String(incremental.emptyBatches ?? 0));
+  setSyncText("sync-last-batch-changes", String(incremental.lastBatchChanges ?? 0));
+  setSyncText("sync-last-commit", formatTime(applied.lastCommitAtMs));
+  setSyncBadge("sync-lag-state", syncLagLabel(lag.state), syncLagTone(lag.state));
+  setSyncText("sync-lag-backlog-batches", String(lag.backlogBatches ?? 0));
+  setSyncText("sync-lag-backlog-changes", String(lag.backlogChanges ?? 0));
+  setSyncText("sync-lag-current-ms", formatDuration(lag.endToEndLagMs));
+  setSyncText("sync-lag-last-ms", formatDuration(lag.lastEndToEndLagMs));
+  setSyncText("sync-lag-meta", `测量方法：${lag.method || "source_batch_finish_to_target_commit"} · 来源快照 ${source.snapshotId || "—"} · 最近源句柄 ${source.handle || "—"}`);
+  setSyncText("sync-source-position", formatPosition(source.position));
+  setSyncText("sync-poll-interval", `${source.pollIntervalMs ?? record.pollIntervalMs} ms`);
+  setSyncText("sync-source-finished", formatTime(source.finishedAtMs));
+  setSyncText("sync-last-handle", applied.lastHandle || "—");
+
+  const diagnostics = state.syncDiagnosis || record.diagnostics || {};
+  setSyncBadge("sync-diagnostic-status", diagnostics.status || "—", syncDiagnosticTone(diagnostics.status));
+  setSyncText("sync-diagnostic-summary", diagnostics.summary || "—");
+  renderSyncIssuesInto(document.querySelector('[data-testid="sync-diagnostic-issues"]'), record, diagnostics);
+  const live = document.querySelector('[data-testid="sync-diagnostic-live"]');
+  if (live) {
+    const liveText = syncDiagnosticLiveText(diagnostics.live);
+    if (live.textContent !== liveText) live.textContent = liveText;
+    live.classList.toggle("hidden", !liveText);
+  }
+  setSyncText("sync-last-valid-json", JSON.stringify(diagnostics.lastValid || {}, null, 2));
+  renderSyncHistoryInto(document.querySelector('[data-testid="sync-history"]'), record);
+  return true;
+}
+
 function renderSyncDashboard(record) {
   const progress = record.progress || {};
   const base = progress.base || {};
@@ -2766,7 +2952,7 @@ function renderSyncDashboard(record) {
           icon(record.status === "running" ? "sync" : record.status === "completed" ? "check" : record.status === "failed" ? "warning" : "pause", 14),
           h("span", { text: syncStatusLabel(record.status) }))),
       h("h1", { text: record.name || record.id }),
-      h("p", { class: "muted small mono", text: `${record.id} · ${syncModeLabel(record.mode)} · ${record.table || "未选表"} · Worker ${record.workerId || "—"} · 代次 ${progress.generation ?? "—"}` })),
+      h("p", { class: "muted small mono", "data-testid": "sync-summary-line", text: `${record.id} · ${syncModeLabel(record.mode)} · ${record.table || "未选表"} · Worker ${record.workerId || "—"} · 代次 ${progress.generation ?? "—"}` })),
     headerActions));
   const errors = [];
   if (state.syncError) errors.push({ code: state.syncError.code, path: state.syncError.path, message: state.syncError.message });
@@ -2792,7 +2978,7 @@ function renderSyncDashboard(record) {
     h("span", { class: "badge info", "data-testid": "sync-phase", text: syncPhaseLabel(progress.phase) })));
   const baseNote = base.state === "done" ? "精确测量值（基线提交后）" : base.state === "pending" ? "尚未开始" : base.state === "failed" ? "基线失败" : "读取/写入中（提交后给出精确值）";
   progressCard.appendChild(h("div", { class: "sync-phase-block" },
-    h("div", { class: "small muted", text: `阶段：${syncPhaseLabel(progress.phase)}${progress.activeJobId ? ` · 子作业 ${progress.activeJobId}` : ""}` }),
+    h("div", { class: "small muted", "data-testid": "sync-active-job", text: `阶段：${syncPhaseLabel(progress.phase)}${progress.activeJobId ? ` · 子作业 ${progress.activeJobId}` : ""}` }),
     h("div", { class: "sync-metric-grid" },
       syncMetric("全量已读取行数", base.rowsRead === null || base.rowsRead === undefined ? "—" : String(base.rowsRead), "sync-base-rows"),
       syncMetric("全量分片数", base.shards === null || base.shards === undefined ? "—" : String(base.shards), "sync-base-shards"),
@@ -2803,7 +2989,7 @@ function renderSyncDashboard(record) {
       syncMetric("目标模式版本", String(applied.schemaVersion ?? 0), "sync-schema-version"),
       syncMetric("应用代次", String(progress.generation ?? 0), "sync-generation"))));
   progressCard.appendChild(h("div", { class: "notice", "data-testid": "sync-base-note" },
-    h("div", {}, h("strong", { text: "全量进度说明： " }), baseNote + "。" + (base.completedAtMs ? ` 基线完成于 ${formatTime(base.completedAtMs)}。` : "" ))));
+    h("div", {}, h("strong", { text: "全量进度说明： " }), h("span", { "data-testid": "sync-base-note-text", text: baseNote + "。" + (base.completedAtMs ? ` 基线完成于 ${formatTime(base.completedAtMs)}。` : "" ) }))));
   progressCard.appendChild(h("div", { class: "section-title" }, h("h3", { text: "增量与目标提交" })));
   progressCard.appendChild(h("div", { class: "sync-metric-grid" },
     syncMetric("增量批次", String(incremental.batches ?? 0), "sync-incremental-batches"),
@@ -2822,57 +3008,34 @@ function renderSyncDashboard(record) {
       syncMetric("当前端到端延迟", formatDuration(lag.endToEndLagMs), "sync-lag-current-ms"),
       syncMetric("最近非空批次延迟", formatDuration(lag.lastEndToEndLagMs), "sync-lag-last-ms")),
     h("p", { class: "small muted", text: "延迟 = 源批次完成到目标事务提交的耗时（本机协调端时钟），空闲轮询不更新延迟，也不会把空闲时长累积成积压。" }),
-    h("div", { class: "small muted", text: `测量方法：${lag.method || "source_batch_finish_to_target_commit"} · 来源快照 ${source.snapshotId || "—"} · 最近源句柄 ${source.handle || "—"}` })));
+    h("div", { class: "small muted", "data-testid": "sync-lag-meta", text: `测量方法：${lag.method || "source_batch_finish_to_target_commit"} · 来源快照 ${source.snapshotId || "—"} · 最近源句柄 ${source.handle || "—"}` })));
   progressCard.appendChild(h("dl", { class: "kv sync-source-kv" },
     h("dt", { text: "源位置" }), h("dd", { class: "mono", "data-testid": "sync-source-position", text: formatPosition(source.position) }),
-    h("dt", { text: "轮询间隔" }), h("dd", { text: `${source.pollIntervalMs ?? record.pollIntervalMs} ms` }),
-    h("dt", { text: "最近源批次完成" }), h("dd", { text: formatTime(source.finishedAtMs) }),
-    h("dt", { text: "目标账本当前/最近句柄" }), h("dd", { class: "mono", text: applied.lastHandle || "—" })));
+    h("dt", { text: "轮询间隔" }), h("dd", { "data-testid": "sync-poll-interval", text: `${source.pollIntervalMs ?? record.pollIntervalMs} ms` }),
+    h("dt", { text: "最近源批次完成" }), h("dd", { "data-testid": "sync-source-finished", text: formatTime(source.finishedAtMs) }),
+    h("dt", { text: "目标账本当前/最近句柄" }), h("dd", { class: "mono", "data-testid": "sync-last-handle", text: applied.lastHandle || "—" })));
   dashboard.appendChild(progressCard);
 
   const diagnostics = state.syncDiagnosis || record.diagnostics || {};
   const diagnosticsCard = h("section", { class: "card card-pad stack", "data-testid": "sync-diagnostics" });
   diagnosticsCard.appendChild(h("div", { class: "row between" },
     h("h2", {}, icon("bug", 22), "诊断"),
-    h("span", { class: `badge ${diagnostics.status === "error" ? "danger" : diagnostics.status === "waiting" || diagnostics.status === "pausing" || diagnostics.status === "paused" ? "warn" : diagnostics.status === "incomplete" ? "muted" : "ok"}`, "data-testid": "sync-diagnostic-status", text: diagnostics.status || "—" })));
-  diagnosticsCard.appendChild(h("p", { class: "muted", text: diagnostics.summary || "—" }));
-  for (const item of diagnostics.issues || []) {
-    const tone = item.severity === "error" ? "error" : item.severity === "warning" ? "warn" : "info";
-    const box = h("div", { class: `notice ${tone}`, "data-testid": `sync-issue-${item.code}` },
-      icon(item.severity === "error" || item.severity === "warning" ? "warning" : "info", 18),
-      h("div", { class: "stack sync-issue" },
-        h("div", {}, h("strong", { class: "mono", text: item.code || "issue" }), item.message ? ` · ${item.message}` : ""),
-        item.path ? h("div", { class: "small mono", text: item.path }) : null,
-        Array.isArray(item.actions) && item.actions.length
-          ? h("ul", { class: "sync-actions" }, ...item.actions.map((action) => h("li", { text: action.title || action.id })))
-          : null));
-    if (canWrite() && (item.code === "paused" || item.code === "binlog_gap" || item.code === "schema_change_blocked")) {
-      const quick = h("div", { class: "row" });
-      if (item.actions?.some((action) => action.id === "resume") && record.status === "paused") {
-        quick.appendChild(h("button", { class: "btn small primary", type: "button", "data-testid": "sync-issue-resume", disabled: state.syncBusy, onClick: syncResume }, icon("play", 14), "恢复同步"));
-      }
-      if (canCalibrate) {
-        quick.appendChild(h("button", { class: "btn small outlined", type: "button", "data-testid": "sync-issue-calibrate", disabled: state.syncBusy, onClick: openSyncCalibration }, icon("heal", 14), "查看校准范围"));
-      }
-      if (quick.childNodes.length) box.querySelector(".sync-issue").appendChild(quick);
-    }
-    diagnosticsCard.appendChild(box);
-  }
-  if (diagnostics.live?.state) {
-    diagnosticsCard.appendChild(h("div", { class: "small muted", text: `当前子作业 ${diagnostics.live.jobId || "—"}：${diagnostics.live.state}${diagnostics.live.reason ? ` · 等待原因 ${diagnostics.live.reason}` : ""}${diagnostics.live.waitedMs !== undefined ? ` · 已等待 ${diagnostics.live.waitedMs} ms` : ""}` }));
-  }
+    h("span", { class: `badge ${syncDiagnosticTone(diagnostics.status)}`, "data-testid": "sync-diagnostic-status", text: diagnostics.status || "—" })));
+  diagnosticsCard.appendChild(h("p", { class: "muted", "data-testid": "sync-diagnostic-summary", text: diagnostics.summary || "—" }));
+  const issuesContainer = h("div", { class: "stack", "data-testid": "sync-diagnostic-issues" });
+  renderSyncIssuesInto(issuesContainer, record, diagnostics);
+  diagnosticsCard.appendChild(issuesContainer);
+  const liveText = syncDiagnosticLiveText(diagnostics.live);
+  diagnosticsCard.appendChild(h("div", { class: `small muted ${liveText ? "" : "hidden"}`, "data-testid": "sync-diagnostic-live", text: liveText }));
   const lastValid = diagnostics.lastValid || {};
   diagnosticsCard.appendChild(h("details", { class: "sync-detail" },
     h("summary", { text: "最后有效位点与句柄" }),
-    h("pre", { class: "sync-json", text: JSON.stringify(lastValid, null, 2) })));
+    h("pre", { class: "sync-json", "data-testid": "sync-last-valid-json", text: JSON.stringify(lastValid, null, 2) })));
+  const historyList = h("ul", { class: "sync-history", "data-testid": "sync-history" });
+  renderSyncHistoryInto(historyList, record);
   diagnosticsCard.appendChild(h("details", { class: "sync-detail" },
     h("summary", { text: "最近历史（最多 8 条）" }),
-    h("ul", { class: "sync-history", "data-testid": "sync-history" },
-      ...(record.history || []).slice(-8).reverse().map((entry) => h("li", {},
-        h("span", { class: "mono small muted", text: formatTime(entry.atMs) }),
-        h("span", { class: "mono small", text: entry.event }),
-        h("span", { class: "small", text: entry.message || "" }),
-        entry.jobId ? h("span", { class: "mono small muted", text: entry.jobId }) : null)))));
+    historyList));
   diagnosticsCard.appendChild(h("details", { class: "sync-detail" },
     h("summary", { text: "同步配置与调度" }),
     h("pre", { class: "sync-json", text: JSON.stringify({

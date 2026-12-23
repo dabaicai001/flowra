@@ -42,6 +42,7 @@
     "f10_f11_regression": "F11 OK 180001 rows, 19 transactions, 76 changes; F10 OK 180001 rows 180 shards",
     "f12_regression": "F12 OK 1200 rows, 4 batches, commit-response loss, replay, stale write, additive/dangerous DDL",
     "f13_integration": "F13 browser OK; F13 OK 18 checks: wizard, progress/lag, pause/resume, calibration, diagnostics",
+    "sync_polling_in_place": "browser regression asserts same DOM nodes for dashboard progress/diagnostics and sync list cards across polling updates; no whole-view re-render",
     "catalog": "14 resources, 30 operations; AI coverage 62 readables / 39 action mappings",
     "new_rust_unit_tests": 6
   },
