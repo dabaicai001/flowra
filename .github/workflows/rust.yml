@@ -95,3 +95,19 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable
         run: python3 scripts/test_p02a_storage.py --s3-backend rustfs
+
+  storage-backends:
+    # P02a supplemental adapters: MySQL 8 metadata, HDFS via WebHDFS and the
+    # framework-built Flowra blob node (three real processes per live test).
+    # Disposable loopback fixture services only; not P02b/P12 validation.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Run MySQL, HDFS and Flowra blob verification
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: python3 scripts/test_p02a_backends.py

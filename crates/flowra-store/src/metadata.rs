@@ -14,6 +14,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::{Client, GenericClient, NoTls, Row};
@@ -28,10 +29,10 @@ pub const METADATA_FORMAT_VERSION: i32 = 1;
 /// Latest schema version implemented by this crate.
 pub const METADATA_LATEST_SCHEMA: i64 = 2;
 const MIGRATION_LOCK_KEY: i64 = 0x666c_6f77_7261_6d31;
-const MAX_JSON_BYTES: usize = 1024 * 1024;
-const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
-const MAX_AUDIT_DETAILS_BYTES: usize = 64 * 1024;
-const MAX_AUDIT_PAGE: u32 = 1000;
+pub(crate) const MAX_JSON_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_AUDIT_DETAILS_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_AUDIT_PAGE: u32 = 1000;
 
 struct Migration {
     version: i64,
@@ -413,6 +414,100 @@ pub struct ObjectRefRecord {
 
 struct SchemaState {
     schema_version: i64,
+}
+
+/// Shared metadata contract implemented by every production metadata
+/// backend (currently PostgreSQL and MySQL).
+///
+/// Versioning, checksum, idempotency, fencing, audit atomicity and object
+/// reference semantics are part of this contract; backend-specific SQL and
+/// locking are implementation details.
+#[async_trait]
+pub trait MetadataStore: Send + Sync {
+    async fn schema_version(&self) -> Result<i64, StoreError>;
+    async fn migrate_to(&mut self, target: i64) -> Result<i64, StoreError>;
+    async fn put_plan(
+        &mut self,
+        plan: NewPlan,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(PlanRecord, bool), StoreError>;
+    async fn get_plan(&self, plan_id: &str, version: i64)
+    -> Result<Option<PlanRecord>, StoreError>;
+    async fn latest_plan(&self, task_id: &str) -> Result<Option<PlanRecord>, StoreError>;
+    async fn create_job(
+        &mut self,
+        job: NewJob,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(JobRecord, bool), StoreError>;
+    async fn get_job(&self, job_id: &str) -> Result<Option<JobRecord>, StoreError>;
+    async fn transition_job(
+        &mut self,
+        job_id: &str,
+        expected_generation: i64,
+        new_state: &str,
+        new_payload: Value,
+        audit: Option<&AuditEvent>,
+    ) -> Result<JobRecord, StoreError>;
+    async fn create_sync_task(
+        &mut self,
+        sync: NewSyncTask,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(SyncTaskRecord, bool), StoreError>;
+    async fn get_sync_task(&self, sync_id: &str) -> Result<Option<SyncTaskRecord>, StoreError>;
+    async fn save_sync_task(
+        &mut self,
+        sync_id: &str,
+        expected_revision: i64,
+        state: &str,
+        payload: Value,
+        audit: Option<&AuditEvent>,
+    ) -> Result<SyncTaskRecord, StoreError>;
+    async fn record_commit_decision(
+        &mut self,
+        input: CommitDecisionInput,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(CommitDecisionRecord, bool), StoreError>;
+    async fn get_commit_decision(
+        &self,
+        run_id: &str,
+        checkpoint_id: &str,
+    ) -> Result<Option<CommitDecisionRecord>, StoreError>;
+    async fn begin_idempotency(
+        &mut self,
+        scope: &str,
+        key: &str,
+        request_digest: &str,
+    ) -> Result<IdempotencyBegin, StoreError>;
+    async fn complete_idempotency(
+        &mut self,
+        scope: &str,
+        key: &str,
+        request_digest: &str,
+        response: Value,
+        audit: Option<&AuditEvent>,
+    ) -> Result<Value, StoreError>;
+    async fn abandon_idempotency(
+        &mut self,
+        scope: &str,
+        key: &str,
+        request_digest: &str,
+    ) -> Result<bool, StoreError>;
+    async fn append_audit(&mut self, event: &AuditEvent) -> Result<i64, StoreError>;
+    async fn list_audit(&self, after_seq: i64, limit: u32) -> Result<Vec<AuditRecord>, StoreError>;
+    async fn register_object_ref(
+        &mut self,
+        input: ObjectRefInput,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(ObjectRefRecord, bool), StoreError>;
+    async fn list_object_refs(
+        &self,
+        owner_kind: &str,
+        owner_id: &str,
+    ) -> Result<Vec<ObjectRefRecord>, StoreError>;
+    async fn list_object_ref_owners(
+        &self,
+        digest: &str,
+    ) -> Result<Vec<ObjectRefRecord>, StoreError>;
 }
 
 /// PostgreSQL metadata store.
@@ -1387,6 +1482,169 @@ impl PgMetadataStore {
     }
 }
 
+#[async_trait]
+impl MetadataStore for PgMetadataStore {
+    async fn schema_version(&self) -> Result<i64, StoreError> {
+        PgMetadataStore::schema_version(self).await
+    }
+
+    async fn migrate_to(&mut self, target: i64) -> Result<i64, StoreError> {
+        PgMetadataStore::migrate_to(self, target).await
+    }
+
+    async fn put_plan(
+        &mut self,
+        plan: NewPlan,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(PlanRecord, bool), StoreError> {
+        PgMetadataStore::put_plan(self, plan, audit).await
+    }
+
+    async fn get_plan(
+        &self,
+        plan_id: &str,
+        version: i64,
+    ) -> Result<Option<PlanRecord>, StoreError> {
+        PgMetadataStore::get_plan(self, plan_id, version).await
+    }
+
+    async fn latest_plan(&self, task_id: &str) -> Result<Option<PlanRecord>, StoreError> {
+        PgMetadataStore::latest_plan(self, task_id).await
+    }
+
+    async fn create_job(
+        &mut self,
+        job: NewJob,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(JobRecord, bool), StoreError> {
+        PgMetadataStore::create_job(self, job, audit).await
+    }
+
+    async fn get_job(&self, job_id: &str) -> Result<Option<JobRecord>, StoreError> {
+        PgMetadataStore::get_job(self, job_id).await
+    }
+
+    async fn transition_job(
+        &mut self,
+        job_id: &str,
+        expected_generation: i64,
+        new_state: &str,
+        new_payload: Value,
+        audit: Option<&AuditEvent>,
+    ) -> Result<JobRecord, StoreError> {
+        PgMetadataStore::transition_job(
+            self,
+            job_id,
+            expected_generation,
+            new_state,
+            new_payload,
+            audit,
+        )
+        .await
+    }
+
+    async fn create_sync_task(
+        &mut self,
+        sync: NewSyncTask,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(SyncTaskRecord, bool), StoreError> {
+        PgMetadataStore::create_sync_task(self, sync, audit).await
+    }
+
+    async fn get_sync_task(&self, sync_id: &str) -> Result<Option<SyncTaskRecord>, StoreError> {
+        PgMetadataStore::get_sync_task(self, sync_id).await
+    }
+
+    async fn save_sync_task(
+        &mut self,
+        sync_id: &str,
+        expected_revision: i64,
+        state: &str,
+        payload: Value,
+        audit: Option<&AuditEvent>,
+    ) -> Result<SyncTaskRecord, StoreError> {
+        PgMetadataStore::save_sync_task(self, sync_id, expected_revision, state, payload, audit)
+            .await
+    }
+
+    async fn record_commit_decision(
+        &mut self,
+        input: CommitDecisionInput,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(CommitDecisionRecord, bool), StoreError> {
+        PgMetadataStore::record_commit_decision(self, input, audit).await
+    }
+
+    async fn get_commit_decision(
+        &self,
+        run_id: &str,
+        checkpoint_id: &str,
+    ) -> Result<Option<CommitDecisionRecord>, StoreError> {
+        PgMetadataStore::get_commit_decision(self, run_id, checkpoint_id).await
+    }
+
+    async fn begin_idempotency(
+        &mut self,
+        scope: &str,
+        key: &str,
+        request_digest: &str,
+    ) -> Result<IdempotencyBegin, StoreError> {
+        PgMetadataStore::begin_idempotency(self, scope, key, request_digest).await
+    }
+
+    async fn complete_idempotency(
+        &mut self,
+        scope: &str,
+        key: &str,
+        request_digest: &str,
+        response: Value,
+        audit: Option<&AuditEvent>,
+    ) -> Result<Value, StoreError> {
+        PgMetadataStore::complete_idempotency(self, scope, key, request_digest, response, audit)
+            .await
+    }
+
+    async fn abandon_idempotency(
+        &mut self,
+        scope: &str,
+        key: &str,
+        request_digest: &str,
+    ) -> Result<bool, StoreError> {
+        PgMetadataStore::abandon_idempotency(self, scope, key, request_digest).await
+    }
+
+    async fn append_audit(&mut self, event: &AuditEvent) -> Result<i64, StoreError> {
+        PgMetadataStore::append_audit(self, event).await
+    }
+
+    async fn list_audit(&self, after_seq: i64, limit: u32) -> Result<Vec<AuditRecord>, StoreError> {
+        PgMetadataStore::list_audit(self, after_seq, limit).await
+    }
+
+    async fn register_object_ref(
+        &mut self,
+        input: ObjectRefInput,
+        audit: Option<&AuditEvent>,
+    ) -> Result<(ObjectRefRecord, bool), StoreError> {
+        PgMetadataStore::register_object_ref(self, input, audit).await
+    }
+
+    async fn list_object_refs(
+        &self,
+        owner_kind: &str,
+        owner_id: &str,
+    ) -> Result<Vec<ObjectRefRecord>, StoreError> {
+        PgMetadataStore::list_object_refs(self, owner_kind, owner_id).await
+    }
+
+    async fn list_object_ref_owners(
+        &self,
+        digest: &str,
+    ) -> Result<Vec<ObjectRefRecord>, StoreError> {
+        PgMetadataStore::list_object_ref_owners(self, digest).await
+    }
+}
+
 fn validate_pg_config(config: &PgConfig) -> Result<(), StoreError> {
     validate_host(&config.host)?;
     if config.port == 0 {
@@ -1740,7 +1998,7 @@ async fn insert_audit<C: GenericClient>(client: &C, event: &AuditEvent) -> Resul
     Ok(row.get(0))
 }
 
-fn validate_audit(event: &AuditEvent) -> Result<(), StoreError> {
+pub(crate) fn validate_audit(event: &AuditEvent) -> Result<(), StoreError> {
     validate_text("audit actor", &event.actor, 512)?;
     validate_text("audit action", &event.action, 512)?;
     validate_text("audit resource", &event.resource, 512)?;
@@ -1756,11 +2014,11 @@ fn validate_audit(event: &AuditEvent) -> Result<(), StoreError> {
     validate_json("audit details", &event.details, MAX_AUDIT_DETAILS_BYTES)
 }
 
-fn validate_id(label: &str, value: &str) -> Result<(), StoreError> {
+pub(crate) fn validate_id(label: &str, value: &str) -> Result<(), StoreError> {
     validate_text(label, value, 256)
 }
 
-fn validate_text(label: &str, value: &str, max_bytes: usize) -> Result<(), StoreError> {
+pub(crate) fn validate_text(label: &str, value: &str, max_bytes: usize) -> Result<(), StoreError> {
     if value.is_empty()
         || value.len() > max_bytes
         || value.bytes().any(|byte| byte.is_ascii_control())
@@ -1772,7 +2030,11 @@ fn validate_text(label: &str, value: &str, max_bytes: usize) -> Result<(), Store
     Ok(())
 }
 
-fn validate_json(label: &str, value: &Value, max_bytes: usize) -> Result<(), StoreError> {
+pub(crate) fn validate_json(
+    label: &str,
+    value: &Value,
+    max_bytes: usize,
+) -> Result<(), StoreError> {
     let encoded = serde_json::to_vec(value)
         .map_err(|_| StoreError::InvalidInput(format!("{label} is not serializable JSON")))?;
     if encoded.len() > max_bytes {

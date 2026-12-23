@@ -1,0 +1,22 @@
+[package]
+name = "flowra-blob"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+axum = "0.8"
+axum-server = { version = "0.9", features = ["tls-rustls"] }
+bytes = "1"
+flowra-store = { path = "../flowra-store" }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "time", "sync", "signal", "process"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
