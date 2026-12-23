@@ -5,8 +5,8 @@
   "branch": "codex/p02a-extra-backends",
   "baseline": "a743203",
   "date": "2026-12-23",
-  "status": "local_verified_remote_ci_pending",
-  "conclusion": "Supplemental P02a storage backends implemented behind the same MetadataStore/ObjectStore contracts. Local WSL Linux real-service verification passed against MySQL 8.0.46, Apache Hadoop 3.3.6 HDFS and three real flowra-blob-node processes, with workspace strict clippy and original PG+RustFS live regression passing. Remote CI pending. Existing Coordinator/Worker/sync runtimes are still not switched (P02b needs P03); no production readiness or release is claimed.",
+  "status": "accepted_local_and_remote_ci",
+  "conclusion": "Supplemental P02a storage backends accepted for the adapter scope: local WSL Linux real-service verification passed against MySQL 8.0.46, Apache Hadoop 3.3.6 HDFS and three real flowra-blob-node processes, with workspace strict clippy and original PG+RustFS live regression passing; remote CI run 51309199514 passed Windows, Ubuntu, Studio, storage and storage-backends jobs on code commit 263045b. Existing Coordinator/Worker/sync runtimes are still not switched (P02b needs P03); no production readiness or release is claimed.",
   "scope": [
     "MetadataStore shared trait implemented by PgMetadataStore and new MySqlMetadataStore",
     "MySQL 8 metadata adapter with binary/ascii identity columns, InnoDB transactions, row locks, unique constraints, run-fence table, reentrant DDL migrations, checksum/version rejection, audit atomicity and rollback semantics",
@@ -16,7 +16,7 @@
   ],
   "environment": {
     "windows": {
-      "note": "Local Windows memory/commit pressure prevented running the supplemental cargo checks on Windows in this session; original P02a Windows checks are recorded in acceptance.json. Remote CI covers Windows for this commit."
+      "note": "Local Windows host commit pressure prevented running the supplemental cargo suite locally; remote CI check (windows-latest) passed for this commit, including format, strict clippy, workspace build and workspace tests. Original P02a local Windows checks are recorded in acceptance.json."
     },
     "wsl_linux": {
       "distribution": "Ubuntu 26.04.1 LTS (Resolute Raccoon)",
@@ -59,7 +59,8 @@
       "flowra_blob_unit_tests_passed": 4,
       "workspace_strict_clippy": "passed",
       "additional_live": "PASSED: MySQL 5/5, HDFS 2/2, Flowra blob 2/2; script verifies exact passed counts",
-      "original_pg_rustfs_regression": "9 passed, 0 failed, 0 ignored (9.35s)"
+      "original_pg_rustfs_regression": "9 passed, 0 failed, 0 ignored (9.35s)",
+      "remote_ci_windows": "passed (check windows-latest includes fmt, strict clippy, build, workspace tests for new crates)"
     },
     "mysql_scenarios": [
       "plans/jobs/sync/audit durable, immutable, idempotent and CAS-fenced with reopen persistence",
@@ -83,7 +84,7 @@
     "production TLS, Kerberos/SPNEGO HDFS, delegation tokens, credential rotation, mTLS and least privilege for blob/HDFS/MySQL (P03)",
     "PostgreSQL/MySQL/HDFS/blob backup-restore drills, RPO/RTO and lifecycle GC/quota enforcement (P10/P11/P12)",
     "MySQL DDL is implicitly committed: a failed multi-table migration can leave empty/incomplete tables that a retry must complete; no online migration under production load",
-    "Windows local cargo test of supplemental crates in this session (remote Windows CI required)",
+    "local Windows host cargo test of supplemental crates in this session (local Windows host memory pressure; remote Windows CI passed)",
     "large-object streaming/backpressure and performance benchmarks (P04/P05/P12)"
   ],
   "known_limitations": [
@@ -93,6 +94,22 @@
     "MySQL adapter live fixtures used plaintext loopback; production TLS/credential policy remains P03.",
     "Blob store production deployment requires replica nodes on separate failure domains; three local directories on one host are only a test fixture."
   ],
+  "remote_ci_record": {
+    "head_sha": "263045b678d39a547376ac4af492ed0cf48e6fa8",
+    "push": {
+      "run_id": 51309199514,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514",
+      "event": "push",
+      "conclusion": "success",
+      "jobs": [
+        {"name": "check (windows-latest)", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503656850"},
+        {"name": "check (ubuntu-latest)", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503657428"},
+        {"name": "studio", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503657321"},
+        {"name": "storage", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503657638"},
+        {"name": "storage-backends", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503657259", "notes": "MySQL 5/5, HDFS 2/2, Flowra blob 2/2 against disposable real services"}
+      ]
+    }
+  },
   "rollback": "Same as P02a: stop new submissions, keep old storage as read-only replica, no unaudited dual writes. MySQL explicit migrate_to downgrade with backup/checksum verification (v2->v1 drops only object refs, v1->v0 drops Flowra tables only after stop/backup). Flowra blob content-addressed objects are immutable; a failed or partial write never overwrites a verified object and can be abandoned; HDFS publishes only via staged atomic rename and removes staging on failure. Incompatible schema/format/checksum failures close the adapter rather than guessing. Never fall back to local SQLite/directories/Python/loopback plaintext as production paths. Supplemental backends are additive adapters; reverting this branch leaves the previously accepted PG/S3 P02a implementation intact.",
-  "next": "Push supplemental branch and obtain remote CI (including Windows/Ubuntu/Studio and storage-backends job). P03 may proceed independently; P02b remains blocked on P03 and must switch runtimes in a separate task. P02 parent and P12 stay incomplete; F14 paused, no release authorized."
+  "next": "Supplemental P02a backends are accepted for the adapter/self-built-store scope. P03 may proceed independently; P02b remains blocked on P03 and must switch runtimes in a separate task. P02 parent and P12 stay incomplete; F14 paused, no release authorized."
 }

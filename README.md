@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [架构设计](docs/architecture.md) · [Worker 通信](docs/workers.md) · [插件开发](docs/plugins.md) · [开发排期](docs/development-plan.md) · [参与贡献](CONTRIBUTING.md)
 
-**生产整改进行中，F14 暂停。** [P01a](docs/p01.md) 交付受信 Rust 常驻插件宿主、Worker 独立授权、任务级 CPU/内存/Linux 磁盘隔离、进程树回收和有界多页读取，本地 Windows/WSL 与远端 CI 已验收（仅宿主侧）。[P02a](docs/p02.md) 交付 `flowra-store` 生产存储适配器：PostgreSQL 版本化元数据（计划、作业、同步、提交决议、幂等、审计与迁移/回退）、S3 兼容内容寻址不可变对象存储（SigV4、条件写入、分段上传重试/中止、完整性校验与有界可重建本地缓存），通过隔离 PostgreSQL 16 与 RustFS/rclone 真实服务实测及[远端 CI（含 `storage` 作业）](https://github.com/dabaicai001/flowra/actions/runs/51295839735)验收（适配器范围）；尚未切换现有运行时（P02b 需 P03）。真实 Rust MySQL 连接器、跨主机切换和端到端恢复仍待交付；P01b 在 P06 后验收性能。尚无生产发行版。
+**生产整改进行中，F14 暂停。** [P01a](docs/p01.md) 交付受信 Rust 常驻插件宿主、Worker 独立授权、任务级 CPU/内存/Linux 磁盘隔离、进程树回收和有界多页读取，本地 Windows/WSL 与远端 CI 已验收（仅宿主侧）。[P02a](docs/p02.md) 交付 `flowra-store` 生产存储适配器：PostgreSQL/MySQL 8 版本化元数据（计划、作业、同步、提交决议、幂等、审计与迁移/回退）、S3 兼容内容寻址不可变对象存储（SigV4、条件写入、分段上传重试/中止、完整性校验与有界可重建本地缓存）、Flowra 内置轻量复制 Blob 存储与 HDFS(WebHDFS) 适配器，通过隔离 PostgreSQL 16、MySQL 8.0.46、RustFS/rclone、Apache Hadoop 3.3.6 与三节点 Blob 真实服务实测及[远端 CI（含 `storage`、`storage-backends` 作业）](https://github.com/dabaicai001/flowra/actions/runs/51309199514)验收（适配器范围）；尚未切换现有运行时（P02b 需 P03）。真实 Rust MySQL 连接器、跨主机切换和端到端恢复仍待交付；P01b 在 P06 后验收性能。尚无生产发行版。
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
@@ -219,7 +219,7 @@ flowchart LR
 | 计划校验、不可变任务版本、分片、状态与定时器（0.2 首项） | [F08 指南](docs/f08.md) |
 | 多输入屏障、共享快照、持久提交决议、恢复与写入隔离（0.2 第二项） | [F09 指南](docs/f09.md) |
 | 生产就绪专项审查、风险清单与整改 P01–P12（F14 暂停） | [P00 审查报告](docs/p00.md) |
-| 生产存储适配器：PostgreSQL 元数据与 S3 兼容不可变对象（P02a） | [P02a 实现、取证与回退](docs/p02.md) |
+| 生产存储适配器：PG/MySQL 元数据、S3/Flowra Blob/HDFS 不可变对象（P02a） | [P02a 实现、取证与回退](docs/p02.md) |
 | 贡献与协作规范 | [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [AI 协作规约](AGENTS.md) |
 
 [MIT License](LICENSE) · Flowra Contributors
