@@ -652,6 +652,24 @@ fn worker_sigkill_leaves_no_running_descendants_or_cgroup() {
 }
 
 #[cfg(target_os = "linux")]
+fn whole_block_device(major: u32, minor: u32) -> Option<(u32, u32)> {
+    // Linux accepts io.max only for a whole block device, never a partition.
+    // A test directory's st_dev names the filesystem partition; resolve its
+    // sysfs ancestor with a `dev` attribute and no `partition` marker.
+    let mut node = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")).ok()?;
+    loop {
+        if !node.join("partition").exists()
+            && let Ok(device) = std::fs::read_to_string(node.join("dev"))
+            && let Some((major, minor)) = device.trim().split_once(':')
+            && let (Ok(major), Ok(minor)) = (major.parse(), minor.parse())
+        {
+            return Some((major, minor));
+        }
+        node = node.parent()?.to_path_buf();
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn linux_cgroup_v2_throttles_disk_writes_and_rejects_unknown_device() {
     use std::os::unix::fs::MetadataExt;
@@ -661,8 +679,15 @@ fn linux_cgroup_v2_throttles_disk_writes_and_rejects_unknown_device() {
         .unwrap_or_else(|| std::env::current_dir().unwrap());
     std::fs::create_dir_all(&directory).unwrap();
     let device = std::fs::metadata(&directory).unwrap().dev();
-    let major = libc::major(device) as u32;
-    let minor = libc::minor(device) as u32;
+    let filesystem_major = libc::major(device) as u32;
+    let filesystem_minor = libc::minor(device) as u32;
+    let (major, minor) =
+        whole_block_device(filesystem_major, filesystem_minor).unwrap_or_else(|| {
+            panic!(
+                "FLOWRA_IO_TEST_DIR must be on a real block device, got filesystem \
+                 {filesystem_major}:{filesystem_minor} without a whole-disk ancestor"
+            )
+        });
     assert!(
         major > 0,
         "FLOWRA_IO_TEST_DIR must be on a real block device, got {major}:{minor}"

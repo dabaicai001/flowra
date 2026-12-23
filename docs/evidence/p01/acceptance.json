@@ -34,7 +34,7 @@
       "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
       "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
       "cgroup": "v2, delegated subtree with cpu/io/memory controllers; test process in harness child and allocations in sibling leaf groups",
-      "disk_test_device": "/dev/sdd ext4 major=8 minor=48",
+      "disk_test_device": "WSL ext4 /dev/sdd whole disk 8:48; test resolves a directory's filesystem partition via /sys/dev/block to its whole-disk io.max device (CI root filesystem resolves to the runner's whole disk)",
       "notes": "Local host-only WSL2 cgroup verification; not a multi-host topology. Linux CI runs the same suite in a systemd Delegate=yes unit."
     }
   },

@@ -12,7 +12,7 @@
 
 原生源 `read` 可同时给出 `input.pageSize` 和 `input.limit`（各 1–100），Worker 在同一分配内逐页按剩余条数调整 limit 并把上页 next 作为下页 offset。空页未完成、重复游标、超量或超时均失败，禁止把已读取部分当完整结果返回。目标端单批写入仍要求唯一指定 Worker。页面、CLI、AI 均不能直接调用宿主或修改 Worker 信任策略。
 
-每个作业分配按实际 `cpuMillis`/`memoryMiB` 建立 OS 硬隔离：Linux 为独立 cgroup v2 叶组（CPU、内存、交换分区与核准块设备的读写 `io.max`，Worker 异常退出由同机 reaper 清理整组），Windows 为挂起加入的 Job Object（CPU/内存硬上限和进程树回收；Windows 不支持磁盘限速，带磁盘配额的授权在 Windows 拒绝）。`control.native_policy` 由部署方在 Worker 配置目录之外独立维护，与协调端 `control.production` 配合阻止历史 Python；它不是生产部署开关。Linux CI 用独立委派的 cgroup v2 子树验证，磁盘测试要求目录位于真实块设备（可用 `FLOWRA_IO_TEST_DIR` 指定）。
+每个作业分配按实际 `cpuMillis`/`memoryMiB` 建立 OS 硬隔离：Linux 为独立 cgroup v2 叶组（CPU、内存、交换分区与核准整盘的读写 `io.max`，Worker 异常退出由同机 reaper 清理整组；内核拒绝在分区或伪设备上设置 `io.max`），Windows 为挂起加入的 Job Object（CPU/内存硬上限和进程树回收；Windows 不支持磁盘限速，带磁盘配额的授权在 Windows 拒绝）。`control.native_policy` 由部署方在 Worker 配置目录之外独立维护，与协调端 `control.production` 配合阻止历史 Python；它不是生产部署开关。Linux CI 用独立委派的 cgroup v2 子树验证，磁盘测试要求目录位于真实块设备（可用 `FLOWRA_IO_TEST_DIR` 指定；测试经 `/sys/dev/block` 解析包含该目录的整盘号）。
 
 目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。[F06](f06.md) 已实现动态表单；F10–F12 增加显式 Worker 授权的受信 Python 进程接口，F12 起 `sink` 类型经 `python-sink-v1` 可执行并声明 `output_level`（见 [F12](f12.md)）。CDC、聚合、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注。当前实现细节和逐项实测见 [F05](f05.md)。
 
