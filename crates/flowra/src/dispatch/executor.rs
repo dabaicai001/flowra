@@ -3,6 +3,7 @@ use super::{
 };
 use crate::control::exchange::{Channel, Network};
 use crate::plugin::{Execution, PluginError, PluginRun, PluginStore};
+use flowra_native_runtime::NativeLimits;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
@@ -260,10 +261,19 @@ impl Executor {
         let Some(plugins) = &self.plugins else {
             return self.finish_plugin(id, Err(PluginError::new("plugins_unavailable")));
         };
+        let amount = slot.amount;
+        let limits = match NativeLimits::new(
+            amount.cpu_millis,
+            amount.memory_mib,
+            Duration::from_secs(60),
+        ) {
+            Ok(limits) => limits,
+            Err(error) => return self.finish_plugin(id, Err(error)),
+        };
         self.starts += 1;
         self.plugin_runs += 1;
         let result = match plugins.lock() {
-            Ok(store) => store.start(&run),
+            Ok(store) => store.start_with_limits(&run, limits),
             Err(_) => Err(PluginError::new("runtime_unavailable")),
         };
         match result {

@@ -530,9 +530,9 @@ fn job_spec_schema() -> Value {
                 "type":"object","additionalProperties":false,"required":["id","version"],
                 "properties":{"id":{"type":"string"},"version":{"type":"string","description":"语义化版本；提交时固定为精确摘要。"}}
             },
-            "operation": {"type":"string","enum":["transform","discover","read","snapshot","apply","inspect"],"description":"transform 可省略。source 需要 discover 或 read；仅 python-source-v1 可用 snapshot，input 只含 snapshotId（稳定 ID）。仅 python-sink-v1 可用 apply（批写）或 inspect（只读核对），input 只含 batch（源句柄）。snapshot/apply/inspect 的 placement 必须为 required 单 Worker；snapshot 与 apply 禁止预览。"},
+            "operation": {"type":"string","enum":["transform","discover","read","snapshot","apply","inspect"],"description":"transform 可省略。source 需要 discover 或 read；受信 rust-source-v1 或开发版 python-source-v1 可用 snapshot，input 只含 snapshotId（稳定 ID）。受信 rust-sink-v1 或开发版 python-sink-v1 可用 apply（批写）或 inspect（只读核对），input 只含 batch（源句柄）。snapshot/apply/inspect 的 placement 必须为 required 单 Worker；snapshot 与 apply 禁止预览。"},
             "config": {"type":"object","description":"按插件 form schema 校验并补全默认值。"},
-            "input": {"type":"object","description":"transform 为 {records:[...]}；source 为插件分页参数或省略；sink 为 {batch: 源暂存句柄}。"},
+            "input": {"type":"object","description":"transform 为 {records:[...]}；source 为插件分页参数或省略，rust-source-v1 read 可用 pageSize 和 limit（各 1–100）在一次分配内连续分页；sink 为 {batch: 源暂存句柄}。"},
             "pool": {"type":"string","default":"default"},
             "placement": {
                 "type":"object","additionalProperties":false,

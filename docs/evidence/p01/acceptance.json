@@ -1,0 +1,217 @@
+{
+  "task": "P01a",
+  "parent_task": "P01",
+  "title": "Rust native plugin host, Worker authorization, hard resource isolation, bounded resident sessions and host benchmark",
+  "branch": "codex/p01-rust-plugin-runtime",
+  "baseline": "1c32cc0",
+  "date": "2026-12-23",
+  "status": "accepted_local_and_remote_ci",
+  "conclusion": "P01a accepted for the host-side scope: local Windows/WSL and remote Windows/Ubuntu/Studio CI passed on code commit 128b39b. P01 parent remains blocked by P01b/P06; F14 stays paused. Not production-ready and no release is approved.",
+  "risks": ["R03", "R04", "R13", "R14", "R20"],
+  "scope": [
+    "native-v1 Rust SDK framing and resident connection-reusing process protocol",
+    "Worker-owned control.native_policy granting exact artifact id/version/digest, platform, permission and optional disk block device",
+    "per-allocation CPU/memory hard limits and Linux cgroup v2 io.max disk write bandwidth; Windows Job Object CPU/memory and process-tree cleanup",
+    "Linux per-allocation detached minimal reaper that executes cgroup.kill if the Worker dies",
+    "bounded source multi-page read inside one allocation and 8 KiB async Worker reply bound",
+    "control.production gate that hides/rejects legacy Python plugins and requires disk quota",
+    "host-only benchmark, bounded neighbor pressure and deterministic cleanup tests; not a MySQL/F13 performance claim"
+  ],
+  "environment": {
+    "windows": {
+      "os": "Windows 11 Home 10.0.26300",
+      "cpu": "AMD Ryzen 7 7735H, 8 cores / 16 logical processors",
+      "memory_gib": 27.7,
+      "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
+      "cargo": "cargo 1.98.0 (797e8a9bc 2026-08-05)"
+    },
+    "wsl_linux": {
+      "distribution": "Ubuntu 26.04.1 LTS (Resolute Raccoon)",
+      "kernel": "6.18.58.1-microsoft-standard-WSL2",
+      "vcpu": 16,
+      "memory_gib_visible": 13,
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+      "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+      "cgroup": "v2, delegated subtree with cpu/io/memory controllers; test process in harness child and allocations in sibling leaf groups",
+      "disk_test_device": "WSL ext4 /dev/sdd whole disk 8:48; test resolves a directory's filesystem partition via /sys/dev/block to its whole-disk io.max device (CI root filesystem resolves to the runner's whole disk)",
+      "notes": "Local host-only WSL2 cgroup verification; not a multi-host topology. Linux CI runs the same suite in a systemd Delegate=yes unit."
+    }
+  },
+  "commands": {
+    "format": "cargo fmt --all -- --check",
+    "clippy_windows": "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "clippy_linux": "cargo clippy --locked --offline --workspace --all-targets -- -D warnings (WSL delegated cgroup)",
+    "build": "cargo build --locked --workspace --bins --examples",
+    "test_windows": "cargo test --locked --workspace",
+    "test_linux": "FLOWRA_CGROUP_ROOT=<delegated> FLOWRA_IO_TEST_DIR=<ext4-dir> cargo test --locked --workspace (WSL)",
+    "benchmark": "cargo run --locked -p flowra-native-runtime --example bench_native",
+    "ci_linux": "sudo systemd-run --pipe --wait --collect --uid=<user> -p Delegate=yes -p WorkingDirectory=<repo> bash scripts/test-delegated.sh"
+  },
+  "results": {
+    "local_windows": {
+      "format": "passed",
+      "strict_clippy": "passed",
+      "build": "passed",
+      "workspace_tests_passed": 184,
+      "workspace_tests_ignored": 1,
+      "breakdown": "111 library + 50 process integration + 10 native-runtime integration + 13 examples/SDK/runtime units; one pre-existing ignored SDK doc example",
+      "native_runtime_integration_passed": 10,
+      "notes": "Run with CARGO_BUILD_JOBS=1 and RUST_TEST_THREADS=2 after earlier page-file pressure; no assertions removed."
+    },
+    "local_wsl_linux": {
+      "strict_clippy": "passed",
+      "workspace_tests_passed": 187,
+      "workspace_tests_ignored": 1,
+      "breakdown": "111 library + 51 process integration (includes one Unix-only process test) + 12 native-runtime integration (includes two Linux-only isolation tests) + 13 examples/SDK/runtime units",
+      "native_runtime_integration_passed": 12,
+      "ci_scope_note": "Run with a dedicated delegated cgroup v2 harness at /sys/fs/cgroup/flowra-p01; disk test directory on ext4 /root/flowra-io-test. Remote Ubuntu CI remains required."
+    },
+    "verified_scenarios": {
+      "resident_reuse": "One PID serves repeated batches; residentCalls/sequence counters advance; source and sink both work with no Python dependency.",
+      "authorization": "Missing/wrong permission, platform, artifact digest and revoked policy refuse advertisement and/or execution with native_not_authorized; policy is deployment-owned; duplicate grants conflict.",
+      "production_gate": "control.production=true blocks installing/preparing/advertising legacy Python with legacy_python_disabled and requires disk quota at start.",
+      "unsupported_quota": "Unknown disk block device fails before launch (isolation_configure_failed/isolation_unavailable); Windows rejects any disk grant as isolation_unavailable.",
+      "cpu_memory": "250m busy plugin is throttled with group CPU accounting within 25% time budget plus 100ms tolerance; 96 MiB plugin allocating 256 MiB is killed and its reported peak stays <= 96 MiB.",
+      "neighbor": "Healthy 500m/256MiB session completes 20 reads during a 250m burn: total <5s and each <1s; after sibling OOM and crash, healthy PID, state and next batch remain intact.",
+      "disk_linux": "8 MiB buffered write with sync_all at 2 MiB/s io.max takes at least 3s (75% of ideal 4s) and >1.5x unrestricted write on same device; repeated twice on fresh limited files; both passed.",
+      "timeout_cancel_crash": "Hang times out around 250ms and session cannot be reused; cancel returns Cancelled and restores slots to 2; abort/OOM become source_process_failed/sink_process_failed; cancelled session's grandchild is gone within 5s.",
+      "worker_sigkill_linux": "SIGKILL of a session-holder Worker leaves no live plugin/descendant processes and zero matching flowra-<holderpid>-* cgroups within 10s; detached reaper performs cgroup.kill and rmdir.",
+      "bounded_frames": "Oversized request (request_too_large), oversized response (response_too_large), unknown version/ID fail closed; resident session still serves normal batch after bounded error where contract allows.",
+      "multi_page": "CLI submits native source read limit=6 pageSize=2; two Worker cluster returns 6 rows 0..5 in order from same PID with residentCalls 1,1,2,2,3,3 and fixed digest."
+    },
+    "benchmark": {
+      "kind": "host-only native-v1 JSON IPC debug-profile benchmark; warmup 128x64, three steady rounds 1024x64, saturated 256x1024; per-row ID/fields/PID/residentCalls verified; no database or CDC delivery claim",
+      "windows_raw": "docs/evidence/p01/bench-windows.jsonl",
+      "linux_raw": "docs/evidence/p01/bench-linux.jsonl",
+      "windows_summary": {
+        "isolation": "windows-job-object",
+        "steady_rows_per_second": [42228, 37725, 38967],
+        "steady_p50_us": [891, 869, 833],
+        "steady_p95_us": [1289, 1274, 1289],
+        "steady_p99_us": [26331, 25831, 18375],
+        "steady_child_cpu_us": [796875, 781250, 734375],
+        "steady_child_peak_memory_bytes": 901120,
+        "saturated_rows_per_second": 51013,
+        "saturated_p50_p95_p99_us": [12053, 34591, 35864],
+        "max_outstanding_requests": 1,
+        "saturated_peak_frame_bytes": 62389
+      },
+      "linux_summary": {
+        "isolation": "linux-cgroup-v2",
+        "steady_rows_per_second": [70965, 81439, 82650],
+        "steady_p50_us": [806, 676, 667],
+        "steady_p95_us": [1146, 1036, 1006],
+        "steady_p99_us": [1297, 1216, 1129],
+        "steady_child_cpu_us": [507789, 441282, 431647],
+        "steady_child_peak_memory_bytes": 520192,
+        "saturated_rows_per_second": 97284,
+        "saturated_p50_p95_p99_us": [9536, 10921, 12383],
+        "max_outstanding_requests": 1,
+        "saturated_peak_frame_bytes": 62389
+      },
+      "limitations": "Windows P99 includes host scheduling/timer behavior; Linux numbers come from the same physical host through WSL2. Numbers are not comparable to MySQL/F13 end-to-end throughput and are not a production performance claim."
+    },
+    "remote_ci": {
+      "head_sha": "128b39bc21672bb847ee4bcc68a16e682308fb73",
+      "push_run_51279771016": {
+        "conclusion": "success",
+        "jobs": {
+          "check (windows-latest)": "success (fmt, strict clippy, build, 184 workspace tests including 10 native-runtime integration tests)",
+          "check (ubuntu-latest)": "success (fmt, strict clippy, build, 187 tests in a Delegate=yes systemd-run unit via scripts/test-delegated.sh, including disk io.max, neighbor pressure and Worker SIGKILL reaper tests; service result success, memory peak 2.3G)",
+          "studio": "success (workspace build, studio-e2e typecheck, F06a browser test, F07 acceptance and Docker MySQL source/sink/F13 regressions)"
+        }
+      },
+      "pull_request_run_51279779739": {
+        "conclusion": "success",
+        "jobs": "check (ubuntu-latest), check (windows-latest), studio all success"
+      }
+    }
+  },
+  "changed_scope": {
+    "runtime_source_changed": true,
+    "dependencies_changed": true,
+    "dependency_note": "Workspace crates flowra-native-sdk, flowra-native-runtime and flowra-resource use existing locked crates (libc, windows-sys, tokio, serde, serde_json, tempfile); no Python added to any production path.",
+    "main_files": [
+      "crates/flowra-native-sdk/src/lib.rs",
+      "crates/flowra-native-runtime/src/lib.rs",
+      "crates/flowra-native-runtime/tests/native_runtime.rs",
+      "crates/flowra-native-runtime/examples/bench_native.rs",
+      "crates/flowra-native-runtime/examples/hold_session.rs",
+      "crates/flowra-resource/src/lib.rs",
+      "crates/flowra/src/plugin/native.rs",
+      "crates/flowra/src/plugin/store.rs",
+      "crates/flowra/src/plugin/package.rs",
+      "crates/flowra/src/plugin/manifest.rs",
+      "crates/flowra/src/dispatch/executor.rs",
+      "crates/flowra/src/control/mod.rs",
+      "examples/plugins/native-source/src/main.rs",
+      "examples/plugins/native-sink/src/main.rs",
+      "scripts/test-delegated.sh",
+      ".github/workflows/rust.yml",
+      "docs/p01.md",
+      "docs/evidence/p01/acceptance.json",
+      "docs/evidence/p01/bench-windows.jsonl",
+      "docs/evidence/p01/bench-linux.jsonl"
+    ],
+    "docs_and_coverage": "AGENTS, README(s), architecture, development-plan, roadmap, plugins, Studio, deployment/troubleshooting, F13 handoff and ai-coverage updated for P01a scope; AI coverage now 63 readables / 40 actions."
+  },
+  "not_verified": [
+    "R14 signature/provenance, dependency manifest, clean-machine packaging and revocation audit (P03/P12)",
+    "multi-host network partitions, remote disk contention, long-running neighbor tests and machine-wide cgroup residue cleanup (P07/P10/P11/P12)",
+    "real Rust MySQL source/sink connectors and cross-batch connection reuse (P04/P05), end-to-end checkpoint recovery (P06) and P01b F13-comparable >=3x throughput / <=1/3 P99 gate",
+    ">=72h soak, backup/restore, observability and production release authorization (P11/P12)",
+    "Windows disk bandwidth quota: platform API unavailable and therefore deliberately rejected, not claimed enforced"
+  ],
+  "ci_failure_history": [
+    {
+      "head_sha": "772594b16c7006c18e52f55e37be4de8537c3ad9",
+      "run_id": 51278666977,
+      "observation": "Ubuntu job failed only linux_cgroup_v2_throttles_disk_writes_and_rejects_unknown_device at limited session spawn with isolation_configure_failed; Windows job was cancelled by matrix fail-fast; local Windows/WSL passed.",
+      "cause": "GitHub runner filesystem st_dev named a partition; Linux cgroup v2 io.max rejects partitions and requires a whole block device.",
+      "fix": "128b39b resolves the directory filesystem device through /sys/dev/block to the first ancestor with a dev attribute and no partition marker. No threshold or assertion was removed. WSL retest and both remote runs passed.",
+      "evidence": "Ubuntu node 51278666977 job 158400664042 logs; local WSL single test 9.55s pass; final remote runs above."
+    }
+  ],
+  "remote_ci_record": {
+    "head_sha": "128b39bc21672bb847ee4bcc68a16e682308fb73",
+    "push": {
+      "run_id": 51279771016,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51279771016",
+      "event": "push",
+      "conclusion": "success",
+      "jobs": [
+        {"name": "check (windows-latest)", "id": 158404313690, "conclusion": "success"},
+        {"name": "check (ubuntu-latest)", "id": 158404314413, "conclusion": "success"},
+        {"name": "studio", "id": 158404314374, "conclusion": "success"}
+      ]
+    },
+    "pull_request": {
+      "run_id": 51279779739,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51279779739",
+      "event": "pull_request",
+      "conclusion": "success",
+      "jobs": [
+        {"name": "check (ubuntu-latest)", "id": 158404345194, "conclusion": "success"},
+        {"name": "check (windows-latest)", "id": 158404345714, "conclusion": "success"},
+        {"name": "studio", "id": 158404345787, "conclusion": "success"}
+      ]
+    },
+    "linux_delegated_service": {
+      "command": "sudo systemd-run --pipe --wait --collect --uid=<user> -p Delegate=yes -p WorkingDirectory=<repo> --setenv=PATH=... --setenv=HOME=... bash scripts/test-delegated.sh",
+      "service_result": "success",
+      "service_runtime": "71.114s",
+      "memory_peak": "2.3G swap 0B",
+      "linux_workspace_tests_passed": 187,
+      "native_runtime_integration_passed": 12,
+      "key_native_tests": [
+        "linux_cgroup_v2_throttles_disk_writes_and_rejects_unknown_device ... ok",
+        "worker_sigkill_leaves_no_running_descendants_or_cgroup ... ok",
+        "resident_neighbor_survives_cpu_saturation_memory_exhaustion_and_crash ... ok"
+      ],
+      "local_note": "WSL local port of the same test suite also passed; remote CI is the declared cross-platform evidence."
+    }
+  },
+  "rollback": "Stop new submissions, revoke the Worker native_policy grant, drain/cancel in-flight work and verify external writes; preserve artifacts, catalog, audit and unresolved decisions. Restore a matching verified old catalog/artifact and binary then reload; never edit ledgers by hand and never fall back to Python, loopback or local storage as a production path. If no compatible old artifact exists, keep external writes stopped and complete pending decisions after repair.",
+  "next": "P01a host-side acceptance is complete. P02a and P03 may proceed independently under the remediation schedule; P04/P05 additionally need P02b and P03; P06 must land before P01b can re-measure the real Rust MySQL path against F13. P01/P02 parents still wait for all their subitems; P12 verifies R01-R20; F14 stays paused and no production release is authorized."
+}

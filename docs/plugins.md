@@ -4,6 +4,16 @@
 
 > **P00 生产就绪转向（2026-12-23）：本文 F10–F13 的 `python-source-v1` / `python-sink-v1` 受信进程接口、`connectors/` 下的 Python 实现与相关测试，只记录本地开发阶段已交付原型，不是生产插件路线。** 正式 source、sink、transform 与后续算子/连接器以 Rust 为默认和首选：纯计算走 Rust→WASM 沙箱；受信连接器为 Rust 常驻原生进程/批量会话（P01）。MySQL 源与目标将由 P04/P05 用 Rust 重写，P01 落实 OS 级资源隔离与无 Python 运行时依赖。**生产路径、回退方案与生产验收不得依赖 Python 解释器**；跨主机 TLS、共享持久存储与多 Worker 分片分别由 P02–P07 交付。详见 [P00 生产就绪专项审查](p00.md) 与[整改排期](development-plan.md#p-remediation)。F14 已暂停。
 
+### 受信原生进程协议 native-v1
+
+[P01a 配置与测试](p01.md)（已通过本地与远端 CI 验收，仅宿主侧）适用于 `rust-source-v1` 或 `rust-sink-v1` 单一权限。包内为 `plugin.toml`、`schema.json` 和 `plugin.bin`，目录和 tar 限制一致。原生文件最大 32 MiB。安装只做静态检查。插件发行版本、SDK v1、Worker 控制协议 v6 与本地进程协议 native-v1 独立演进。旧 Worker 不上报未识别的原生产物，生产策略禁止历史 Python 包。更新含新权限的本地目录前先升级全部读取方并备份，旧版不能假定能解码新记录。
+
+帧为 4 字节大端长度加 UTF-8 JSON，单帧 1–4194304 字节，每会话同时只有一帧请求在途。请求为 `{"apiVersion":"native-v1","id":1,"operation":"read","config":{},"input":{"offset":0,"limit":2}}`。成功响应为 `{"apiVersion":"native-v1","id":1,"ok":true,"result":{"records":[],"next":null,"done":true}}`。失败则为 `ok=false` 和 `error`。未知版本、非法长度或响应 ID 不匹配须终止。Worker 还会把异步结果及错误限制在 8 KiB 以内，避免多单元同时回执超出控制帧。
+
+原生源 `read` 可同时给出 `input.pageSize` 和 `input.limit`（各 1–100），Worker 在同一分配内逐页按剩余条数调整 limit 并把上页 next 作为下页 offset。空页未完成、重复游标、超量或超时均失败，禁止把已读取部分当完整结果返回。目标端单批写入仍要求唯一指定 Worker。页面、CLI、AI 均不能直接调用宿主或修改 Worker 信任策略。
+
+每个作业分配按实际 `cpuMillis`/`memoryMiB` 建立 OS 硬隔离：Linux 为独立 cgroup v2 叶组（CPU、内存、交换分区与核准整盘的读写 `io.max`，Worker 异常退出由同机 reaper 清理整组；内核拒绝在分区或伪设备上设置 `io.max`），Windows 为挂起加入的 Job Object（CPU/内存硬上限和进程树回收；Windows 不支持磁盘限速，带磁盘配额的授权在 Windows 拒绝）。`control.native_policy` 由部署方在 Worker 配置目录之外独立维护，与协调端 `control.production` 配合阻止历史 Python；它不是生产部署开关。Linux CI 用独立委派的 cgroup v2 子树验证，磁盘测试要求目录位于真实块设备（可用 `FLOWRA_IO_TEST_DIR` 指定；测试经 `/sys/dev/block` 解析包含该目录的整盘号）。
+
 目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。[F06](f06.md) 已实现动态表单；F10–F12 增加显式 Worker 授权的受信 Python 进程接口，F12 起 `sink` 类型经 `python-sink-v1` 可执行并声明 `output_level`（见 [F12](f12.md)）。CDC、聚合、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注。当前实现细节和逐项实测见 [F05](f05.md)。
 
 ## 1. 从描述到表单

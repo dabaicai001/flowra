@@ -16,7 +16,8 @@
     "F10",
     "F11",
     "F12",
-    "F13"
+    "F13",
+    "P01a"
   ],
   "readables": [
     {
@@ -1230,6 +1231,21 @@
         "diagnostics.lastValid"
       ],
       "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "plugin.native",
+      "tasks": [
+        "P01a"
+      ],
+      "surface": "resources get job and resources get plugin",
+      "resourceType": "job",
+      "fields": [
+        "plugin.digest",
+        "result.records",
+        "result.sink",
+        "error.code"
+      ],
+      "test": "control::plugin::native_rust_source_and_sink_run_without_python_and_release_slots_after_crash"
     }
   ],
   "actions": [
@@ -1716,6 +1732,18 @@
       "mutating": false,
       "confirmation": false,
       "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "plugin.native",
+      "tasks": [
+        "P01a"
+      ],
+      "surface": "jobs.submit with pinned Rust plugin, read with pageSize/limit or required Worker apply",
+      "operation": "jobs.submit",
+      "resourceType": "job",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::plugin::native_rust_source_and_sink_run_without_python_and_release_slots_after_crash"
     }
   ]
 }

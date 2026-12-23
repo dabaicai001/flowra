@@ -6,6 +6,7 @@
 //! an explicitly authorized source process.
 
 mod manifest;
+mod native;
 mod package;
 mod process;
 mod runtime;

@@ -61,7 +61,7 @@ fn run_cli(
     (output.status.code().unwrap_or(-1), value)
 }
 
-fn ok_cli(
+pub(super) fn ok_cli(
     dir: &Path,
     config: &str,
     identity: Option<&str>,
@@ -74,7 +74,7 @@ fn ok_cli(
     value
 }
 
-fn wait_run(dir: &Path, run_id: &str, state: &str) -> Value {
+pub(super) fn wait_run(dir: &Path, run_id: &str, state: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let (code, value) = run_cli(

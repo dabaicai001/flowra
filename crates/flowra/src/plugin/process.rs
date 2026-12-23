@@ -20,7 +20,7 @@ pub(crate) enum Execution {
 
 // A Worker has at most eight slots. Even simultaneous Inspect replies plus
 // one synchronous WASM result must fit the 128 KiB control frame.
-const MAX_REPLY: usize = 8 * 1024;
+pub(super) const MAX_REPLY: usize = 8 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

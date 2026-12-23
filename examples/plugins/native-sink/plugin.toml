@@ -1,0 +1,10 @@
+[plugin]
+id = "org.flowra.example.native-sink"
+name = "Rust 原生示例目标端"
+version = "0.1.0"
+type = "sink"
+category = "示例数据"
+description = "常驻 Rust 原生进程示例目标端：apply/inspect/test/rebase 与运行时验收故障模式。仅用于示例与 P01 运行时、资源隔离验收，不写入真实目标，只声明 at_least_once。"
+sdk_version = 1
+permissions = ["rust-sink-v1"]
+output_level = "at_least_once"

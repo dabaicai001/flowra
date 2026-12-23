@@ -1,0 +1,9 @@
+[plugin]
+id = "org.flowra.example.native-source"
+name = "Rust 原生示例源"
+version = "0.1.0"
+type = "source"
+category = "示例数据"
+description = "常驻 Rust 原生进程示例源：discover/read/snapshot 与运行时验收故障模式。仅用于示例与 P01 运行时、资源隔离和性能验证，不声明生产连接器保证。"
+sdk_version = 1
+permissions = ["rust-source-v1"]

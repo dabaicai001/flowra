@@ -2,6 +2,7 @@ use super::manifest::{Manifest, PluginArtifact, PluginForm, PluginKind, PluginRu
 use super::package::{MAX_ARTIFACT_BYTES, Package, sha256_hex};
 use super::process::{Execution, Policy};
 use super::runtime::{self, validate_request};
+use flowra_native_runtime::NativeLimits;
 use flowra_plugin_sdk::{API_VERSION, MAX_REQUEST_BYTES, PluginError, Request};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,35 @@ impl PluginRecord {
 pub(crate) struct PluginStore {
     db: Connection,
     root: PathBuf,
+    production: bool,
+    native_policy: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArtifactFormat {
+    Wasm,
+    LegacyPython,
+    Native,
+}
+
+impl ArtifactFormat {
+    fn of(manifest: &Manifest) -> Self {
+        if manifest.native_plugin() {
+            Self::Native
+        } else if manifest.process_plugin() {
+            Self::LegacyPython
+        } else {
+            Self::Wasm
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Wasm => "wasm",
+            Self::LegacyPython => "py",
+            Self::Native => "bin",
+        }
+    }
 }
 
 fn now_ms() -> u64 {
@@ -121,14 +151,37 @@ impl PluginStore {
         Ok(Self {
             db,
             root: root.to_owned(),
+            production: false,
+            native_policy: None,
         })
+    }
+
+    pub fn set_native_policy(&mut self, path: PathBuf) {
+        self.native_policy = Some(path);
+    }
+
+    fn native_grant(&self, record: &PluginRecord) -> Result<super::native::Grant, PluginError> {
+        super::native::authorize(self.native_policy.as_deref(), record, self.production)
+    }
+
+    /// Production Workers never advertise or execute the F10-F13 legacy
+    /// Python process plugins. Rust WASM and resident Rust native plugins
+    /// remain available. Development builds keep the legacy compatibility
+    /// path until P04/P05 replace the connectors.
+    pub fn set_production(&mut self, production: bool) {
+        self.production = production;
+    }
+
+    #[cfg(test)]
+    pub fn is_production(&self) -> bool {
+        self.production
     }
 
     fn artifact_dir(&self) -> PathBuf {
         self.root.join("artifacts")
     }
 
-    fn artifact_path(&self, digest: &str, process: bool) -> Result<PathBuf, PluginError> {
+    fn artifact_path(&self, digest: &str, format: ArtifactFormat) -> Result<PathBuf, PluginError> {
         if digest.len() != 64
             || !digest
                 .bytes()
@@ -136,8 +189,9 @@ impl PluginStore {
         {
             return Err(PluginError::new("invalid_digest"));
         }
-        let extension = if process { "py" } else { "wasm" };
-        Ok(self.artifact_dir().join(format!("{digest}.{extension}")))
+        Ok(self
+            .artifact_dir()
+            .join(format!("{digest}.{}", format.extension())))
     }
 
     fn revision(&self) -> Result<u64, PluginError> {
@@ -255,9 +309,9 @@ impl PluginStore {
     fn read_verified_artifact(
         &self,
         digest: &str,
-        process: bool,
+        format: ArtifactFormat,
     ) -> Result<Option<Vec<u8>>, PluginError> {
-        let path = self.artifact_path(digest, process)?;
+        let path = self.artifact_path(digest, format)?;
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -266,14 +320,19 @@ impl PluginStore {
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             return Err(PluginError::new("artifact_store_corrupt"));
         }
-        if metadata.len() > MAX_ARTIFACT_BYTES {
+        let limit = if format == ArtifactFormat::Native {
+            super::package::MAX_NATIVE_ARTIFACT_BYTES
+        } else {
+            MAX_ARTIFACT_BYTES
+        };
+        if metadata.len() > limit {
             return Err(PluginError::new("artifact_store_corrupt"));
         }
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         File::open(&path)
-            .and_then(|file| file.take(MAX_ARTIFACT_BYTES + 1).read_to_end(&mut bytes))
+            .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
             .map_err(|_| PluginError::new("artifact_store_corrupt"))?;
-        if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
+        if bytes.len() as u64 > limit {
             return Err(PluginError::new("artifact_store_corrupt"));
         }
         if sha256_hex(&bytes) != digest {
@@ -282,8 +341,13 @@ impl PluginStore {
         Ok(Some(bytes))
     }
 
-    fn write_artifact(&self, digest: &str, bytes: &[u8], process: bool) -> Result<(), PluginError> {
-        if let Some(existing) = self.read_verified_artifact(digest, process)? {
+    fn write_artifact(
+        &self,
+        digest: &str,
+        bytes: &[u8],
+        format: ArtifactFormat,
+    ) -> Result<(), PluginError> {
+        if let Some(existing) = self.read_verified_artifact(digest, format)? {
             if existing != bytes {
                 return Err(PluginError::new("artifact_store_corrupt"));
             }
@@ -305,12 +369,17 @@ impl PluginStore {
             let _ = fs::remove_file(&temporary);
             return Err(PluginError::new("artifact_store_corrupt"));
         }
+        #[cfg(unix)]
+        if format == ArtifactFormat::Native {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o700));
+        }
         drop(file);
-        let destination = self.artifact_path(digest, process)?;
+        let destination = self.artifact_path(digest, format)?;
         if fs::rename(&temporary, &destination).is_err() {
             let _ = fs::remove_file(&temporary);
             // Another process may have completed the same immutable artifact.
-            if self.read_verified_artifact(digest, process)?.as_deref() != Some(bytes) {
+            if self.read_verified_artifact(digest, format)?.as_deref() != Some(bytes) {
                 return Err(PluginError::new("artifact_store_corrupt"));
             }
         }
@@ -327,6 +396,9 @@ impl PluginStore {
             bytes,
             digest,
         } = package;
+        if self.production && manifest.process_plugin() {
+            return Err(PluginError::new("legacy_python_disabled"));
+        }
         if let Some(existing) = self.get(&manifest.id, &manifest.version)? {
             if existing.artifact.digest == digest
                 && existing.manifest == manifest
@@ -343,7 +415,7 @@ impl PluginStore {
         if count >= MAX_VERSIONS as i64 {
             return Err(PluginError::new("catalog_full"));
         }
-        self.write_artifact(&digest, &bytes, manifest.process_plugin())?;
+        self.write_artifact(&digest, &bytes, ArtifactFormat::of(&manifest))?;
         let installed_at_ms = now_ms();
         let stored = StoredPlugin {
             manifest: manifest.clone(),
@@ -418,11 +490,21 @@ impl PluginStore {
             if !record.enabled {
                 continue;
             }
-            let process = record.manifest.process_plugin();
-            if process && Policy::authorized(record.kind(), &record.artifact).is_err() {
+            if self.production && record.manifest.process_plugin() {
                 continue;
             }
-            match self.read_verified_artifact(&record.artifact.digest, process) {
+            if record.manifest.process_plugin()
+                && Policy::authorized(record.kind(), &record.artifact).is_err()
+            {
+                continue;
+            }
+            if record.manifest.native_plugin()
+                && self.native_grant(&record).and_then(|g| g.probe()).is_err()
+            {
+                continue;
+            }
+            let format = ArtifactFormat::of(&record.manifest);
+            match self.read_verified_artifact(&record.artifact.digest, format) {
                 Ok(Some(_)) => artifacts.push(record.artifact),
                 Ok(None) => {}
                 Err(error) if error.code == "artifact_digest_mismatch" => {}
@@ -446,14 +528,21 @@ impl PluginStore {
         if !record.enabled {
             return Err(PluginError::new("plugin_disabled"));
         }
+        if self.production && record.manifest.process_plugin() {
+            return Err(PluginError::new("legacy_python_disabled"));
+        }
+        let trusted_source = record.manifest.process_source() || record.manifest.native_source();
         let (operation, config) = validate_request(
             record.kind(),
-            record.manifest.process_plugin(),
+            trusted_source,
             &record.form,
             payload.operation.as_deref(),
             &payload.config,
             &payload.input,
         )?;
+        if record.manifest.native_source() {
+            super::native::validate_read(&operation, &payload.input)?;
+        }
         let request = Request {
             api_version: API_VERSION.to_owned(),
             operation: operation.clone(),
@@ -477,7 +566,17 @@ impl PluginStore {
 
     /// Execute one run on the Worker. Re-check the pinned digest, enabled
     /// state, config and artifact bytes on every call.
+    #[cfg(test)]
     pub fn start(&self, run: &PluginRun) -> Result<Execution, PluginError> {
+        self.start_with_limits(run, NativeLimits::default())
+    }
+
+    /// Execute one run with the job's actual OS resource quotas.
+    pub fn start_with_limits(
+        &self,
+        run: &PluginRun,
+        limits: NativeLimits,
+    ) -> Result<Execution, PluginError> {
         let record = self
             .get(&run.plugin.id, &run.plugin.version)?
             .ok_or_else(|| PluginError::new("plugin_not_found"))?;
@@ -487,17 +586,21 @@ impl PluginStore {
         if !record.enabled {
             return Err(PluginError::new("plugin_disabled"));
         }
+        if self.production && record.manifest.process_plugin() {
+            return Err(PluginError::new("legacy_python_disabled"));
+        }
+        let trusted_source = record.manifest.process_source() || record.manifest.native_source();
         let (operation, config) = validate_request(
             record.kind(),
-            record.manifest.process_plugin(),
+            trusted_source,
             &record.form,
             Some(&run.operation),
             &run.config,
             &run.input,
         )?;
-        let process = record.manifest.process_plugin();
+        let format = ArtifactFormat::of(&record.manifest);
         let bytes = self
-            .read_verified_artifact(&run.plugin.digest, process)?
+            .read_verified_artifact(&run.plugin.digest, format)?
             .ok_or_else(|| PluginError::new("missing_artifact"))?;
         let request = Request {
             api_version: API_VERSION.to_owned(),
@@ -505,12 +608,20 @@ impl PluginStore {
             config,
             input: run.input.clone(),
         };
-        if process {
+        if format == ArtifactFormat::LegacyPython {
+            if self.production {
+                return Err(PluginError::new("legacy_python_disabled"));
+            }
             return Policy::authorized(record.kind(), &run.plugin)?.start(
                 bytes,
                 request,
                 record.kind(),
             );
+        }
+        if format == ArtifactFormat::Native {
+            super::native::validate_read(&request.operation, &request.input)?;
+            let grant = self.native_grant(&record)?;
+            return super::native::start(bytes, record.kind(), request, limits, grant);
         }
         let result = runtime::invoke(&bytes, &record.manifest.permissions, &request)?;
         runtime::validate_result(record.kind(), &run.operation, &result)?;
@@ -637,7 +748,13 @@ mod tests {
                 .code,
             "unsupported_operation"
         );
-        fs::write(catalog.artifact_path(&pin.digest, true).unwrap(), "changed").unwrap();
+        fs::write(
+            catalog
+                .artifact_path(&pin.digest, ArtifactFormat::LegacyPython)
+                .unwrap(),
+            "changed",
+        )
+        .unwrap();
         assert_eq!(
             catalog.execute(&run).unwrap_err().code,
             "artifact_digest_mismatch"
@@ -668,7 +785,7 @@ mod tests {
             .prepare(&record.artifact.id, &record.artifact.version, &payload())
             .unwrap();
         let path = catalog
-            .artifact_path(&record.artifact.digest, false)
+            .artifact_path(&record.artifact.digest, ArtifactFormat::Wasm)
             .unwrap();
         let original = fs::read(&path).unwrap();
         fs::write(&path, b"not wasm").unwrap();
@@ -745,5 +862,218 @@ mod tests {
                 .code,
             "request_too_large"
         );
+    }
+
+    fn native_binary(name: &str) -> PathBuf {
+        let package = if name == "flowra-native-source" {
+            "flowra-example-native-source"
+        } else {
+            "flowra-example-native-sink"
+        };
+        let output = std::process::Command::new("cargo")
+            .args([
+                "build",
+                "--locked",
+                "--quiet",
+                "--message-format=json-render-diagnostics",
+                "-p",
+                package,
+                "--bin",
+                name,
+            ])
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "cannot build native fixture {name}"
+        );
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if message["reason"] == "compiler-artifact"
+                && message["target"]["name"] == name
+                && let Some(path) = message["executable"].as_str()
+            {
+                return PathBuf::from(path);
+            }
+        }
+        panic!("cargo did not report an executable for {name}");
+    }
+
+    fn native_package(folder: &str, binary: &str) -> Package {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
+        let source = root.join(folder);
+        let tmp = tempfile::tempdir().unwrap();
+        fs::copy(source.join("plugin.toml"), tmp.path().join("plugin.toml")).unwrap();
+        fs::copy(source.join("schema.json"), tmp.path().join("schema.json")).unwrap();
+        fs::copy(native_binary(binary), tmp.path().join("plugin.bin")).unwrap();
+        Package::load(tmp.path()).unwrap()
+    }
+
+    fn run_native(
+        catalog: &PluginStore,
+        run: &PluginRun,
+        limits: NativeLimits,
+    ) -> Result<serde_json::Value, PluginError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            match catalog.start_with_limits(run, limits)? {
+                Execution::Ready(result) => Ok(result),
+                Execution::Pending(task, rx) => {
+                    let result = rx
+                        .await
+                        .unwrap_or_else(|_| Err(PluginError::new("native_task_failed")));
+                    let _ = task.await;
+                    result
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn native_plugins_install_execute_and_production_blocks_legacy_python() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut catalog = PluginStore::open(&tmp.path().join("store")).unwrap();
+        let source = native_package("native-source", "flowra-native-source");
+        let expected_digest = source.digest.clone();
+        let (source_record, created) = catalog.install(source).unwrap();
+        assert!(created);
+        assert!(source_record.manifest.native_source());
+        assert_eq!(source_record.artifact.digest, expected_digest);
+        assert!(
+            catalog
+                .artifact_path(&expected_digest, ArtifactFormat::Native)
+                .unwrap()
+                .is_file()
+        );
+
+        let run = catalog
+            .prepare(
+                &source_record.artifact.id,
+                &source_record.artifact.version,
+                &RunPayload {
+                    operation: Some("read".into()),
+                    config: json!({"rows": 3, "prefix": "ok"}),
+                    input: json!({"offset": 0, "limit": 2}),
+                },
+            )
+            .unwrap();
+        let limits = NativeLimits::new(1000, 256, Duration::from_secs(5)).unwrap();
+        let policy = tmp.path().join("native.json");
+        catalog.set_native_policy(policy.clone());
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let grant = json!({"artifact":source_record.artifact,"permission":"rust-source-v1","platform":platform});
+        for wrong in ["permission", "platform", "artifact"] {
+            let mut invalid = grant.clone();
+            if wrong == "artifact" {
+                invalid["artifact"]["digest"] = json!("0".repeat(64));
+            } else {
+                invalid[wrong] = json!("invalid");
+            }
+            fs::write(&policy, json!([invalid]).to_string()).unwrap();
+            assert!(catalog.advertised_artifacts().unwrap().is_empty());
+            assert_eq!(
+                run_native(&catalog, &run, limits).unwrap_err().code,
+                "native_not_authorized"
+            );
+        }
+        fs::write(&policy, json!([grant]).to_string()).unwrap();
+        let result = run_native(&catalog, &run, limits).unwrap();
+        assert_eq!(result["records"].as_array().unwrap().len(), 2);
+        assert_eq!(result["records"][0]["name"], "ok-0");
+        assert_eq!(result["done"], false);
+
+        let sink = native_package("native-sink", "flowra-native-sink");
+        let (sink_record, _) = catalog.install(sink).unwrap();
+        assert!(sink_record.manifest.native_sink());
+        let sink_run = catalog
+            .prepare(
+                &sink_record.artifact.id,
+                &sink_record.artifact.version,
+                &RunPayload {
+                    operation: Some("apply".into()),
+                    config: json!({"schema_policy": "block"}),
+                    input: json!({"batch": "a".repeat(32)}),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            run_native(&catalog, &sink_run, limits).unwrap_err().code,
+            "native_not_authorized"
+        );
+        fs::write(&policy,json!([grant,{"artifact":sink_record.artifact,"permission":"rust-sink-v1","platform":platform}]).to_string()).unwrap();
+        let applied = run_native(&catalog, &sink_run, limits).unwrap();
+        assert_eq!(applied["sink"]["applied"], true);
+        assert_eq!(applied["sink"]["output"]["level"], "at_least_once");
+
+        let python = Package::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../connectors/mysql-source"),
+        )
+        .unwrap();
+        assert!(python.manifest.process_source());
+        let (python_record, created) = catalog.install(python).unwrap();
+        assert!(created);
+        catalog.set_production(true);
+        assert!(catalog.is_production());
+        let python_blocked = catalog
+            .prepare(
+                &python_record.artifact.id,
+                &python_record.artifact.version,
+                &RunPayload {
+                    operation: Some("snapshot".into()),
+                    config: json!({"profile": "reader", "table": "orders"}),
+                    input: json!({"snapshotId": "run-1"}),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(python_blocked.code, "legacy_python_disabled");
+        assert!(catalog.advertised_artifacts().unwrap().is_empty());
+        assert_eq!(
+            run_native(&catalog, &run, limits).unwrap_err().code,
+            "disk_quota_required"
+        );
+        catalog.set_production(false);
+        let advertised = catalog.advertised_artifacts().unwrap();
+        assert!(
+            advertised
+                .iter()
+                .any(|artifact| artifact.id == source_record.artifact.id)
+        );
+        assert!(
+            advertised
+                .iter()
+                .any(|artifact| artifact.id == sink_record.artifact.id)
+        );
+        assert!(
+            !advertised
+                .iter()
+                .any(|artifact| artifact.id == python_record.artifact.id)
+        );
+
+        catalog.set_production(true);
+        let mut next_python = Package::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../connectors/mysql-source"),
+        )
+        .unwrap();
+        next_python.manifest.version = "9.9.9".into();
+        assert_eq!(
+            catalog.install(next_python).unwrap_err().code,
+            "legacy_python_disabled"
+        );
+        catalog.set_production(false);
+        // A revoked grant must deny an already-prepared job.
+        fs::write(&policy, "[]").unwrap();
+        assert_eq!(
+            run_native(&catalog, &run, limits).unwrap_err().code,
+            "native_not_authorized"
+        );
+        fs::write(&policy, json!([grant]).to_string()).unwrap();
+        let again = run_native(&catalog, &run, limits).unwrap();
+        assert_eq!(again["records"][1]["name"], "ok-1");
     }
 }

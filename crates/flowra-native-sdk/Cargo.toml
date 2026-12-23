@@ -1,0 +1,11 @@
+[package]
+name = "flowra-native-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+flowra-plugin-sdk = { path = "../flowra-plugin-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

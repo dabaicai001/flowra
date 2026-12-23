@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::net::{Shutdown, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,6 +24,37 @@ mod studio;
 
 fn cluster(dir: &Path) -> Process {
     start_cluster(dir, false)
+}
+
+/// Ask Cargo for the exact artifact path instead of assuming a target layout.
+pub(super) fn package_binary(package: &str, name: &str, kind: &str) -> PathBuf {
+    let output = std::process::Command::new("cargo")
+        .args([
+            "build",
+            "--locked",
+            "--quiet",
+            "--message-format=json-render-diagnostics",
+            "-p",
+            package,
+            kind,
+            name,
+        ])
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "cannot build fixture {name}");
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if message["reason"] == "compiler-artifact"
+            && message["target"]["name"] == name
+            && let Some(path) = message["executable"].as_str()
+        {
+            return PathBuf::from(path);
+        }
+    }
+    panic!("cargo did not report an executable for {name}");
 }
 
 fn start_cluster(dir: &Path, dispatch: bool) -> Process {

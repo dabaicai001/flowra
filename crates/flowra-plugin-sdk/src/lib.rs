@@ -34,6 +34,11 @@ pub const PROCESS_SOURCE: &str = "python-source-v1";
 /// Trusted, explicitly allowlisted sink in a separate Python process. It may
 /// write to a preconfigured target; sources use this permission never.
 pub const PROCESS_SINK: &str = "python-sink-v1";
+/// Trusted MySQL/source-style connector delivered as a resident Rust native
+/// process. The executable is pinned by digest like every other plugin.
+pub const NATIVE_SOURCE: &str = "rust-source-v1";
+/// Trusted target connector delivered as a resident Rust native process.
+pub const NATIVE_SINK: &str = "rust-sink-v1";
 
 /// Largest request the host writes into guest memory.
 pub const MAX_REQUEST_BYTES: usize = 32 * 1024;

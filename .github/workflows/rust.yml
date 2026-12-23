@@ -24,7 +24,16 @@ jobs:
       - run: python scripts/build_example_plugins.py
         env:
           CARGO_TOOLCHAIN: stable
-      - run: cargo +stable test --locked --workspace
+      - if: runner.os == 'Windows'
+        run: cargo +stable test --locked --workspace
+      - name: Test in a delegated cgroup v2 subtree
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemd-run --pipe --wait --collect --uid="$(id -un)" \
+            -p Delegate=yes --working-directory="$PWD" --setenv="PATH=$PATH" \
+            --setenv="HOME=$HOME" bash scripts/test-delegated.sh
 
   studio:
     # Playwright 1.60 installs Chromium on Ubuntu 24.04; the 26.04 runner is

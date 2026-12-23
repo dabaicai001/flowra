@@ -1,0 +1,9 @@
+{
+  "fields": [
+    { "key": "rows", "label": "总行数", "component": "number", "default": 2, "required": true },
+    { "key": "prefix", "label": "名称前缀", "component": "text", "default": "row", "required": true },
+    { "key": "behavior", "label": "验收模式（normal/crash/hang/oom/burn/huge）", "component": "text", "default": "normal" },
+    { "key": "delay_ms", "label": "延迟毫秒（验收）", "component": "number", "default": 0 },
+    { "key": "bytes", "label": "字节数（验收）", "component": "number", "default": 0 }
+  ]
+}

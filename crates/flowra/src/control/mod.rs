@@ -41,6 +41,13 @@ pub(crate) struct Settings {
     exchange: Option<exchange::Config>,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
     plugins: Option<PathBuf>,
+    /// Production Workers refuse to advertise or execute the F10-F13 legacy
+    /// Python process plugins. Rust WASM and Rust native plugins remain
+    /// available. Development-only compatibility defaults to false.
+    #[serde(default)]
+    production: bool,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    native_policy: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -180,7 +187,19 @@ impl Control {
             Some(path) if path.as_os_str().is_empty() || path == Path::new(":memory:") => {
                 return Err("plugins requires a directory");
             }
-            Some(path) => Some(Arc::new(Mutex::new(PluginStore::open(&base.join(path))?))),
+            Some(path) => {
+                let mut store = PluginStore::open(&base.join(path))?;
+                if let Some(policy) = &settings.native_policy {
+                    if role != Role::Worker || policy.as_os_str().is_empty() {
+                        return Err("native_policy requires a Worker policy file");
+                    }
+                    store.set_native_policy(base.join(policy));
+                }
+                if settings.production {
+                    store.set_production(true);
+                }
+                Some(Arc::new(Mutex::new(store)))
+            }
             None => None,
         };
         match role {

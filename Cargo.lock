@@ -324,6 +324,7 @@ name = "flowra"
 version = "0.1.0-dev"
 dependencies = [
  "ctrlc",
+ "flowra-native-runtime",
  "flowra-plugin-sdk",
  "getrandom 0.4.4",
  "rcgen",
@@ -339,6 +340,22 @@ dependencies = [
  "toml",
  "wasmi",
  "wat",
+]
+
+[[package]]
+name = "flowra-example-native-sink"
+version = "0.1.0-dev"
+dependencies = [
+ "flowra-native-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "flowra-example-native-source"
+version = "0.1.0-dev"
+dependencies = [
+ "flowra-native-sdk",
+ "serde_json",
 ]
 
 [[package]]
@@ -369,11 +386,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowra-native-runtime"
+version = "0.1.0-dev"
+dependencies = [
+ "flowra-native-sdk",
+ "flowra-plugin-sdk",
+ "flowra-resource",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "flowra-native-sdk"
+version = "0.1.0-dev"
+dependencies = [
+ "flowra-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "flowra-plugin-sdk"
 version = "0.1.0-dev"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "flowra-resource"
+version = "0.1.0-dev"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
