@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [架构设计](docs/architecture.md) · [Worker 通信](docs/workers.md) · [插件开发](docs/plugins.md) · [开发排期](docs/development-plan.md) · [参与贡献](CONTRIBUTING.md)
 
-**生产整改进行中，F14 暂停。** [P01a](docs/p01.md) 交付受信 Rust 常驻插件宿主、Worker 独立授权、任务级 CPU/内存/Linux 磁盘隔离、进程树回收和有界多页读取，本地 Windows/WSL 验证通过，待远端 CI 验收。真实 Rust MySQL 连接器、跨主机存储和端到端恢复仍待交付；P01b 在 P06 后验收性能。尚无生产发行版。
+**生产整改进行中，F14 暂停。** [P01a](docs/p01.md) 交付受信 Rust 常驻插件宿主、Worker 独立授权、任务级 CPU/内存/Linux 磁盘隔离、进程树回收和有界多页读取，本地 Windows/WSL 与远端 CI 已验收（仅宿主侧）。真实 Rust MySQL 连接器、跨主机存储和端到端恢复仍待交付；P01b 在 P06 后验收性能。尚无生产发行版。
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 

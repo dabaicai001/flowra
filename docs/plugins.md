@@ -6,7 +6,7 @@
 
 ### 受信原生进程协议 native-v1
 
-[P01a 配置与测试](p01.md)（本地验证通过、待远端 CI）适用于 `rust-source-v1` 或 `rust-sink-v1` 单一权限。包内为 `plugin.toml`、`schema.json` 和 `plugin.bin`，目录和 tar 限制一致。原生文件最大 32 MiB。安装只做静态检查。插件发行版本、SDK v1、Worker 控制协议 v6 与本地进程协议 native-v1 独立演进。旧 Worker 不上报未识别的原生产物，生产策略禁止历史 Python 包。更新含新权限的本地目录前先升级全部读取方并备份，旧版不能假定能解码新记录。
+[P01a 配置与测试](p01.md)（已通过本地与远端 CI 验收，仅宿主侧）适用于 `rust-source-v1` 或 `rust-sink-v1` 单一权限。包内为 `plugin.toml`、`schema.json` 和 `plugin.bin`，目录和 tar 限制一致。原生文件最大 32 MiB。安装只做静态检查。插件发行版本、SDK v1、Worker 控制协议 v6 与本地进程协议 native-v1 独立演进。旧 Worker 不上报未识别的原生产物，生产策略禁止历史 Python 包。更新含新权限的本地目录前先升级全部读取方并备份，旧版不能假定能解码新记录。
 
 帧为 4 字节大端长度加 UTF-8 JSON，单帧 1–4194304 字节，每会话同时只有一帧请求在途。请求为 `{"apiVersion":"native-v1","id":1,"operation":"read","config":{},"input":{"offset":0,"limit":2}}`。成功响应为 `{"apiVersion":"native-v1","id":1,"ok":true,"result":{"records":[],"next":null,"done":true}}`。失败则为 `ok=false` 和 `error`。未知版本、非法长度或响应 ID 不匹配须终止。Worker 还会把异步结果及错误限制在 8 KiB 以内，避免多单元同时回执超出控制帧。
 

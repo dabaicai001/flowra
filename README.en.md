@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [Architecture](docs/architecture.md) · [Plugin contract](docs/plugins.md) · [Roadmap](docs/roadmap.md) · [Development plan](docs/development-plan.md)
 
-**Production remediation is underway. F14 remains paused.** [P01a](docs/p01.md) delivers trusted resident Rust plugin hosting, independent Worker authorization, per-allocation CPU/memory/Linux disk isolation, process-tree cleanup and bounded multi-page reads. Local Windows/WSL verification passed; remote CI is pending. Rust MySQL connectors, shared storage and end-to-end recovery are still pending. P01b evaluates the real pipeline after P06. No release is approved for production.
+**Production remediation is underway. F14 remains paused.** [P01a](docs/p01.md) delivers trusted resident Rust plugin hosting, independent Worker authorization, per-allocation CPU/memory/Linux disk isolation, process-tree cleanup and bounded multi-page reads. P01a is accepted on local Windows/WSL and remote CI for the host-side scope only. Rust MySQL connectors, shared storage and end-to-end recovery are still pending. P01b evaluates the real pipeline after P06. No release is approved for production.
 
 Flowra is an open-source Rust project for distributed stream processing and change data capture (CDC). The goal is to let people connect databases, preview transformations, start jobs and diagnose delays from a browser. Developers describe connectors and operators in code and metadata so that the same interface can present new plugins.
 
