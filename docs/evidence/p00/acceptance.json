@@ -4,7 +4,7 @@
   "branch": "codex/p00-production-readiness",
   "baseline": "07140f8",
   "date": "2026-12-23",
-  "status": "local_verified_remote_pending",
+  "status": "accepted_local_and_remote_ci",
   "conclusion": "not_production_ready; F14 paused; P01-P12 remediation required before resuming F14",
   "scope": [
     "audit F01-F13 implementation, deployment assumptions and acceptance evidence against production deployment requirements",
@@ -59,7 +59,7 @@
     "stale_f14_guidance": "passed: no current guidance to claim F14; historical F12->F13 handoff only",
     "runtime_checks": "not run by P00; prior F13 local/remote evidence remains scoped to local development only",
     "local_verification": "passed",
-    "remote_ci": "pending"
+    "remote_ci": "passed"
   },
   "screenshots": [],
   "known_limits": [
@@ -68,5 +68,18 @@
     "P01-P12 estimates are work-package estimates; detailed subtasks and re-baselined weeks are set when each task is claimed"
   ],
   "rollback": "Revert the P00 documentation commit; runtime artifacts and data are unaffected. If the remediation schedule is withdrawn, all production pause notices in AGENTS.md, architecture, development plan, roadmap, READMEs and plugin contract must be reverted together; do not delete only docs/p00.md while leaving old F14 guidance.",
-  "remote_ci_record": null
+  "remote_ci_record": {
+    "event": "push",
+    "branch": "codex/p00-production-readiness",
+    "head_sha": "0c3353cac2c23ad03ff76fefa612b9756a675429",
+    "run_id": 51261100208,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51261100208",
+    "conclusion": "success",
+    "jobs": [
+      "check (ubuntu-latest): success",
+      "studio: success",
+      "check (windows-latest): success"
+    ],
+    "note": "P00 changes documentation only; CI reran format, strict Clippy, workspace tests, build, Studio checks/browser and Docker MySQL source steps"
+  }
 }
