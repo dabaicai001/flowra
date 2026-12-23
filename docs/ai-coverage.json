@@ -15,7 +15,8 @@
     "F09",
     "F10",
     "F11",
-    "F12"
+    "F12",
+    "F13"
   ],
   "readables": [
     {
@@ -1047,7 +1048,9 @@
     },
     {
       "id": "source.cdc",
-      "tasks": ["F11"],
+      "tasks": [
+        "F11"
+      ],
       "surface": "resources get job, plugins and Studio source form",
       "resourceType": "job",
       "fields": [
@@ -1072,7 +1075,9 @@
     },
     {
       "id": "output.sink",
-      "tasks": ["F12"],
+      "tasks": [
+        "F12"
+      ],
       "surface": "resources get job, plugins and Studio sink form",
       "resourceType": "job",
       "fields": [
@@ -1103,6 +1108,128 @@
         "error"
       ],
       "test": "scripts/test_mysql_sink.py"
+    },
+    {
+      "id": "sync.wizard",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "management:resources.get sync; POST /api/v1/syncs; Studio 同步向导",
+      "resourceType": "sync",
+      "fields": [
+        "id",
+        "name",
+        "revision",
+        "status",
+        "mode",
+        "workerId",
+        "source",
+        "target",
+        "table",
+        "mapping",
+        "scheduling",
+        "wizard.currentStep",
+        "wizard.readyToStart",
+        "wizard.steps",
+        "wizard.blockers",
+        "wizard.checksCurrent",
+        "wizard.scopeCurrent",
+        "checks.source",
+        "checks.target"
+      ],
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "sync.progress",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "management:resources.get sync; resources list sync; Studio 同步任务详情",
+      "resourceType": "sync",
+      "fields": [
+        "progress.phase",
+        "progress.base",
+        "progress.incremental",
+        "progress.applied",
+        "progress.source",
+        "progress.activeStep",
+        "progress.activeJobId",
+        "progress.generation",
+        "progress.calibrationCount",
+        "history"
+      ],
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "sync.lag",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "management:resources.get sync; Studio 延迟指标",
+      "resourceType": "sync",
+      "fields": [
+        "progress.lag.state",
+        "progress.lag.backlogBatches",
+        "progress.lag.backlogChanges",
+        "progress.lag.endToEndLagMs",
+        "progress.lag.measuredAtMs",
+        "progress.lag.method",
+        "progress.lag.lastEndToEndLagMs"
+      ],
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "sync.diagnostics",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "management:resources.get sync; flowra invoke syncs.diagnose; Studio 诊断面板",
+      "operation": "syncs.diagnose",
+      "fields": [
+        "generatedAtMs",
+        "status",
+        "summary",
+        "issues",
+        "live",
+        "lastValid",
+        "recentHistory"
+      ],
+      "test": "scripts/test_mysql_sync.py",
+      "evidence": "syncs.diagnose result.status/issues/live/lastValid/recentHistory"
+    },
+    {
+      "id": "sync.diagnostics-panel",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "management:resources.get sync; Studio 诊断面板",
+      "resourceType": "sync",
+      "fields": [
+        "diagnostics.status",
+        "diagnostics.summary",
+        "diagnostics.issues",
+        "diagnostics.live",
+        "diagnostics.lastValid",
+        "history",
+        "progress.lastError"
+      ],
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "sync.calibration-scope",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "flowra invoke syncs.calibrate --dry-run; POST /api/v1/syncs/{id}/calibrate dryRun; Studio 校准确认",
+      "resourceType": "sync",
+      "evidence": "preview.scope declares affectedTable, source read scope, destructive target overwrite/delete scope, previous generation/handle/seq and notAffected; requires confirmation token",
+      "fields": [
+        "calibrations",
+        "progress.lastError",
+        "mapping",
+        "diagnostics.lastValid"
+      ],
+      "test": "scripts/test_mysql_sync.py"
     }
   ],
   "actions": [
@@ -1484,7 +1611,9 @@
     },
     {
       "id": "source.cdc",
-      "tasks": ["F11"],
+      "tasks": [
+        "F11"
+      ],
       "surface": "jobs.submit snapshot with config.cdc=start or previous handle",
       "operation": "jobs.submit",
       "resourceType": "job",
@@ -1494,13 +1623,99 @@
     },
     {
       "id": "output.sink",
-      "tasks": ["F12"],
+      "tasks": [
+        "F12"
+      ],
       "surface": "jobs.submit sink apply/inspect with input.batch and config.profile/schema_policy",
       "operation": "jobs.submit",
       "resourceType": "job",
       "mutating": true,
       "confirmation": false,
       "test": "scripts/test_mysql_sink.py"
+    },
+    {
+      "id": "syncs.save",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "flowra invoke syncs.save; POST /api/v1/syncs; Studio 向导保存",
+      "operation": "syncs.save",
+      "resourceType": "sync",
+      "mutating": true,
+      "confirmation": false,
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "syncs.test",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "flowra invoke syncs.test; POST /api/v1/syncs/{id}/test; Studio 测试连接",
+      "operation": "syncs.test",
+      "resourceType": "sync",
+      "mutating": true,
+      "confirmation": false,
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "syncs.start",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "flowra invoke syncs.start; POST /api/v1/syncs/{id}/start; Studio 启动",
+      "operation": "syncs.start",
+      "resourceType": "sync",
+      "mutating": true,
+      "confirmation": false,
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "syncs.pause",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "flowra invoke syncs.pause; POST /api/v1/syncs/{id}/pause; Studio 暂停",
+      "operation": "syncs.pause",
+      "resourceType": "sync",
+      "mutating": true,
+      "confirmation": false,
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "syncs.resume",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "flowra invoke syncs.resume; POST /api/v1/syncs/{id}/resume; Studio 恢复",
+      "operation": "syncs.resume",
+      "resourceType": "sync",
+      "mutating": true,
+      "confirmation": false,
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "syncs.calibrate",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "flowra invoke syncs.calibrate --dry-run/--confirm; POST /api/v1/syncs/{id}/calibrate; Studio 校准",
+      "operation": "syncs.calibrate",
+      "resourceType": "sync",
+      "mutating": true,
+      "confirmation": true,
+      "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "syncs.diagnose",
+      "tasks": [
+        "F13"
+      ],
+      "surface": "flowra invoke syncs.diagnose; POST /api/v1/syncs/{id}/diagnose; Studio 诊断",
+      "operation": "syncs.diagnose",
+      "resourceType": "sync",
+      "mutating": false,
+      "confirmation": false,
+      "test": "scripts/test_mysql_sync.py"
     }
   ]
 }

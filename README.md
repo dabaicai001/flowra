@@ -4,7 +4,7 @@
 
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
-> **0.1 本地开发版 · F07 集成验收通过** 本机可通过双向 TLS 注册独立 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个 Worker 之间直传合成记录；插件 SDK、本地插件目录、WASM 沙箱和示例算子按固定版本运行。统一能力目录、回环管理 API 与非交互 `flowra` JSON CLI 已覆盖已交付功能；Studio 提供插件目录、动态表单、草稿保存/重开、受限只读预览、字段级错误定位、集群节点、草稿级运行设置、分配试算与调度队列。F07 在全新隔离环境用 1 个 Coordinator、2 个 Worker、Studio 与真实浏览器复核 AI 读写覆盖、权限、竞争、断连重连、优先级、四种分配算法和资源释放，并交付[部署手册](docs/deployment.md)、[排障手册](docs/troubleshooting.md)与[验收记录](docs/f07.md)；`ea88d15` 的 Windows、Ubuntu 与 Studio CI 均通过。**仍仅供本地开发验证**：CPU、内存为预留账本上限，完整同步向导、凭证管理、任务中心和持续 CDC 仍在计划中；0.1 验收不授权发布。
+> **0.1 本地开发版 · F07 集成验收通过** 本机可通过双向 TLS 注册独立 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个 Worker 之间直传合成记录；插件 SDK、本地插件目录、WASM 沙箱和示例算子按固定版本运行。统一能力目录、回环管理 API 与非交互 `flowra` JSON CLI 已覆盖已交付功能；Studio 提供插件目录、动态表单、草稿保存/重开、受限只读预览、字段级错误定位、集群节点、草稿级运行设置、分配试算与调度队列。F07 在全新隔离环境用 1 个 Coordinator、2 个 Worker、Studio 与真实浏览器复核 AI 读写覆盖、权限、竞争、断连重连、优先级、四种分配算法和资源释放，并交付[部署手册](docs/deployment.md)、[排障手册](docs/troubleshooting.md)与[验收记录](docs/f07.md)；`ea88d15` 的 Windows、Ubuntu 与 Studio CI 均通过。**仍仅供本地开发验证**：CPU、内存为预留账本上限，多表 CDC、凭证管理、画布与更完整的任务中心仍在计划中；0.1 验收不授权发布。
 
 **F08 · 计划校验、任务版本、分片与状态（已验收：本地验证与 Windows/Ubuntu/Studio CI 通过）** 在 Coordinator 的同一管理 API/CLI 增加 `plans.validate`、`plans.publish`、`plans.shards`，发布固定插件版本与摘要、规范化配置、调度与分片、状态 schema 版本的不可变任务版本；拖动画布不改变状态身份。Rust 引擎库 `flowra::plan` 交付规范键编码、确定性键组/单元分片、键控状态、算子状态、事件时间定时器、严格快照编解码与内置算子的有界参考执行；非法图与不兼容变更模式在发布前被拦截。状态引擎尚未接入 Worker 调度、真实连接器或持久快照（F09 起），0.2 仍不授权发布。详见 [F08 指南](docs/f08.md) 与[验收摘要](docs/evidence/f08/acceptance.json)。
 
@@ -12,9 +12,11 @@
 
 **F10 · MySQL 8.0 单表快照（本地开发范围已验收）** [源插件](connectors/mysql-source)通过现有目录和动态表单发现表、预检日志和权限、预览数据。管理员用 `jobs.submit` 的 `snapshot` 操作在指定 Worker 的独立 Python 进程读取 InnoDB 一致视图，按整数主键分片并暂存到本机 SQLite。需显式配置可信摘要和连接别名。插件控制协议升至 v6，请同时升级两端。见 [F10 配置、故障与取证](docs/f10.md)。
 
-**F11 · MySQL 单表增量** [源插件](docs/f11.md)（F12 起当前版本 `0.3.0`，旧 `0.2.0` 句柄仍按原产物运行）沿用 `snapshot`。首次设置 `config.cdc="start"`，合并快照期间的事务后继续读取增量。续读时填入上一次成功的 `result.snapshot.handle`，保留同一台 Worker 和 `input.snapshotId`。每次提交有时限，数据仅存于本机，日志断档时停止。共享检查点联动和同步向导仍待交付。
+**F11 · MySQL 单表增量** [源插件](docs/f11.md)（F12 起当前版本 `0.3.0`，旧 `0.2.0` 句柄仍按原产物运行）沿用 `snapshot`。首次设置 `config.cdc="start"`，合并快照期间的事务后继续读取增量。续读时填入上一次成功的 `result.snapshot.handle`，保留同一台 Worker 和 `input.snapshotId`。每次提交有时限，数据仅存于本机，日志断档时停止。共享检查点联动仍待交付；五步同步向导由 F13 接管。
 
 **F12 · MySQL 幂等目标批写（已验收：本地与 [`384ade6` 的 Windows、Ubuntu、Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51229277163)）** [目标插件](connectors/mysql-sink) `org.flowra.mysql.sink@0.1.0` 在另一被授权 Worker 进程中消费 F11 句柄：`apply` 在一个 InnoDB 事务内完成全量对账删除多余行或按序号删除旧键并覆写新键，同时写入 `_flowra_sink_*` 批次账本；同句柄重试幂等返回 `alreadyApplied`，旧写入/分支被 `stale_batch` 拒绝。新增 `python-sink-v1` 权限、Worker 的 `FLOWRA_SINK_POLICY` 目标授权、`outputLevel`（本插件声明 `end_to_end_exactly_once`，范围限本地单表批次）和目标结构契约：兼容新增列按 `additive` 策略自动应用，`block` 或删列、改类型、改主键等危险变化被 `schema_change_blocked` 阻止并留痕。详见 [F12 指南与实测](docs/f12.md)。
+
+**F13 · 五步同步向导、进度、延迟、暂停恢复、校准与诊断（本地全链路通过，待推送后的远端 CI 验收）** Coordinator 新增 `sync` 资源与 `syncs.save/test/start/pause/resume/calibrate/diagnose`：在 Studio 通过连接、选表、方式、映射、确认五步创建本机单表同步，在指定 Worker 上建立基线并持续按批追平增量；详情页显示提交后的精确全量行数/分片、目标账本序号、累计写入/删除、增量事务/变更/空闲批次、源位点与延迟（空闲不累计）。暂停等待当前批次在目标提交完成后再生效，恢复从最后已提交源句柄续读。校准先返回破坏性修改范围并要求一次性确认令牌，确认后在新代次重读源快照、由目标插件 `org.flowra.mysql.sink@0.2.0` 的 `rebase` 对账覆盖并删除目标多余行；同版本新增只读 `test` 供向导检查连接与目标结构。`syncs.diagnose` 与页面诊断定位日志断档、结构变化、等待原因、最后有效位点/句柄并给出修复动作。AI 覆盖清单扩为 62 条可读项/39 条动作映射；详见 [F13 指南与本地实测](docs/f13.md)。
 
 ## 本地试运行
 

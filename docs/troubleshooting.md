@@ -122,6 +122,12 @@ Coordinator 的 `health.last_control_error` 只保留最近一次控制错误摘
 | 目标作业 `stale_batch` / `batch_out_of_order` | 目标账本已有更新的 `head` 或该句柄已应用在更早序号：从当前 `result.sink.handle` 续读，勿重放旧基线或并行分支。`alreadyApplied=true` 是提交响应丢失后重试成功的正常幂等结果，不要删账本强行重写 |
 | 目标作业 `schema_change_blocked` | 查看 `resources get job` 错误中的分类与 change id，或 `jobs.preview` 的 `inspect` 返回 `schemaStatus/schemaClassification`。兼容新增列可显式使用 `schema_policy=additive`；删列/改名/类型或主键变化属于危险 DDL，不能用策略放行，需停作业、核对并人工修复目标结构或显式重建契约/基线 |
 | 目标作业 `permission_denied` / `lock_timeout` / `sink_process_failed` | 核对目标账号是否具备目标库 SELECT/INSERT/UPDATE/DELETE/CREATE/CREATE TEMPORARY TABLES；同表其他作业持锁时按退避重试；`sink_process_failed` 后先用同句柄重试并核对账本（可能已提交），不要直接改目标行 |
+| F13 同步详情显示 `binlog_gap` 并失败 | 源 binlog 已不再保留最后已提交位点。查看 `syncs.diagnose` 或详情的受影响表、`lastValid.sourcePosition/sourceHandle/lastAppliedSeq`；修复源日志保留策略后先 `syncs.calibrate --dry-run` 核对将重读源全量快照、覆盖全部源键并删除目标多余行的范围，再带 `--confirm` 执行。不要手动改句柄或跳到最新位点；校准前可暂停任务并核对目标数据 |
+| 同步向导 `table_not_found` / `target_table_missing` / `target_extra_columns` / `target_column_narrowed` | 源表错误定位 `/source/config/table`；目标表不存在先按源结构手工建表（不自动建表）；目标缺列、多余列或类型收窄/主键不一致按 `mapping` 逐列比较修复后重新 `syncs.test`；不要绕过向导直接编辑账本 |
+| 同步向导 `target_ledger_exists` | 目标表已有 `_flowra_sink_*` 账本。打开原同步任务继续/恢复/校准，或在备份并明确停用旧任务后显式清理账本再新建任务；不要并行两个同步写同一目标表 |
+| 同步等待 `plugin_unavailable`/`worker_unavailable`/`insufficient_resources` | 同步固定在所选 Worker，不会自动改用其他节点。`syncs.diagnose` 的 `live` 给出子作业、等待原因与等待时长；确认 Worker 在线、两个插件 `id@version@digest` 已授权并 `reload`、资源足够后等待自动调度；可在 `syncs.diagnose.issues[].actions` 查看修复动作 |
+| 同步校准被拒绝 `confirmation_required` / `confirmation_invalid` / `confirmation_expired` | 先 `syncs.calibrate --dry-run` 取得范围和令牌，再以同一输入、同一身份带 `--confirm TOKEN` 执行；令牌一次性且到期需重新预览。目标危险 DDL `schema_change_blocked` 不能靠校准绕过，先修复目标结构或按策略处理 |
+| F13 连续增量很快报 `unsupported_binlog_statement` | 源与目标共用同一 MySQL 实例时，目标账本/临时表 DDL 会进入源 binlog。F13 连续同步要求源与目标使用独立 MySQL 实例；若本地单实例只能按 F12 批式方式先捕获源批次再写入，不能作为连续增量环境 |
 
 插件权限拒绝 `permission_denied` 是正常的越权防护；目录读取不执行插件代码。插件运行全部在独立 Worker，Coordinator 或 Studio 中看不到插件执行是设计边界，不是配置遗漏。
 
@@ -133,6 +139,9 @@ Coordinator 的 `health.last_control_error` 只保留最近一次控制错误摘
 - **预览等待**：页面会每约 500ms 轮询 `GET /api/v1/jobs/{id}`。`plugin_unavailable` → 在 Worker `reload`；`placement_unavailable`/`insufficient_resources` → 恢复指定 Worker/释放资源；成功后同一等待作业会在页面自动更新，无需重发（重发会产生新预览作业并消耗新幂等键）。严格约束/等待原因不会被页面静默放宽。
 - **预览结果不是目标数据**：0.1 `source`/`transform` 预览受 100 条样本、32 KiB 结果与 Worker 燃料限制；它不是 SQL 控制台/真实连接器，也没有写入目标。示例输入只在本次编辑会话使用，不持久化。看到“只读 · 无目标写入”属于边界声明，别据此期待写入。
 - **页面节点或目录信息旧**：目录在“刷新目录”后更新，节点页刷新/重新导航才重新拉取；Worker 的插件快照仍需 Worker `reload`。这期间旧快照不会被当成新版本匹配。
+- **同步页向导校验不过**：连接测试为只读作业，状态会先显示“正在检查”；失败看 `sync-error` 的 `code`/`path` 或步骤底部阻塞列表，按字段下方错误修正后重新测试。已修改未保存的表/方式/映射会禁用“下一步”；方式或连接变化后需要重新测试并重新确认映射。
+- **同步详情不前进或一直等待**：每约 0.7 秒轮询 `GET /api/v1/syncs/{id}`；等待时先看“诊断”面板的 `live` 等待原因与“诊断”按钮刷新 `syncs.diagnose`。暂停会在当前批次目标提交完成前显示“正在暂停”，不要重复点击；恢复/校准使用各自按钮，校准必须先看到范围预览并确认。
+- **同步页 404 或身份只读**：`sync_not_found` 返回 404 时确认任务 ID 与 Coordinator 管理库未被清理；viewer 身份只能看列表/详情/诊断，新建、保存、测试、启动、暂停、恢复、校准按钮禁用并由服务端再次返回 `permission_denied`。
 - **键盘/动效/尺寸**：0.1 已实现 Material You 三套浅色配色、减少动态效果和窄屏导航；若异常，记录视口、是否 `prefers-reduced-motion`、控制台错误与截图，按[Studio 规范](studio.md)与 [F06 证据](f06.md)核对。页面动态内容只作文本，不应注入 HTML。
 
 ## 9. 直传（Exchange）与指标

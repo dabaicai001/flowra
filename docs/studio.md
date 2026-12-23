@@ -4,7 +4,7 @@
 
 Studio 是计划中的默认操作入口。用户完成首次同步时无需终端、SQL 或手写配置文件。首屏优先展示需要处理的异常和创建任务入口，已有任务按异常、等待资源、运行中、已暂停、已完成筛选。
 
-[F06](f06.md) 已交付本地节点编辑、插件目录、草稿、受限数据预览和集群节点列表。[F06a](f06a.md) 新增运行设置、只读分配试算和调度队列。[F07](f07.md) 已在真实 Chromium 中复核页面流程、页面与 AI 的双向一致性、只读身份和断连恢复；组件部署与界面故障定位见[部署手册](deployment.md)和[排障手册](troubleshooting.md)。同步向导、凭证管理、画布、任务中心及暂停恢复仍在规划中。
+[F06](f06.md) 已交付本地节点编辑、插件目录、草稿、受限数据预览和集群节点列表。[F06a](f06a.md) 新增运行设置、只读分配试算和调度队列。[F07](f07.md) 已在真实 Chromium 中复核页面流程、页面与 AI 的双向一致性、只读身份和断连恢复；组件部署与界面故障定位见[部署手册](deployment.md)和[排障手册](troubleshooting.md)。[F13](f13.md) 已交付本机单表同步的五步向导、进度与延迟、暂停恢复、校准范围预览与诊断；凭证管理、画布、多表任务中心与更完整的停止/删除流程仍在规划中。
 
 ## Material You 设计语言（Studio 前端强制规范）
 
@@ -54,6 +54,7 @@ Material You 的动态配色以 **种子色派生的调色板**体现：`html[da
 - Material 图标路径表与 `icon(name, size)`（使用 SVG DOM API，`aria-hidden="true"`、`focusable="false"`，不信任任何外部图标文本）、配色切换 `applyMaterialTheme` / `cycleMaterialTheme`：[studio/app.js](../studio/app.js)。
 - 顶部应用栏、导航栏、首页矢量图、调色板 icon button 和品牌语义：[studio/index.html](../studio/index.html)。
 - 回归：`npm --prefix studio-e2e run check`、`npm --prefix studio-e2e test`。浏览器验收断言默认 `data-theme=teal`，点击切换为 `iris` 后刷新页面仍保留，继续循环到 `amber` 再回到 `teal`；F06 的全部交互、错误定位、预览恢复与截图验收仍通过。
+- F13 同步页面：`studio/app.js` 的 `/* Sync */` 区块、`studio/app.css` 的 `Sync wizard, task dashboard and calibration` 区块；使用现有颜色角色/形状/tonal/反馈令牌，不新增色值。同步列表、五步向导（`sync-stepper`、`sync-endpoint-grid`、`sync-mode-card`、`sync-confirm-check`、动态字段错误）、任务详情（`sync-dashboard`、`sync-metric-grid`、`sync-lag-block`）及校准范围预览（`sync-calibration`）的截图与真实浏览器用例见 [F13](f13.md)。`studio-e2e/f13.mjs` 由 `scripts/test_mysql_sync.py` 在 `FLOWRA_F13_BROWSER=yes` 时调用。
 - 设计语言变更必须同时更新本节、[F06 证据](f06.md) 中的截图/验证说明和浏览器用例；不得只改 CSS 而不更新规范或回归截图。
 
 ## F10 本地源预览
@@ -63,6 +64,8 @@ Material You 的动态配色以 **种子色派生的调色板**体现：`html[da
 [F11 增量配置](f11.md) 由源插件的动态表单提供（F12 起当前版本 0.3.0，F11 原为 0.2.0）。增量字段留空仅做快照，`start` 建立基线，续读填入上次成功句柄。订阅秒数默认 0。可保存草稿并重开，选择单台指定 Worker 后用 `discover` 检查表、日志配置及续读位置。缺失句柄检查 Worker 与暂存目录，断档需先核对日志和最后成功作业。预览不会建立基线或推进位点，正式提交仍使用管理 API/CLI。见[预览截图](evidence/f11/preview.png)。
 
 [F12 目标插件](f12.md) 交付 `placement=outputs` 的 `sink` 类型、目录元数据与 `profile/schema_policy` 动态表单；本任务不修改 Studio 前端，编辑器仍只为 source/transform 提供预览，sink 的目标节点、只读 `inspect` 预览与向导由 F13 接入页面。当前通过 CLI/管理 API 提交目标作业并读取 `result.sink` 与结构变化错误；Studio 预览的“无目标写入”边界保持不变。
+
+[F13](f13.md) 已把可信进程源/目标接入 Studio 的“同步”页面：主导航新增“同步”（`#/syncs`、`#/sync?id=…&step=…`）。五步向导从动态插件表单选择来源与目标并执行只读连接测试，选表后读取源字段与目标表结构，选择仅快照或全量加实时增量，核对自动映射/类型收窄/目标已有数据与账本冲突，并在确认页查看固定插件版本、输出等级、Worker 覆盖删除提示与日志预检后启动。执行中的详情页展示全量行数/分片（提交后精确值，明确标识估算范围）、目标账本序号与累计写入/删除、增量事务/变更/空闲批次、源位点、延迟状态与最近非空延迟；暂停等待安全批次边界，恢复从最后提交句柄继续；暂停/失败状态可打开校准范围预览，只有明确确认才提交带令牌的重新校准。诊断按错误/警告/信息分层，列出受影响表、最后有效位点/句柄、修复动作与可折叠历史/配置。页面只通过 `flowra-studio` 代理调用管理 API，不执行插件、不做目标写入；当前单表、同名列一对一映射，不支持改目标名、脱敏、自动建表或删除同步任务。
 
 ## 新建同步
 
@@ -103,7 +106,7 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 4. 保存时写入节点 ID、插件 ID、版本、参数和边。切换插件版本时先预览配置变化；未知字段或缺失插件保持原草稿可读，禁止静默重置。
 5. 新插件启用后按目录修订刷新列表。编辑中的任务保留已选版本，避免后台安装改变当前配置。
 
-### F06 与 F06a 已交付的本地 Studio API
+### F06、F06a 与 F13 已交付的本地 Studio API
 
 [F05a 的 AI 与自动化 CLI](ai-cli.md) 和 Studio 共用同一管理服务。页面只访问本地 `flowra-studio` 的同源 HTTP 代理；代理固定白名单读取配置中的令牌后调用 Coordinator 的 F05a 单行 JSON 管理协议。AI/脚本仍用 `flowra` 的 `resources`/`invoke` 访问同一资源、权限、幂等与审计，执行和预览不在 Coordinator 或 Studio 内运行。实现、字段与限制见 [f06.md](f06.md)。
 
@@ -118,6 +121,9 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 | `POST /api/v1/runs/{runId}/cancel` | 取消指定运行/预览 | 走 `jobs.cancel` 的权限、幂等与审计；只作用于指定运行 |
 | `POST /api/v1/jobs/placement-preview` | 与 `jobs.validate` 共用调度器试算，返回候选、排除原因和分配 | 不预留、不启动，正式执行重新匹配 |
 | `GET /api/v1/scheduling/queue` | `jobs.queue` 按实际尝试顺序给出待调度快照 | 每页 25 条，可传 `cursor` |
+| `GET /api/v1/syncs`、`POST /api/v1/syncs`、`GET /api/v1/syncs/{id}` | 列出/保存同步草稿/读取完整同步任务 | 经 `resources.list/get sync` 与 `syncs.save`；`POST` 可传 `requestId`、缺省生成随机 `syncId`，不执行插件 |
+| `POST /api/v1/syncs/{id}/test`、`start`、`pause`、`resume`、`diagnose` | 触发只读连接/表检查、启动、暂停、恢复、刷新诊断 | 经 `syncs.test/start/pause/resume/diagnose`；浏览器只传 `requestId`，权限、幂等、确认与审计沿用管理 API |
+| `POST /api/v1/syncs/{id}/calibrate` | 校准确认流程：`{"dryRun":true}` 取得范围与令牌；`{"requestId":"…","confirm":"<token>"}` 执行 | 经 `syncs.calibrate`；非 dryRun 请求体不带 `confirm` 不会跳过确认；到期/错误/已消费令牌由管理 API 拒绝 |
 | `GET /api/v1/studio` | 读取 Coordinator、身份、角色、默认策略、算法与优先级 | Coordinator 离线时返回 `service_unavailable`，静态页面仍可打开并显示重试入口 |
 
 **本地开发边界**：`flowra-studio` 仅接受回环监听地址，默认使用配置中的管理身份文件；浏览器不保存管理令牌，没有登录会话来区分多个浏览器用户，不能当生产服务或经由端口转发暴露。严格 CSP 与不信任文本只作文本节点渲染，是所有动态内容的默认处理规则。
@@ -137,6 +143,8 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 集群页显示 Worker 标识、在线状态、资源槽、插件版本和最后心跳。点击任务可定位承载分片的 Worker。容量不足时展示等待原因，例如“缺少已授权并安装目标插件版本的 Worker”。引导用户分发插件或添加节点，资源恢复后再调度。下线前先排空任务，展示迁移进度和阻塞原因。
 
 ## 任务中心
+
+F13 已交付其中面向单个本机同步任务的部分：列表、五步向导、全量/增量进度、源位点、空闲/追平/健康延迟、暂停恢复、校准范围预览与诊断详情。以下关于多任务筛选、订阅事件、多节点分片详情和停止/回滚操作仍是完整任务中心的目标设计。
 
 全量阶段展示分片进度和已读取行数，估算值单独标识。增量阶段展示源位置、最后提交时间、积压与端到端延迟。没有新事件时标记空闲，不能把空闲时长直接当作积压。详情页显示每个节点的吞吐、背压、最近恢复点和运行版本。
 

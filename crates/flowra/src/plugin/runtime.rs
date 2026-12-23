@@ -238,7 +238,7 @@ pub(crate) fn validate_operation(
     let valid = match kind {
         super::PluginKind::Transform => operation == "transform",
         super::PluginKind::Source => matches!(operation, "discover" | "read"),
-        super::PluginKind::Sink => matches!(operation, "apply" | "inspect"),
+        super::PluginKind::Sink => matches!(operation, "apply" | "inspect" | "test" | "rebase"),
     };
     if valid {
         Ok(())
@@ -259,6 +259,22 @@ fn valid_batch_input(input: &Value) -> bool {
                             .bytes()
                             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
                 })
+    })
+}
+
+fn valid_test_input(input: &Value) -> bool {
+    input.as_object().is_some_and(|object| {
+        object.is_empty()
+            || (object.len() == 1
+                && object
+                    .get("table")
+                    .and_then(Value::as_str)
+                    .is_some_and(|table| {
+                        (1..=64).contains(&table.len())
+                            && table.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
+                            })
+                    }))
     })
 }
 
@@ -284,7 +300,11 @@ pub(crate) fn validate_request(
     };
     if kind == super::PluginKind::Sink {
         validate_operation(kind, &operation)?;
-        if !valid_batch_input(input) {
+        if operation == "test" {
+            if !valid_test_input(input) {
+                return Err(PluginError::at("invalid_input", "/input"));
+            }
+        } else if !valid_batch_input(input) {
             return Err(PluginError::at("invalid_batch_handle", "/input/batch"));
         }
     } else if process_source && operation == "snapshot" {
@@ -493,7 +513,7 @@ pub(crate) fn validate_result(
                 return Err(invalid_result("/result/next", "invalid_response"));
             }
         }
-        (super::PluginKind::Sink, "apply") => {
+        (super::PluginKind::Sink, "apply" | "rebase") => {
             let sink = result
                 .get("sink")
                 .and_then(Value::as_object)
@@ -531,6 +551,44 @@ pub(crate) fn validate_result(
                     "/result/sink/schemaStatus",
                     "invalid_response",
                 ));
+            }
+            let level = sink
+                .get("output")
+                .and_then(|output| output.get("level"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid_result("/result/sink/output", "invalid_response"))?;
+            if level.parse::<crate::output::OutputLevel>().is_err() {
+                return Err(invalid_result(
+                    "/result/sink/output/level",
+                    "invalid_response",
+                ));
+            }
+        }
+        (super::PluginKind::Sink, "test") => {
+            let sink = result
+                .get("sink")
+                .and_then(Value::as_object)
+                .ok_or_else(|| invalid_result("/result/sink", "invalid_response"))?;
+            if !sink.get("connected").is_some_and(Value::is_boolean) {
+                return Err(invalid_result("/result/sink/connected", "invalid_response"));
+            }
+            if !sink.get("tableExists").is_some_and(Value::is_boolean) {
+                return Err(invalid_result(
+                    "/result/sink/tableExists",
+                    "invalid_response",
+                ));
+            }
+            if let Some(columns) = sink.get("columns") {
+                let Some(columns) = columns.as_array() else {
+                    return Err(invalid_result("/result/sink/columns", "invalid_response"));
+                };
+                if columns.len() > 256
+                    || columns
+                        .iter()
+                        .any(|column| !column.get("name").is_some_and(Value::is_string))
+                {
+                    return Err(invalid_result("/result/sink/columns", "invalid_response"));
+                }
             }
             let level = sink
                 .get("output")

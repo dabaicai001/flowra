@@ -1,0 +1,3399 @@
+//! F13 persistent sync tasks: five-step wizard state, batch orchestration,
+//! progress/lag, pause/resume, guarded calibration and diagnostics.
+//!
+//! The management thread owns the SQLite connection and drives sync tasks in
+//! short ticks. All data movement still happens in scheduled Worker plugin
+//! jobs; this module only submits jobs, records their bounded results and
+//! decides the next control step.
+
+use super::server::ApiError;
+use super::store::Store;
+use crate::console::{Command, Submit};
+use crate::dispatch::{PLUGIN, Placement, PlacementMode, Scheduling};
+use crate::plugin::RunPayload;
+use crate::runtime::{Runtime, unix_ms};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
+const MIN_POLL_INTERVAL_MS: u64 = 100;
+const MAX_POLL_INTERVAL_MS: u64 = 60_000;
+const MAX_HISTORY: usize = 64;
+const MAX_CALIBRATIONS: usize = 16;
+const MAX_SYNC_ID_LEN: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SyncStatus {
+    Draft,
+    Running,
+    Pausing,
+    Paused,
+    Completed,
+    Failed,
+}
+
+impl SyncStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Running => "running",
+            Self::Pausing => "pausing",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SyncMode {
+    SnapshotOnly,
+    FullAndIncremental,
+}
+
+impl SyncMode {
+    fn includes_incremental(self) -> bool {
+        matches!(self, Self::FullAndIncremental)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SyncPluginRef {
+    id: String,
+    version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Endpoint {
+    plugin: SyncPluginRef,
+    #[serde(default = "empty_object")]
+    config: Value,
+}
+
+fn empty_object() -> Value {
+    Value::Object(serde_json::Map::new())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MappingState {
+    #[serde(default)]
+    confirmed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Checks {
+    #[serde(default)]
+    generation: u64,
+    #[serde(default)]
+    connection_key: Option<String>,
+    #[serde(default)]
+    config_key: Option<String>,
+    #[serde(default)]
+    source: Option<CheckState>,
+    #[serde(default)]
+    target: Option<CheckState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tables_cache: Option<Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckStatus {
+    Pending,
+    Ok,
+    Error,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CheckError {
+    code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckState {
+    state: CheckStatus,
+    job_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wait_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<CheckError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ActiveStep {
+    SourceBase,
+    SourceIncremental,
+    SinkBase,
+    SinkRebase,
+    SinkIncremental,
+}
+
+impl ActiveStep {
+    fn code(self) -> &'static str {
+        match self {
+            Self::SourceBase => "srcbase",
+            Self::SourceIncremental => "srcinc",
+            Self::SinkBase => "sinkbase",
+            Self::SinkRebase => "sinkreb",
+            Self::SinkIncremental => "sinkinc",
+        }
+    }
+
+    fn is_source(self) -> bool {
+        matches!(self, Self::SourceBase | Self::SourceIncremental)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BatchKind {
+    Base,
+    Incremental,
+    Rebase,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingBatch {
+    kind: BatchKind,
+    handle: String,
+    #[serde(default)]
+    parent: Option<String>,
+    #[serde(default)]
+    changes: u64,
+    #[serde(default)]
+    transactions: u64,
+    #[serde(default)]
+    rows: u64,
+    #[serde(default)]
+    shards: u64,
+    #[serde(default)]
+    position: Option<Value>,
+    source_finished_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AppliedStats {
+    #[serde(default)]
+    seq: u64,
+    #[serde(default)]
+    batches: u64,
+    #[serde(default)]
+    rows: u64,
+    #[serde(default)]
+    written: u64,
+    #[serde(default)]
+    deleted: u64,
+    #[serde(default)]
+    transactions: u64,
+    #[serde(default)]
+    schema_version: u64,
+    #[serde(default)]
+    last_handle: Option<String>,
+    #[serde(default)]
+    last_commit_at_ms: Option<u64>,
+    #[serde(default)]
+    last_result_seq: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BaseProgress {
+    state: String,
+    #[serde(default)]
+    rows_read: Option<u64>,
+    #[serde(default)]
+    shards: Option<u64>,
+    #[serde(default)]
+    transactions: Option<u64>,
+    #[serde(default)]
+    merged_changes: Option<u64>,
+    #[serde(default)]
+    completed_at_ms: Option<u64>,
+}
+
+impl Default for BaseProgress {
+    fn default() -> Self {
+        Self {
+            state: "pending".into(),
+            rows_read: None,
+            shards: None,
+            transactions: None,
+            merged_changes: None,
+            completed_at_ms: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct IncrementalStats {
+    #[serde(default)]
+    batches: u64,
+    #[serde(default)]
+    transactions: u64,
+    #[serde(default)]
+    changes: u64,
+    #[serde(default)]
+    empty_batches: u64,
+    #[serde(default)]
+    last_batch_changes: u64,
+    #[serde(default)]
+    last_batch_transactions: u64,
+    #[serde(default)]
+    last_batch_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LagStats {
+    state: String,
+    #[serde(default)]
+    backlog_batches: u64,
+    #[serde(default)]
+    backlog_changes: u64,
+    #[serde(default)]
+    end_to_end_lag_ms: Option<u64>,
+    #[serde(default)]
+    last_end_to_end_lag_ms: Option<u64>,
+    #[serde(default)]
+    measured_at_ms: Option<u64>,
+    method: String,
+}
+
+impl Default for LagStats {
+    fn default() -> Self {
+        Self {
+            state: "unknown".into(),
+            backlog_batches: 0,
+            backlog_changes: 0,
+            end_to_end_lag_ms: None,
+            last_end_to_end_lag_ms: None,
+            measured_at_ms: None,
+            method: "source_batch_finish_to_target_commit".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncError {
+    code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<String>,
+    at_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CalibrationRecord {
+    generation: u64,
+    requested_at_ms: u64,
+    confirmed_by: String,
+    previous_status: String,
+    previous_source_handle: Option<String>,
+    previous_sink_seq: u64,
+    previous_head: Option<String>,
+    scope: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncRun {
+    generation: u64,
+    snapshot_id: String,
+    attempt: u64,
+    active_job_id: Option<String>,
+    active_step: Option<ActiveStep>,
+    pending: Option<PendingBatch>,
+    source_handle: Option<String>,
+    applied: AppliedStats,
+    base: BaseProgress,
+    incremental: IncrementalStats,
+    #[serde(default)]
+    lag: LagStats,
+    source_position: Option<Value>,
+    source_finished_at_ms: Option<u64>,
+    last_error: Option<SyncError>,
+    pause_requested: bool,
+    next_poll_at_ms: Option<u64>,
+    calibrations: Vec<CalibrationRecord>,
+}
+
+impl SyncRun {
+    fn initial(sync_id: &str) -> Self {
+        Self {
+            generation: 1,
+            snapshot_id: format!("{sync_id}-g1"),
+            attempt: 0,
+            active_job_id: None,
+            active_step: None,
+            pending: None,
+            source_handle: None,
+            applied: AppliedStats::default(),
+            base: BaseProgress::default(),
+            incremental: IncrementalStats::default(),
+            lag: LagStats::default(),
+            source_position: None,
+            source_finished_at_ms: None,
+            last_error: None,
+            pause_requested: false,
+            next_poll_at_ms: None,
+            calibrations: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryEntry {
+    seq: u64,
+    at_ms: u64,
+    event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncRecord {
+    id: String,
+    name: String,
+    revision: u64,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+    created_by: String,
+    status: SyncStatus,
+    mode: SyncMode,
+    worker_id: Option<String>,
+    source: Option<Endpoint>,
+    target: Option<Endpoint>,
+    table: Option<String>,
+    mapping: MappingState,
+    scheduling: Scheduling,
+    poll_interval_ms: u64,
+    checks: Checks,
+    runtime: SyncRun,
+    history: Vec<HistoryEntry>,
+    #[serde(default)]
+    history_seq: u64,
+}
+
+impl SyncRecord {
+    fn new(id: &str, identity: &str, now_ms: u64) -> Self {
+        let mut record = Self {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            revision: 0,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            created_by: identity.to_owned(),
+            status: SyncStatus::Draft,
+            mode: SyncMode::FullAndIncremental,
+            worker_id: None,
+            source: None,
+            target: None,
+            table: None,
+            mapping: MappingState::default(),
+            scheduling: Scheduling::default(),
+            poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+            checks: Checks::default(),
+            runtime: SyncRun::initial(id),
+            history: Vec::new(),
+            history_seq: 0,
+        };
+        record.history_push(now_ms, "created", None, None);
+        record
+    }
+
+    fn history_push(
+        &mut self,
+        at_ms: u64,
+        event: &str,
+        message: Option<String>,
+        job_id: Option<&str>,
+    ) {
+        self.history_seq = self.history_seq.saturating_add(1);
+        self.history.push(HistoryEntry {
+            seq: self.history_seq,
+            at_ms,
+            event: event.to_owned(),
+            message,
+            job_id: job_id.map(str::to_owned),
+        });
+        if self.history.len() > MAX_HISTORY {
+            let overflow = self.history.len() - MAX_HISTORY;
+            self.history.drain(0..overflow);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistence
+// ---------------------------------------------------------------------------
+
+fn load_record(store: &Store, id: &str) -> Result<Option<SyncRecord>, &'static str> {
+    let text: Option<String> = store
+        .db
+        .query_row("SELECT record FROM sync_tasks WHERE id=?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(|_| "sync_store_error")?;
+    text.map(|text| serde_json::from_str(&text).map_err(|_| "sync_store_corrupt"))
+        .transpose()
+}
+
+fn load_all(store: &Store) -> Result<Vec<SyncRecord>, &'static str> {
+    let mut statement = store
+        .db
+        .prepare("SELECT record FROM sync_tasks ORDER BY updated_at_ms DESC, id")
+        .map_err(|_| "sync_store_error")?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|_| "sync_store_error")?;
+    let mut records = Vec::new();
+    for row in rows {
+        let text = row.map_err(|_| "sync_store_error")?;
+        records.push(serde_json::from_str(&text).map_err(|_| "sync_store_corrupt")?);
+    }
+    Ok(records)
+}
+
+fn store_record(store: &Store, record: &SyncRecord) -> Result<(), &'static str> {
+    let text = serde_json::to_string(record).map_err(|_| "sync_encode_error")?;
+    store
+        .db
+        .execute(
+            "INSERT INTO sync_tasks(id, revision, status, updated_at_ms, record)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                revision=excluded.revision,
+                status=excluded.status,
+                updated_at_ms=excluded.updated_at_ms,
+                record=excluded.record",
+            rusqlite::params![
+                record.id,
+                record.revision as i64,
+                record.status.as_str(),
+                record.updated_at_ms as i64,
+                text
+            ],
+        )
+        .map_err(|_| "sync_store_error")?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Helpers and keys
+// ---------------------------------------------------------------------------
+
+fn canonical_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+            out.push_str(&value.to_string());
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<_> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (index, key) in keys.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String((*key).clone()).to_string());
+                out.push(':');
+                canonical_json(&map[*key], out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn sha256_hex(text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn nullable_endpoint(endpoint: &Option<Endpoint>) -> Value {
+    match endpoint {
+        Some(endpoint) => json!({
+            "plugin": {"id": endpoint.plugin.id, "version": endpoint.plugin.version},
+            "config": endpoint.config,
+        }),
+        None => Value::Null,
+    }
+}
+
+fn connection_key(record: &SyncRecord) -> String {
+    let value = json!({
+        "workerId": record.worker_id,
+        "mode": record.mode,
+        "source": nullable_endpoint(&record.source),
+        "target": nullable_endpoint(&record.target),
+    });
+    let mut text = String::new();
+    canonical_json(&value, &mut text);
+    sha256_hex(&text)
+}
+
+fn scope_key(record: &SyncRecord) -> String {
+    let value = json!({
+        "connection": connection_key(record),
+        "table": record.table,
+    });
+    let mut text = String::new();
+    canonical_json(&value, &mut text);
+    sha256_hex(&text)
+}
+
+fn valid_identifier_name(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
+}
+
+fn invalid(code: &str, path: &str) -> ApiError {
+    ApiError::invalid(code).path(path)
+}
+
+fn store_error() -> ApiError {
+    ApiError::failed("management_store_error")
+}
+
+fn required_field(path: &str) -> ApiError {
+    invalid("required_field", path).message("缺少必填字段")
+}
+
+// ---------------------------------------------------------------------------
+// Mapping comparison
+// ---------------------------------------------------------------------------
+
+fn native_length(native: &str) -> Option<u32> {
+    let start = native.find('(')? + 1;
+    let rest = &native[start..];
+    let end = rest.find([',', ')']).unwrap_or(rest.len());
+    rest[..end].trim().parse().ok()
+}
+
+fn integer_rank(native: &str) -> Option<u8> {
+    for (prefix, rank) in [
+        ("tinyint", 1),
+        ("smallint", 2),
+        ("mediumint", 3),
+        ("int", 4),
+        ("bigint", 5),
+    ] {
+        if native.starts_with(prefix) {
+            return Some(rank);
+        }
+    }
+    None
+}
+
+fn type_narrowing(source: &Value, target: &Value) -> bool {
+    let source_type = source["type"].as_str().unwrap_or("");
+    let target_type = target["type"].as_str().unwrap_or("");
+    if source_type != target_type {
+        return true;
+    }
+    let source_native = source["native"].as_str().unwrap_or("").to_ascii_lowercase();
+    let target_native = target["native"].as_str().unwrap_or("").to_ascii_lowercase();
+    if source_native == target_native {
+        return false;
+    }
+    if source_type == "integer" {
+        if let (Some(source_rank), Some(target_rank)) =
+            (integer_rank(&source_native), integer_rank(&target_native))
+        {
+            return target_rank < source_rank;
+        }
+        return true;
+    }
+    if source_type == "string" {
+        if source_native.starts_with("varchar") || source_native.starts_with("char") {
+            if !(target_native.starts_with("varchar") || target_native.starts_with("char")) {
+                return true;
+            }
+            if let (Some(source_len), Some(target_len)) =
+                (native_length(&source_native), native_length(&target_native))
+            {
+                return target_len < source_len;
+            }
+            return true;
+        }
+        if source_native.starts_with("decimal") {
+            if !target_native.starts_with("decimal") {
+                return true;
+            }
+            if let (Some(source_len), Some(target_len)) =
+                (native_length(&source_native), native_length(&target_native))
+            {
+                return target_len < source_len;
+            }
+            return true;
+        }
+        // Date/time families: any native change is treated as incompatible.
+        return true;
+    }
+    true
+}
+
+struct MappingAnalysis {
+    value: Value,
+    blockers: Vec<Value>,
+}
+
+fn source_columns(record: &SyncRecord) -> Option<Vec<Value>> {
+    if record.checks.config_key.as_deref() != Some(scope_key(record).as_str()) {
+        return None;
+    }
+    let check = record.checks.source.as_ref()?;
+    if check.state != CheckStatus::Ok {
+        return None;
+    }
+    let columns = check.result.as_ref()?.get("schema")?.as_array()?;
+    if columns.is_empty()
+        || columns
+            .iter()
+            .any(|column| !column.get("name").is_some_and(Value::is_string))
+    {
+        return None;
+    }
+    Some(columns.clone())
+}
+
+fn target_columns(record: &SyncRecord) -> Option<(bool, Vec<Value>)> {
+    if record.checks.config_key.as_deref() != Some(scope_key(record).as_str()) {
+        return None;
+    }
+    let check = record.checks.target.as_ref()?;
+    if check.state != CheckStatus::Ok {
+        return None;
+    }
+    let sink = check.result.as_ref()?.get("sink")?;
+    let exists = sink.get("tableExists")?.as_bool()?;
+    let columns = sink
+        .get("columns")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Some((exists, columns))
+}
+
+fn mapping_blocker(code: &str, path: &str, message: &str) -> Value {
+    json!({"code": code, "path": path, "message": message, "step": "mapping"})
+}
+
+fn analyze_mapping(record: &SyncRecord) -> MappingAnalysis {
+    let mut blockers = Vec::new();
+    if record.table.is_none() {
+        return MappingAnalysis {
+            value: json!({
+                "confirmed": record.mapping.confirmed,
+                "status": "unknown",
+                "columns": [],
+                "extraTargetColumns": [],
+                "hasExistingRows": false,
+                "targetTableExists": false,
+            }),
+            blockers,
+        };
+    }
+    let Some(source) = source_columns(record) else {
+        blockers.push(mapping_blocker(
+            "source_schema_unavailable",
+            "/mapping",
+            "请先完成连接测试并取得带表名的源端字段。",
+        ));
+        return MappingAnalysis {
+            value: json!({
+                "confirmed": record.mapping.confirmed,
+                "status": "unknown",
+                "columns": [],
+                "extraTargetColumns": [],
+                "hasExistingRows": false,
+                "targetTableExists": false,
+            }),
+            blockers,
+        };
+    };
+    let Some((target_exists, target)) = target_columns(record) else {
+        blockers.push(mapping_blocker(
+            "target_schema_unavailable",
+            "/mapping",
+            "请先完成连接测试并取得目标端表信息。",
+        ));
+        return MappingAnalysis {
+            value: json!({
+                "confirmed": record.mapping.confirmed,
+                "status": "unknown",
+                "columns": [],
+                "extraTargetColumns": [],
+                "hasExistingRows": false,
+                "targetTableExists": false,
+            }),
+            blockers,
+        };
+    };
+    let has_existing_rows = record
+        .checks
+        .target
+        .as_ref()
+        .and_then(|check| check.result.as_ref())
+        .and_then(|result| result.get("sink"))
+        .and_then(|sink| sink.get("hasExistingRows"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let ledger_exists = record
+        .checks
+        .target
+        .as_ref()
+        .and_then(|check| check.result.as_ref())
+        .and_then(|result| result.get("sink"))
+        .and_then(|sink| sink.get("ledger"))
+        .is_some_and(|ledger| !ledger.is_null());
+    if ledger_exists {
+        blockers.push(mapping_blocker(
+            "target_ledger_exists",
+            "/target/config/profile",
+            "目标表已有 Flowra 同步账本；请打开原同步任务继续或校准，或先备份并显式清理 _flowra_sink_* 后再新建任务。",
+        ));
+    }
+    if !target_exists {
+        blockers.push(mapping_blocker(
+            "target_table_missing",
+            "/target/config/profile",
+            "目标表不存在；请先在目标库创建与源表一致的表，然后重新测试。",
+        ));
+    }
+    let source_names: BTreeSet<&str> = source
+        .iter()
+        .filter_map(|column| column["name"].as_str())
+        .collect();
+    let extra: Vec<&str> = target
+        .iter()
+        .filter_map(|column| column["name"].as_str())
+        .filter(|name| !source_names.contains(name))
+        .collect();
+    if target_exists && !extra.is_empty() {
+        blockers.push(mapping_blocker(
+            "target_extra_columns",
+            "/target/config/profile",
+            &format!(
+                "目标表含源端没有的列：{}。首建任务要求列一致，请先处理目标结构。",
+                extra.join(", ")
+            ),
+        ));
+    }
+    let mut rows = Vec::new();
+    let mut matched = 0usize;
+    for source_column in &source {
+        let name = source_column["name"].as_str().unwrap_or("");
+        let target_column = target
+            .iter()
+            .find(|column| column["name"].as_str() == Some(name));
+        let (status, narrowing, message) = match target_column {
+            None => (
+                "missing_target",
+                false,
+                Some(format!("目标表缺少列 {name}。")),
+            ),
+            Some(target_column) => {
+                let narrowing = type_narrowing(source_column, target_column);
+                let same_type = source_column["type"] == target_column["type"];
+                let same_native = source_column["native"]
+                    .as_str()
+                    .map(str::to_ascii_lowercase)
+                    == target_column["native"]
+                        .as_str()
+                        .map(str::to_ascii_lowercase);
+                let same_nullable = source_column["nullable"] == target_column["nullable"];
+                let same_primary = source_column["primary"] == target_column["primary"];
+                if narrowing {
+                    (
+                        "type_narrowing",
+                        true,
+                        Some(format!(
+                            "目标列 {name} 的类型或长度收窄：{} → {}。",
+                            source_column["native"].as_str().unwrap_or("?"),
+                            target_column["native"].as_str().unwrap_or("?")
+                        )),
+                    )
+                } else if !(same_type && same_native && same_nullable && same_primary) {
+                    (
+                        "changed",
+                        false,
+                        Some(format!(
+                            "目标列 {name} 与源列的可空性、主键或类型定义不一致。"
+                        )),
+                    )
+                } else {
+                    ("matched", false, None)
+                }
+            }
+        };
+        if status == "matched" {
+            matched += 1;
+        } else {
+            let code = match status {
+                "missing_target" => "target_column_missing",
+                "type_narrowing" => "target_column_narrowed",
+                _ => "target_column_changed",
+            };
+            blockers.push(mapping_blocker(
+                code,
+                &format!("/mapping/columns/{name}"),
+                message.as_deref().unwrap_or("目标列与源列不一致。"),
+            ));
+        }
+        rows.push(json!({
+            "name": name,
+            "source": source_column,
+            "target": target_column,
+            "status": status,
+            "typeNarrowing": narrowing,
+            "message": message,
+        }));
+    }
+    let source_primary: Vec<&str> = source
+        .iter()
+        .filter(|column| column["primary"].as_bool() == Some(true))
+        .filter_map(|column| column["name"].as_str())
+        .collect();
+    let target_primary: Vec<&str> = target
+        .iter()
+        .filter(|column| column["primary"].as_bool() == Some(true))
+        .filter_map(|column| column["name"].as_str())
+        .collect();
+    if target_exists && !target_primary.is_empty() && source_primary != target_primary {
+        blockers.push(mapping_blocker(
+            "primary_key_mismatch",
+            "/mapping",
+            &format!(
+                "主键不一致：源端 {}，目标端 {}。",
+                source_primary.join(","),
+                target_primary.join(",")
+            ),
+        ));
+    }
+    let mismatch = blockers
+        .iter()
+        .any(|blocker| blocker["code"].as_str() != Some("source_schema_unavailable"));
+    let status = if !target_exists || mismatch {
+        "mismatch"
+    } else {
+        "matched"
+    };
+    MappingAnalysis {
+        value: json!({
+            "confirmed": record.mapping.confirmed,
+            "status": status,
+            "matchedColumns": matched,
+            "sourceColumns": source.len(),
+            "columns": rows,
+            "extraTargetColumns": extra,
+            "hasExistingRows": has_existing_rows,
+            "ledgerExists": ledger_exists,
+            "targetTableExists": target_exists,
+            "plannedDdl": [],
+            "limitations": {
+                "renameTargetTable": false,
+                "masking": false,
+                "createTargetTable": false
+            }
+        }),
+        blockers,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wizard view
+// ---------------------------------------------------------------------------
+
+fn check_ok(check: &Option<CheckState>) -> bool {
+    check
+        .as_ref()
+        .is_some_and(|check| check.state == CheckStatus::Ok)
+}
+
+fn check_error_blocker(
+    side: &str,
+    check: &Option<CheckState>,
+    step: &str,
+    blockers: &mut Vec<Value>,
+) {
+    let Some(check) = check else {
+        return;
+    };
+    match check.state {
+        CheckStatus::Pending => blockers.push(json!({
+            "code": "check_running",
+            "path": format!("/{side}"),
+            "message": format!("{}连接测试仍在执行。", if side == "source" { "源端" } else { "目标端" }),
+            "step": step,
+        })),
+        CheckStatus::Error => {
+            let error = check.error.clone().unwrap_or_default();
+            blockers.push(json!({
+                "code": error.code,
+                "path": error.path.map(|path| format!("/{side}{path}")).unwrap_or_else(|| format!("/{side}")),
+                "message": error.message.unwrap_or_else(|| "连接测试失败。".into()),
+                "step": step,
+            }));
+        }
+        CheckStatus::Ok => {}
+    }
+}
+
+fn wizard_view(record: &SyncRecord) -> Value {
+    let conn_key = connection_key(record);
+    let scope_key = scope_key(record);
+    let conn_ok = record.checks.connection_key.as_deref() == Some(conn_key.as_str());
+    let scope_ok = conn_ok && record.checks.config_key.as_deref() == Some(scope_key.as_str());
+    let mut blockers: Vec<Value> = Vec::new();
+    if record.worker_id.is_none() {
+        blockers.push(json!({"code": "worker_required", "path": "/workerId", "message": "请选择承载同步的唯一 Worker。", "step": "connections"}));
+    }
+    if record.source.is_none() {
+        blockers.push(json!({"code": "source_required", "path": "/source", "message": "请选择源插件。", "step": "connections"}));
+    }
+    if record.target.is_none() {
+        blockers.push(json!({"code": "target_required", "path": "/target", "message": "请选择目标插件。", "step": "connections"}));
+    }
+    let ready_conn_fields =
+        record.worker_id.is_some() && record.source.is_some() && record.target.is_some();
+    let source_table_error = record.table.is_some()
+        && record.checks.source.as_ref().is_some_and(|check| {
+            check.state == CheckStatus::Error
+                && check
+                    .error
+                    .as_ref()
+                    .and_then(|error| error.path.as_deref())
+                    .is_some_and(|path| path == "/config/table" || path.ends_with("/table"))
+        });
+    if ready_conn_fields && !conn_ok {
+        blockers.push(json!({"code": "connection_test_required", "path": "/checks", "message": "请测试源端和目标端连接。", "step": "connections"}));
+    } else if ready_conn_fields {
+        if !source_table_error {
+            check_error_blocker(
+                "source",
+                &record.checks.source,
+                "connections",
+                &mut blockers,
+            );
+        }
+        check_error_blocker(
+            "target",
+            &record.checks.target,
+            "connections",
+            &mut blockers,
+        );
+    }
+    let s1 = ready_conn_fields
+        && conn_ok
+        && (check_ok(&record.checks.source) || source_table_error)
+        && check_ok(&record.checks.target);
+
+    let table_ready = record.table.as_deref().is_some_and(valid_identifier_name);
+    if s1 && !table_ready {
+        blockers.push(json!({"code": "table_required", "path": "/table", "message": "请选择要同步的表。", "step": "tables"}));
+    }
+    if s1 && table_ready && !scope_ok {
+        blockers.push(json!({"code": "table_check_required", "path": "/checks", "message": "表已更改，请重新测试以读取源表字段和目标表结构。", "step": "tables"}));
+    }
+    if s1 && table_ready && scope_ok {
+        check_error_blocker("source", &record.checks.source, "tables", &mut blockers);
+        check_error_blocker("target", &record.checks.target, "tables", &mut blockers);
+    }
+    let s2 = s1
+        && table_ready
+        && scope_ok
+        && record
+            .checks
+            .source
+            .as_ref()
+            .and_then(|check| check.result.as_ref())
+            .and_then(|result| result.get("schema"))
+            .and_then(Value::as_array)
+            .is_some_and(|columns| !columns.is_empty())
+        && check_ok(&record.checks.source)
+        && check_ok(&record.checks.target);
+
+    let mut s3 = s2;
+    if s2 && record.mode.includes_incremental() {
+        let preflight = record
+            .checks
+            .source
+            .as_ref()
+            .and_then(|check| check.result.as_ref())
+            .and_then(|result| result.get("preflight"));
+        let ready = preflight.is_some_and(|preflight| {
+            preflight["rowImage"].as_str() == Some("FULL")
+                && preflight["rowMetadata"].as_str() == Some("FULL")
+                && preflight["checksum"].as_str() == Some("CRC32")
+                && preflight["retentionSeconds"]
+                    .as_u64()
+                    .is_some_and(|value| value >= 3600)
+        });
+        if !ready {
+            s3 = false;
+            blockers.push(json!({"code": "incremental_not_ready", "path": "/mode", "message": "实时增量需要 MySQL ROW/FULL 行镜像、FULL 行元数据、CRC32 校验和至少 3600 秒日志保留；请修复后重新测试，或改为仅快照。", "step": "mode"}));
+        }
+    }
+    let mapping = analyze_mapping(record);
+    if s3 {
+        blockers.extend(mapping.blockers.clone());
+    }
+    let mapping_matched = mapping.value["status"].as_str() == Some("matched");
+    if s3 && mapping_matched && !record.mapping.confirmed {
+        blockers.push(json!({"code": "mapping_unconfirmed", "path": "/mapping/confirmed", "message": "请检查字段映射并确认。", "step": "mapping"}));
+    }
+    let s4 = s3 && mapping_matched && record.mapping.confirmed && mapping.blockers.is_empty();
+    let ready = s4 && blockers.is_empty();
+    let current = if record.status != SyncStatus::Draft {
+        5
+    } else if !s1 {
+        1
+    } else if !s2 {
+        2
+    } else if !s3 {
+        3
+    } else if !s4 {
+        4
+    } else {
+        5
+    };
+    let titles = ["连接", "选表", "方式", "映射", "确认"];
+    let keys = ["connections", "tables", "mode", "mapping", "confirm"];
+    let completed = [s1, s2, s3, s4, record.status != SyncStatus::Draft];
+    let mut steps = Vec::new();
+    for (index, title) in titles.iter().enumerate() {
+        let status = if completed[index] {
+            "completed"
+        } else if current == index + 1 {
+            "current"
+        } else {
+            "pending"
+        };
+        steps.push(json!({
+            "index": index + 1,
+            "key": keys[index],
+            "title": title,
+            "status": status,
+            "blockers": blockers.iter().filter(|b| b["step"].as_str() == Some(keys[index])).cloned().collect::<Vec<_>>(),
+        }));
+    }
+    json!({
+        "currentStep": current,
+        "readyToStart": ready,
+        "steps": steps,
+        "blockers": blockers,
+        "checksCurrent": conn_ok,
+        "scopeCurrent": scope_ok,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Progress, lag and diagnostics views
+// ---------------------------------------------------------------------------
+
+fn phase_of(record: &SyncRecord) -> &'static str {
+    match record.status {
+        SyncStatus::Draft => "draft",
+        SyncStatus::Paused => "paused",
+        SyncStatus::Completed => "completed",
+        SyncStatus::Failed => "failed",
+        SyncStatus::Pausing => "pausing",
+        SyncStatus::Running => {
+            let run = &record.runtime;
+            if let Some(step) = run.active_step {
+                return match step {
+                    ActiveStep::SourceBase | ActiveStep::SinkBase => "snapshot",
+                    ActiveStep::SinkRebase => "reconcile",
+                    ActiveStep::SourceIncremental | ActiveStep::SinkIncremental => "incremental",
+                };
+            }
+            if run.pending.is_some() {
+                "apply"
+            } else if run.base.state == "pending" {
+                "snapshot"
+            } else {
+                "idle"
+            }
+        }
+    }
+}
+
+fn progress_view(record: &SyncRecord) -> Value {
+    let run = &record.runtime;
+    let incremental_state = if !record.mode.includes_incremental() {
+        "disabled"
+    } else if run
+        .pending
+        .as_ref()
+        .is_some_and(|pending| pending.kind == BatchKind::Incremental && pending.changes > 0)
+    {
+        "catching_up"
+    } else if run.active_step == Some(ActiveStep::SourceIncremental) {
+        "polling"
+    } else {
+        "idle"
+    };
+    let applied = &run.applied;
+    json!({
+        "phase": phase_of(record),
+        "activeStep": run.active_step,
+        "activeJobId": run.active_job_id,
+        "generation": run.generation,
+        "base": {
+            "state": run.base.state,
+            "rowsRead": run.base.rows_read,
+            "shards": run.base.shards,
+            "transactions": run.base.transactions,
+            "mergedChanges": run.base.merged_changes,
+            "completedAtMs": run.base.completed_at_ms,
+            "estimated": false,
+            "progressKind": "measured-after-batch",
+        },
+        "incremental": {
+            "state": incremental_state,
+            "batches": run.incremental.batches,
+            "transactions": run.incremental.transactions,
+            "changes": run.incremental.changes,
+            "emptyBatches": run.incremental.empty_batches,
+            "lastBatchChanges": run.incremental.last_batch_changes,
+            "lastBatchTransactions": run.incremental.last_batch_transactions,
+            "lastBatchAtMs": run.incremental.last_batch_at_ms,
+        },
+        "applied": {
+            "seq": applied.seq,
+            "batches": applied.batches,
+            "rows": applied.rows,
+            "written": applied.written,
+            "deleted": applied.deleted,
+            "transactions": applied.transactions,
+            "schemaVersion": applied.schema_version,
+            "lastHandle": applied.last_handle,
+            "lastCommitAtMs": applied.last_commit_at_ms,
+        },
+        "source": {
+            "snapshotId": run.snapshot_id,
+            "handle": run.source_handle,
+            "position": run.source_position,
+            "finishedAtMs": run.source_finished_at_ms,
+            "pollIntervalMs": record.poll_interval_ms,
+            "nextPollAtMs": run.next_poll_at_ms,
+        },
+        "lag": run.lag_state(),
+        "pauseRequested": run.pause_requested,
+        "lastError": run.last_error,
+        "calibrationCount": run.calibrations.len(),
+    })
+}
+
+impl SyncRun {
+    fn lag_state(&self) -> LagStats {
+        let mut lag = self.lag.clone();
+        if let Some(pending) = &self.pending
+            && pending.kind == BatchKind::Incremental
+        {
+            lag.state = "catching_up".into();
+            lag.backlog_batches = 1;
+            lag.backlog_changes = pending.changes;
+            lag.end_to_end_lag_ms = None;
+        }
+        lag
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveJob {
+    #[serde(default)]
+    job_id: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    blocked: Option<Value>,
+    #[serde(default)]
+    waited_ms: Option<u64>,
+    #[serde(default)]
+    assignments: Option<Value>,
+}
+
+fn active_job_view(runtime: &Runtime, record: &SyncRecord) -> Option<LiveJob> {
+    let job_id = record.runtime.active_job_id.clone()?;
+    let event = runtime.execute(Command::Status(job_id.clone())).ok()?;
+    if event["event"] != "job" {
+        return Some(LiveJob {
+            job_id: Some(job_id),
+            state: Some("missing".into()),
+            ..LiveJob::default()
+        });
+    }
+    Some(LiveJob {
+        job_id: Some(job_id),
+        state: event["state"].as_str().map(str::to_owned),
+        reason: event["reason"].as_str().map(str::to_owned),
+        blocked: event.get("blocked").cloned(),
+        waited_ms: event["waitedMs"].as_u64(),
+        assignments: event.get("assignments").cloned(),
+    })
+}
+
+fn issue(code: &str, severity: &str, message: &str, path: Option<&str>, actions: Value) -> Value {
+    json!({
+        "code": code,
+        "severity": severity,
+        "message": message,
+        "path": path,
+        "actions": actions,
+    })
+}
+
+fn last_valid(record: &SyncRecord) -> Value {
+    json!({
+        "handle": record.runtime.applied.last_handle,
+        "sourceHandle": record.runtime.source_handle,
+        "lastAppliedSeq": record.runtime.applied.seq,
+        "lastAppliedAtMs": record.runtime.applied.last_commit_at_ms,
+        "sourcePosition": record.runtime.source_position,
+        "schemaVersion": record.runtime.applied.schema_version,
+    })
+}
+
+fn diagnostics_view(runtime: &Runtime, record: &SyncRecord) -> Value {
+    let now = unix_ms();
+    let live = active_job_view(runtime, record);
+    let mut issues: Vec<Value> = Vec::new();
+    let mut status = "ok";
+    match record.status {
+        SyncStatus::Draft => {
+            status = "incomplete";
+            let wizard = wizard_view(record);
+            for blocker in wizard["blockers"].as_array().cloned().unwrap_or_default() {
+                issues.push(issue(
+                    blocker["code"].as_str().unwrap_or("wizard_incomplete"),
+                    "info",
+                    blocker["message"].as_str().unwrap_or("同步向导尚未完成。"),
+                    blocker["path"].as_str(),
+                    json!([{"id": "complete_wizard", "title": "回到同步向导补全此步骤"}]),
+                ));
+            }
+            if issues.is_empty() {
+                issues.push(issue(
+                    "ready_to_start",
+                    "info",
+                    "向导已就绪，确认后即可启动同步。",
+                    None,
+                    json!([{"id": "start", "title": "启动同步"}]),
+                ));
+            }
+        }
+        SyncStatus::Running | SyncStatus::Pausing => {
+            if let Some(live) = &live {
+                if live.state.as_deref() == Some("Pending") {
+                    status = "waiting";
+                    let reason = live.reason.as_deref().unwrap_or("pending");
+                    let side = record
+                        .runtime
+                        .active_step
+                        .filter(|step| step.is_source())
+                        .map_or("target", |_| "source");
+                    let (code, message) = match reason {
+                        "plugin_unavailable" => (
+                            "plugin_unavailable",
+                            "指定 Worker 尚未注册所需插件版本或摘要；请安装、启用并重载对应 Worker。",
+                        ),
+                        "no_available_worker" | "offline" => (
+                            "worker_unavailable",
+                            "指定 Worker 不在线，同步保持等待；不会自动改用其他节点。",
+                        ),
+                        "insufficient_resources" => (
+                            "insufficient_resources",
+                            "指定 Worker 当前可用资源不足以容纳该同步作业。",
+                        ),
+                        "outside_selection" => (
+                            "outside_selection",
+                            "候选 Worker 不在作业指定的节点范围内。",
+                        ),
+                        "queue_full" => ("queue_full", "调度队列已满，作业保持等待。"),
+                        _ => ("job_pending", "同步作业正在等待调度，请查看等待原因。"),
+                    };
+                    issues.push(issue(
+                        code,
+                        "warning",
+                        message,
+                        Some(if side == "source" {
+                            "/source/plugin"
+                        } else {
+                            "/target/plugin"
+                        }),
+                        json!([
+                            {"id": "wait", "title": "等待 Worker 恢复后重新调度"},
+                            {"id": "check_worker", "title": "核对 Worker 在线状态、插件注册与资源"},
+                            {"id": "inspect_job", "title": "查看同步子作业详情", "jobId": live.job_id}
+                        ]),
+                    ));
+                } else if live.state.as_deref() == Some("missing") {
+                    status = "waiting";
+                    issues.push(issue(
+                        "job_missing",
+                        "warning",
+                        "同步记录引用的调度作业不存在，下一次轮询会重新提交同一批次步骤。",
+                        None,
+                        json!([{"id": "wait", "title": "等待自动重试"}]),
+                    ));
+                }
+            }
+            if record.status == SyncStatus::Pausing {
+                status = if status == "ok" { "pausing" } else { status };
+                issues.push(issue(
+                    "pause_pending",
+                    "info",
+                    "已请求暂停，正在等待当前批次在目标端提交完成后再进入暂停状态。",
+                    None,
+                    json!([{"id": "wait", "title": "等待当前批次完成"}]),
+                ));
+            }
+        }
+        SyncStatus::Paused => {
+            status = "paused";
+            issues.push(issue(
+                "paused",
+                "info",
+                "同步已在批次边界暂停；恢复会从最后已提交的源句柄继续，不会跳过源变更。",
+                None,
+                json!([
+                    {"id": "resume", "title": "恢复同步"},
+                    {"id": "calibrate", "title": "预览并确认重新校准（重建基线）"}
+                ]),
+            ));
+        }
+        SyncStatus::Completed => {
+            status = "ok";
+            issues.push(issue(
+                "completed",
+                "info",
+                "仅快照同步已完成，目标端已经写入全量基线。",
+                None,
+                json!([]),
+            ));
+        }
+        SyncStatus::Failed => {
+            status = "error";
+            let error = record.runtime.last_error.clone();
+            let code = error
+                .as_ref()
+                .map(|error| error.code.as_str())
+                .unwrap_or("sync_failed");
+            let path = error.as_ref().and_then(|error| error.path.clone());
+            let job_id = error.as_ref().and_then(|error| error.job_id.clone());
+            let table = record.table.as_deref().unwrap_or("所选表");
+            let position = record
+                .runtime
+                .source_position
+                .as_ref()
+                .map(|position| {
+                    format!(
+                        "{}:{}",
+                        position["file"].as_str().unwrap_or("?"),
+                        position["offset"].as_u64().unwrap_or(0)
+                    )
+                })
+                .unwrap_or_else(|| "尚未取得".into());
+            let (message, actions) = match code {
+                "binlog_gap" => (
+                    format!(
+                        "源 binlog 日志已过期或缺失，受影响表 {table}；最后有效源位置 {position}。同步没有跳到最新位点，也没有继续写入。"
+                    ),
+                    json!([
+                        {"id": "inspect_source_logs", "title": "核对源端 binlog 保留策略、清空原因与最后有效位点"},
+                        {"id": "calibrate", "title": "预览并确认重新校准：重读源表当前快照、覆盖目标键并删除目标多余行"},
+                        {"id": "inspect_job", "title": "查看失败的源批次作业", "jobId": job_id}
+                    ]),
+                ),
+                "schema_change_blocked" => (
+                    format!(
+                        "目标表结构变化被阻止，受影响表 {table}。{}",
+                        error
+                            .as_ref()
+                            .and_then(|error| error.message.clone())
+                            .unwrap_or_default()
+                    ),
+                    json!([
+                        {"id": "inspect_target_schema", "title": "核对目标表结构变化分类（删列、类型变化、主键变化等）"},
+                        {"id": "resolve_schema", "title": "修复目标结构或改用显式策略后再重试"},
+                        {"id": "inspect_job", "title": "查看失败的目标批次作业", "jobId": job_id}
+                    ]),
+                ),
+                "invalid_cdc_cursor"
+                | "cdc_cursor_missing"
+                | "cdc_cursor_corrupt"
+                | "cdc_cursor_mismatch"
+                | "plan_mismatch"
+                | "plan_corrupt"
+                | "source_stage_missing"
+                | "source_batch_missing"
+                | "source_batch_corrupt"
+                | "source_plan_corrupt"
+                | "source_schema_missing" => (
+                    format!(
+                        "源暂存句柄、计划或列契约不可用（{code}），受影响表 {table}；最后有效源位置 {position}。"
+                    ),
+                    json!([
+                        {"id": "inspect_stage", "title": "核对 Worker 暂存目录、备份与原句柄"},
+                        {"id": "calibrate", "title": "修复暂存后预览并确认重新校准（重建基线）"},
+                        {"id": "inspect_job", "title": "查看失败的源批次作业", "jobId": job_id}
+                    ]),
+                ),
+                "permission_denied"
+                | "authentication_failed"
+                | "profile_unavailable"
+                | "replication_grants_required" => (
+                    format!("连接权限或配置不可用（{code}），受影响表 {table}。"),
+                    json!([
+                        {"id": "check_connection", "title": "核对 Worker 私有连接别名、账号权限与授权文件"},
+                        {"id": "inspect_job", "title": "查看失败子作业详情", "jobId": job_id},
+                        {"id": "calibrate", "title": "修复后预览并确认重新校准"}
+                    ]),
+                ),
+                "schema_mismatch"
+                | "target_table_missing"
+                | "target_engine_unsupported"
+                | "target_schema_unsupported" => (
+                    format!("目标端结构不可写（{code}），受影响表 {table}。"),
+                    json!([
+                        {"id": "inspect_target_schema", "title": "核对目标表是否存在、为 InnoDB 且列与源一致"},
+                        {"id": "calibrate", "title": "修复目标结构后预览并确认重新校准"},
+                        {"id": "inspect_job", "title": "查看失败的目标批次作业", "jobId": job_id}
+                    ]),
+                ),
+                _ => (
+                    format!(
+                        "同步子作业失败（{code}），受影响表 {table}；最后有效源位置 {position}。"
+                    ),
+                    json!([
+                        {"id": "inspect_job", "title": "查看失败子作业与错误详情", "jobId": job_id},
+                        {"id": "calibrate", "title": "确认修复后可预览并重新校准（重建基线）"}
+                    ]),
+                ),
+            };
+            issues.push(issue(code, "error", &message, path.as_deref(), actions));
+        }
+    }
+    let summary = match status {
+        "ok" => "同步状态正常",
+        "waiting" => "同步等待资源或插件",
+        "pausing" => "正在等待安全暂停点",
+        "paused" => "同步已暂停",
+        "incomplete" => "同步向导尚未完成",
+        "error" => "同步失败，需要处理",
+        _ => "同步状态",
+    };
+    json!({
+        "syncId": record.id,
+        "generatedAtMs": now,
+        "status": status,
+        "summary": summary,
+        "issues": issues,
+        "live": live,
+        "lastValid": last_valid(record),
+    })
+}
+
+fn record_value(runtime: &Runtime, record: &SyncRecord) -> Value {
+    let mut value = serde_json::to_value(record).unwrap_or_else(|_| json!({}));
+    if let Some(object) = value.as_object_mut() {
+        object.remove("runtime");
+        object.insert("mapping".into(), analyze_mapping(record).value);
+        object.insert("calibrations".into(), json!(record.runtime.calibrations));
+        object.insert("wizard".into(), wizard_view(record));
+        object.insert("progress".into(), progress_view(record));
+        object.insert("diagnostics".into(), diagnostics_view(runtime, record));
+        object.insert(
+            "scheduling".into(),
+            serde_json::to_value(effective_scheduling(record)).unwrap_or(Value::Null),
+        );
+    }
+    value
+}
+
+fn summary_value(runtime: &Runtime, record: &SyncRecord) -> Value {
+    let progress = progress_view(record);
+    let diagnostics = diagnostics_view(runtime, record);
+    json!({
+        "id": record.id,
+        "name": record.name,
+        "revision": record.revision,
+        "status": record.status,
+        "mode": record.mode,
+        "workerId": record.worker_id,
+        "table": record.table,
+        "source": record.source.as_ref().map(|endpoint| json!({
+            "plugin": {"id": endpoint.plugin.id, "version": endpoint.plugin.version}
+        })),
+        "target": record.target.as_ref().map(|endpoint| json!({
+            "plugin": {"id": endpoint.plugin.id, "version": endpoint.plugin.version}
+        })),
+        "phase": progress["phase"],
+        "appliedSeq": progress["applied"]["seq"],
+        "appliedRows": progress["applied"]["rows"],
+        "incrementalChanges": progress["incremental"]["changes"],
+        "lag": {
+            "state": progress["lag"]["state"],
+            "backlogChanges": progress["lag"]["backlogChanges"],
+            "endToEndLagMs": progress["lag"]["endToEndLagMs"],
+        },
+        "diagnosticStatus": diagnostics["status"],
+        "createdAtMs": record.created_at_ms,
+        "updatedAtMs": record.updated_at_ms,
+    })
+}
+
+fn effective_scheduling(record: &SyncRecord) -> Scheduling {
+    let mut scheduling = record.scheduling.clone();
+    scheduling.placement = match record.worker_id.as_deref() {
+        Some(worker) => Placement {
+            mode: PlacementMode::Required,
+            worker_ids: vec![worker.to_owned()],
+            labels: BTreeMap::new(),
+        },
+        None => Placement::default(),
+    };
+    scheduling
+}
+
+// ---------------------------------------------------------------------------
+// Public read API
+// ---------------------------------------------------------------------------
+
+pub(crate) fn list(
+    runtime: &Runtime,
+    store: &Store,
+    filter: &BTreeMap<String, String>,
+    limit: usize,
+    offset: usize,
+) -> Result<Value, ApiError> {
+    let records = load_all(store).map_err(|_| store_error())?;
+    let items: Vec<Value> = records
+        .iter()
+        .filter(|record| {
+            filter.iter().all(|(key, value)| match key.as_str() {
+                "status" => record.status.as_str() == value,
+                "mode" => {
+                    let mode = match record.mode {
+                        SyncMode::SnapshotOnly => "snapshot_only",
+                        SyncMode::FullAndIncremental => "full_and_incremental",
+                    };
+                    mode == value
+                }
+                _ => false,
+            })
+        })
+        .map(|record| summary_value(runtime, record))
+        .collect();
+    let total = items.len();
+    let start = offset.min(total);
+    let end = (start + limit).min(total);
+    let page = items[start..end].to_vec();
+    let next = (end < total).then(|| (offset + limit).to_string());
+    Ok(json!({"items": page, "nextCursor": next, "hasMore": next.is_some()}))
+}
+
+pub(crate) fn detail(runtime: &Runtime, store: &Store, id: &str) -> Result<Value, ApiError> {
+    if !crate::config::valid_id(id) || id.len() > 64 {
+        return Err(invalid("invalid_sync_id", "/syncId"));
+    }
+    let record = load_record(store, id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| ApiError::failed("resource_not_found"))?;
+    Ok(record_value(runtime, &record))
+}
+
+pub(crate) fn diagnose(runtime: &Runtime, store: &Store, input: &Value) -> Result<Value, ApiError> {
+    let params: IdInput = parse(input)?;
+    let record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
+    let mut value = diagnostics_view(runtime, &record);
+    value["recentHistory"] = json!(
+        record
+            .history
+            .iter()
+            .rev()
+            .take(12)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+// ---------------------------------------------------------------------------
+// Inputs
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IdInput {
+    sync_id: String,
+}
+
+fn parse<T: serde::de::DeserializeOwned>(input: &Value) -> Result<T, ApiError> {
+    serde_json::from_value(input.clone()).map_err(|_| invalid("invalid_input", "/"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginRefInput {
+    id: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EndpointInput {
+    plugin: PluginRefInput,
+    config: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MappingInput {
+    #[serde(default)]
+    confirmed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveInput {
+    sync_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+    #[serde(default)]
+    worker_id: Option<String>,
+    #[serde(default)]
+    source: Option<EndpointInput>,
+    #[serde(default)]
+    target: Option<EndpointInput>,
+    #[serde(default)]
+    table: Option<String>,
+    #[serde(default)]
+    mode: Option<SyncMode>,
+    #[serde(default)]
+    mapping: Option<MappingInput>,
+    #[serde(default)]
+    scheduling: Option<Scheduling>,
+    #[serde(default)]
+    poll_interval_ms: Option<u64>,
+}
+
+fn endpoint_from_input(input: EndpointInput, path: &str) -> Result<Endpoint, ApiError> {
+    if !crate::plugin::valid_plugin_id(&input.plugin.id) {
+        return Err(invalid("invalid_plugin_id", &format!("{path}/plugin/id")));
+    }
+    if !crate::plugin::valid_version(&input.plugin.version) {
+        return Err(invalid(
+            "invalid_version",
+            &format!("{path}/plugin/version"),
+        ));
+    }
+    if !input.config.is_object() {
+        return Err(invalid("invalid_type", &format!("{path}/config")));
+    }
+    if serde_json::to_vec(&input.config)
+        .map(|bytes| bytes.len() > 32 * 1024)
+        .unwrap_or(true)
+    {
+        return Err(invalid("config_too_large", &format!("{path}/config")));
+    }
+    Ok(Endpoint {
+        plugin: SyncPluginRef {
+            id: input.plugin.id,
+            version: input.plugin.version,
+            digest: None,
+        },
+        config: input.config,
+    })
+}
+
+pub(crate) fn save(
+    runtime: &Runtime,
+    store: &Store,
+    identity: &str,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    let params: SaveInput = parse(input)?;
+    if !crate::config::valid_id(&params.sync_id) || params.sync_id.len() > MAX_SYNC_ID_LEN {
+        return Err(invalid("invalid_sync_id", "/syncId"));
+    }
+    let now = unix_ms();
+    let existing = load_record(store, &params.sync_id).map_err(|_| store_error())?;
+    let mut record = match existing {
+        Some(record) => {
+            if params.expected_revision != Some(record.revision) {
+                return Err(ApiError::conflict("sync_revision_conflict")
+                    .path("/expectedRevision")
+                    .message("同步配置已被其他操作修改，请重新读取后重试。"));
+            }
+            if record.status != SyncStatus::Draft {
+                return Err(ApiError::conflict("sync_not_editable")
+                    .message("同步已启动，配置只读；如需重建基线请使用校准。"));
+            }
+            record
+        }
+        None => {
+            if params.expected_revision.is_some_and(|value| value != 0) {
+                return Err(ApiError::failed("sync_not_found"));
+            }
+            SyncRecord::new(&params.sync_id, identity, now)
+        }
+    };
+    let old_conn = connection_key(&record);
+    let old_scope = scope_key(&record);
+    let existed = record.revision > 0;
+    if let Some(name) = params.name {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 120 {
+            return Err(invalid("invalid_sync_name", "/name"));
+        }
+        record.name = trimmed.to_owned();
+    }
+    if let Some(worker) = params.worker_id {
+        if !crate::config::valid_id(&worker) {
+            return Err(invalid("invalid_worker_id", "/workerId"));
+        }
+        record.worker_id = Some(worker);
+    }
+    if let Some(source) = params.source {
+        record.source = Some(endpoint_from_input(source, "/source")?);
+    }
+    if let Some(target) = params.target {
+        record.target = Some(endpoint_from_input(target, "/target")?);
+    }
+    if let Some(table) = params.table {
+        record.table = if table.is_empty() {
+            None
+        } else if valid_identifier_name(&table) {
+            Some(table)
+        } else {
+            return Err(invalid("invalid_table", "/table"));
+        };
+    }
+    if let Some(mode) = params.mode {
+        record.mode = mode;
+    }
+    if let Some(poll) = params.poll_interval_ms {
+        if !(MIN_POLL_INTERVAL_MS..=MAX_POLL_INTERVAL_MS).contains(&poll) {
+            return Err(invalid("invalid_poll_interval", "/pollIntervalMs"));
+        }
+        record.poll_interval_ms = poll;
+    }
+    if let Some(scheduling) = params.scheduling {
+        if !crate::config::valid_id(&scheduling.pool) {
+            return Err(invalid("invalid_pool", "/scheduling/pool"));
+        }
+        if !scheduling.placement.valid() {
+            return Err(invalid("invalid_placement", "/scheduling/placement"));
+        }
+        if !scheduling.per_unit.valid() {
+            return Err(invalid("invalid_resources", "/scheduling/perUnit"));
+        }
+        if !scheduling.algorithm.valid() {
+            return Err(invalid("unsupported_algorithm", "/scheduling/algorithm"));
+        }
+        record.scheduling = scheduling;
+    }
+    record.scheduling.placement = effective_scheduling(&record).placement;
+    let new_conn = connection_key(&record);
+    let new_scope = scope_key(&record);
+    if new_conn != old_conn {
+        record.checks = Checks {
+            generation: record.checks.generation.saturating_add(1),
+            ..Checks::default()
+        };
+        record.mapping.confirmed = false;
+    } else if new_scope != old_scope {
+        record.mapping.confirmed = false;
+    }
+    if let Some(mapping) = params.mapping {
+        record.mapping.confirmed = mapping.confirmed;
+    }
+    record.revision = if existed {
+        record.revision.saturating_add(1)
+    } else {
+        1
+    };
+    record.updated_at_ms = now;
+    record.history_push(
+        now,
+        if existed { "saved" } else { "created" },
+        Some(format!("配置修订 {}", record.revision)),
+        None,
+    );
+    store_record(store, &record).map_err(|_| store_error())?;
+    Ok(record_value(runtime, &record))
+}
+
+fn check_plugin(
+    runtime: &Runtime,
+    endpoint: &Endpoint,
+    path: &str,
+    source: bool,
+) -> Result<crate::plugin::PluginRecord, ApiError> {
+    let (_, record) = runtime
+        .plugin_record(&endpoint.plugin.id, &endpoint.plugin.version)
+        .map_err(|_| ApiError::failed("plugins_unavailable").path(path))?;
+    let record = record.ok_or_else(|| ApiError::invalid("plugin_not_found").path(path))?;
+    if !record.enabled {
+        return Err(ApiError::invalid("plugin_disabled").path(path));
+    }
+    let valid = if source {
+        record.manifest.process_source()
+    } else {
+        record.manifest.process_sink()
+    };
+    if !valid {
+        return Err(ApiError::invalid("unsupported_sync_plugin").path(path));
+    }
+    Ok(record)
+}
+
+fn plugin_error_at(error: crate::plugin::PluginError, side: &str) -> ApiError {
+    let mut api = ApiError::from_plugin(error);
+    let path = api.path.take().unwrap_or_else(|| "/".into());
+    api.path = Some(format!("/{side}{path}"));
+    api
+}
+
+fn source_base_config(record: &SyncRecord) -> Value {
+    let mut config = record
+        .source
+        .as_ref()
+        .and_then(|endpoint| endpoint.config.as_object().cloned())
+        .unwrap_or_default();
+    config.insert(
+        "table".into(),
+        json!(record.table.clone().unwrap_or_default()),
+    );
+    config.insert("cdc".into(), json!("start"));
+    config.insert("follow_seconds".into(), json!(0));
+    Value::Object(config)
+}
+
+fn source_incremental_config(record: &SyncRecord, cdc: &str) -> Value {
+    let mut config = record
+        .source
+        .as_ref()
+        .and_then(|endpoint| endpoint.config.as_object().cloned())
+        .unwrap_or_default();
+    config.insert(
+        "table".into(),
+        json!(record.table.clone().unwrap_or_default()),
+    );
+    config.insert("cdc".into(), json!(cdc));
+    config.insert("follow_seconds".into(), json!(0));
+    Value::Object(config)
+}
+
+fn target_config(record: &SyncRecord) -> Value {
+    record
+        .target
+        .as_ref()
+        .map(|endpoint| endpoint.config.clone())
+        .unwrap_or_else(empty_object)
+}
+
+fn place(record: &SyncRecord) -> Placement {
+    Placement {
+        mode: PlacementMode::Required,
+        worker_ids: vec![record.worker_id.clone().unwrap_or_default()],
+        labels: BTreeMap::new(),
+    }
+}
+
+fn submit_run(
+    runtime: &Runtime,
+    record: &SyncRecord,
+    submit_id: &str,
+    run: crate::plugin::PluginRun,
+) -> Result<Value, String> {
+    let scheduling = &record.scheduling;
+    let submit = Submit {
+        id: submit_id.to_owned(),
+        units: 1,
+        capability: PLUGIN.to_owned(),
+        pool: scheduling.pool.clone(),
+        placement: place(record),
+        per_unit: scheduling.per_unit,
+        priority: scheduling.priority,
+        algorithm: scheduling.algorithm.clone(),
+        plugin: Some(run),
+    };
+    let response = runtime.execute(Command::Submit(submit))?;
+    if response["event"] == "job" {
+        Ok(response)
+    } else {
+        Err(response["reason"]
+            .as_str()
+            .unwrap_or("invalid_job")
+            .to_owned())
+    }
+}
+
+pub(crate) fn test_connections(
+    runtime: &Runtime,
+    store: &Store,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    let params: IdInput = parse(input)?;
+    let mut record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
+    if record.status != SyncStatus::Draft {
+        return Err(
+            ApiError::conflict("sync_not_editable").message("只有草稿同步可以重新测试连接。")
+        );
+    }
+    if record.worker_id.is_none() {
+        return Err(required_field("/workerId"));
+    }
+    let source = record
+        .source
+        .clone()
+        .ok_or_else(|| required_field("/source"))?;
+    let target = record
+        .target
+        .clone()
+        .ok_or_else(|| required_field("/target"))?;
+    check_plugin(runtime, &source, "/source/plugin", true)?;
+    check_plugin(runtime, &target, "/target/plugin", false)?;
+    let source_payload = RunPayload {
+        operation: Some("discover".into()),
+        config: source_base_config(&record),
+        input: json!({}),
+    };
+    let source_run = runtime
+        .prepare_run(&source.plugin.id, &source.plugin.version, &source_payload)
+        .map_err(|error| plugin_error_at(error, "source"))?;
+    let target_run = runtime
+        .prepare_run(
+            &target.plugin.id,
+            &target.plugin.version,
+            &RunPayload {
+                operation: Some("test".into()),
+                config: target_config(&record),
+                input: match record.table.as_deref() {
+                    Some(table) if !table.is_empty() => json!({"table": table}),
+                    _ => json!({}),
+                },
+            },
+        )
+        .map_err(|error| plugin_error_at(error, "target"))?;
+    let now = unix_ms();
+    record.checks.generation = record.checks.generation.saturating_add(1);
+    let generation = record.checks.generation;
+    record.checks.connection_key = Some(connection_key(&record));
+    record.checks.config_key = Some(scope_key(&record));
+    let source_job = format!("sc-{}-{generation}-s", record.id);
+    let target_job = format!("sc-{}-{generation}-t", record.id);
+    record.checks.source = Some(CheckState {
+        state: CheckStatus::Pending,
+        job_id: source_job.clone(),
+        wait_reason: None,
+        checked_at_ms: None,
+        result: None,
+        error: None,
+    });
+    record.checks.target = Some(CheckState {
+        state: CheckStatus::Pending,
+        job_id: target_job.clone(),
+        wait_reason: None,
+        checked_at_ms: None,
+        result: None,
+        error: None,
+    });
+    record.mapping.confirmed = false;
+    record.updated_at_ms = now;
+    record.history_push(now, "connection_test_started", None, Some(&source_job));
+    store_record(store, &record).map_err(|_| store_error())?;
+    let source_result = submit_run(runtime, &record, &source_job, source_run);
+    if let Err(reason) = &source_result
+        && let Some(check) = record.checks.source.as_mut()
+    {
+        check.state = CheckStatus::Error;
+        check.error = Some(CheckError {
+            code: reason.clone(),
+            path: Some("/source/plugin".into()),
+            message: Some("无法提交源端连接测试作业。".into()),
+        });
+        check.checked_at_ms = Some(now);
+    }
+    let target_result = submit_run(runtime, &record, &target_job, target_run);
+    if let Err(reason) = &target_result
+        && let Some(check) = record.checks.target.as_mut()
+    {
+        check.state = CheckStatus::Error;
+        check.error = Some(CheckError {
+            code: reason.clone(),
+            path: Some("/target/plugin".into()),
+            message: Some("无法提交目标端连接测试作业。".into()),
+        });
+        check.checked_at_ms = Some(now);
+    }
+    if source_result.is_err() || target_result.is_err() {
+        store_record(store, &record).map_err(|_| store_error())?;
+        let (code, path) = if let Err(reason) = source_result {
+            (reason, "/source/plugin")
+        } else {
+            (target_result.err().unwrap_or_default(), "/target/plugin")
+        };
+        return Err(ApiError::failed(code)
+            .path(path)
+            .message("无法提交连接测试作业。"));
+    }
+    store_record(store, &record).map_err(|_| store_error())?;
+    Ok(record_value(runtime, &record))
+}
+
+// ---------------------------------------------------------------------------
+// Check polling
+// ---------------------------------------------------------------------------
+
+fn parse_job_error(error: &Value) -> (String, Option<String>, Option<String>) {
+    let raw_code = error["code"].as_str().unwrap_or("plugin_error");
+    let message = error["message"].as_str().map(str::to_owned);
+    let path = error["path"].as_str().map(str::to_owned);
+    let code = if raw_code == "plugin_error" {
+        message
+            .as_deref()
+            .and_then(|message| message.split(':').next())
+            .map(str::trim)
+            .filter(|code| !code.is_empty())
+            .unwrap_or(raw_code)
+            .to_owned()
+    } else {
+        raw_code.to_owned()
+    };
+    (code, path, message)
+}
+
+fn poll_check(runtime: &Runtime, check: &mut CheckState, now: u64) -> bool {
+    if check.state != CheckStatus::Pending {
+        return false;
+    }
+    let Ok(event) = runtime.execute(Command::Status(check.job_id.clone())) else {
+        return false;
+    };
+    if event["event"] == "rejected" {
+        check.state = CheckStatus::Error;
+        check.checked_at_ms = Some(now);
+        check.error = Some(CheckError {
+            code: event["reason"]
+                .as_str()
+                .unwrap_or("job_not_found")
+                .to_owned(),
+            path: None,
+            message: Some("连接测试作业不存在，请重新测试。".into()),
+        });
+        return true;
+    }
+    if event["event"] != "job" {
+        return false;
+    }
+    match event["state"].as_str() {
+        Some("Completed") => {
+            check.state = CheckStatus::Ok;
+            check.result = event.get("result").cloned();
+            check.checked_at_ms = Some(now);
+            check.wait_reason = None;
+            true
+        }
+        Some("Failed") => {
+            let (code, path, message) = parse_job_error(&event["error"]);
+            check.state = CheckStatus::Error;
+            check.error = Some(CheckError {
+                code,
+                path,
+                message,
+            });
+            check.checked_at_ms = Some(now);
+            check.wait_reason = None;
+            true
+        }
+        Some("Cancelled") => {
+            check.state = CheckStatus::Error;
+            check.error = Some(CheckError {
+                code: "cancelled".into(),
+                path: None,
+                message: Some("连接测试作业被取消。".into()),
+            });
+            check.checked_at_ms = Some(now);
+            check.wait_reason = None;
+            true
+        }
+        _ => {
+            let reason = event["reason"].as_str().map(str::to_owned);
+            if check.wait_reason != reason {
+                check.wait_reason = reason;
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn tick_checks(runtime: &Runtime, record: &mut SyncRecord, now: u64) -> bool {
+    let mut changed = false;
+    if let Some(check) = record.checks.source.as_mut() {
+        changed |= poll_check(runtime, check, now);
+    }
+    if let Some(check) = record.checks.target.as_mut() {
+        changed |= poll_check(runtime, check, now);
+    }
+    if record
+        .checks
+        .source
+        .as_ref()
+        .is_some_and(|check| check.state == CheckStatus::Ok)
+        && let Some(tables) = record
+            .checks
+            .source
+            .as_ref()
+            .and_then(|check| check.result.as_ref())
+            .and_then(|result| result.get("tables"))
+            .filter(|tables| tables.is_array())
+            .cloned()
+        && record.checks.tables_cache.as_ref() != Some(&tables)
+    {
+        record.checks.tables_cache = Some(tables);
+        changed = true;
+    }
+    if changed {
+        record.updated_at_ms = now;
+    }
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// Start, pause, resume, calibrate
+// ---------------------------------------------------------------------------
+
+pub(crate) fn start(
+    runtime: &Runtime,
+    store: &mut Store,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    let params: IdInput = parse(input)?;
+    let mut record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
+    if record.status != SyncStatus::Draft {
+        return Err(ApiError::conflict("sync_already_started")
+            .message("该同步已经启动过；暂停后请使用恢复。"));
+    }
+    let wizard = wizard_view(&record);
+    if wizard["readyToStart"].as_bool() != Some(true) {
+        let blocker = wizard["blockers"]
+            .as_array()
+            .and_then(|blockers| blockers.first())
+            .cloned()
+            .unwrap_or_else(|| json!({"code": "wizard_incomplete", "path": "/wizard", "message": "同步向导尚未完成。"}));
+        let mut error = ApiError::invalid(blocker["code"].as_str().unwrap_or("wizard_incomplete"))
+            .path(blocker["path"].as_str().unwrap_or("/wizard"));
+        if let Some(message) = blocker["message"].as_str() {
+            error = error.message(message);
+        }
+        return Err(error);
+    }
+    let source = record
+        .source
+        .clone()
+        .ok_or_else(|| required_field("/source"))?;
+    let target = record
+        .target
+        .clone()
+        .ok_or_else(|| required_field("/target"))?;
+    let source_record = check_plugin(runtime, &source, "/source/plugin", true)?;
+    let target_record = check_plugin(runtime, &target, "/target/plugin", false)?;
+    if let Some(source) = record.source.as_mut() {
+        source.plugin.digest = Some(source_record.artifact.digest.clone());
+    }
+    if let Some(target) = record.target.as_mut() {
+        target.plugin.digest = Some(target_record.artifact.digest.clone());
+    }
+    let now = unix_ms();
+    record.status = SyncStatus::Running;
+    record.runtime = SyncRun::initial(&record.id);
+    record.runtime.next_poll_at_ms = Some(now);
+    record.updated_at_ms = now;
+    record.history_push(
+        now,
+        "started",
+        Some(format!(
+            "固定源 {}@{}，目标 {}@{}",
+            source.plugin.id, source.plugin.version, target.plugin.id, target.plugin.version
+        )),
+        None,
+    );
+    store_record(store, &record).map_err(|_| store_error())?;
+    tick(runtime, store);
+    let record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(store_error)?;
+    Ok(record_value(runtime, &record))
+}
+
+pub(crate) fn pause(
+    runtime: &Runtime,
+    store: &mut Store,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    let params: IdInput = parse(input)?;
+    let mut record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
+    match record.status {
+        SyncStatus::Running => {
+            record.status = SyncStatus::Pausing;
+            record.runtime.pause_requested = true;
+            let now = unix_ms();
+            record.updated_at_ms = now;
+            record.history_push(now, "pause_requested", None, None);
+            store_record(store, &record).map_err(|_| store_error())?;
+            tick(runtime, store);
+        }
+        SyncStatus::Pausing | SyncStatus::Paused => {}
+        SyncStatus::Completed => {
+            return Err(ApiError::conflict("sync_completed").message("同步已完成，无需暂停。"));
+        }
+        SyncStatus::Failed => {
+            return Err(ApiError::conflict("sync_failed")
+                .message("同步已失败，请先按诊断处理，再校准或重建任务。"));
+        }
+        SyncStatus::Draft => {
+            return Err(ApiError::invalid("sync_not_started").message("同步尚未启动。"));
+        }
+    }
+    let record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(store_error)?;
+    Ok(record_value(runtime, &record))
+}
+
+pub(crate) fn resume(
+    runtime: &Runtime,
+    store: &mut Store,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    let params: IdInput = parse(input)?;
+    let mut record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
+    match record.status {
+        SyncStatus::Paused | SyncStatus::Pausing => {
+            let now = unix_ms();
+            record.status = SyncStatus::Running;
+            record.runtime.pause_requested = false;
+            record.runtime.next_poll_at_ms = Some(now);
+            record.updated_at_ms = now;
+            record.history_push(now, "resumed", None, None);
+            store_record(store, &record).map_err(|_| store_error())?;
+            tick(runtime, store);
+        }
+        SyncStatus::Running => {}
+        SyncStatus::Completed => {
+            return Err(ApiError::conflict("sync_completed").message("同步已完成，无需恢复。"));
+        }
+        SyncStatus::Failed => {
+            return Err(ApiError::conflict("sync_failed")
+                .message("同步已失败；请按诊断修复后预览并确认校准。"));
+        }
+        SyncStatus::Draft => {
+            return Err(ApiError::invalid("sync_not_started").message("同步尚未启动。"));
+        }
+    }
+    let record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(store_error)?;
+    Ok(record_value(runtime, &record))
+}
+
+fn calibratable(record: &SyncRecord) -> Result<(), ApiError> {
+    match record.status {
+        SyncStatus::Paused | SyncStatus::Failed => Ok(()),
+        SyncStatus::Running => {
+            Err(ApiError::conflict("sync_running").message("请先暂停并等待安全暂停点，再校准。"))
+        }
+        SyncStatus::Pausing => Err(ApiError::conflict("sync_pausing")
+            .retryable(true)
+            .message("正在等待安全暂停点，请稍后再校准。")),
+        SyncStatus::Completed => Err(ApiError::conflict("sync_completed")
+            .message("仅快照同步已完成；如需重新建立基线，请新建同步任务。")),
+        SyncStatus::Draft => {
+            Err(ApiError::invalid("sync_not_started").message("同步尚未启动，无需校准。"))
+        }
+    }
+}
+
+fn calibration_scope(record: &SyncRecord) -> Value {
+    json!({
+        "action": "rebuild_baseline",
+        "summary": "重新读取源表当前一致快照作为新基线，并在目标端单事务内覆盖全部源键、删除目标端多余行。",
+        "affectedTable": record.table,
+        "source": {
+            "workerId": record.worker_id,
+            "profile": record.source.as_ref().and_then(|endpoint| endpoint.config.get("profile")),
+            "readsAllRows": true,
+            "newSnapshotId": format!("{}-g{}", record.id, record.runtime.generation.saturating_add(1)),
+        },
+        "target": {
+            "workerId": record.worker_id,
+            "profile": record.target.as_ref().and_then(|endpoint| endpoint.config.get("profile")),
+            "overwritesMatchingKeys": true,
+            "deletesExtraTargetRows": true,
+            "destructive": true,
+        },
+        "lineage": {
+            "previousGeneration": record.runtime.generation,
+            "previousSourceHandle": record.runtime.source_handle,
+            "previousAppliedSeq": record.runtime.applied.seq,
+            "previousAppliedHead": record.runtime.applied.last_handle,
+            "oldHandlesRemainStale": true,
+        },
+        "notAffected": ["目标表中目标列约定之外的额外目标列不会被自动删除；危险结构变化仍会被阻止"],
+    })
+}
+
+pub(crate) fn calibration_preview(
+    runtime: &Runtime,
+    store: &Store,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    let params: IdInput = parse(input)?;
+    let record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
+    calibratable(&record)?;
+    Ok(json!({
+        "syncId": record.id,
+        "status": record.status,
+        "mode": record.mode,
+        "scope": calibration_scope(&record),
+        "requiresConfirmation": true,
+        "lastValid": last_valid(&record),
+        "diagnostics": diagnostics_view(runtime, &record),
+    }))
+}
+
+pub(crate) fn calibrate(
+    runtime: &Runtime,
+    store: &mut Store,
+    identity: &str,
+    input: &Value,
+) -> Result<Value, ApiError> {
+    let params: IdInput = parse(input)?;
+    let mut record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
+    calibratable(&record)?;
+    let now = unix_ms();
+    let scope = calibration_scope(&record);
+    let previous_status = record.status.as_str().to_owned();
+    let previous_source_handle = record.runtime.source_handle.clone();
+    let previous_sink_seq = record.runtime.applied.seq;
+    let previous_head = record.runtime.applied.last_handle.clone();
+    let next_generation = record.runtime.generation.saturating_add(1);
+    // Keep cumulative target statistics, but start a fresh source chain.
+    let applied = record.runtime.applied.clone();
+    let calibrations = {
+        let mut list = record.runtime.calibrations.clone();
+        list.push(CalibrationRecord {
+            generation: next_generation,
+            requested_at_ms: now,
+            confirmed_by: identity.to_owned(),
+            previous_status,
+            previous_source_handle,
+            previous_sink_seq,
+            previous_head,
+            scope: scope.clone(),
+        });
+        if list.len() > MAX_CALIBRATIONS {
+            let overflow = list.len() - MAX_CALIBRATIONS;
+            list.drain(0..overflow);
+        }
+        list
+    };
+    record.runtime = SyncRun {
+        generation: next_generation,
+        snapshot_id: format!("{}-g{next_generation}", record.id),
+        attempt: record.runtime.attempt,
+        active_job_id: None,
+        active_step: None,
+        pending: None,
+        source_handle: None,
+        applied,
+        base: BaseProgress::default(),
+        incremental: IncrementalStats::default(),
+        source_position: None,
+        source_finished_at_ms: None,
+        last_error: None,
+        pause_requested: false,
+        next_poll_at_ms: Some(now),
+        calibrations,
+        lag: LagStats {
+            state: "rebaselining".into(),
+            ..LagStats::default()
+        },
+    };
+    record.status = SyncStatus::Running;
+    record.updated_at_ms = now;
+    record.history_push(
+        now,
+        "calibration_started",
+        Some(format!(
+            "执行代次 {next_generation}：重读源快照作为新基线，目标端对账覆盖并删除多余键"
+        )),
+        None,
+    );
+    store_record(store, &record).map_err(|_| store_error())?;
+    tick(runtime, store);
+    let record = load_record(store, &params.sync_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(store_error)?;
+    Ok(record_value(runtime, &record))
+}
+
+// ---------------------------------------------------------------------------
+// Controller: ticks and batch transitions
+// ---------------------------------------------------------------------------
+
+fn error_from_job(event: &Value, step: ActiveStep, now: u64) -> SyncError {
+    let (code, path, message) = parse_job_error(&event["error"]);
+    SyncError {
+        code,
+        path,
+        message,
+        job_id: event["job_id"].as_str().map(str::to_owned),
+        step: Some(step.code().to_owned()),
+        at_ms: now,
+    }
+}
+
+fn fail_record(record: &mut SyncRecord, error: SyncError, now: u64) {
+    record.status = SyncStatus::Failed;
+    record.runtime.active_job_id = None;
+    record.runtime.active_step = None;
+    record.runtime.next_poll_at_ms = None;
+    record.runtime.pause_requested = false;
+    record.runtime.last_error = Some(error.clone());
+    if let Some(pending) = record.runtime.pending.as_ref()
+        && pending.kind != BatchKind::Incremental
+    {
+        record.runtime.base.state = "failed".into();
+    }
+    record.updated_at_ms = now;
+    record.history_push(
+        now,
+        "sync_failed",
+        Some(format!(
+            "{} {}",
+            error.code,
+            error.message.clone().unwrap_or_default()
+        )),
+        error.job_id.as_deref(),
+    );
+}
+
+fn job_id_for(record: &SyncRecord, attempt: u64, step: ActiveStep) -> String {
+    format!(
+        "s-{}-{}-{attempt}-{}",
+        record.id,
+        record.runtime.generation,
+        step.code()
+    )
+}
+
+fn build_source_submit(
+    runtime: &Runtime,
+    record: &SyncRecord,
+    step: ActiveStep,
+) -> Result<crate::plugin::PluginRun, ApiError> {
+    let source = record
+        .source
+        .clone()
+        .ok_or_else(|| required_field("/source"))?;
+    let config = if step == ActiveStep::SourceBase {
+        source_base_config(record)
+    } else {
+        let cdc = record.runtime.source_handle.as_deref().ok_or_else(|| {
+            ApiError::failed("sync_missing_source_handle")
+                .message("缺少可续读的源句柄，无法增量轮询。")
+        })?;
+        source_incremental_config(record, cdc)
+    };
+    let payload = RunPayload {
+        operation: Some("snapshot".into()),
+        config,
+        input: json!({"snapshotId": record.runtime.snapshot_id}),
+    };
+    runtime
+        .prepare_run(&source.plugin.id, &source.plugin.version, &payload)
+        .map_err(|error| plugin_error_at(error, "source"))
+}
+
+fn build_sink_submit(
+    runtime: &Runtime,
+    record: &SyncRecord,
+    pending: &PendingBatch,
+) -> Result<crate::plugin::PluginRun, ApiError> {
+    let target = record
+        .target
+        .clone()
+        .ok_or_else(|| required_field("/target"))?;
+    let operation = match pending.kind {
+        BatchKind::Rebase => "rebase",
+        _ => "apply",
+    };
+    let payload = RunPayload {
+        operation: Some(operation.into()),
+        config: target_config(record),
+        input: json!({"batch": pending.handle}),
+    };
+    runtime
+        .prepare_run(&target.plugin.id, &target.plugin.version, &payload)
+        .map_err(|error| plugin_error_at(error, "target"))
+}
+
+fn schedule_next(
+    runtime: &Runtime,
+    store: &Store,
+    record: &mut SyncRecord,
+    now: u64,
+) -> Result<(), ApiError> {
+    if record.runtime.active_job_id.is_some() {
+        return Ok(());
+    }
+    if let Some(pending) = record.runtime.pending.clone() {
+        let run = build_sink_submit(runtime, record, &pending)?;
+        let step = match pending.kind {
+            BatchKind::Base => ActiveStep::SinkBase,
+            BatchKind::Rebase => ActiveStep::SinkRebase,
+            BatchKind::Incremental => ActiveStep::SinkIncremental,
+        };
+        return submit_next(runtime, store, record, step, run, now);
+    }
+    if record.status == SyncStatus::Pausing || record.runtime.pause_requested {
+        record.status = SyncStatus::Paused;
+        record.runtime.pause_requested = false;
+        record.runtime.next_poll_at_ms = None;
+        record.updated_at_ms = now;
+        record.history_push(now, "paused", Some("已在批次边界暂停".into()), None);
+        store_record(store, record).map_err(|_| store_error())?;
+        return Ok(());
+    }
+    if record.status != SyncStatus::Running {
+        return Ok(());
+    }
+    if record.mode == SyncMode::SnapshotOnly && record.runtime.base.state == "done" {
+        record.status = SyncStatus::Completed;
+        record.runtime.next_poll_at_ms = None;
+        record.updated_at_ms = now;
+        record.history_push(now, "completed", Some("仅快照同步完成".into()), None);
+        store_record(store, record).map_err(|_| store_error())?;
+        return Ok(());
+    }
+    let step = if record.runtime.base.state == "pending" {
+        ActiveStep::SourceBase
+    } else if record.mode.includes_incremental() {
+        if record.runtime.next_poll_at_ms.is_some_and(|at| at > now) {
+            return Ok(());
+        }
+        ActiveStep::SourceIncremental
+    } else {
+        return Ok(());
+    };
+    let run = build_source_submit(runtime, record, step)?;
+    submit_next(runtime, store, record, step, run, now)
+}
+
+fn submit_next(
+    runtime: &Runtime,
+    store: &Store,
+    record: &mut SyncRecord,
+    step: ActiveStep,
+    run: crate::plugin::PluginRun,
+    now: u64,
+) -> Result<(), ApiError> {
+    record.runtime.attempt = record.runtime.attempt.saturating_add(1);
+    let attempt = record.runtime.attempt;
+    let job_id = job_id_for(record, attempt, step);
+    record.runtime.active_job_id = Some(job_id.clone());
+    record.runtime.active_step = Some(step);
+    record.updated_at_ms = now;
+    record.history_push(now, "job_submitted", None, Some(&job_id));
+    store_record(store, record).map_err(|_| store_error())?;
+    match submit_run(runtime, record, &job_id, run) {
+        Ok(_) => Ok(()),
+        Err(reason) => {
+            let error = SyncError {
+                code: reason,
+                path: None,
+                message: Some("同步子作业提交被拒绝。".into()),
+                job_id: Some(job_id),
+                step: Some(step.code().to_owned()),
+                at_ms: now,
+            };
+            record.status = SyncStatus::Failed;
+            record.runtime.active_job_id = None;
+            record.runtime.active_step = None;
+            record.runtime.next_poll_at_ms = None;
+            record.runtime.last_error = Some(error.clone());
+            record.updated_at_ms = now;
+            record.history_push(
+                now,
+                "sync_failed",
+                Some(format!(
+                    "{} {}",
+                    error.code,
+                    error.message.clone().unwrap_or_default()
+                )),
+                error.job_id.as_deref(),
+            );
+            store_record(store, record).map_err(|_| store_error())?;
+            Ok(())
+        }
+    }
+}
+
+fn as_u64(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(Value::as_u64)
+}
+
+fn parse_handle(value: &Value, key: &str) -> Option<String> {
+    let handle = value.get(key).and_then(Value::as_str)?;
+    (handle.len() == 32
+        && handle
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+    .then(|| handle.to_owned())
+}
+
+fn process_source_result(
+    record: &mut SyncRecord,
+    step: ActiveStep,
+    result: &Value,
+    now: u64,
+) -> Result<(), String> {
+    let snapshot = result
+        .get("snapshot")
+        .ok_or_else(|| "invalid_source_result".to_owned())?;
+    let handle =
+        parse_handle(snapshot, "handle").ok_or_else(|| "invalid_source_handle".to_owned())?;
+    let parent = snapshot.get("parent").and_then(Value::as_str);
+    let base = snapshot.get("base");
+    let transactions = as_u64(snapshot, "transactions").unwrap_or(0);
+    let changes = as_u64(snapshot, "changes").unwrap_or(0);
+    let position = snapshot.get("position").cloned();
+    let rebase = record
+        .runtime
+        .calibrations
+        .last()
+        .is_some_and(|calibration| calibration.generation == record.runtime.generation);
+    let run = &mut record.runtime;
+    run.source_finished_at_ms = Some(now);
+    if let Some(position) = &position {
+        run.source_position = Some(position.clone());
+    }
+    match step {
+        ActiveStep::SourceBase => {
+            if parent.is_some() {
+                return Err("unexpected_source_parent".into());
+            }
+            let base = base.ok_or_else(|| "invalid_source_base".to_owned())?;
+            let rows = as_u64(base, "rowCount").unwrap_or(0);
+            let shards = as_u64(snapshot, "shardCount").unwrap_or(0);
+            let merged = base.get("merged");
+            run.base.state = "done_source".into();
+            run.base.rows_read = Some(rows);
+            run.base.shards = Some(shards);
+            run.base.transactions = merged.and_then(|merged| as_u64(merged, "transactions"));
+            run.base.merged_changes = merged.and_then(|merged| as_u64(merged, "changes"));
+            run.source_handle = Some(handle.clone());
+            run.pending = Some(PendingBatch {
+                kind: if rebase {
+                    BatchKind::Rebase
+                } else {
+                    BatchKind::Base
+                },
+                handle,
+                parent: None,
+                changes: 0,
+                transactions: 0,
+                rows,
+                shards,
+                position,
+                source_finished_at_ms: now,
+            });
+            record.history_push(
+                now,
+                "source_batch_ready",
+                Some(if rebase {
+                    format!("校准基线 {rows} 行 / {shards} 片，等待目标端对账覆盖")
+                } else {
+                    format!("全量基线 {rows} 行 / {shards} 片，等待写入目标")
+                }),
+                None,
+            );
+        }
+        ActiveStep::SourceIncremental => {
+            if parent != run.source_handle.as_deref() {
+                return Err("source_parent_mismatch".into());
+            }
+            run.source_handle = Some(handle.clone());
+            run.pending = Some(PendingBatch {
+                kind: BatchKind::Incremental,
+                handle: handle.clone(),
+                parent: parent.map(str::to_owned),
+                changes,
+                transactions,
+                rows: 0,
+                shards: 0,
+                position,
+                source_finished_at_ms: now,
+            });
+            run.lag.state = "catching_up".into();
+            run.lag.backlog_batches = 1;
+            run.lag.backlog_changes = changes;
+            run.lag.end_to_end_lag_ms = None;
+            record.history_push(
+                now,
+                "source_batch_ready",
+                Some(format!(
+                    "增量源批次：{transactions} 个事务、{changes} 条变更，等待写入目标"
+                )),
+                None,
+            );
+        }
+        _ => return Err("unexpected_source_step".into()),
+    }
+    Ok(())
+}
+
+fn process_sink_result(
+    record: &mut SyncRecord,
+    pending: PendingBatch,
+    result: &Value,
+    now: u64,
+) -> Result<(), String> {
+    let sink = result
+        .get("sink")
+        .ok_or_else(|| "invalid_sink_result".to_owned())?;
+    let handle = sink
+        .get("handle")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "invalid_sink_handle".to_owned())?;
+    if handle != pending.handle {
+        return Err("sink_handle_mismatch".into());
+    }
+    let applied = sink
+        .get("applied")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let already = sink
+        .get("alreadyApplied")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !applied && !already {
+        return Err("sink_not_applied".into());
+    }
+    let seq = as_u64(sink, "seq").unwrap_or(0);
+    let run = &mut record.runtime;
+    let new_seq = run.applied.last_result_seq != Some(seq);
+    if new_seq {
+        run.applied.last_result_seq = Some(seq);
+        run.applied.batches = run.applied.batches.saturating_add(1);
+        run.applied.rows = run
+            .applied
+            .rows
+            .saturating_add(as_u64(sink, "rows").unwrap_or(0));
+        run.applied.written = run
+            .applied
+            .written
+            .saturating_add(as_u64(sink, "written").unwrap_or(0));
+        run.applied.deleted = run
+            .applied
+            .deleted
+            .saturating_add(as_u64(sink, "deleted").unwrap_or(0));
+        run.applied.transactions = run
+            .applied
+            .transactions
+            .saturating_add(as_u64(sink, "transactions").unwrap_or(0));
+        run.applied.schema_version =
+            as_u64(sink, "schemaVersion").unwrap_or(run.applied.schema_version);
+        run.applied.last_handle = Some(pending.handle.clone());
+        run.applied.last_commit_at_ms = Some(now);
+    }
+    run.applied.seq = seq;
+    match pending.kind {
+        BatchKind::Base | BatchKind::Rebase => {
+            run.base.state = "done".into();
+            run.base.rows_read = Some(run.base.rows_read.unwrap_or(pending.rows));
+            run.base.shards = Some(run.base.shards.unwrap_or(pending.shards));
+            run.base.completed_at_ms = Some(now);
+            run.lag.state = if record.mode.includes_incremental() {
+                "idle".into()
+            } else {
+                "disabled".into()
+            };
+            run.lag.backlog_batches = 0;
+            run.lag.backlog_changes = 0;
+            run.lag.end_to_end_lag_ms = None;
+            run.lag.measured_at_ms = Some(now);
+            run.next_poll_at_ms = Some(now);
+            record.history_push(
+                now,
+                "base_applied",
+                Some(format!(
+                    "目标第 {seq} 批：写入 {} 行、删除 {} 行{}",
+                    as_u64(sink, "written").unwrap_or(0),
+                    as_u64(sink, "deleted").unwrap_or(0),
+                    if pending.kind == BatchKind::Rebase {
+                        "（校准新基线）"
+                    } else {
+                        ""
+                    }
+                )),
+                None,
+            );
+        }
+        BatchKind::Incremental => {
+            if new_seq {
+                run.incremental.batches = run.incremental.batches.saturating_add(1);
+                if pending.changes > 0 {
+                    run.incremental.transactions = run
+                        .incremental
+                        .transactions
+                        .saturating_add(pending.transactions);
+                    run.incremental.changes =
+                        run.incremental.changes.saturating_add(pending.changes);
+                } else {
+                    run.incremental.empty_batches = run.incremental.empty_batches.saturating_add(1);
+                }
+                run.incremental.last_batch_changes = pending.changes;
+                run.incremental.last_batch_transactions = pending.transactions;
+                run.incremental.last_batch_at_ms = Some(now);
+            }
+            run.lag.backlog_batches = 0;
+            run.lag.backlog_changes = 0;
+            run.lag.measured_at_ms = Some(now);
+            if pending.changes > 0 {
+                run.lag.state = "healthy".into();
+                run.lag.end_to_end_lag_ms = Some(now.saturating_sub(pending.source_finished_at_ms));
+                run.lag.last_end_to_end_lag_ms = run.lag.end_to_end_lag_ms;
+            } else {
+                run.lag.state = "idle".into();
+                run.lag.end_to_end_lag_ms = None;
+            }
+            run.next_poll_at_ms = Some(now.saturating_add(record.poll_interval_ms));
+            record.history_push(
+                now,
+                "incremental_applied",
+                Some(format!(
+                    "目标第 {seq} 批：{} 个事务、{} 条变更，写入 {}、删除 {}",
+                    pending.transactions,
+                    pending.changes,
+                    as_u64(sink, "written").unwrap_or(0),
+                    as_u64(sink, "deleted").unwrap_or(0)
+                )),
+                None,
+            );
+        }
+    }
+    record.runtime.pending = None;
+    Ok(())
+}
+
+fn tick_running(
+    runtime: &Runtime,
+    store: &Store,
+    record: &mut SyncRecord,
+    now: u64,
+) -> Result<(), ApiError> {
+    if record.status != SyncStatus::Running && record.status != SyncStatus::Pausing {
+        return Ok(());
+    }
+    let mut dirty = false;
+    if let Some(active_step) = record.runtime.active_step
+        && let Some(job_id) = record.runtime.active_job_id.clone()
+    {
+        let event = runtime
+            .execute(Command::Status(job_id.clone()))
+            .unwrap_or(Value::Null);
+        if event["event"] == "rejected" {
+            if event["reason"].as_str() == Some("job_not_found") {
+                // The record was saved before submitting; a crash may have left
+                // no scheduler job behind. Rebuild the same control step with a
+                // fresh attempt; completed job results are still idempotent.
+                record.runtime.active_job_id = None;
+                record.runtime.active_step = None;
+                record.runtime.attempt = record.runtime.attempt.saturating_add(1);
+                dirty = true;
+            }
+        } else if event["event"] == "job" {
+            match event["state"].as_str() {
+                Some("Completed") => {
+                    let result = event.get("result").cloned().unwrap_or(Value::Null);
+                    record.runtime.active_job_id = None;
+                    record.runtime.active_step = None;
+                    let outcome = if active_step.is_source() {
+                        match process_source_result(record, active_step, &result, now) {
+                            Ok(()) => Ok(()),
+                            Err(code) => Err(SyncError {
+                                code,
+                                path: None,
+                                message: Some("源端成功响应不符合同步协议，已停止推进。".into()),
+                                job_id: Some(job_id.clone()),
+                                step: Some(active_step.code().to_owned()),
+                                at_ms: now,
+                            }),
+                        }
+                    } else {
+                        let pending = record.runtime.pending.clone().ok_or_else(|| SyncError {
+                            code: "sync_missing_pending_batch".into(),
+                            path: None,
+                            message: Some("缺少待写入的目标批次记录。".into()),
+                            job_id: Some(job_id.clone()),
+                            step: Some(active_step.code().to_owned()),
+                            at_ms: now,
+                        });
+                        match pending {
+                            Ok(pending) => match process_sink_result(record, pending, &result, now)
+                            {
+                                Ok(()) => Ok(()),
+                                Err(code) => Err(SyncError {
+                                    code,
+                                    path: None,
+                                    message: Some(
+                                        "目标端成功响应不符合同步协议，已停止推进。".into(),
+                                    ),
+                                    job_id: Some(job_id.clone()),
+                                    step: Some(active_step.code().to_owned()),
+                                    at_ms: now,
+                                }),
+                            },
+                            Err(error) => Err(error),
+                        }
+                    };
+                    if let Err(error) = outcome {
+                        fail_record(record, error, now);
+                    }
+                    dirty = true;
+                }
+                Some("Failed") | Some("Cancelled") => {
+                    let mut error = error_from_job(&event, active_step, now);
+                    if event["state"] == "Cancelled" {
+                        error.code = "cancelled".into();
+                    }
+                    fail_record(record, error, now);
+                    dirty = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if dirty {
+        record.updated_at_ms = now;
+        store_record(store, record).map_err(|_| store_error())?;
+    }
+    if record.status == SyncStatus::Failed {
+        return Ok(());
+    }
+    if let Err(error) = schedule_next(runtime, store, record, now) {
+        let sync_error = SyncError {
+            code: error.code.clone(),
+            path: error.path.clone(),
+            message: error
+                .message
+                .clone()
+                .or_else(|| Some("无法准备下一同步步骤。".into())),
+            job_id: None,
+            step: record
+                .runtime
+                .active_step
+                .map(|step| step.code().to_owned()),
+            at_ms: now,
+        };
+        fail_record(record, sync_error, now);
+        store_record(store, record).map_err(|_| store_error())?;
+    }
+    Ok(())
+}
+
+/// Drive draft checks and running sync tasks. Safe to call between requests
+/// and after sync mutations; every transition is persisted before a job is
+/// submitted or a sleep/poll interval starts.
+pub(crate) fn tick(runtime: &Runtime, store: &mut Store) {
+    if runtime.role != crate::Role::Coordinator || !runtime.has_dispatch() {
+        return;
+    }
+    let Ok(records) = load_all(store) else {
+        return;
+    };
+    let now = unix_ms();
+    for mut record in records {
+        let changed = match record.status {
+            SyncStatus::Draft => tick_checks(runtime, &mut record, now),
+            // tick_running persists its own transitions.
+            SyncStatus::Running | SyncStatus::Pausing => {
+                let _ = tick_running(runtime, store, &mut record, now);
+                false
+            }
+            _ => false,
+        };
+        if changed {
+            let _ = store_record(store, &record);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dispatch::{AlgorithmRef, Priority};
+
+    fn endpoint(profile: &str) -> Endpoint {
+        Endpoint {
+            plugin: SyncPluginRef {
+                id: "org.example.connector".into(),
+                version: "1.0.0".into(),
+                digest: None,
+            },
+            config: json!({"profile": profile}),
+        }
+    }
+
+    fn column(name: &str, kind: &str, native: &str, primary: bool) -> Value {
+        json!({
+            "name": name, "type": kind, "native": native,
+            "nullable": !primary, "primary": primary
+        })
+    }
+
+    fn draft() -> SyncRecord {
+        let mut record = SyncRecord::new("orders-sync", "admin", 100);
+        record.revision = 1;
+        record.worker_id = Some("worker-a".into());
+        record.source = Some(endpoint("reader"));
+        record.target = Some(endpoint("writer"));
+        record.table = Some("orders".into());
+        record
+    }
+
+    fn with_checks(record: &mut SyncRecord, source_schema: Value, target_columns: Value) {
+        record.checks.connection_key = Some(connection_key(record));
+        record.checks.config_key = Some(scope_key(record));
+        record.checks.tables_cache = Some(json!(["orders"]));
+        record.checks.source = Some(CheckState {
+            state: CheckStatus::Ok,
+            job_id: "sc-source".into(),
+            wait_reason: None,
+            checked_at_ms: Some(200),
+            result: Some(json!({
+                "schema": source_schema,
+                "preflight": {
+                    "version": "8.0.46", "format": "ROW", "rowImage": "FULL",
+                    "rowMetadata": "FULL", "checksum": "CRC32",
+                    "retentionSeconds": 86400, "low": {"file": "mysql-bin.000001", "offset": 4}
+                }
+            })),
+            error: None,
+        });
+        record.checks.target = Some(CheckState {
+            state: CheckStatus::Ok,
+            job_id: "sc-target".into(),
+            wait_reason: None,
+            checked_at_ms: Some(200),
+            result: Some(json!({"sink": {
+                "connected": true, "table": "orders", "tableExists": true,
+                "columns": target_columns, "hasExistingRows": true, "ledger": null
+            }})),
+            error: None,
+        });
+    }
+
+    #[test]
+    fn type_narrowing_flags_length_precision_and_key_range_reductions() {
+        let source = column("amount", "string", "decimal(10,2)", false);
+        assert!(!type_narrowing(&source, &source));
+        assert!(type_narrowing(
+            &source,
+            &column("amount", "string", "decimal(6,2)", false)
+        ));
+        assert!(!type_narrowing(
+            &source,
+            &column("amount", "string", "decimal(12,2)", false)
+        ));
+        let text = column("note", "string", "varchar(50)", false);
+        assert!(type_narrowing(
+            &text,
+            &column("note", "string", "varchar(20)", false)
+        ));
+        assert!(!type_narrowing(
+            &text,
+            &column("note", "string", "varchar(80)", false)
+        ));
+        let id = column("id", "integer", "bigint", true);
+        assert!(type_narrowing(&id, &column("id", "integer", "int", true)));
+        assert!(!type_narrowing(
+            &id,
+            &column("id", "integer", "bigint unsigned", true)
+        ));
+    }
+
+    #[test]
+    fn mapping_detects_matches_narrowing_missing_and_extra_target_columns() {
+        let mut record = draft();
+        let source = json!([
+            column("id", "integer", "bigint", true),
+            column("amount", "string", "decimal(10,2)", false),
+            column("note", "string", "varchar(50)", false)
+        ]);
+        with_checks(&mut record, source.clone(), source.clone());
+        let matched = analyze_mapping(&record);
+        assert_eq!(matched.value["status"], "matched");
+        assert_eq!(matched.value["matchedColumns"], 3);
+        assert!(matched.blockers.is_empty());
+
+        let mut narrowed = source.clone();
+        narrowed[1] = column("amount", "string", "decimal(6,2)", false);
+        with_checks(&mut record, source.clone(), narrowed);
+        let narrowed = analyze_mapping(&record);
+        assert_eq!(narrowed.value["status"], "mismatch");
+        assert_eq!(narrowed.value["columns"][1]["status"], "type_narrowing");
+        assert_eq!(narrowed.value["columns"][1]["typeNarrowing"], true);
+        assert!(
+            narrowed
+                .blockers
+                .iter()
+                .any(|blocker| blocker["code"] == "target_column_narrowed")
+        );
+
+        let mut missing_columns = source.as_array().unwrap().clone();
+        missing_columns.truncate(2);
+        missing_columns.push(column("memo", "string", "varchar(20)", false));
+        let missing = Value::Array(missing_columns);
+        with_checks(&mut record, source.clone(), missing);
+        let missing = analyze_mapping(&record);
+        assert_eq!(missing.value["status"], "mismatch");
+        assert_eq!(missing.value["columns"][2]["status"], "missing_target");
+        assert_eq!(missing.value["extraTargetColumns"], json!(["memo"]));
+        let codes: Vec<_> = missing
+            .blockers
+            .iter()
+            .filter_map(|blocker| blocker["code"].as_str())
+            .collect();
+        assert!(codes.contains(&"target_column_missing"));
+        assert!(codes.contains(&"target_extra_columns"));
+    }
+
+    #[test]
+    fn wizard_requires_connection_test_table_mapping_and_mode_preflight() {
+        let mut record = draft();
+        let wizard = wizard_view(&record);
+        assert_eq!(wizard["currentStep"], 1);
+        assert_eq!(wizard["readyToStart"], false);
+        assert_eq!(wizard["blockers"][0]["code"], "connection_test_required");
+
+        let source = json!([
+            column("id", "integer", "bigint", true),
+            column("amount", "string", "decimal(10,2)", false),
+            column("note", "string", "varchar(50)", false)
+        ]);
+        with_checks(&mut record, source.clone(), source.clone());
+        let wizard = wizard_view(&record);
+        assert_eq!(wizard["currentStep"], 4);
+        assert_eq!(wizard["steps"][0]["status"], "completed");
+        assert_eq!(wizard["steps"][1]["status"], "completed");
+        assert_eq!(wizard["steps"][2]["status"], "completed");
+        assert_eq!(wizard["steps"][3]["status"], "current");
+        assert!(
+            wizard["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|blocker| blocker["code"] == "mapping_unconfirmed")
+        );
+        record.mapping.confirmed = true;
+        let wizard = wizard_view(&record);
+        assert_eq!(wizard["readyToStart"], true);
+        assert_eq!(wizard["currentStep"], 5);
+
+        // Changing table keeps the connection proof but requires a fresh scope check.
+        let old_connection = connection_key(&record);
+        let old_scope = scope_key(&record);
+        record.table = Some("invoices".into());
+        assert_eq!(connection_key(&record), old_connection);
+        assert_ne!(scope_key(&record), old_scope);
+        let wizard = wizard_view(&record);
+        assert_eq!(wizard["currentStep"], 2);
+        assert!(
+            wizard["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|blocker| blocker["code"] == "table_check_required")
+        );
+
+        // Incremental mode refuses preflight without FULL metadata/CRC32.
+        record.table = Some("orders".into());
+        record
+            .checks
+            .source
+            .as_mut()
+            .unwrap()
+            .result
+            .as_mut()
+            .unwrap()["preflight"]["rowMetadata"] = json!("MINIMAL");
+        record.mapping.confirmed = true;
+        let wizard = wizard_view(&record);
+        assert_eq!(wizard["readyToStart"], false);
+        assert_eq!(wizard["steps"][2]["status"], "current");
+        assert!(
+            wizard["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|blocker| blocker["code"] == "incremental_not_ready")
+        );
+    }
+
+    #[test]
+    fn calibration_scope_is_explicit_about_destructive_target_changes() {
+        let mut record = draft();
+        record.status = SyncStatus::Failed;
+        record.runtime.generation = 2;
+        record.runtime.source_handle = Some("a".repeat(32));
+        record.runtime.applied.seq = 7;
+        record.runtime.applied.last_handle = Some("b".repeat(32));
+        let scope = calibration_scope(&record);
+        assert_eq!(scope["action"], "rebuild_baseline");
+        assert_eq!(scope["affectedTable"], "orders");
+        assert_eq!(scope["source"]["readsAllRows"], true);
+        assert_eq!(scope["source"]["newSnapshotId"], "orders-sync-g3");
+        assert_eq!(scope["target"]["overwritesMatchingKeys"], true);
+        assert_eq!(scope["target"]["deletesExtraTargetRows"], true);
+        assert_eq!(scope["target"]["destructive"], true);
+        assert_eq!(scope["lineage"]["previousGeneration"], 2);
+        assert_eq!(scope["lineage"]["previousAppliedSeq"], 7);
+        assert_eq!(scope["lineage"]["oldHandlesRemainStale"], true);
+        assert!(scope["notAffected"].to_string().contains("危险结构变化"));
+        record.status = SyncStatus::Running;
+        assert_eq!(calibratable(&record).unwrap_err().code, "sync_running");
+        record.status = SyncStatus::Completed;
+        assert_eq!(calibratable(&record).unwrap_err().code, "sync_completed");
+        record.status = SyncStatus::Paused;
+        assert!(calibratable(&record).is_ok());
+        record.status = SyncStatus::Draft;
+        assert_eq!(calibratable(&record).unwrap_err().code, "sync_not_started");
+    }
+
+    #[test]
+    fn scheduling_is_always_pinned_to_the_chosen_worker_and_validated() {
+        let mut record = draft();
+        record.scheduling.pool = "default".into();
+        record.scheduling.per_unit = crate::dispatch::UnitResources::default();
+        record.scheduling.priority = Priority::High;
+        record.scheduling.algorithm = AlgorithmRef::default();
+        let effective = effective_scheduling(&record);
+        assert_eq!(effective.placement.mode, PlacementMode::Required);
+        assert_eq!(effective.placement.worker_ids, vec!["worker-a".to_owned()]);
+        assert_eq!(effective.priority, Priority::High);
+        assert!(effective.per_unit.valid());
+    }
+
+    #[test]
+    fn idle_lag_does_not_reuse_idle_time_as_latency() {
+        let mut record = draft();
+        record.runtime.lag.state = "idle".into();
+        record.runtime.lag.end_to_end_lag_ms = None;
+        record.runtime.lag.last_end_to_end_lag_ms = Some(321);
+        let lag = record.runtime.lag_state();
+        assert_eq!(lag.state, "idle");
+        assert_eq!(lag.end_to_end_lag_ms, None);
+        assert_eq!(lag.last_end_to_end_lag_ms, Some(321));
+
+        record.runtime.pending = Some(PendingBatch {
+            kind: BatchKind::Incremental,
+            handle: "c".repeat(32),
+            parent: Some("d".repeat(32)),
+            changes: 4,
+            transactions: 2,
+            rows: 0,
+            shards: 0,
+            position: None,
+            source_finished_at_ms: 500,
+        });
+        let lag = record.runtime.lag_state();
+        assert_eq!(lag.state, "catching_up");
+        assert_eq!(lag.backlog_batches, 1);
+        assert_eq!(lag.backlog_changes, 4);
+        assert_eq!(lag.end_to_end_lag_ms, None);
+        assert_eq!(lag.last_end_to_end_lag_ms, Some(321));
+    }
+}

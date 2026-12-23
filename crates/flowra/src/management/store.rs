@@ -8,7 +8,7 @@ use std::time::Duration;
 const APPLICATION_ID: i64 = 1_179_406_170;
 
 pub(crate) struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
     checkpoints: Option<CheckpointCoordinator>,
 }
 
@@ -178,8 +178,16 @@ impl Store {
                         record TEXT NOT NULL,
                         PRIMARY KEY (task_id, version)
                     );
+                    CREATE TABLE sync_tasks (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX sync_tasks_updated ON sync_tasks(updated_at_ms DESC, id);
                     PRAGMA application_id=1179406170;
-                    PRAGMA user_version=3;
+                    PRAGMA user_version=4;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot initialize management store")?;
@@ -205,7 +213,15 @@ impl Store {
                         record TEXT NOT NULL,
                         PRIMARY KEY (task_id, version)
                     );
-                    PRAGMA user_version=3;
+                    CREATE TABLE IF NOT EXISTS sync_tasks (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS sync_tasks_updated ON sync_tasks(updated_at_ms DESC, id);
+                    PRAGMA user_version=4;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
@@ -223,12 +239,36 @@ impl Store {
                         record TEXT NOT NULL,
                         PRIMARY KEY (task_id, version)
                     );
-                    PRAGMA user_version=3;
+                    CREATE TABLE IF NOT EXISTS sync_tasks (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS sync_tasks_updated ON sync_tasks(updated_at_ms DESC, id);
+                    PRAGMA user_version=4;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
             }
-            (3, APPLICATION_ID) => {}
+            (3, APPLICATION_ID) => {
+                db.execute_batch(
+                    "BEGIN IMMEDIATE;
+                    CREATE TABLE IF NOT EXISTS sync_tasks (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS sync_tasks_updated ON sync_tasks(updated_at_ms DESC, id);
+                    PRAGMA user_version=4;
+                    COMMIT;",
+                )
+                .map_err(|_| "cannot migrate management store")?;
+            }
+            (4, APPLICATION_ID) => {}
             _ => return Err("unsupported management store version"),
         }
         let checkpoints = match checkpoint_dir {
@@ -1082,7 +1122,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let marker: i64 = db
             .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
             .unwrap();
@@ -1113,7 +1153,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let marker: i64 = db
             .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
             .unwrap();

@@ -1,10 +1,10 @@
 [plugin]
 id = "org.flowra.mysql.sink"
 name = "MySQL 幂等批写"
-version = "0.1.0"
+version = "0.2.0"
 type = "sink"
 category = "数据库"
-description = "MySQL 8.0 本地目标端，将源插件暂存的事务批次在单事务内写入目标表，并同事务记录批次账本、模式契约与结构变化。全量批次按主键对账删除目标多余行，增量批次按顺序先删除旧键再覆写新键，保留 NULL 与精确金额。相同句柄重试幂等返回 alreadyApplied；旧句柄、乱序分支与危险结构变化被拒绝。仅限隔离合成数据。"
+description = "MySQL 8.0 本地目标端，将源插件暂存的事务批次在单事务内写入目标表，并同事务记录批次账本、模式契约与结构变化。全量批次按主键对账删除目标多余行，增量批次按顺序先删除旧键再覆写新键，保留 NULL 与精确金额。相同句柄重试幂等返回 alreadyApplied；旧句柄、乱序分支与危险结构变化被拒绝。test 只读检查连接与表结构；rebase 仅供经确认的同步校准建立新基线。仅限隔离合成数据。"
 sdk_version = 1
 permissions = ["python-sink-v1"]
 output_level = "end_to_end_exactly_once"

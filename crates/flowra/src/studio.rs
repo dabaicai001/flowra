@@ -415,7 +415,11 @@ fn status_for(value: &Value) -> u16 {
         Some("conflict") => 409,
         _ => match value["error"]["code"].as_str() {
             Some(
-                "resource_not_found" | "run_not_found" | "operation_not_found" | "draft_not_found",
+                "resource_not_found"
+                | "run_not_found"
+                | "operation_not_found"
+                | "draft_not_found"
+                | "sync_not_found",
             ) => 404,
             _ => 500,
         },
@@ -669,6 +673,122 @@ fn serve_api(stream: &mut TcpStream, studio: &Studio, request: &Request) -> std:
                 &rid,
             )
         }
+        ("GET", ["api", "v1", "syncs"]) => {
+            let filter = match query_string("filter") {
+                Some(filter) => {
+                    let mut map = serde_json::Map::new();
+                    for pair in filter.split(',').filter(|pair| !pair.is_empty()) {
+                        if let Some((key, value)) = pair.split_once('=') {
+                            map.insert(key.to_owned(), json!(value));
+                        }
+                    }
+                    Value::Object(map)
+                }
+                None => json!({}),
+            };
+            call_with(
+                &client,
+                "resources.list",
+                json!({
+                    "resourceType":"sync",
+                    "cursor": query_string("cursor"),
+                    "limit": query_string("limit").and_then(|v| v.parse::<u32>().ok()),
+                    "filter": filter,
+                }),
+                &rid,
+            )
+        }
+        ("POST", ["api", "v1", "syncs"]) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            if !body.contains_key("syncId") {
+                body.insert("syncId".into(), json!(random_id("sync")));
+            }
+            input_response(
+                &client,
+                "syncs.save",
+                request_id.as_deref(),
+                Value::Object(body),
+                &rid,
+            )
+        }
+        ("GET", ["api", "v1", "syncs", id]) => call_with(
+            &client,
+            "resources.get",
+            json!({"resourceType":"sync","id": id}),
+            &rid,
+        ),
+        (
+            "POST",
+            [
+                "api",
+                "v1",
+                "syncs",
+                id,
+                action @ ("test" | "start" | "pause" | "resume"),
+            ],
+        ) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .or_else(|| request.headers.get("x-request-id").cloned());
+            let operation = format!("syncs.{action}");
+            input_response(
+                &client,
+                &operation,
+                request_id.as_deref(),
+                json!({"syncId": id}),
+                &rid,
+            )
+        }
+        ("POST", ["api", "v1", "syncs", id, "calibrate"]) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            let dry_run = body
+                .remove("dryRun")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            let confirm = body
+                .remove("confirm")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            let idempotency = if dry_run {
+                None
+            } else {
+                Some(request_id.unwrap_or_else(|| random_id("studio")))
+            };
+            let mut params = invoke_params(
+                "syncs.calibrate",
+                idempotency.as_deref(),
+                json!({"syncId": id}),
+            );
+            if dry_run {
+                params["dryRun"] = json!(true);
+            }
+            if let Some(token) = confirm {
+                params["confirm"] = json!(token);
+            }
+            call_with(&client, "invoke", params, &rid)
+        }
+        ("POST", ["api", "v1", "syncs", id, "diagnose"]) => call_with(
+            &client,
+            "invoke",
+            invoke_params("syncs.diagnose", None, json!({"syncId": id})),
+            &rid,
+        ),
         (_, ["api", "v1", ..]) => {
             json!({"ok": false, "error": {"code": "not_found", "kind": "failed", "retryable": false}})
         }

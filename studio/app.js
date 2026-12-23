@@ -30,6 +30,20 @@ const state = {
   banner: null,
   versionPrompt: null,
   loadingDraft: false,
+  syncs: [],
+  syncsError: null,
+  syncsLoading: false,
+  sync: null,
+  syncError: null,
+  syncLoading: false,
+  syncBusy: false,
+  syncForm: null,
+  syncFormDirty: false,
+  syncTableSearch: "",
+  syncCalibration: null,
+  syncDiagnosis: null,
+  syncPollTimer: null,
+  syncPluginLoading: false,
 };
 
 class ApiError extends Error {
@@ -85,6 +99,11 @@ const ICON_PATHS = {
   close: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
   info: "M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z",
   warning: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
+  sync: "M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z",
+  pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
+  replay: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
+  heal: "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z",
+  bug: "M20 8h-2.81c-.45-.78-1.07-1.45-1.82-1.96L17 4.41 15.59 3l-2.17 2.17C12.96 5.06 12.49 5 12 5s-.96.06-1.41.17L8.41 3 7 4.41l1.62 1.63C7.88 6.55 7.26 7.22 6.81 8H4v2h2.09c-.05.33-.09.66-.09 1v1H4v2h2v1c0 .34.04.67.09 1H4v2h2.81c1.04 1.79 2.97 3 5.19 3s4.15-1.21 5.19-3H20v-2h-2.09c.05-.33.09-.66.09-1v-1h2v-2h-2v-1c0-.34-.04-.67-.09-1H20V8zm-6 8h-4v-2h4v2zm0-4h-4v-2h4v2z",
 };
 
 function icon(name, size = 20) {
@@ -167,20 +186,28 @@ const api = {
   validate: (spec) => apiRequest("POST", "/api/v1/jobs/validate", spec),
   preview: (spec) => apiRequest("POST", "/api/v1/jobs/preview", spec),
   cancelRun: (runId, requestId) => apiRequest("POST", `/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { requestId }),
+  syncs: (cursor = null) => apiRequest("GET", `/api/v1/syncs?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
+  sync: (id) => apiRequest("GET", `/api/v1/syncs/${encodeURIComponent(id)}`),
+  saveSync: (payload) => apiRequest("POST", "/api/v1/syncs", payload),
+  syncAction: (id, action, body = {}) => apiRequest("POST", `/api/v1/syncs/${encodeURIComponent(id)}/${action}`, body),
 };
 
 function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, "");
   const [path, query = ""] = raw.split("?");
   const params = new URLSearchParams(query);
-  const view = ["builder", "drafts", "queue", "nodes"].includes(path) ? path : "builder";
-  return { view, draftId: params.get("draft"), nodeId: params.get("node") };
+  const view = ["builder", "drafts", "queue", "nodes", "syncs", "sync"].includes(path) ? path : "builder";
+  const stepText = params.get("step");
+  const stepNumber = stepText && /^[1-5]$/.test(stepText) ? Number(stepText) : null;
+  return { view, draftId: params.get("draft"), nodeId: params.get("node"), syncId: params.get("syncId"), step: stepNumber };
 }
 
-function routeHash(view, { draftId = null, nodeId = null } = {}) {
+function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = null } = {}) {
   const params = new URLSearchParams();
   if (draftId) params.set("draft", draftId);
   if (nodeId) params.set("node", nodeId);
+  if (syncId) params.set("syncId", syncId);
+  if (step) params.set("step", String(step));
   const query = params.toString();
   return `#/${view}${query ? `?${query}` : ""}`;
 }
@@ -365,7 +392,8 @@ function updateSession() {
 
 function updateNav() {
   document.querySelectorAll("[data-nav]").forEach((link) => {
-    const active = link.dataset.nav === state.route.view;
+    const active = link.dataset.nav === state.route.view
+      || (link.dataset.nav === "syncs" && state.route.view === "sync");
     if (link.dataset.nav === "builder") link.href = routeHash("builder", { draftId: state.draft?.id, nodeId: state.selectedNodeId });
     link.classList.toggle("active", active);
     if (active) link.setAttribute("aria-current", "page");
@@ -412,8 +440,12 @@ async function init() {
 }
 
 async function onRoute() {
+  stopSyncPolling();
   state.route = parseRoute();
   updateNav();
+  state.syncError = null;
+  state.syncDiagnosis = null;
+  state.syncCalibration = null;
   if (state.bootError) { render(); return; }
   try {
     if (state.route.view === "builder") {
@@ -463,6 +495,14 @@ async function onRoute() {
     } else if (state.route.view === "nodes") {
       await refreshNodes();
       render();
+    } else if (state.route.view === "syncs") {
+      await refreshSyncs();
+      render();
+      scheduleSyncsPoll();
+    } else if (state.route.view === "sync") {
+      await loadSyncRoute();
+      render();
+      scheduleSyncPoll();
     }
   } catch (error) {
     setBanner({ tone: "error", text: `加载失败：${error.code} ${error.message || ""}` });
@@ -494,7 +534,9 @@ function render() {
   if (state.route.view === "builder") renderBuilder();
   else if (state.route.view === "drafts") renderDrafts();
   else if (state.route.view === "queue") renderQueue();
-  else renderNodes();
+  else if (state.route.view === "nodes") renderNodes();
+  else if (state.route.view === "syncs") renderSyncs();
+  else renderSyncDetail();
   if (!canWrite()) {
     viewEl.querySelectorAll("#save-draft, #btn-preview, [data-testid=remove-node], [data-testid=new-draft], .draft-name-input, [data-testid=version-select], [data-testid=plugin-form] :is(input,select)").forEach((control) => {
       control.disabled = true;
@@ -1771,6 +1813,1099 @@ function renderNodes() {
     ));
   }
   viewEl.appendChild(grid);
+}
+
+/* ------------------------------- Sync ------------------------------- */
+
+const SYNC_MANAGED_SOURCE_FIELDS = new Set(["table", "cdc", "follow_seconds"]);
+
+function syncStatusLabel(status) {
+  return {
+    draft: "草稿", running: "运行中", pausing: "正在暂停", paused: "已暂停",
+    completed: "已完成", failed: "失败",
+  }[status] || status || "未知";
+}
+
+function syncStatusTone(status) {
+  return {
+    draft: "muted", running: "accent", pausing: "warn", paused: "warn",
+    completed: "ok", failed: "danger",
+  }[status] || "muted";
+}
+
+function syncModeLabel(mode) {
+  return mode === "snapshot_only" ? "仅快照" : "全量 + 实时增量";
+}
+
+function syncPhaseLabel(phase) {
+  return {
+    draft: "等待完成向导", snapshot: "建立全量基线", apply: "等待写入目标",
+    reconcile: "校准对账", incremental: "读取增量", idle: "轮询等待（空闲）",
+    pausing: "等待安全暂停点", paused: "已暂停", completed: "已完成", failed: "失败",
+  }[phase] || phase || "—";
+}
+
+function syncLagLabel(state) {
+  return {
+    unknown: "尚未测得", rebaselining: "正在重建基线", catching_up: "正在追平",
+    idle: "空闲（没有新事件）", healthy: "已同步", disabled: "仅快照，不启用增量",
+  }[state] || state || "—";
+}
+
+function syncLagTone(state) {
+  return { idle: "muted", healthy: "ok", catching_up: "warn", rebaselining: "info", disabled: "muted" }[state] || "muted";
+}
+
+function formatDuration(ms) {
+  if (ms === null || ms === undefined) return "—";
+  if (ms < 1000) return `${ms} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+function formatPosition(position) {
+  if (!position || typeof position !== "object") return "—";
+  if (position.file) return `${position.file}:${position.offset ?? "?"}`;
+  return JSON.stringify(position);
+}
+
+function pluginRefKey(ref) {
+  return ref ? `${ref.id}@${ref.version}` : "";
+}
+
+function parsePluginKey(key) {
+  const index = String(key || "").lastIndexOf("@");
+  if (index <= 0) return null;
+  return { id: key.slice(0, index), version: key.slice(index + 1) };
+}
+
+function syncRequestId(prefix) {
+  return `${prefix}-${randomHex(8)}`;
+}
+
+function syncPluginCandidates(side) {
+  const type = side === "source" ? "source" : "sink";
+  const permission = side === "source" ? "python-source-v1" : "python-sink-v1";
+  return (state.plugins || [])
+    .filter((plugin) => plugin.enabled && plugin.type === type && (plugin.permissions || []).includes(permission))
+    .sort((a, b) => `${a.id}@${a.version}`.localeCompare(`${b.id}@${b.version}`));
+}
+
+function defaultSyncPluginKey(type) {
+  const candidates = syncPluginCandidates(type);
+  return candidates.length ? pluginRefKey(candidates[candidates.length - 1]) : "";
+}
+
+function syncDisplayFields(side, detail) {
+  const fields = detail?.form?.fields || [];
+  return side === "source" ? fields.filter((field) => !SYNC_MANAGED_SOURCE_FIELDS.has(field.key)) : fields;
+}
+
+function syncDefaultConfig(side, detail) {
+  const config = {};
+  for (const field of syncDisplayFields(side, detail)) {
+    if (field.default !== undefined && field.default !== null) config[field.key] = field.default;
+  }
+  return config;
+}
+
+function stopSyncPolling() {
+  if (state.syncPollTimer) {
+    clearTimeout(state.syncPollTimer);
+    state.syncPollTimer = null;
+  }
+}
+
+async function refreshSyncs() {
+  state.syncsLoading = true;
+  try {
+    const response = await api.syncs();
+    state.syncs = response.result.items || [];
+    state.syncsError = null;
+  } catch (error) {
+    state.syncsError = error;
+  } finally {
+    state.syncsLoading = false;
+  }
+}
+
+function scheduleSyncsPoll() {
+  stopSyncPolling();
+  if (state.route.view !== "syncs") return;
+  state.syncPollTimer = setTimeout(async () => {
+    if (state.route.view !== "syncs") return;
+    const before = JSON.stringify(state.syncs);
+    try {
+      await refreshSyncs();
+      if (JSON.stringify(state.syncs) !== before) render();
+    } catch { /* offline state is shown by the next explicit refresh */ }
+    scheduleSyncsPoll();
+  }, 1600);
+}
+
+function scheduleSyncPoll() {
+  stopSyncPolling();
+  if (state.route.view !== "sync" || !state.sync) return;
+  const id = state.sync.id;
+  const pendingChecks = state.sync.status === "draft"
+    && (state.sync.checks?.source?.state === "pending" || state.sync.checks?.target?.state === "pending");
+  const delay = pendingChecks ? 350 : (state.sync.status === "draft" ? 2500 : 700);
+  state.syncPollTimer = setTimeout(async () => {
+    if (state.route.view !== "sync" || state.route.syncId !== id) return;
+    const before = JSON.stringify(state.sync);
+    try {
+      const response = await api.sync(id);
+      if (state.route.view !== "sync" || state.route.syncId !== id) return;
+      const fresh = response.result.resource || response.result;
+      if (JSON.stringify(fresh) !== before) {
+        state.sync = fresh;
+        if (state.sync.status !== "draft" && state.syncForm) state.syncForm = null;
+        render();
+      }
+    } catch (error) {
+      if (error.status === 404) {
+        state.syncError = error;
+        state.sync = null;
+        render();
+        return;
+      }
+    }
+    scheduleSyncPoll();
+  }, delay);
+}
+
+async function initSyncForm(record) {
+  const pluginDetails = [];
+  let sourceKey = record.source?.plugin ? pluginRefKey(record.source.plugin) : defaultSyncPluginKey("source");
+  let targetKey = record.target?.plugin ? pluginRefKey(record.target.plugin) : defaultSyncPluginKey("target");
+  for (const key of [sourceKey, targetKey]) {
+    const ref = parsePluginKey(key);
+    if (ref) {
+      try { await getPluginDetail(ref); } catch { /* rendered as unavailable */ }
+    }
+  }
+  const sourceDetail = state.pluginDetails.get(sourceKey) || null;
+  const targetDetail = state.pluginDetails.get(targetKey) || null;
+  const sourceConfig = { ...syncDefaultConfig("source", sourceDetail), ...(record.source?.config || {}) };
+  for (const key of SYNC_MANAGED_SOURCE_FIELDS) delete sourceConfig[key];
+  const targetConfig = { ...syncDefaultConfig("target", targetDetail), ...(record.target?.config || {}) };
+  state.syncForm = {
+    id: record.id,
+    revision: record.revision,
+    name: record.name || `同步 ${record.id}`,
+    workerId: record.workerId || state.nodes[0]?.id || "",
+    sourcePlugin: sourceKey,
+    targetPlugin: targetKey,
+    sourceConfig,
+    targetConfig,
+    table: record.table || "",
+    mode: record.mode || "full_and_incremental",
+    mappingConfirmed: Boolean(record.mapping?.confirmed),
+  };
+  state.syncFormDirty = false;
+  state.syncTableSearch = "";
+  void pluginDetails;
+}
+
+async function loadSyncRoute() {
+  const id = state.route.syncId;
+  if (!id) {
+    go("syncs", {}, true);
+    return;
+  }
+  if (!state.sync || state.sync.id !== id) {
+    state.syncLoading = true;
+    state.sync = null;
+    state.syncForm = null;
+    state.syncCalibration = null;
+    state.syncDiagnosis = null;
+  }
+  try {
+    const response = await api.sync(id);
+    if (state.route.syncId !== id) return;
+    state.sync = response.result.resource || response.result;
+    state.syncError = null;
+    if (!state.syncForm || state.syncForm.id !== id) {
+      await initSyncForm(state.sync);
+    } else if (state.sync.status === "draft" && !state.syncFormDirty) {
+      state.syncForm.revision = state.sync.revision;
+      state.syncForm.mappingConfirmed = Boolean(state.sync.mapping?.confirmed);
+    }
+  } catch (error) {
+    state.syncError = error;
+    if (error.status === 404) state.sync = null;
+  } finally {
+    state.syncLoading = false;
+  }
+}
+
+function syncFieldIssue(side, key) {
+  const path = `/${side}/config/${key}`;
+  const candidates = [];
+  if (state.syncError && state.syncError.path) candidates.push(state.syncError);
+  for (const blocker of state.sync?.wizard?.blockers || []) {
+    if (blocker.path) candidates.push({ code: blocker.code, path: blocker.path, message: blocker.message });
+  }
+  const check = side === "source" ? state.sync?.checks?.source : state.sync?.checks?.target;
+  if (check?.state === "error" && check.error?.path) {
+    candidates.push({ code: check.error.code, path: `/${side}${check.error.path}`, message: check.error.message });
+  }
+  return candidates.find((candidate) => candidate.path === path || candidate.path.startsWith(`${path}/`));
+}
+
+function syncStepBlockers(record, key) {
+  return (record.wizard?.blockers || []).filter((blocker) => blocker.step === key);
+}
+
+function syncCheckNotice(side, check) {
+  if (!check) return null;
+  const label = side === "source" ? "源端" : "目标端";
+  if (check.state === "pending") {
+    return h("div", { class: "notice info", "data-testid": `sync-${side}-check` },
+      h("span", { class: "spin", "aria-hidden": "true" }),
+      h("div", {}, h("strong", { text: `${label}正在检查… ` }),
+        check.waitReason ? `等待原因：${check.waitReason}` : "在指定 Worker 上执行只读连接测试。"));
+  }
+  if (check.state === "ok") {
+    const result = check.result || {};
+    let summary = `${label}连接成功。`;
+    if (side === "source") {
+      if (Array.isArray(result.tables)) {
+        summary = `源端连接成功，发现 ${result.tables.length} 张表（显示前 20 张）。`;
+      } else if (Array.isArray(result.schema) && result.schema.length) {
+        summary = `源端连接成功，读取到 ${result.schema.length} 个字段与预检信息。`;
+      }
+    } else if (result.sink) {
+      const sink = result.sink;
+      summary = sink.table
+        ? `目标端连接成功（MySQL ${sink.serverVersion || "8.0"}），表 ${sink.table} ${sink.tableExists ? "存在" : "不存在"}。`
+        : `目标端连接成功（MySQL ${sink.serverVersion || "8.0"}）。`;
+    }
+    return h("div", { class: "stack" },
+      h("div", { class: "notice ok", "data-testid": `sync-${side}-check` },
+        icon("check", 18), h("div", {}, h("strong", { text: summary }))),
+      h("details", { class: "sync-check-detail" },
+        h("summary", { text: "查看只读测试原始结果" }),
+        h("pre", { class: "sync-json", text: JSON.stringify(result, null, 2) })));
+  }
+  const error = check.error || {};
+  const details = [error.path, error.message].filter(Boolean).join(" · ");
+  return h("div", { class: "notice error", "data-testid": `sync-${side}-check` },
+    icon("warning", 18),
+    h("div", {}, h("strong", { text: `${label}检查失败 · ${error.code || "error"}` }),
+      details ? h("div", { class: "small", text: details }) : null));
+}
+
+function syncRenderPluginFields(side, detail) {
+  if (state.syncPluginLoading) return h("div", { class: "muted small", text: "正在读取插件表单…" });
+  if (!detail) return h("div", { class: "notice warn" }, h("div", {}, "该插件版本的表单不可用，请确认已安装并启用。"));
+  const fields = syncDisplayFields(side, detail);
+  const config = side === "source" ? state.syncForm.sourceConfig : state.syncForm.targetConfig;
+  if (!fields.length) return h("div", { class: "muted small", text: "该插件没有需要填写的字段。" });
+  const grid = h("div", { class: "form-grid" });
+  for (const field of fields) {
+    const raw = config[field.key] !== undefined && config[field.key] !== null
+      ? config[field.key] : (field.default ?? "");
+    const issue = syncFieldIssue(side, field.key);
+    const input = field.component === "number"
+      ? h("input", {
+          class: "input", type: "number", id: `sync-${side}-${field.key}`,
+          "data-testid": `sync-${side}-${field.key}`, value: raw,
+          onInput: (event) => {
+            state.syncFormDirty = true;
+            const value = event.target.value;
+            config[field.key] = value === "" ? "" : Number(value);
+          },
+        })
+      : h("input", {
+          class: "input", type: "text", id: `sync-${side}-${field.key}`,
+          "data-testid": `sync-${side}-${field.key}`, value: raw,
+          disabled: field.component === "secret-ref",
+          placeholder: field.component === "secret-ref" ? "凭证库未启用；请使用 Worker 私有连接别名" : "",
+          onInput: (event) => {
+            state.syncFormDirty = true;
+            config[field.key] = event.target.value;
+          },
+        });
+    grid.appendChild(h("div", { class: `field ${issue ? "invalid" : ""} ${field.key === "profile" ? "wide" : ""}` },
+      h("label", { for: `sync-${side}-${field.key}` },
+        field.label || field.key,
+        field.required ? h("span", { class: "req", title: "必填", text: "*" }) : null),
+      input,
+      issue
+        ? h("div", { class: "field-error", "data-testid": `sync-${side}-${field.key}-error`, text: `${issue.code}${issue.message ? ` · ${issue.message}` : ""}` })
+        : null));
+  }
+  return grid;
+}
+
+async function switchSyncPlugin(side, key) {
+  if (!state.syncForm || !key) return;
+  state.syncFormDirty = true;
+  state.syncError = null;
+  if (side === "source") state.syncForm.sourcePlugin = key;
+  else state.syncForm.targetPlugin = key;
+  state.syncPluginLoading = true;
+  render();
+  const ref = parsePluginKey(key);
+  let detail = null;
+  try { detail = ref ? await getPluginDetail(ref) : null; } catch { detail = null; }
+  state.syncPluginLoading = false;
+  if (side === "source") state.syncForm.sourceConfig = syncDefaultConfig("source", detail);
+  else state.syncForm.targetConfig = syncDefaultConfig("target", detail);
+  render();
+}
+
+function syncPluginSelect(side, currentKey) {
+  const candidates = syncPluginCandidates(side);
+  const select = h("select", {
+    "data-testid": `sync-${side}-plugin`,
+    onChange: (event) => { void switchSyncPlugin(side, event.target.value); },
+  });
+  const seen = new Set();
+  for (const plugin of candidates) {
+    const key = pluginRefKey(plugin);
+    seen.add(key);
+    select.appendChild(h("option", { value: key, selected: key === currentKey, text: `${plugin.name || plugin.id} · ${key}` }));
+  }
+  if (currentKey && !seen.has(currentKey)) {
+    select.appendChild(h("option", { value: currentKey, selected: true, text: `${currentKey}（当前）` }));
+  }
+  if (!select.options.length) select.appendChild(h("option", { value: "", text: "没有可用的已启用进程插件" }));
+  return select;
+}
+
+function syncWorkerSelect(currentWorker) {
+  const select = h("select", {
+    "data-testid": "sync-worker",
+    onChange: (event) => { state.syncFormDirty = true; state.syncForm.workerId = event.target.value; },
+  });
+  const seen = new Set();
+  for (const node of state.nodes || []) {
+    seen.add(node.id);
+    const plugins = (node.resources?.plugins || []).map((plugin) => `${plugin.id}@${plugin.version}`);
+    select.appendChild(h("option", {
+      value: node.id, selected: node.id === currentWorker,
+      text: `${node.id} · ${plugins.length} 个插件${node.pool ? ` · ${node.pool}` : ""}`,
+    }));
+  }
+  if (currentWorker && !seen.has(currentWorker)) {
+    select.appendChild(h("option", { value: currentWorker, selected: true, text: `${currentWorker}（当前离线或未注册）` }));
+  }
+  if (!select.options.length) select.appendChild(h("option", { value: "", text: "暂无在线 Worker" }));
+  return select;
+}
+
+function syncAvailableTables(record) {
+  const sourceResult = record.checks?.source?.result;
+  if (Array.isArray(sourceResult?.tables)) return sourceResult.tables;
+  if (Array.isArray(record.checks?.tablesCache)) return record.checks.tablesCache;
+  if (Array.isArray(sourceResult?.records)) return sourceResult.records.map((row) => row.table).filter(Boolean);
+  return [];
+}
+
+function buildSyncPayload() {
+  const form = state.syncForm;
+  const payload = {
+    syncId: state.sync.id,
+    expectedRevision: state.sync.revision,
+    name: (form.name || "").trim() || state.sync.name || state.sync.id,
+    mode: form.mode || state.sync.mode,
+    table: form.table || "",
+    mapping: { confirmed: Boolean(form.mappingConfirmed) },
+  };
+  if (form.workerId) payload.workerId = form.workerId;
+  const sourceRef = parsePluginKey(form.sourcePlugin);
+  if (sourceRef) payload.source = { plugin: sourceRef, config: openSyncConfig(form.sourceConfig) };
+  const targetRef = parsePluginKey(form.targetPlugin);
+  if (targetRef) payload.target = { plugin: targetRef, config: openSyncConfig(form.targetConfig) };
+  return payload;
+}
+
+function openSyncConfig(config) {
+  // Keep explicit zero/false/empty string values; drop only values that were never set for optional fields.
+  const output = {};
+  for (const [key, value] of Object.entries(config || {})) {
+    if (value === undefined) continue;
+    output[key] = value;
+  }
+  return output;
+}
+
+async function saveSyncSilently() {
+  const response = await api.saveSync({ requestId: syncRequestId("syncsave"), ...buildSyncPayload() });
+  state.sync = response.result;
+  state.syncForm.revision = state.sync.revision;
+  state.syncForm.mappingConfirmed = Boolean(state.sync.mapping?.confirmed);
+  state.syncFormDirty = false;
+  state.syncDiagnosis = null;
+  return state.sync;
+}
+
+async function runSyncBusy(task) {
+  if (state.syncBusy) return;
+  state.syncBusy = true;
+  state.syncError = null;
+  render();
+  try {
+    await task();
+  } catch (error) {
+    state.syncError = error;
+    setToast(`${error.code || "请求失败"}${error.message ? `：${error.message}` : ""}`, "error");
+  } finally {
+    state.syncBusy = false;
+    render();
+    scheduleSyncPoll();
+  }
+}
+
+async function syncSaveAndTest() {
+  await runSyncBusy(async () => {
+    await saveSyncSilently();
+    const response = await api.syncAction(state.sync.id, "test", { requestId: syncRequestId("synctest") });
+    state.sync = response.result;
+  });
+}
+
+async function syncSaveMode() {
+  await runSyncBusy(async () => {
+    const previousMode = state.sync.mode;
+    await saveSyncSilently();
+    if (previousMode !== state.sync.mode) {
+      const response = await api.syncAction(state.sync.id, "test", { requestId: syncRequestId("synctest") });
+      state.sync = response.result;
+    }
+  });
+}
+
+async function syncConfirmMapping() {
+  await runSyncBusy(async () => {
+    state.syncForm.mappingConfirmed = true;
+    await saveSyncSilently();
+  });
+  if (state.sync?.wizard?.steps?.[3]?.status === "completed") {
+    go("sync", { syncId: state.sync.id, step: 5 }, true);
+  }
+}
+
+async function syncStart() {
+  await runSyncBusy(async () => {
+    if (state.sync.status === "draft") await saveSyncSilently();
+    const response = await api.syncAction(state.sync.id, "start", { requestId: syncRequestId("syncstart") });
+    state.sync = response.result;
+    state.syncForm = null;
+    state.syncCalibration = null;
+    state.syncDiagnosis = null;
+  });
+}
+
+async function syncPause() {
+  await runSyncBusy(async () => {
+    const response = await api.syncAction(state.sync.id, "pause", { requestId: syncRequestId("syncpause") });
+    state.sync = response.result;
+  });
+}
+
+async function syncResume() {
+  await runSyncBusy(async () => {
+    const response = await api.syncAction(state.sync.id, "resume", { requestId: syncRequestId("syncresume") });
+    state.sync = response.result;
+  });
+}
+
+async function syncDiagnose() {
+  await runSyncBusy(async () => {
+    const response = await api.syncAction(state.sync.id, "diagnose", {});
+    state.syncDiagnosis = response.result;
+    setToast("诊断已刷新", "ok");
+  });
+}
+
+async function openSyncCalibration() {
+  await runSyncBusy(async () => {
+    const response = await api.syncAction(state.sync.id, "calibrate", { dryRun: true });
+    state.syncCalibration = {
+      preview: response.result.preview,
+      token: response.result.confirmation.token,
+      expiresAtMs: response.result.confirmation.expiresAtMs,
+    };
+  });
+}
+
+async function syncConfirmCalibration() {
+  const calibration = state.syncCalibration;
+  if (!calibration?.token) return;
+  await runSyncBusy(async () => {
+    const response = await api.syncAction(state.sync.id, "calibrate", {
+      requestId: syncRequestId("synccal"),
+      confirm: calibration.token,
+    });
+    state.sync = response.result;
+    state.syncCalibration = null;
+    state.syncDiagnosis = null;
+  });
+}
+
+function cancelSyncCalibration() {
+  state.syncCalibration = null;
+  render();
+}
+
+async function createSyncDraft() {
+  if (!canWrite()) return;
+  const id = `sync-${randomHex(4)}`;
+  try {
+    const response = await api.saveSync({ syncId: id, name: `同步 ${id.slice(-4)}`, requestId: syncRequestId("syncnew") });
+    state.sync = response.result;
+    state.syncForm = null;
+    go("sync", { syncId: id, step: 1 });
+  } catch (error) {
+    setToast(`无法新建同步：${error.code || "请求失败"} ${error.message || ""}`, "error");
+  }
+}
+
+function renderSyncs() {
+  const canEdit = canWrite();
+  viewEl.appendChild(h("div", { class: "page-head" },
+    h("div", {},
+      h("h1", { text: "同步任务" }),
+      h("p", { class: "muted", text: "通过五步向导在本机单表建立基线并持续追平增量，查看进度、延迟、暂停恢复、校准与诊断。" })),
+    h("div", { class: "head-actions" },
+      h("button", { class: "btn", type: "button", "data-testid": "sync-refresh", onClick: async () => { await refreshSyncs(); render(); }, text: state.syncsLoading ? "刷新中…" : "刷新" }),
+      h("button", { class: "btn primary", type: "button", "data-testid": "sync-new", disabled: !canEdit, onClick: createSyncDraft }, icon("add", 18), "新建同步"))));
+  if (!canEdit) {
+    viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-readonly" },
+      h("div", {}, "当前身份为只读：可以查看同步进度、延迟与诊断，不能新建、测试、启停或校准。")));
+  }
+  if (state.syncsError) {
+    viewEl.appendChild(h("div", { class: "notice error", "data-testid": "syncs-error" },
+      h("div", {}, h("strong", { text: `${state.syncsError.code} ` }), state.syncsError.message || "读取同步任务失败。")));
+  }
+  if (!state.syncs.length) {
+    viewEl.appendChild(h("div", { class: "card empty-state", "data-testid": "syncs-empty" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("sync", 32)),
+      h("h2", { text: "还没有同步任务" }),
+      h("p", { text: "完成连接、选表、方式、映射和确认五步后，由指定 Worker 建立全量基线并按批追平增量。" }),
+      canEdit ? h("div", { class: "actions" },
+        h("button", { class: "btn primary", type: "button", "data-testid": "sync-new-empty", onClick: createSyncDraft }, icon("add", 18), "新建同步")) : null));
+    return;
+  }
+  const grid = h("div", { class: "sync-grid", "data-testid": "sync-list" });
+  for (const item of state.syncs) {
+    const lag = item.lag || {};
+    grid.appendChild(h("article", { class: "card sync-card", "data-testid": `sync-card-${item.id}` },
+      h("div", { class: "row between" },
+        h("div", { class: "row" }, icon("sync", 20), h("h3", { text: item.name || item.id })),
+        h("span", { class: `badge ${syncStatusTone(item.status)}`, "data-testid": `sync-card-${item.id}-status`, text: syncStatusLabel(item.status) })),
+      h("div", { class: "meta small muted" },
+        h("span", { text: syncModeLabel(item.mode) }),
+        h("span", { text: " · " }),
+        h("span", { class: "mono", text: item.table || "未选表" }),
+        h("span", { text: " · " }),
+        h("span", { class: "mono", text: item.workerId || "未选 Worker" })),
+      h("p", { class: "small", text: `阶段：${syncPhaseLabel(item.phase)} · 已应用目标序号 ${item.appliedSeq ?? 0} · 增量变更 ${item.incrementalChanges ?? 0}` }),
+      h("div", { class: "row", "data-testid": `sync-card-${item.id}-lag` },
+        h("span", { class: `badge ${syncLagTone(lag.state)}`, text: `延迟：${syncLagLabel(lag.state)}` }),
+        lag.backlogChanges ? h("span", { class: "badge warn", text: `待应用 ${lag.backlogChanges} 条变更` }) : null),
+      h("div", { class: "small muted", text: `更新于 ${formatTime(item.updatedAtMs)}` }),
+      h("div", { class: "card-actions" },
+        h("a", { class: "btn primary small", href: routeHash("sync", { syncId: item.id }), "data-testid": `open-sync-${item.id}`, text: "打开同步" }))));
+  }
+  viewEl.appendChild(grid);
+}
+
+function syncStepper(record, current) {
+  const list = h("ol", { class: "sync-stepper", "aria-label": "五步同步向导" });
+  for (const step of record.wizard?.steps || []) {
+    const active = step.index === current;
+    const button = h("button", {
+      type: "button", class: `sync-step ${step.status} ${active ? "active" : ""}`,
+      "data-testid": `sync-step-${step.index}`,
+      "aria-current": active ? "step" : null,
+      onClick: () => { state.syncError = null; go("sync", { syncId: record.id, step: step.index }); },
+    },
+      h("span", { class: "sync-step-index", text: step.status === "completed" ? "✓" : String(step.index) }),
+      h("span", { class: "sync-step-title", text: step.title }),
+      h("span", { class: "sync-step-status", text: step.status === "completed" ? "已完成" : step.status === "current" ? "进行中" : "待完成" }));
+    list.appendChild(h("li", {}, button));
+  }
+  return list;
+}
+
+function syncBlockerList(blockers) {
+  if (!blockers.length) return null;
+  const list = h("div", { class: "stack" });
+  for (const blocker of blockers) {
+    list.appendChild(h("div", { class: "notice warn", "data-testid": `sync-blocker-${blocker.code}` },
+      icon("warning", 18),
+      h("div", {}, h("strong", { text: `${blocker.code} ` }),
+        blocker.message || "",
+        blocker.path ? h("div", { class: "small mono", text: blocker.path }) : null)));
+  }
+  return list;
+}
+
+function renderSyncWizard(record) {
+  const form = state.syncForm;
+  if (!form) {
+    viewEl.appendChild(h("div", { class: "card card-pad muted", text: "正在准备同步向导…" }));
+    return;
+  }
+  const step = Math.min(5, Math.max(1, Number(state.route.step) || record.wizard?.currentStep || 1));
+  const busy = state.syncBusy;
+  const card = h("section", { class: "card card-pad stack sync-wizard", "data-testid": "sync-wizard" });
+  card.appendChild(h("div", { class: "row between sync-wizard-head" },
+    h("div", { class: "field sync-name-field" },
+      h("label", { for: "sync-name" }, "任务名称"),
+      h("input", { class: "input", id: "sync-name", "data-testid": "sync-name", value: form.name,
+        onInput: (event) => { state.syncFormDirty = true; form.name = event.target.value; } })),
+    h("div", { class: "sync-wizard-progress small muted", "data-testid": "sync-wizard-progress", text: `第 ${step} 步 / 共 5 步 · 修订 ${record.revision}` })));
+  card.appendChild(syncStepper(record, step));
+  const blockers = syncStepBlockers(record, ["connections", "tables", "mode", "mapping", "confirm"][step - 1]);
+  const body = h("div", { class: "stack sync-step-body", "data-testid": `sync-step-body-${step}` });
+  const loadFieldError = state.syncError;
+  if (loadFieldError) {
+    const actionLabel = state.syncError.path && String(state.syncError.path).includes("/config/") ? "请修正对应字段" : "请检查输入";
+    body.appendChild(h("div", { class: "notice error", "data-testid": "sync-error" },
+      icon("warning", 18),
+      h("div", {}, h("strong", { text: `${loadFieldError.code || "request_failed"} ` }),
+        actionLabel,
+        loadFieldError.path ? h("div", { class: "small mono", text: loadFieldError.path }) : null,
+        loadFieldError.message ? h("div", { class: "small", text: loadFieldError.message }) : null)));
+  }
+
+  if (step === 1) {
+    body.appendChild(h("p", { class: "muted", text: "选择承载源与目标的唯一 Worker 及其已启用写入插件，连接密码只保存在 Worker 私有别名文件中。" }));
+    if (!state.syncPluginLoading) {
+      const sourceDetail = state.pluginDetails.get(form.sourcePlugin) || null;
+      const targetDetail = state.pluginDetails.get(form.targetPlugin) || null;
+      body.appendChild(h("div", { class: "field" },
+        h("label", { for: "sync-worker" }, "执行 Worker（固定，不自动改用其他节点）"),
+        syncWorkerSelect(form.workerId)));
+      body.appendChild(h("div", { class: "sync-endpoint-grid" },
+        h("section", { class: "sync-endpoint" },
+          h("h3", {}, icon("table", 20), "来源"),
+          h("div", { class: "field" }, h("label", {}, "源插件版本"), syncPluginSelect("source", form.sourcePlugin)),
+          syncRenderPluginFields("source", sourceDetail)),
+        h("section", { class: "sync-endpoint" },
+          h("h3", {}, icon("play", 20), "目标"),
+          h("div", { class: "field" }, h("label", {}, "目标插件版本"), syncPluginSelect("target", form.targetPlugin)),
+          syncRenderPluginFields("target", targetDetail))));
+    } else {
+      body.appendChild(h("div", { class: "notice info" }, h("span", { class: "spin" }), "正在加载插件表单…"));
+    }
+    body.appendChild(h("div", { class: "sync-check-grid" },
+      syncCheckNotice("source", record.checks?.source),
+      syncCheckNotice("target", record.checks?.target)));
+    const step1Complete = record.wizard?.steps?.[0]?.status === "completed";
+    body.appendChild(h("div", { class: "actions-row" },
+      h("button", { class: "btn primary", type: "button", "data-testid": "sync-test-button", disabled: busy, onClick: syncSaveAndTest },
+        icon(busy ? "refresh" : "play", 18), busy ? "正在提交只读检查…" : "保存并测试连接"),
+      h("button", { class: "btn", type: "button", "data-testid": "sync-next-1",
+        disabled: busy || !step1Complete || state.syncFormDirty,
+        onClick: () => { go("sync", { syncId: record.id, step: 2 }); }, text: "下一步：选表" })));
+  } else if (step === 2) {
+    body.appendChild(h("p", { class: "muted", text: "搜索并选择一张源表。检查会在指定 Worker 上读取源表字段与目标端当前表结构，不写入目标。" }));
+    const tables = syncAvailableTables(record);
+    const selected = form.table;
+    const search = h("input", {
+      class: "input", id: "sync-table-search", type: "search", placeholder: "搜索表名", "aria-label": "搜索表名",
+      "data-testid": "sync-table-search", value: state.syncTableSearch,
+      onInput: (event) => {
+        state.syncTableSearch = event.target.value;
+        const query = event.target.value.toLowerCase();
+        document.querySelectorAll("[data-sync-table-option]").forEach((el) => {
+          el.hidden = Boolean(query) && !el.dataset.syncTableOption.toLowerCase().includes(query);
+        });
+      },
+    });
+    const choices = [...tables];
+    if (selected && !choices.includes(selected)) choices.push(selected);
+    let tableList;
+    if (!choices.length) {
+      tableList = h("div", { class: "notice info", "data-testid": "sync-tables-empty" },
+        h("div", {}, "尚未读取到表列表。请回到第 1 步完成连接测试；如果上方检查失败，请修正该字段后重试。"));
+    } else {
+      tableList = h("div", { class: "sync-table-list", "data-testid": "sync-tables" });
+      for (const name of choices) {
+        tableList.appendChild(h("button", {
+          type: "button", class: `sync-table-option ${form.table === name ? "active" : ""}`,
+          "data-testid": `sync-table-${name}`, "data-sync-table-option": name,
+          "aria-pressed": form.table === name ? "true" : "false",
+          onClick: () => { state.syncFormDirty = true; form.table = name; render(); },
+        }, icon("table", 18), h("span", { class: "mono", text: name })));
+      }
+    }
+    body.appendChild(h("div", { class: "sync-table-picker" },
+      h("div", { class: "field" }, h("label", { for: "sync-table-search" }, "搜索库表"), search), tableList));
+    body.appendChild(h("div", { class: "row" },
+      h("button", { class: "btn primary", type: "button", "data-testid": "sync-table-check-button", disabled: busy || !form.table, onClick: syncSaveAndTest },
+        icon("refresh", 18), busy ? "正在检查所选表…" : "保存所选表并检查")));
+    body.appendChild(h("div", { class: "sync-check-grid" },
+      syncCheckNotice("source", record.checks?.source),
+      syncCheckNotice("target", record.checks?.target)));
+    const schema = record.wizard?.scopeCurrent && record.checks?.source?.state === "ok"
+      ? record.checks.source.result?.schema : null;
+    if (Array.isArray(schema) && schema.length) {
+      const columns = h("table", { class: "sync-table", "data-testid": "sync-source-columns" },
+        h("thead", {}, h("tr", {}, ...["字段", "类型", "原生类型", "可空", "主键"].map((title) => h("th", { text: title })))),
+        h("tbody", {}, ...schema.map((column) => h("tr", {},
+          h("td", { class: "mono", text: column.name }),
+          h("td", { text: column.type }),
+          h("td", { class: "mono", text: column.native || "—" }),
+          h("td", { text: column.nullable ? "是" : "否" }),
+          h("td", { text: column.primary ? "主键" : "" })))));
+      body.appendChild(h("div", { class: "stack" },
+        h("div", { class: "section-title" }, h("h3", { text: `表 ${selected} 的源字段` })),
+        h("div", { class: "table-wrap" }, columns)));
+    }
+    if (blockers.length) body.appendChild(syncBlockerList(blockers));
+    const step2Complete = record.wizard?.steps?.[1]?.status === "completed";
+    body.appendChild(h("div", { class: "actions-row" },
+      h("button", { class: "btn ghost", type: "button", onClick: () => go("sync", { syncId: record.id, step: 1 }), text: "上一步" }),
+      h("button", { class: "btn", type: "button", "data-testid": "sync-next-2",
+        disabled: busy || !step2Complete || state.syncFormDirty,
+        onClick: () => { go("sync", { syncId: record.id, step: 3 }); }, text: "下一步：同步方式" })));
+  } else if (step === 3) {
+    body.appendChild(h("p", { class: "muted", text: "默认推荐全量加实时增量。仅快照在目标端对账写入基线后直接完成；实时增量会按固定间隔在源端读取下一个批次。" }));
+    const modes = h("div", { class: "sync-mode-grid", role: "radiogroup", "aria-label": "同步方式" });
+    for (const [value, title, description] of [
+      ["full_and_incremental", "全量 + 实时增量", "先建立一致快照并写入基线，再持续按批追平 binlog 增量；可暂停、恢复、校准。"],
+      ["snapshot_only", "仅快照", "只建立一次一致快照并对账写入目标基线，完成后标记为已完成，不订阅增量。"],
+    ]) {
+      modes.appendChild(h("label", { class: `sync-mode-card ${form.mode === value ? "active" : ""}`, "data-testid": `sync-mode-${value}` },
+        h("input", { type: "radio", name: "sync-mode", value, checked: form.mode === value,
+          onChange: () => { state.syncFormDirty = true; form.mode = value; render(); } }),
+        h("div", {}, h("strong", { text: title }), h("p", { class: "small muted", text: description }))));
+    }
+    body.appendChild(modes);
+    const preflight = record.checks?.source?.result?.preflight;
+    if (preflight) {
+      body.appendChild(h("div", { class: "card sync-preflight" },
+        h("h3", { text: "源日志预检与读取范围" }),
+        h("dl", { class: "kv" },
+          h("dt", { text: "MySQL 版本" }), h("dd", { text: preflight.version || "—" }),
+          h("dt", { text: "日志格式" }), h("dd", { text: `${preflight.format || "—"} / ${preflight.rowImage || "—"}` }),
+          h("dt", { text: "行元数据" }), h("dd", { text: preflight.rowMetadata || "（未检查；请重新测试）" }),
+          h("dt", { text: "校验" }), h("dd", { text: preflight.checksum || "（未检查；请重新测试）" }),
+          h("dt", { text: "日志保留" }), h("dd", { text: preflight.retentionSeconds !== undefined ? `${preflight.retentionSeconds} 秒` : "—" }),
+          h("dt", { text: "当前低位点" }), h("dd", { class: "mono", text: formatPosition(preflight.low) }))));
+    }
+    if (form.mode !== record.mode) {
+      body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-mode-changed" },
+        h("div", {}, "同步方式已修改，保存后会清除检查并重新提交源/目标只读测试。")));
+    }
+    if (blockers.length) body.appendChild(syncBlockerList(blockers));
+    const step3Complete = record.wizard?.steps?.[2]?.status === "completed";
+    body.appendChild(h("div", { class: "actions-row" },
+      h("button", { class: "btn ghost", type: "button", onClick: () => go("sync", { syncId: record.id, step: 2 }), text: "上一步" }),
+      h("button", { class: "btn primary", type: "button", "data-testid": "sync-save-mode", disabled: busy, onClick: syncSaveMode },
+        icon("save", 18), busy ? "正在保存并检查…" : "保存方式"),
+      h("button", { class: "btn", type: "button", "data-testid": "sync-next-3",
+        disabled: busy || !step3Complete || state.syncFormDirty || form.mode !== record.mode,
+        onClick: () => { go("sync", { syncId: record.id, step: 4 }); }, text: "下一步：字段映射" })));
+  } else if (step === 4) {
+    body.appendChild(h("p", { class: "muted", text: "系统按同名列自动匹配源与目标字段，并标出缺失列、类型收窄、主键不一致与目标已有数据。当前版本只支持同表同名、同名列的一对一映射，不支持改目标表名或脱敏。" }));
+    const mapping = record.mapping || {};
+    if (record.wizard?.scopeCurrent !== true || !mapping.status || mapping.status === "unknown") {
+      body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-mapping-stale" },
+        h("div", {}, "需要先对所选表重新执行只读检查，才能分析目标表字段与已有数据。"),
+        h("button", { class: "btn small", type: "button", "data-testid": "sync-mapping-retest", disabled: busy, onClick: syncSaveAndTest, text: "重新测试表结构" })));
+    }
+    if (blockers.length) body.appendChild(syncBlockerList(blockers));
+    if (Array.isArray(mapping.columns) && mapping.columns.length) {
+      const rows = h("tbody");
+      for (const column of mapping.columns) {
+        const target = column.target || {};
+        const statusText = { matched: "一致", missing_target: "目标缺列", type_narrowing: "类型收窄", changed: "不一致" }[column.status] || column.status;
+        const tone = column.status === "matched" ? "ok" : "danger";
+        rows.appendChild(h("tr", { "data-testid": `sync-mapping-row-${column.name}` },
+          h("td", { class: "mono", text: column.name }),
+          h("td", { class: "mono", text: `${column.source?.type || ""} · ${column.source?.native || ""}` }),
+          h("td", { class: "mono", text: target.name ? `${target.type} · ${target.native || ""}` : "—" }),
+          h("td", {}, h("span", { class: `badge ${tone}`, text: statusText }))));
+      }
+      body.appendChild(h("div", { class: "stack" },
+        h("div", { class: "section-title" }, h("h3", { text: `字段映射 · ${mapping.matchedColumns ?? 0}/${mapping.sourceColumns ?? mapping.columns.length} 自动匹配` })),
+        h("div", { class: "table-wrap" },
+          h("table", { class: "sync-table", "data-testid": "sync-mapping-table" },
+            h("thead", {}, h("tr", {}, h("th", { text: "字段" }), h("th", { text: "源类型" }), h("th", { text: "目标类型" }), h("th", { text: "状态" }))),
+            rows))));
+    }
+    if (mapping.targetTableExists === false) {
+      body.appendChild(h("div", { class: "notice error" },
+        h("div", {}, h("strong", { text: "target_table_missing " }), "目标表不存在。请先在目标库创建与源表一致的表，再重新测试；Flowra 不会自动执行建表 DDL。")));
+    }
+    if (mapping.ledgerExists) {
+      body.appendChild(h("div", { class: "notice error", "data-testid": "sync-ledger-exists" },
+        h("div", {}, h("strong", { text: "target_ledger_exists " }), "目标表已有 Flowra 同步账本。请打开原同步任务继续或校准，或在备份后显式清理 _flowra_sink_* 再新建任务。")));
+    }
+    if (Array.isArray(mapping.extraTargetColumns) && mapping.extraTargetColumns.length) {
+      body.appendChild(h("div", { class: "notice error" },
+        h("div", {}, h("strong", { text: "target_extra_columns " }), `目标表多余列：${mapping.extraTargetColumns.join(", ")}`)));
+    }
+    if (mapping.hasExistingRows) {
+      body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-existing-rows" },
+        icon("warning", 18),
+        h("div", {}, h("strong", { text: "目标表已有数据。" }),
+          "启动基线会按主键覆盖全部源行，并删除目标表中源端不存在的主键行。计划执行的 DDL：无（不会自动建表或改列）。")));
+    }
+    const mappingMatched = mapping.status === "matched" && !blockers.some((b) => b.code !== "mapping_unconfirmed");
+    const confirmBox = h("label", { class: "sync-confirm-check" },
+      h("input", { type: "checkbox", "data-testid": "sync-mapping-confirm", checked: Boolean(form.mappingConfirmed),
+        disabled: busy || !mappingMatched,
+        onChange: (event) => { state.syncFormDirty = true; form.mappingConfirmed = event.target.checked; } }),
+      h("span", {}, "我已核对自动匹配的字段、类型与目标已有数据；允许按主键对账写入并在基线中删除目标多余行。"));
+    body.appendChild(confirmBox);
+    body.appendChild(h("div", { class: "actions-row" },
+      h("button", { class: "btn ghost", type: "button", onClick: () => go("sync", { syncId: record.id, step: 3 }), text: "上一步" }),
+      h("button", { class: "btn primary", type: "button", "data-testid": "sync-confirm-mapping",
+        disabled: busy || !mappingMatched || !form.mappingConfirmed,
+        onClick: syncConfirmMapping }, icon("check", 18), busy ? "正在保存映射…" : "确认映射并继续")));
+  } else {
+    body.appendChild(h("p", { class: "muted", text: "核对以下配置和影响。启动后由指定 Worker 的进程插件执行数据读取与写入，Coordinator 只编排作业和记录有界结果。" }));
+    const summary = h("dl", { class: "kv sync-summary" });
+    summary.append(
+      h("dt", { text: "任务" }), h("dd", { text: `${form.name || record.id} · ${record.id}` }),
+      h("dt", { text: "执行 Worker" }), h("dd", { class: "mono", text: form.workerId || "未选择" }),
+      h("dt", { text: "来源插件" }), h("dd", { class: "mono", text: `${form.sourcePlugin} · ${JSON.stringify(form.sourceConfig)}` }),
+      h("dt", { text: "目标插件" }), h("dd", { class: "mono", text: `${form.targetPlugin} · ${JSON.stringify(form.targetConfig)}` }),
+      h("dt", { text: "表与方式" }), h("dd", { text: `${form.table || "未选表"} · ${syncModeLabel(form.mode)}` }),
+      h("dt", { text: "调度" }), h("dd", { text: `仅限 ${form.workerId || "指定 Worker"} · 优先级 ${priorities[record.scheduling?.priority] || record.scheduling?.priority || "普通"} · 每批 1 个单元` }));
+    const targetPlugin = (state.plugins || []).find((plugin) => pluginRefKey(plugin) === form.targetPlugin);
+    if (targetPlugin?.outputLevel) {
+      summary.append(h("dt", { text: "输出等级声明" }), h("dd", {}, h("span", { class: "badge ok", text: targetPlugin.outputLevel })));
+    }
+    body.appendChild(h("div", { class: "card sync-summary-card" }, summary));
+    if (record.mapping?.hasExistingRows) {
+      body.appendChild(h("div", { class: "notice warn" },
+        h("div", {}, h("strong", { text: "目标端覆盖与删除：" }),
+          "目标表已有数据；启动基线的单个目标事务会覆盖全部源键并删除目标端多余行。")));
+    }
+    if (form.mode === "full_and_incremental") {
+      body.appendChild(h("div", { class: "notice info" },
+        h("div", {}, "启动后会先建立一致全量基线，再每 ", h("strong", { text: `${record.pollIntervalMs || 500} ms` }),
+          " 轮询源端增量批次。暂停会在当前批次目标提交完成后生效；日志断档时停止并给出诊断，不会跳过缺口。")));
+    }
+    const wizardBlockers = record.wizard?.blockers || [];
+    if (wizardBlockers.length) body.appendChild(syncBlockerList(wizardBlockers));
+    body.appendChild(h("div", { class: "actions-row" },
+      h("button", { class: "btn ghost", type: "button", onClick: () => go("sync", { syncId: record.id, step: 4 }), text: "上一步" }),
+      h("button", { class: "btn primary", type: "button", "data-testid": "sync-start-button",
+        disabled: busy || record.wizard?.readyToStart !== true || state.syncFormDirty,
+        onClick: syncStart }, icon("play", 18), busy ? "正在启动同步…" : "启动同步")));
+  }
+  card.appendChild(body);
+  viewEl.appendChild(card);
+}
+
+function syncMetric(label, value, testid) {
+  return h("div", { class: "sync-metric" },
+    h("span", { class: "sync-metric-label", text: label }),
+    h("strong", { "data-testid": testid, text: value }));
+}
+
+function renderCalibrationPanel() {
+  const calibration = state.syncCalibration;
+  if (!calibration) return null;
+  const scope = calibration.preview?.scope || {};
+  const card = h("section", { class: "card card-pad stack sync-calibration", "data-testid": "sync-calibration-panel" });
+  card.appendChild(h("div", { class: "row between" },
+    h("h2", {}, icon("warning", 24), "校准范围预览"),
+    h("span", { class: "badge danger", text: "需要明确确认" })));
+  card.appendChild(h("div", { class: "notice warn" },
+    icon("warning", 18),
+    h("div", {}, h("strong", { text: "破坏性范围： " }),
+      "将重新读取源表当前快照作为新基线，在目标表单事务内覆盖全部源键并删除目标端多余行；旧句柄保持失效。确认前尚未执行。" )));
+  card.appendChild(h("dl", { class: "kv" },
+    h("dt", { text: "受影响表" }), h("dd", { class: "mono", "data-testid": "sync-calibration-table", text: scope.affectedTable || "—" }),
+    h("dt", { text: "源端读取" }), h("dd", { text: scope.source?.readsAllRows ? `重读源表全部行 · 新快照 ${scope.source?.newSnapshotId || "—"}` : "—" }),
+    h("dt", { text: "目标端覆盖" }), h("dd", { text: scope.target?.overwritesMatchingKeys ? "覆盖目标表全部源键（目标已有键值会被源快照覆盖）" : "—" }),
+    h("dt", { text: "目标端删除" }), h("dd", { "data-testid": "sync-calibration-delete", text: scope.target?.deletesExtraTargetRows ? "删除目标表中源端不存在的主键行（目标多余行）" : "—" }),
+    h("dt", { text: "上一代次" }), h("dd", { class: "mono", text: `generation ${scope.lineage?.previousGeneration ?? "—"} · 目标 seq ${scope.lineage?.previousAppliedSeq ?? "—"} · head ${scope.lineage?.previousAppliedHead || "—"}` }),
+    h("dt", { text: "旧写入" }), h("dd", { text: scope.lineage?.oldHandlesRemainStale ? "旧源句柄与旧目标批次保持失效，不能继续写入。" : "—" }),
+    h("dt", { text: "不会改变" }), h("dd", { text: (scope.notAffected || []).join("；") || "—" })));
+  card.appendChild(h("p", { class: "small muted", text: `确认令牌仅对本次校准范围有效，过期时间：${formatTime(calibration.expiresAtMs)}。` }));
+  card.appendChild(h("div", { class: "actions-row" },
+    h("button", { class: "btn danger", type: "button", "data-testid": "sync-calibrate-confirm", disabled: state.syncBusy, onClick: syncConfirmCalibration },
+      icon("heal", 18), state.syncBusy ? "正在提交校准…" : "确认重新校准（覆盖并删除多余行）"),
+    h("button", { class: "btn ghost", type: "button", "data-testid": "sync-calibrate-cancel", disabled: state.syncBusy, onClick: cancelSyncCalibration, text: "取消" })));
+  return card;
+}
+
+function renderSyncDashboard(record) {
+  const progress = record.progress || {};
+  const base = progress.base || {};
+  const incremental = progress.incremental || {};
+  const applied = progress.applied || {};
+  const source = progress.source || {};
+  const lag = progress.lag || {};
+  const canCalibrate = record.status === "paused" || record.status === "failed";
+  const headerActions = h("div", { class: "head-actions" });
+  if (!canWrite()) {
+    headerActions.appendChild(h("span", { class: "badge muted", text: "只读" }));
+  } else if (record.status === "running") {
+    headerActions.appendChild(h("button", { class: "btn", type: "button", "data-testid": "sync-pause", disabled: state.syncBusy, onClick: syncPause },
+      icon("pause", 18), state.syncBusy ? "处理中…" : "暂停"));
+  } else if (record.status === "pausing") {
+    headerActions.appendChild(h("button", { class: "btn", type: "button", "data-testid": "sync-pause-pending", disabled: true }, icon("pause", 18), "正在等待安全暂停点"));
+  } else if (record.status === "paused") {
+    headerActions.appendChild(h("button", { class: "btn primary", type: "button", "data-testid": "sync-resume", disabled: state.syncBusy, onClick: syncResume },
+      icon("play", 18), state.syncBusy ? "处理中…" : "恢复"));
+  }
+  if (canWrite() && canCalibrate) {
+    headerActions.appendChild(h("button", { class: "btn outlined", type: "button", "data-testid": "sync-calibrate-open", disabled: state.syncBusy, onClick: openSyncCalibration },
+      icon("heal", 18), "校准…"));
+  }
+  headerActions.appendChild(h("button", { class: "btn ghost", type: "button", "data-testid": "sync-diagnose-refresh", disabled: state.syncBusy, onClick: syncDiagnose },
+    icon("bug", 18), "诊断"));
+  viewEl.appendChild(h("div", { class: "page-head sync-head" },
+    h("div", {},
+      h("div", { class: "row sync-title-row" },
+        h("a", { class: "btn ghost small", href: "#/syncs", "data-testid": "sync-back", text: "← 同步任务" }),
+        h("span", { class: `badge ${syncStatusTone(record.status)}`, "data-testid": "sync-status" },
+          icon(record.status === "running" ? "sync" : record.status === "completed" ? "check" : record.status === "failed" ? "warning" : "pause", 14),
+          h("span", { text: syncStatusLabel(record.status) }))),
+      h("h1", { text: record.name || record.id }),
+      h("p", { class: "muted small mono", text: `${record.id} · ${syncModeLabel(record.mode)} · ${record.table || "未选表"} · Worker ${record.workerId || "—"} · 代次 ${progress.generation ?? "—"}` })),
+    headerActions));
+  const errors = [];
+  if (state.syncError) errors.push({ code: state.syncError.code, path: state.syncError.path, message: state.syncError.message });
+  if (record.status === "failed" && record.progress?.lastError) {
+    const last = record.progress.lastError;
+    errors.push({ code: last.code, path: last.path, message: last.message });
+  }
+  for (const error of errors) {
+    viewEl.appendChild(h("div", { class: "notice error sync-error", "data-testid": record.status === "failed" && error.code === record.progress?.lastError?.code ? "sync-last-error" : "sync-error" },
+      icon("warning", 18),
+      h("div", {}, h("strong", {}, h("span", { class: "mono", text: error.code || "request_failed" }), " "), error.message || "",
+        error.path ? h("div", { class: "small mono", text: error.path }) : null)));
+  }
+  if (record.status === "paused") {
+    viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-paused-notice" },
+      icon("pause", 18), h("div", {}, h("strong", { text: "已暂停 · " }), "已在批次边界停止轮询；恢复会从最后已提交的源句柄继续，不会跳过源变更。")));
+  }
+  if (state.syncCalibration) viewEl.appendChild(renderCalibrationPanel());
+  const dashboard = h("div", { class: "sync-dashboard" });
+  const progressCard = h("section", { class: "card card-pad stack", "data-testid": "sync-progress" });
+  progressCard.appendChild(h("div", { class: "row between" },
+    h("h2", {}, icon("sync", 22), "进度与延迟"),
+    h("span", { class: "badge info", "data-testid": "sync-phase", text: syncPhaseLabel(progress.phase) })));
+  const baseNote = base.state === "done" ? "精确测量值（基线提交后）" : base.state === "pending" ? "尚未开始" : base.state === "failed" ? "基线失败" : "读取/写入中（提交后给出精确值）";
+  progressCard.appendChild(h("div", { class: "sync-phase-block" },
+    h("div", { class: "small muted", text: `阶段：${syncPhaseLabel(progress.phase)}${progress.activeJobId ? ` · 子作业 ${progress.activeJobId}` : ""}` }),
+    h("div", { class: "sync-metric-grid" },
+      syncMetric("全量已读取行数", base.rowsRead === null || base.rowsRead === undefined ? "—" : String(base.rowsRead), "sync-base-rows"),
+      syncMetric("全量分片数", base.shards === null || base.shards === undefined ? "—" : String(base.shards), "sync-base-shards"),
+      syncMetric("目标已提交序号（seq）", String(applied.seq ?? 0), "sync-applied-seq"),
+      syncMetric("累计处理目标行", String(applied.rows ?? 0), "sync-applied-rows"),
+      syncMetric("累计写入/覆盖行", String(applied.written ?? 0), "sync-applied-written"),
+      syncMetric("累计删除行", String(applied.deleted ?? 0), "sync-applied-deleted"),
+      syncMetric("目标模式版本", String(applied.schemaVersion ?? 0), "sync-schema-version"),
+      syncMetric("应用代次", String(progress.generation ?? 0), "sync-generation"))));
+  progressCard.appendChild(h("div", { class: "notice", "data-testid": "sync-base-note" },
+    h("div", {}, h("strong", { text: "全量进度说明： " }), baseNote + "。" + (base.completedAtMs ? ` 基线完成于 ${formatTime(base.completedAtMs)}。` : "" ))));
+  progressCard.appendChild(h("div", { class: "section-title" }, h("h3", { text: "增量与目标提交" })));
+  progressCard.appendChild(h("div", { class: "sync-metric-grid" },
+    syncMetric("增量批次", String(incremental.batches ?? 0), "sync-incremental-batches"),
+    syncMetric("增量事务", String(incremental.transactions ?? 0), "sync-incremental-transactions"),
+    syncMetric("增量变更", String(incremental.changes ?? 0), "sync-incremental-changes"),
+    syncMetric("空闲批次", String(incremental.emptyBatches ?? 0), "sync-incremental-empty"),
+    syncMetric("最近批次变更", String(incremental.lastBatchChanges ?? 0), "sync-last-batch-changes"),
+    syncMetric("最近提交时间", formatTime(applied.lastCommitAtMs), "sync-last-commit")));
+  progressCard.appendChild(h("div", { class: "sync-lag-block", "data-testid": "sync-lag" },
+    h("div", { class: "row" },
+      h("h3", {}, "延迟"),
+      h("span", { class: `badge ${syncLagTone(lag.state)}`, "data-testid": "sync-lag-state", text: syncLagLabel(lag.state) })),
+    h("div", { class: "sync-metric-grid" },
+      syncMetric("待应用批次数", String(lag.backlogBatches ?? 0), "sync-lag-backlog-batches"),
+      syncMetric("待应用变更数", String(lag.backlogChanges ?? 0), "sync-lag-backlog-changes"),
+      syncMetric("当前端到端延迟", formatDuration(lag.endToEndLagMs), "sync-lag-current-ms"),
+      syncMetric("最近非空批次延迟", formatDuration(lag.lastEndToEndLagMs), "sync-lag-last-ms")),
+    h("p", { class: "small muted", text: "延迟 = 源批次完成到目标事务提交的耗时（本机协调端时钟），空闲轮询不更新延迟，也不会把空闲时长累积成积压。" }),
+    h("div", { class: "small muted", text: `测量方法：${lag.method || "source_batch_finish_to_target_commit"} · 来源快照 ${source.snapshotId || "—"} · 最近源句柄 ${source.handle || "—"}` })));
+  progressCard.appendChild(h("dl", { class: "kv sync-source-kv" },
+    h("dt", { text: "源位置" }), h("dd", { class: "mono", "data-testid": "sync-source-position", text: formatPosition(source.position) }),
+    h("dt", { text: "轮询间隔" }), h("dd", { text: `${source.pollIntervalMs ?? record.pollIntervalMs} ms` }),
+    h("dt", { text: "最近源批次完成" }), h("dd", { text: formatTime(source.finishedAtMs) }),
+    h("dt", { text: "目标账本当前/最近句柄" }), h("dd", { class: "mono", text: applied.lastHandle || "—" })));
+  dashboard.appendChild(progressCard);
+
+  const diagnostics = state.syncDiagnosis || record.diagnostics || {};
+  const diagnosticsCard = h("section", { class: "card card-pad stack", "data-testid": "sync-diagnostics" });
+  diagnosticsCard.appendChild(h("div", { class: "row between" },
+    h("h2", {}, icon("bug", 22), "诊断"),
+    h("span", { class: `badge ${diagnostics.status === "error" ? "danger" : diagnostics.status === "waiting" || diagnostics.status === "pausing" || diagnostics.status === "paused" ? "warn" : diagnostics.status === "incomplete" ? "muted" : "ok"}`, "data-testid": "sync-diagnostic-status", text: diagnostics.status || "—" })));
+  diagnosticsCard.appendChild(h("p", { class: "muted", text: diagnostics.summary || "—" }));
+  for (const item of diagnostics.issues || []) {
+    const tone = item.severity === "error" ? "error" : item.severity === "warning" ? "warn" : "info";
+    const box = h("div", { class: `notice ${tone}`, "data-testid": `sync-issue-${item.code}` },
+      icon(item.severity === "error" || item.severity === "warning" ? "warning" : "info", 18),
+      h("div", { class: "stack sync-issue" },
+        h("div", {}, h("strong", { class: "mono", text: item.code || "issue" }), item.message ? ` · ${item.message}` : ""),
+        item.path ? h("div", { class: "small mono", text: item.path }) : null,
+        Array.isArray(item.actions) && item.actions.length
+          ? h("ul", { class: "sync-actions" }, ...item.actions.map((action) => h("li", { text: action.title || action.id })))
+          : null));
+    if (canWrite() && (item.code === "paused" || item.code === "binlog_gap" || item.code === "schema_change_blocked")) {
+      const quick = h("div", { class: "row" });
+      if (item.actions?.some((action) => action.id === "resume") && record.status === "paused") {
+        quick.appendChild(h("button", { class: "btn small primary", type: "button", "data-testid": "sync-issue-resume", disabled: state.syncBusy, onClick: syncResume }, icon("play", 14), "恢复同步"));
+      }
+      if (canCalibrate) {
+        quick.appendChild(h("button", { class: "btn small outlined", type: "button", "data-testid": "sync-issue-calibrate", disabled: state.syncBusy, onClick: openSyncCalibration }, icon("heal", 14), "查看校准范围"));
+      }
+      if (quick.childNodes.length) box.querySelector(".sync-issue").appendChild(quick);
+    }
+    diagnosticsCard.appendChild(box);
+  }
+  if (diagnostics.live?.state) {
+    diagnosticsCard.appendChild(h("div", { class: "small muted", text: `当前子作业 ${diagnostics.live.jobId || "—"}：${diagnostics.live.state}${diagnostics.live.reason ? ` · 等待原因 ${diagnostics.live.reason}` : ""}${diagnostics.live.waitedMs !== undefined ? ` · 已等待 ${diagnostics.live.waitedMs} ms` : ""}` }));
+  }
+  const lastValid = diagnostics.lastValid || {};
+  diagnosticsCard.appendChild(h("details", { class: "sync-detail" },
+    h("summary", { text: "最后有效位点与句柄" }),
+    h("pre", { class: "sync-json", text: JSON.stringify(lastValid, null, 2) })));
+  diagnosticsCard.appendChild(h("details", { class: "sync-detail" },
+    h("summary", { text: "最近历史（最多 8 条）" }),
+    h("ul", { class: "sync-history", "data-testid": "sync-history" },
+      ...(record.history || []).slice(-8).reverse().map((entry) => h("li", {},
+        h("span", { class: "mono small muted", text: formatTime(entry.atMs) }),
+        h("span", { class: "mono small", text: entry.event }),
+        h("span", { class: "small", text: entry.message || "" }),
+        entry.jobId ? h("span", { class: "mono small muted", text: entry.jobId }) : null)))));
+  diagnosticsCard.appendChild(h("details", { class: "sync-detail" },
+    h("summary", { text: "同步配置与调度" }),
+    h("pre", { class: "sync-json", text: JSON.stringify({
+      id: record.id, name: record.name, revision: record.revision, workerId: record.workerId,
+      source: record.source, target: record.target, table: record.table, mode: record.mode,
+      mapping: record.mapping, scheduling: record.scheduling, pollIntervalMs: record.pollIntervalMs,
+    }, null, 2) })));
+  dashboard.appendChild(diagnosticsCard);
+  viewEl.appendChild(dashboard);
+}
+
+function renderSyncDetail() {
+  if (!state.sync) {
+    if (state.syncLoading) {
+      viewEl.appendChild(h("div", { class: "card card-pad muted", text: "正在读取同步任务…" }));
+      return;
+    }
+    if (state.syncError) {
+      viewEl.appendChild(h("section", { class: "card card-pad stack", "data-testid": "sync-missing" },
+        h("h1", { text: "无法打开同步任务" }),
+        h("div", { class: "notice error" }, h("div", {}, h("strong", { text: `${state.syncError.code || "error"} ` }), state.syncError.message || "读取失败。")),
+        h("div", { class: "row" }, h("a", { class: "btn primary", href: "#/syncs", text: "返回同步任务" }))));
+    } else {
+      viewEl.appendChild(h("div", { class: "card card-pad muted", text: "同步任务不存在。" }));
+    }
+    return;
+  }
+  const record = state.sync;
+  if (record.status === "draft") {
+    renderSyncWizard(record);
+  } else {
+    renderSyncDashboard(record);
+  }
 }
 
 /* ------------------------------- Boot ------------------------------- */

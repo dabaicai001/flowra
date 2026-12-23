@@ -102,7 +102,7 @@ F05 提供了这条路径的目录、调度、Worker 和结果部分：本地共
 
 - **Source**：`operation` 必填。`discover` 返回 `{"schema":[{"name":"id","type":"integer","nullable":false}]}`；`read` 返回 `{"records":[{...}],"next":null,"done":true}`。schema 为 1–256 列，列名非空唯一，类型限于 `string`、`integer`、`number`、`boolean`、`object`、`array`、`timestamp`；`next` 为 `null`、字符串或数字，`done=true` 时必须为 `null`。宿主检查形状，分页语义由插件和请求约定（示例用 `offset`/`limit`）。
 - **Transform**：操作只能是 `transform`；输入是 `{"records":[{...}]}`，最多 1024 条；输出必须是 `{"records":[{...}]}`。宿主在提交时对每个 `column-select` 字段检查每条输入的列存在且为字符串，路径形如 `/input/records/0/name`。`config` 缺省时使用表单默认值；未知键或错误类型在创建作业前拒绝。
-- **Sink**：F12 仅支持可信进程 `sink`，操作只能是 `apply` 或 `inspect`，`input` 必须只含 32 位小写十六进制 `batch`；`config.schema_policy` 只接受插件表单默认的 `block` 或 `additive`。宿主检查 `apply` 结果含 `sink.handle`、布尔 `applied`/`alreadyApplied` 与合法 `output.level`，`inspect` 结果含 `sink.schemaStatus` 与 `output.level`。`snapshot`/`apply`/`inspect` 必须是 `required` 单 Worker；`apply` 与 `snapshot` 禁止 `jobs.preview`，`inspect` 可只读预览。
+- **Sink**：F12 仅支持可信进程 `sink`；F13 起操作可以是 `apply`、`inspect`、`test` 或 `rebase`。`apply`/`inspect`/`rebase` 的 `input` 必须只含 32 位小写十六进制 `batch`；`test` 的 `input` 为空对象或仅含合法 `table` 标识符。`config.schema_policy` 只接受插件表单默认的 `block` 或 `additive`。宿主检查 `apply`/`rebase` 结果含 `sink.handle`、布尔 `applied`/`alreadyApplied` 与合法 `output.level`，`inspect` 结果含 `sink.schemaStatus` 与 `output.level`，`test` 结果含布尔 `sink.connected`/`sink.tableExists`、可选有界 `columns`（≤256，至少含 `name`）与合法 `output.level`。`snapshot`/`apply`/`rebase`/`inspect`/`test` 必须是 `required` 单 Worker；`snapshot`、`apply` 与 `rebase` 禁止 `jobs.preview`，`inspect` 与只读 `test` 可预览。
 
 [F08](f08.md) 为 0.2 引入的 `flowra.change-input`、`flowra.keyed-sum`、`flowra.tumbling-window`、`flowra.changelog-encode`、`flowra.append-sink`、`flowra.changelog-sink` 是流计算引擎的版本化内置原语（`resources list operator` 可读其契约），不是插件目录条目；F12 的 MySQL sink 是受信进程作业，尚未接入逻辑计划图节点（计划编译显式返回 `unsupported_plugin_kind`）。后续插件算子与输出端仍需走同一 SDK、目录与动态表单，并满足 F08 定义的变更模式契约。
 
@@ -129,7 +129,20 @@ Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全
 
 ## F12 受信进程目标
 
-[F12](f12.md) 增加 `type = "sink"` 与权限 `python-sink-v1`，目录或 tar 内仍用 `plugin.py`；授权文件由独立的 Worker 环境变量 `FLOWRA_SINK_POLICY` 指定，条目仍为 `{plugin, python, profiles}`，子进程只接收 `FLOWRA_SINK_PROFILES`，看不到源端授权文件。未授权、摘要不匹配、崩溃、超时（`sink_timeout`）与超大回复分别被拒绝或以 `process_sink_denied`、`sink_process_failed`、`response_too_large` 失败；宿主只接受满足 sink 契约的信封与结果。`org.flowra.mysql.sink@0.1.0` 声明 `output_level = "end_to_end_exactly_once"`，范围为本地单表批次；其授权示例、账本表、结构门禁与回退见 [F12](f12.md)。旧作业固定 `{id, version, digest}`，升级源插件到 0.3.0 不会替换 0.2.0 作业。
+[F12](f12.md) 增加 `type = "sink"` 与权限 `python-sink-v1`，目录或 tar 内仍用 `plugin.py`；授权文件由独立的 Worker 环境变量 `FLOWRA_SINK_POLICY` 指定，条目仍为 `{plugin, python, profiles}`，子进程只接收 `FLOWRA_SINK_PROFILES`，看不到源端授权文件。未授权、摘要不匹配、崩溃、超时（`sink_timeout`）与超大回复分别被拒绝或以 `process_sink_denied`、`sink_process_failed`、`response_too_large` 失败；宿主只接受满足 sink 契约的信封与结果。`org.flowra.mysql.sink@0.1.0`（F12 验收版本）声明 `output_level = "end_to_end_exactly_once"`，范围为本地单表批次；其授权示例、账本表、结构门禁与回退见 [F12](f12.md)。旧作业固定 `{id, version, digest}`，升级源插件到 0.3.0 不会替换 0.2.0 作业。
+
+F13 把当前目标插件升为 `org.flowra.mysql.sink@0.2.0`（同版本摘要变化，新作业需要重新安装并按新摘要授权；旧 `0.1.0` 作业继续固定原产物）：
+
+- `test` 只读检查连接、MySQL 8.0 版本、目标表是否存在、当前列、是否存在数据与已有账本；不创建 `_flowra_sink_*`。
+- `rebase` 仅由 F13 同步控制器在用户完成范围预览并提交确认令牌后，使用同一次确认所对应的新代次基线句柄调用。它在单个 InnoDB 事务内校验源列契约与目标结构，按主键覆盖全部源键并删除目标多余行，账本 `seq` 继续递增；危险结构变化仍返回 `schema_change_blocked`。普通 `apply` 对已存在账本的旧基线/分支仍以 `stale_batch` 拒绝。
+
+## F13 同步连接器协议（当前受信进程子集）
+
+F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依赖插件类型与下列由当前受信进程连接器约定的配置键；具体配置表单仍由插件 `schema.json` 动态提供：
+
+- 源端须为 `python-source-v1` 进程源且支持 `snapshot`。同步控制器在每次源作业中填入 `config.table`、`config.cdc`（新基线 `start`，增量/续读为上次句柄）与 `config.follow_seconds=0`，其余表单配置（如 `profile`、`shard_rows`）来自 `syncs.save`；`input.snapshotId` 固定为 `{syncId}-g{generation}`。成功结果须含 `result.snapshot.handle/parent/base/position/transactions/changes`；首批 `parent=null` 且 `base.rowCount/shardCount` 用于进度。增量批次的 `parent` 必须等于当前源句柄，控制器不会跳过或合并缺口。
+- 目标端须为 `python-sink-v1` 进程目标且支持 `apply`、`test`、`rebase`。`test` 用于向导只读检查，输入可选 `{"table": "<表名>"}`；`apply` 用于普通基线/增量批次，输入 `{"batch":"<32位小写句柄>"}`；`rebase` 仅用于已确认的校准新基线。成功结果须含 `result.sink.handle/applied/alreadyApplied/seq/rows/written/deleted/transactions/schemaVersion/output.level`。
+- 同步任务固定为单 Worker、单单元，源与目标进程需在同一 Worker 上共享源暂存目录与 `sourceStage`；连接密码只在 Worker 私有别名文件中，不进入同步配置、任务、草稿或审计。同步向导对源表单屏蔽由协议管理的 `table`/`cdc`/`follow_seconds`，其他字段按目录动态渲染。
 
 ## 6. 验收与交接
 
