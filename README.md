@@ -14,7 +14,7 @@
 
 **F11 · MySQL 单表增量** [源插件](docs/f11.md)（F12 起当前版本 `0.3.0`，旧 `0.2.0` 句柄仍按原产物运行）沿用 `snapshot`。首次设置 `config.cdc="start"`，合并快照期间的事务后继续读取增量。续读时填入上一次成功的 `result.snapshot.handle`，保留同一台 Worker 和 `input.snapshotId`。每次提交有时限，数据仅存于本机，日志断档时停止。共享检查点联动和同步向导仍待交付。
 
-**F12 · MySQL 幂等目标批写（已实现，本地验证通过，待远端 CI 验收）** [目标插件](connectors/mysql-sink) `org.flowra.mysql.sink@0.1.0` 在另一被授权 Worker 进程中消费 F11 句柄：`apply` 在一个 InnoDB 事务内完成全量对账删除多余行或按序号删除旧键并覆写新键，同时写入 `_flowra_sink_*` 批次账本；同句柄重试幂等返回 `alreadyApplied`，旧写入/分支被 `stale_batch` 拒绝。新增 `python-sink-v1` 权限、Worker 的 `FLOWRA_SINK_POLICY` 目标授权、`outputLevel`（本插件声明 `end_to_end_exactly_once`，范围限本地单表批次）和目标结构契约：兼容新增列按 `additive` 策略自动应用，`block` 或删列、改类型、改主键等危险变化被 `schema_change_blocked` 阻止并留痕。详见 [F12 指南与实测](docs/f12.md)。
+**F12 · MySQL 幂等目标批写（已验收：本地与 [`384ade6` 的 Windows、Ubuntu、Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51229277163)）** [目标插件](connectors/mysql-sink) `org.flowra.mysql.sink@0.1.0` 在另一被授权 Worker 进程中消费 F11 句柄：`apply` 在一个 InnoDB 事务内完成全量对账删除多余行或按序号删除旧键并覆写新键，同时写入 `_flowra_sink_*` 批次账本；同句柄重试幂等返回 `alreadyApplied`，旧写入/分支被 `stale_batch` 拒绝。新增 `python-sink-v1` 权限、Worker 的 `FLOWRA_SINK_POLICY` 目标授权、`outputLevel`（本插件声明 `end_to_end_exactly_once`，范围限本地单表批次）和目标结构契约：兼容新增列按 `additive` 策略自动应用，`block` 或删列、改类型、改主键等危险变化被 `schema_change_blocked` 阻止并留痕。详见 [F12 指南与实测](docs/f12.md)。
 
 ## 本地试运行
 
