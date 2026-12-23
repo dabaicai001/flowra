@@ -116,6 +116,13 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
         filters: &[],
         schema: snapshot_schema,
     },
+    ResourceSpec {
+        kind: "sync",
+        title: "同步任务",
+        description: "F13 本机单表同步：五步向导状态、连接与表检查、源/目标插件固定版本、阶段进度、增量延迟、已应用批次、暂停恢复、校准范围与诊断。列表返回摘要，get 返回完整向导/进度/诊断/历史。只在 Coordinator 可读。",
+        filters: &["status", "mode"],
+        schema: sync_schema,
+    },
 ];
 
 pub(crate) const OPERATIONS: &[OperationSpec] = &[
@@ -358,6 +365,76 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         dry_run: false,
         input: checkpoint_ack_schema,
         output: output_handle_schema,
+    },
+    OperationSpec {
+        id: "syncs.save",
+        title: "保存同步向导配置",
+        description: "创建或按 expectedRevision 更新同步草稿的 Worker、源/目标插件与配置、表、方式、映射确认、调度与轮询间隔；结构变化会重置不再适用的连接检查与映射确认。不会启动作业。启动后的同步配置只读。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: sync_save_schema,
+        output: sync_schema,
+    },
+    OperationSpec {
+        id: "syncs.test",
+        title: "测试同步连接与表结构",
+        description: "为同步草稿在同一指定 Worker 上提交两个只读预览子作业：源插件 discover（带表时返回字段与预检）与目标插件 test（只读连接、目标表、列、是否已有数据与账本摘要）。结果异步写入 sync.checks；不写目标表，不建立基线。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: sync_id_input_schema,
+        output: sync_schema,
+    },
+    OperationSpec {
+        id: "syncs.start",
+        title: "启动同步",
+        description: "仅当五步向导全部完成且无阻塞时，固定源/目标插件版本与摘要并启动本机单表同步。固定到指定 Worker；全量批次经调度在 Worker 执行，随后按 pollIntervalMs 轮询增量。重复调用返回 sync_already_started，不会创建两个同步实例。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: sync_id_input_schema,
+        output: sync_schema,
+    },
+    OperationSpec {
+        id: "syncs.pause",
+        title: "暂停同步",
+        description: "请求在安全批次边界暂停：已在执行的源批次会先应用目标端提交完成，然后状态变为 paused；不会丢弃已生成的源句柄或跳过变更。暂停期间不再轮询源端。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: sync_id_input_schema,
+        output: sync_schema,
+    },
+    OperationSpec {
+        id: "syncs.resume",
+        title: "恢复同步",
+        description: "把 paused/pausing 的同步恢复为 running，并从最后已提交源句柄继续；已完成或已失败的同步需另行处理或校准。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: sync_id_input_schema,
+        output: sync_schema,
+    },
+    OperationSpec {
+        id: "syncs.calibrate",
+        title: "重新校准同步",
+        description: "仅对 paused/failed 同步可用且必须先用 --dry-run 预览修改范围并取得确认令牌。确认后在单代次内重建源基线并由目标端 rebase 对账：覆盖全部源键、删除目标多余行、旧句柄保持失效。危险结构变化仍被阻止。",
+        mutating: true,
+        confirmation_required: true,
+        dry_run: true,
+        input: sync_id_input_schema,
+        output: sync_schema,
+    },
+    OperationSpec {
+        id: "syncs.diagnose",
+        title: "诊断同步任务",
+        description: "只读返回同步当前诊断：总体状态、带严重级别与路径的问题/修复动作、等待中的子作业与等待原因、最后有效源句柄/位点/已应用序号/模式版本，以及最近历史。viewer 可调用。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: sync_id_input_schema,
+        output: sync_diagnostic_schema,
     },
 ];
 
@@ -1004,6 +1081,180 @@ fn output_handle_schema() -> Value {
             "acknowledgedByGeneration":{"type":"integer","description":"仅 checkpoints.ackOutput：执行确认的当前代次；恢复后的新代次可确认旧代次未决句柄。"}
         }
     })
+}
+
+fn sync_id_input_schema() -> Value {
+    object(
+        json!({
+            "syncId": {"type":"string","minLength":1,"maxLength":32,"description":"同步任务 ID。"}
+        }),
+        &["syncId"],
+    )
+}
+
+fn sync_endpoint_schema() -> Value {
+    json!({
+        "type":"object",
+        "additionalProperties":false,
+        "properties":{
+            "plugin":{
+                "type":"object","additionalProperties":false,
+                "properties":{"id":{"type":"string"},"version":{"type":"string"}},
+                "required":["id","version"]
+            },
+            "config":{"type":"object","description":"插件表单配置；密码只保存在 Worker 私有别名文件中。"}
+        },
+        "required":["plugin","config"]
+    })
+}
+
+fn sync_save_schema() -> Value {
+    object(
+        json!({
+            "syncId":{"type":"string","minLength":1,"maxLength":32},
+            "name":{"type":"string","maxLength":120},
+            "expectedRevision":{"type":"integer","minimum":0,"description":"更新草稿必须等于当前 revision；新建可省略或传 0。"},
+            "workerId":{"type":"string","description":"唯一承载源与目标可信进程插件的 Worker；固定为 required placement。"},
+            "source":sync_endpoint_schema(),
+            "target":sync_endpoint_schema(),
+            "table":{"type":"string","description":"单表名（ASCII 标识符）；空串清空选择。"},
+            "mode":{"type":"string","enum":["snapshot_only","full_and_incremental"],"description":"默认 full_and_incremental：先建立全量基线再持续按批次追增量；snapshot_only 写完基线后完成。"},
+            "mapping":{"type":"object","additionalProperties":false,"properties":{"confirmed":{"type":"boolean"}},"required":["confirmed"],"description":"确认字段映射；表或连接变化及重新测试会清除确认。"},
+            "scheduling":{"type":"object","description":"复用作业调度字段 pool/perUnit/priority/algorithm；placement 由 workerId 固定为 required。"},
+            "pollIntervalMs":{"type":"integer","minimum":100,"maximum":60000,"description":"增量轮询间隔，默认 500ms。"}
+        }),
+        &["syncId"],
+    )
+}
+
+fn sync_schema() -> Value {
+    object(
+        json!({
+            "id":{"type":"string"},
+            "name":{"type":"string"},
+            "revision":{"type":"integer","minimum":1},
+            "createdAtMs":{"type":"integer"},
+            "updatedAtMs":{"type":"integer"},
+            "createdBy":{"type":"string"},
+            "status":{"type":"string","enum":["draft","running","pausing","paused","completed","failed"]},
+            "mode":{"type":"string","enum":["snapshot_only","full_and_incremental"]},
+            "workerId":{"type":["string","null"]},
+            "source":{"type":["object","null"],"description":"源插件固定引用与配置（不含密码）。"},
+            "target":{"type":["object","null"],"description":"目标插件固定引用与配置（不含密码）。"},
+            "table":{"type":["string","null"]},
+            "mapping":{
+                "type":"object",
+                "description":"自动同名列映射分析、类型收窄/缺失/多余目标列阻塞与确认标记。",
+                "properties":{
+                    "confirmed":{"type":"boolean"},
+                    "status":{"type":"string","enum":["unknown","matched","mismatch"]},
+                    "columns":{"type":"array","items":{"type":"object"}},
+                    "extraTargetColumns":{"type":"array","items":{"type":"string"}},
+                    "hasExistingRows":{"type":"boolean"},
+                    "ledgerExists":{"type":"boolean"},
+                    "targetTableExists":{"type":"boolean"},
+                    "plannedDdl":{"type":"array","items":{"type":"string"}}
+                }
+            },
+            "scheduling":{"type":"object","description":"生效调度策略：pool/perUnit/priority/algorithm 与固定 required placement。"},
+            "pollIntervalMs":{"type":"integer"},
+            "checks":{
+                "type":"object",
+                "description":"最近一次连接测试的两个只读预览子作业状态与结果：source(result.schema/preflight/tables)、target(result.sink)。",
+                "properties":{
+                    "generation":{"type":"integer"},
+                    "connectionKey":{"type":["string","null"]},
+                    "configKey":{"type":["string","null"]},
+                    "source":{"type":["object","null"]},
+                    "target":{"type":["object","null"]},
+                    "tablesCache":{"type":["array","null"],"description":"最近一次列出成功时缓存的表名，供选表与重新进入向导时回显。"}
+                }
+            },
+            "wizard":{
+                "type":"object",
+                "description":"五步向导（connections/tables/mode/mapping/confirm）进度、当前步骤与逐项阻塞/字段路径。",
+                "properties":{
+                    "currentStep":{"type":"integer","minimum":1,"maximum":5},
+                    "readyToStart":{"type":"boolean"},
+                    "steps":{"type":"array","items":{"type":"object"}},
+                    "blockers":{"type":"array","items":{"type":"object"}},
+                    "checksCurrent":{"type":"boolean"},
+                    "scopeCurrent":{"type":"boolean"}
+                }
+            },
+            "progress":{
+                "type":"object",
+                "description":"阶段、当前子作业与步骤、全量行数/分片（提交后精确可核对）、增量事务/变更、已应用目标 seq/written/deleted、源位点与延迟。",
+                "properties":{
+                    "phase":{"type":"string","enum":["draft","snapshot","apply","reconcile","incremental","idle","paused","pausing","completed","failed"]},
+                    "activeStep":{"type":["string","null"]},
+                    "activeJobId":{"type":["string","null"]},
+                    "generation":{"type":"integer"},
+                    "base":{"type":"object"},
+                    "incremental":{"type":"object"},
+                    "applied":{"type":"object"},
+                    "source":{"type":"object"},
+                    "lag":{
+                        "type":"object",
+                        "properties":{
+                            "state":{"type":"string","enum":["unknown","rebaselining","catching_up","idle","healthy","disabled"]},
+                            "backlogBatches":{"type":"integer"},
+                            "backlogChanges":{"type":"integer"},
+                            "endToEndLagMs":{"type":["integer","null"]},
+                            "lastEndToEndLagMs":{"type":["integer","null"],"description":"最近一次包含新事件的增量批次从源批次完成到目标提交的耗时；空闲轮询不会刷新它。"},
+                            "measuredAtMs":{"type":["integer","null"]},
+                            "method":{"type":"string"}
+                        }
+                    },
+                    "pauseRequested":{"type":"boolean"},
+                    "lastError":{"type":["object","null"]},
+                    "calibrationCount":{"type":"integer"}
+                }
+            },
+            "diagnostics":{"type":"object","description":"总体诊断状态、问题列表、修复动作、等待子作业、最后有效位点/句柄/序号。"},
+            "history":{"type":"array","items":{"type":"object"},"description":"最近最多 64 条状态转换与批次事件，带递增序号与时间。"},
+            "calibrations":{"type":"array","items":{"type":"object"},"description":"最近校准代次及确认人/范围。"}
+        }),
+        &[
+            "id",
+            "name",
+            "revision",
+            "status",
+            "mode",
+            "mapping",
+            "scheduling",
+            "checks",
+            "wizard",
+            "progress",
+            "diagnostics",
+            "history",
+        ],
+    )
+}
+
+fn sync_diagnostic_schema() -> Value {
+    object(
+        json!({
+            "syncId":{"type":"string"},
+            "generatedAtMs":{"type":"integer"},
+            "status":{"type":"string","enum":["ok","waiting","pausing","paused","incomplete","error"]},
+            "summary":{"type":"string"},
+            "issues":{"type":"array","items":{"type":"object"},"description":"每项含 code/severity/message/path/actions；错误带受影响表与修复动作。"},
+            "live":{"type":["object","null"],"description":"当前子作业的 jobId/state/wait reason/waitedMs/assignments。"},
+            "lastValid":{"type":"object","description":"最后已提交句柄、源句柄/位点、已应用 seq 与模式版本。"},
+            "recentHistory":{"type":"array","items":{"type":"object"}}
+        }),
+        &[
+            "syncId",
+            "generatedAtMs",
+            "status",
+            "summary",
+            "issues",
+            "live",
+            "lastValid",
+            "recentHistory",
+        ],
+    )
 }
 
 fn checkpoint_run_schema() -> Value {

@@ -6,6 +6,7 @@ use super::settings::{CallerRole, Settings};
 use super::store::{
     Confirmation, EventRecord, NewConfirmation, OperationRecord, RequestIndex, Store,
 };
+use super::sync as sync_tasks;
 use crate::Role;
 use crate::console::{Command, Submit};
 use crate::dispatch::{
@@ -30,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_FRAME_BYTES: usize = 512 * 1024;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
@@ -159,6 +160,7 @@ fn serve_loop(
     tokens: Vec<TokenEntry>,
     shutdown: Arc<AtomicBool>,
 ) {
+    let mut last_sync_tick = Instant::now();
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((mut stream, _peer)) => {
@@ -174,6 +176,10 @@ fn serve_loop(
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if last_sync_tick.elapsed() >= Duration::from_millis(120) {
+                    sync_tasks::tick(&runtime, &mut store);
+                    last_sync_tick = Instant::now();
+                }
                 thread::sleep(Duration::from_millis(5));
             }
             Err(_) => thread::sleep(Duration::from_millis(20)),
@@ -480,16 +486,16 @@ fn simple_outcome(response: Value, audit: Audit) -> SimpleOutcome {
     }
 }
 
-struct ApiError {
-    code: String,
-    kind: &'static str,
-    message: Option<String>,
-    path: Option<String>,
-    retryable: Option<bool>,
+pub(super) struct ApiError {
+    pub(super) code: String,
+    pub(super) kind: &'static str,
+    pub(super) message: Option<String>,
+    pub(super) path: Option<String>,
+    pub(super) retryable: Option<bool>,
 }
 
 impl ApiError {
-    fn new(code: impl Into<String>, kind: &'static str) -> Self {
+    pub(super) fn new(code: impl Into<String>, kind: &'static str) -> Self {
         Self {
             code: code.into(),
             kind,
@@ -499,37 +505,37 @@ impl ApiError {
         }
     }
 
-    fn invalid(code: impl Into<String>) -> Self {
+    pub(super) fn invalid(code: impl Into<String>) -> Self {
         Self::new(code, "invalid")
     }
 
-    fn denied(code: impl Into<String>) -> Self {
+    pub(super) fn denied(code: impl Into<String>) -> Self {
         Self::new(code, "access_denied")
     }
 
-    fn unavailable(code: impl Into<String>) -> Self {
+    pub(super) fn unavailable(code: impl Into<String>) -> Self {
         Self::new(code, "unavailable").retryable(true)
     }
 
-    fn conflict(code: impl Into<String>) -> Self {
+    pub(super) fn conflict(code: impl Into<String>) -> Self {
         Self::new(code, "conflict")
     }
 
-    fn failed(code: impl Into<String>) -> Self {
+    pub(super) fn failed(code: impl Into<String>) -> Self {
         Self::new(code, "failed")
     }
 
-    fn retryable(mut self, value: bool) -> Self {
+    pub(super) fn retryable(mut self, value: bool) -> Self {
         self.retryable = Some(value);
         self
     }
 
-    fn message(mut self, message: impl Into<String>) -> Self {
+    pub(super) fn message(mut self, message: impl Into<String>) -> Self {
         self.message = Some(message.into());
         self
     }
 
-    fn path(mut self, path: impl Into<String>) -> Self {
+    pub(super) fn path(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
         self
     }
@@ -550,7 +556,7 @@ impl ApiError {
         value
     }
 
-    fn from_plugin(error: PluginError) -> Self {
+    pub(super) fn from_plugin(error: PluginError) -> Self {
         let kind = match error.code.as_str() {
             "plugins_unavailable" | "catalog_busy" => "unavailable",
             "version_conflict" => "conflict",
@@ -707,6 +713,22 @@ fn unavailable_reason(
         | "checkpoints.ackOutput" => {
             if runtime.role != Role::Coordinator {
                 Some("coordinator_only")
+            } else {
+                None
+            }
+        }
+        "syncs.save" | "syncs.diagnose" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
+            } else {
+                None
+            }
+        }
+        "syncs.test" | "syncs.start" | "syncs.pause" | "syncs.resume" | "syncs.calibrate" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
+            } else if !runtime.has_dispatch() {
+                Some("dispatch_unavailable")
             } else {
                 None
             }
@@ -1321,6 +1343,31 @@ fn handle_resources_list(
                 }
             }
         }
+        "sync" => {
+            if runtime.role != Role::Coordinator {
+                Err(ApiError::failed("resource_not_found"))
+            } else {
+                let offset = match parse_offset(params.cursor.as_deref()) {
+                    Ok(offset) => offset,
+                    Err(error) => {
+                        return simple_outcome(
+                            error_response(request_id, &error, None),
+                            audit("error", Some(error.code.clone())),
+                        );
+                    }
+                };
+                sync_tasks::list(runtime, store, &params.filter, limit, offset).map(|value| {
+                    (
+                        "items".into(),
+                        json!({
+                            "items": value["items"],
+                            "nextCursor": value["nextCursor"],
+                            "hasMore": value["hasMore"],
+                        }),
+                    )
+                })
+            }
+        }
         "plugin" => {
             let offset = match parse_offset(params.cursor.as_deref()) {
                 Ok(offset) => offset,
@@ -1618,6 +1665,19 @@ fn handle_resources_get(
                         .plan(&params.id)
                         .map_err(|_| ApiError::failed("management_store_error"))?
                         .ok_or_else(|| ApiError::failed("resource_not_found"))
+                }
+            }
+            "sync" => {
+                if runtime.role != Role::Coordinator {
+                    Err(ApiError::failed("resource_not_found"))
+                } else {
+                    sync_tasks::detail(runtime, store, &params.id).map_err(|error| {
+                        if error.code == "resource_not_found" {
+                            ApiError::failed("resource_not_found")
+                        } else {
+                            error
+                        }
+                    })
                 }
             }
             "checkpointRun" | "checkpoint" | "snapshot" => {
@@ -1975,6 +2035,12 @@ fn injective_target(
             return Some(("checkpointRun", run_id.to_owned()));
         }
         return None;
+    }
+    if spec_id.starts_with("syncs.") {
+        return input
+            .get("syncId")
+            .and_then(Value::as_str)
+            .map(|id| ("sync", id.to_owned()));
     }
     None
 }
@@ -2805,7 +2871,7 @@ fn preview_job(runtime: &Runtime, input: &Value) -> Result<Value, ApiError> {
     let Some(run) = &submit.plugin else {
         return Err(ApiError::invalid("preview_requires_plugin").path("/plugin"));
     };
-    if matches!(run.operation.as_str(), "snapshot" | "apply") {
+    if matches!(run.operation.as_str(), "snapshot" | "apply" | "rebase") {
         return Err(ApiError::invalid("unsupported_operation").path("/operation"));
     }
     if run.operation == "transform"
@@ -2883,6 +2949,7 @@ fn execute_read(
                 Err(reason) => Err(job_failure(reason)),
             }
         }
+        "syncs.diagnose" => sync_tasks::diagnose(runtime, store, input),
         _ => Err(ApiError::failed("operation_not_implemented")),
     }
 }
@@ -3041,6 +3108,17 @@ fn execute_mutation(
                 .map_err(checkpoint_failure)?;
             Ok((value, None))
         }
+        "syncs.save" => {
+            sync_tasks::save(runtime, store, &caller.identity, input).map(|value| (value, None))
+        }
+        "syncs.test" => {
+            sync_tasks::test_connections(runtime, store, input).map(|value| (value, None))
+        }
+        "syncs.start" => sync_tasks::start(runtime, store, input).map(|value| (value, None)),
+        "syncs.pause" => sync_tasks::pause(runtime, store, input).map(|value| (value, None)),
+        "syncs.resume" => sync_tasks::resume(runtime, store, input).map(|value| (value, None)),
+        "syncs.calibrate" => sync_tasks::calibrate(runtime, store, &caller.identity, input)
+            .map(|value| (value, None)),
         _ => Err(ApiError::failed("operation_not_implemented")),
     }
 }
@@ -3390,6 +3468,7 @@ fn preview_operation(
                 "reversible": false,
             }))
         }
+        "syncs.calibrate" => sync_tasks::calibration_preview(runtime, store, input),
         _ => Err(ApiError::invalid("dry_run_not_supported")),
     }
 }

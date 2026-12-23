@@ -4,9 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "check": "node --check ../studio/app.js && node --check run.mjs && node --check f07.mjs && node --check f10.mjs",
+    "check": "node --check ../studio/app.js && node --check run.mjs && node --check f07.mjs && node --check f10.mjs && node --check f13.mjs",
     "test": "node run.mjs",
-    "f07": "node f07.mjs"
+    "f07": "node f07.mjs",
+    "f13": "node f13.mjs"
   },
   "devDependencies": {
     "playwright": "1.60.0"

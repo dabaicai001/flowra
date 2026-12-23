@@ -1,0 +1,66 @@
+{
+  "task": "F13",
+  "branch": "codex/f13-sync-wizard",
+  "baseline": "2d39067",
+  "status": "accepted_local_and_remote_ci",
+  "date": "2026-12-23",
+  "scope": [
+    "five-step sync wizard and field-level blockers",
+    "durable progress, lag and idle semantics",
+    "paused/resumed safe batch boundary",
+    "dry-run calibration scope and one-time confirmation token",
+    "diagnose resource and diagnostics panel",
+    "sink 0.2.0 read-only test and calibration-only rebase",
+    "Material You Studio sync list, wizard, dashboard and calibration preview"
+  ],
+  "environment": {
+    "os": "Windows with WSL Ubuntu",
+    "rust": "1.98.0",
+    "node": "24.22.0",
+    "playwright": "1.60.0",
+    "python": "3.12.10",
+    "mysql_source": "8.0.46 isolated disposable instance (port 33306)",
+    "mysql_target": "8.0.46 isolated disposable instance (port 33307)"
+  },
+  "commands": {
+    "fmt": "cargo fmt --all -- --check",
+    "clippy": "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "rust_tests": "cargo test --locked --workspace",
+    "studio_check": "npm --prefix studio-e2e run check",
+    "studio_test": "npm --prefix studio-e2e test",
+    "f07_regression": "npm --prefix studio-e2e run f07",
+    "f12_regression": "python scripts/test_mysql_sink.py",
+    "f13_integration": "FLOWRA_DISPOSABLE_MYSQL=yes FLOWRA_F13_BROWSER=yes python scripts/test_mysql_sync.py"
+  },
+  "results": {
+    "fmt": "passed",
+    "clippy": "passed",
+    "rust_tests": "165 passed, 1 pre-existing ignored SDK doc example (lib 108, process 49, examples/SDK 8)",
+    "studio_check": "passed",
+    "studio_test": "F06a Studio browser acceptance ok",
+    "f07_regression": "F07 ACCEPTANCE OK: 39/39 readables, 19/19 actions, 47 additional checks, 12 screenshots",
+    "f10_f11_regression": "F11 OK 180001 rows, 19 transactions, 76 changes; F10 OK 180001 rows 180 shards",
+    "f12_regression": "F12 OK 1200 rows, 4 batches, commit-response loss, replay, stale write, additive/dangerous DDL",
+    "f13_integration": "F13 browser OK; F13 OK 18 checks: wizard, progress/lag, pause/resume, calibration, diagnostics",
+    "sync_polling_in_place": "browser regression asserts same DOM nodes for dashboard progress/diagnostics and sync list cards across polling updates; no whole-view re-render",
+    "catalog": "14 resources, 30 operations; AI coverage 62 readables / 39 action mappings",
+    "new_rust_unit_tests": 6
+  },
+  "screenshots": [
+    "docs/evidence/f13/wizard-confirm.png",
+    "docs/evidence/f13/calibration-preview.png",
+    "docs/evidence/f13/dashboard.png"
+  ],
+  "remote_ci": {
+    "event": "push",
+    "head_sha": "34c4270acc2a92a218ac1a4f42f371575f62b237",
+    "run_id": 51243747482,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51243747482",
+    "conclusion": "success",
+    "jobs": [
+      "check (ubuntu-latest): success",
+      "check (windows-latest): success",
+      "studio: success"
+    ]
+  }
+}

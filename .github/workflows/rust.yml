@@ -59,9 +59,13 @@ jobs:
           openssl rand -hex 24 > "$FLOWRA_TEST_PASSWORD_FILE"
           export MYSQL_ROOT_PASSWORD="$(cat "$FLOWRA_TEST_PASSWORD_FILE")"
           container=$(docker run -d --rm -e MYSQL_ROOT_PASSWORD -e MYSQL_ROOT_HOST=% -p 127.0.0.1::3306 mysql:8.0 --binlog-row-metadata=FULL)
-          trap 'docker stop "$container" >/dev/null; rm -f "$FLOWRA_TEST_PASSWORD_FILE"' EXIT
+          target_container=$(docker run -d --rm -e MYSQL_ROOT_PASSWORD -e MYSQL_ROOT_HOST=% -p 127.0.0.1::3306 mysql:8.0 --binlog-row-metadata=FULL)
+          trap 'docker stop "$container" "$target_container" >/dev/null; rm -f "$FLOWRA_TEST_PASSWORD_FILE"' EXIT
           unset MYSQL_ROOT_PASSWORD
           export FLOWRA_TEST_MYSQL_PORT=$(docker port "$container" 3306/tcp | cut -d: -f2)
+          export FLOWRA_F13_TARGET_PORT=$(docker port "$target_container" 3306/tcp | cut -d: -f2)
           timeout 90 bash -c 'until docker exec "$0" mysqladmin --protocol=tcp ping --silent 2>/dev/null; do sleep 1; done' "$container"
+          timeout 90 bash -c 'until docker exec "$0" mysqladmin --protocol=tcp ping --silent 2>/dev/null; do sleep 1; done' "$target_container"
           FLOWRA_DISPOSABLE_MYSQL=yes FLOWRA_F10_BROWSER=yes "$python" scripts/test_mysql_source.py
           FLOWRA_DISPOSABLE_MYSQL=yes "$python" scripts/test_mysql_sink.py
+          FLOWRA_DISPOSABLE_MYSQL=yes FLOWRA_F13_BROWSER=yes "$python" scripts/test_mysql_sync.py

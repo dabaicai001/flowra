@@ -18,7 +18,7 @@ BIN = ROOT / "target/debug"
 SOURCE_PACKAGE = ROOT / "connectors/mysql-source"
 SINK_PACKAGE = ROOT / "connectors/mysql-sink"
 SOURCE_PLUGIN = {"id": "org.flowra.mysql.snapshot", "version": "0.3.0"}
-SINK_PLUGIN = {"id": "org.flowra.mysql.sink", "version": "0.1.0"}
+SINK_PLUGIN = {"id": "org.flowra.mysql.sink", "version": "0.2.0"}
 ROWS = 1200
 
 
@@ -289,7 +289,7 @@ def main(directory):
         assert {p["id"] for p in plugins} == {
             SOURCE_PLUGIN["id"], SINK_PLUGIN["id"], "org.test.mysql.sink.fault"}, plugins
         print("MySQL sink plugin ready", flush=True)
-        plugin = cli("resources", "get", "plugin", "org.flowra.mysql.sink@0.1.0")["resource"]
+        plugin = cli("resources", "get", "plugin", "org.flowra.mysql.sink@0.2.0")["resource"]
         assert plugin["type"] == "sink" and plugin["placement"] == "outputs"
         assert plugin["outputLevel"] == "end_to_end_exactly_once"
         assert [(f["key"], f.get("default")) for f in plugin["form"]["fields"]] == [
@@ -391,7 +391,7 @@ def main(directory):
         assert target_rows() == expected_delta1
 
         fault_spec = dict(sink_spec("apply", delta2["handle"]), plugin={
-            "id": "org.test.mysql.sink.fault", "version": "0.1.0"})
+            "id": "org.test.mysql.sink.fault", "version": SINK_PLUGIN["version"]})
         finish(submit("sink-fault-commit", fault_spec), "sink_process_failed")
         assert target_rows() == expected_delta2, "the target transaction committed before crash"
         state = ledger()

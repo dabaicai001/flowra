@@ -344,7 +344,7 @@ def sink_result(batch, table, seq, kind, applied, already, rows, written, delete
     }}
 
 
-def apply(request):
+def apply(request, rebaseline=False):
     config, params = request["config"], request["input"]
     policy = config.get("schema_policy", "block")
     validate_policy(policy)
@@ -403,7 +403,15 @@ def apply(request):
                         before_digest = None
                         pending_schema = None
                     else:
-                        if batch["parent"] != state["head"]:
+                        if rebaseline:
+                            require(batch["parent"] is None, "invalid_batch_handle",
+                                    "/input/batch", "rebase requires a base batch")
+                            next_seq = int(state["seq"]) + 1
+                            next_version = int(state["schema_version"])
+                            contract = canonical(json.loads(state["schema_json"]))
+                            before_digest = state["schema_digest"]
+                            pending_schema = None
+                        elif batch["parent"] != state["head"]:
                             known = False
                             if batch["parent"] is not None:
                                 cur.execute(f"SELECT 1 FROM {BATCH_TABLE} WHERE sink_id=%s "
@@ -414,11 +422,12 @@ def apply(request):
                                 else "batch_out_of_order"
                             raise Failure(code, "/input/batch",
                                           f"batch parent does not equal the current ledger head")
-                        next_seq = int(state["seq"]) + 1
-                        next_version = int(state["schema_version"])
-                        contract = canonical(json.loads(state["schema_json"]))
-                        before_digest = state["schema_digest"]
-                        pending_schema = None
+                        if not rebaseline:
+                            next_seq = int(state["seq"]) + 1
+                            next_version = int(state["schema_version"])
+                            contract = canonical(json.loads(state["schema_json"]))
+                            before_digest = state["schema_digest"]
+                            pending_schema = None
                     cur.execute(f"SELECT 1 FROM {table_quoted} LIMIT 0")
                     target = introspect(cur, table)
                     current = canonical(target)
@@ -597,14 +606,60 @@ def inspect(request):
             }}
 
 
+def test(request):
+    config, params = request["config"], request["input"]
+    validate_policy(config.get("schema_policy", "block"))
+    require(isinstance(params, dict) and set(params) <= {"table"}, "invalid_input", "/input")
+    table = params.get("table")
+    if table is not None:
+        require(isinstance(table, str), "invalid_input", "/input/table")
+        identifier(table)
+    profile = profile_for(config.get("profile"))
+    with connect(profile) as db:
+        with db.cursor(pymysql.cursors.DictCursor) as cur:
+            check_version(cur)
+            cur.execute("SELECT VERSION() AS version, DATABASE() AS db")
+            info = cur.fetchone()
+            exists = False
+            columns = []
+            has_rows = False
+            ledger = None
+            if table is not None:
+                exists = table_exists(cur, table)
+                if exists:
+                    columns = [{key: col[key] for key in
+                                ("name", "type", "native", "nullable", "primary")}
+                               for col in introspect(cur, table)]
+                    cur.execute(f"SELECT EXISTS(SELECT 1 FROM {identifier(table)} LIMIT 1) AS present")
+                    has_rows = bool(cur.fetchone()["present"])
+                    if table_exists(cur, STATE_TABLE):
+                        cur.execute(f"SELECT seq,head,schema_version,schema_digest FROM {STATE_TABLE} "
+                                    "WHERE sink_id=%s",
+                                    (f"{profile['database']}.{table}",))
+                        state = cur.fetchone()
+                        if state is not None:
+                            ledger = {"seq": int(state["seq"]), "head": state["head"],
+                                      "schemaVersion": int(state["schema_version"]),
+                                      "schemaDigest": state["schema_digest"]}
+            return {"sink": {
+                "connected": True, "serverVersion": info["version"], "database": info["db"],
+                "table": table, "tableExists": exists, "columns": columns,
+                "hasExistingRows": has_rows, "ledger": ledger, "output": dict(OUTPUT),
+            }}
+
+
 def run(request):
     require(request["apiVersion"] == "v1", "unsupported_api")
     operation, config, params = request["operation"], request["config"], request["input"]
     require(isinstance(config, dict) and isinstance(params, dict), "invalid_input", "/input")
     if operation == "apply":
         return apply(request)
-    require(operation == "inspect", "unsupported_operation", "/operation")
-    return inspect(request)
+    if operation == "rebase":
+        return apply(request, rebaseline=True)
+    if operation == "inspect":
+        return inspect(request)
+    require(operation == "test", "unsupported_operation", "/operation")
+    return test(request)
 
 
 def main():

@@ -4,6 +4,8 @@
 
 **适用范围：** Flowra 0.1 本地开发环境（F01–F07）。本手册描述能够从空目录构建、生成隔离开发配置、启动一个 Coordinator、多个独立 Worker、Studio 和管理 CLI 的步骤。**0.1 不是生产发行版**：只支持回环地址、单 Coordinator、本地 SQLite 与本地文件凭据，未实现高可用、远程访问、多用户登录或操作系统级资源隔离。目标部署架构见[系统架构](architecture.md)。
 
+> **P00 生产就绪专项审查（2026-12-23）：当前仍只能在本地开发环境使用本手册，F14 已暂停，尚无生产部署手册。** F10–F13 的同步向导与 MySQL 连接器同样属于本地开发范围：Python 连接器、回环监听、本地 SQLite/文件暂存与单 Worker 同步不满足生产要求，正式生产路径必须按 P01–P12 整改为 Rust 插件/连接器、跨主机 TLS、共享持久存储、真实资源隔离和多主机故障恢复后再编写生产部署/升级/回滚/备份恢复手册（P11/P12）。差距与源码证据见 [P00 审查报告](p00.md)。
+
 ## 1. 已验证环境与前置条件
 
 | 项目 | 要求 / 0.1 实测 |
@@ -142,7 +144,9 @@ flowra --config run\cluster\coordinator.json --identity viewer plugins list --js
 - 新安装或启停插件后，**运行中的 Worker 不会自动更新已注册快照**。在 Worker 控制台输入 `reload`，或以管理员身份调用 Worker 的管理接口：`flowra --config run/cluster/worker-a.json invoke process.reload --request-id reload-a --json`。等待其重新连接并注册插件摘要。未 reload 的作业会以 `plugin_unavailable` 等待，不会换版本或绕过约束。
 - Studio 点“刷新目录”或用 `GET /api/v1/plugins` 读取同一目录；在页面完成节点表单、草稿保存、运行设置、试算与受限预览。完整的交互见 [Studio 指南](f06.md)、[F06a 运行设置](f06a.md)。
 
-F10–F12 的 MySQL 可信进程插件不是 WASM 示例：源插件 `org.flowra.mysql.snapshot@0.3.0` 需要 Worker 私有源连接别名文件与 `FLOWRA_SOURCE_POLICY`，目标插件 `org.flowra.mysql.sink@0.1.0` 需要独立的目标别名文件与 `FLOWRA_SINK_POLICY`（条目中 `sourceStage` 指向同一 Worker 的源暂存目录）。两份授权文件只在 Worker 私有目录保存，安装后分别核对 `plugin.py` 摘要并 `reload`。配置、所需数据库权限与回退见 [F10](f10.md)、[F11](f11.md) 与 [F12](f12.md)。未授权的 Worker 不会通告对应插件，也不得使用生产账号或共享/生产数据。
+F10–F13 的 MySQL 可信进程插件不是 WASM 示例：源插件 `org.flowra.mysql.snapshot@0.3.0` 需要 Worker 私有源连接别名文件与 `FLOWRA_SOURCE_POLICY`，目标插件 `org.flowra.mysql.sink@0.2.0`（F12 验收版本为 0.1.0，F13 增加只读 `test` 与校准 `rebase` 后升版）需要独立的目标别名文件与 `FLOWRA_SINK_POLICY`（条目中 `sourceStage` 指向同一 Worker 的源暂存目录）。两份授权文件只在 Worker 私有目录保存，安装后分别核对 `plugin.py` 摘要并 `reload`。配置、所需数据库权限与回退见 [F10](f10.md)、[F11](f11.md)、[F12](f12.md) 与 [F13](f13.md)。未授权的 Worker 不会通告对应插件，也不得使用生产账号或共享/生产数据。
+
+F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一 Coordinator/Worker 编排；本机开发与验收应为源、目标使用两个独立隔离的 MySQL 8.0 实例。源实例需要 ROW/FULL 行镜像、`binlog_row_metadata=FULL`、CRC32、至少 3600 秒日志保留和 `REPLICATION CLIENT/SLAVE`；目标实例只需目标库写权限与独立目标别名，不应与源共用该实例，否则目标账本 DDL 可能进入源 binlog 导致同步按源端契约停止。F13 不新增部署进程或依赖；`FLOWRA_F13_TARGET_PORT` 只是集成脚本选择第二隔离实例端口的测试环境变量，不是 Coordinator/Worker 配置。
 
 ### 4.4 正常停止
 
