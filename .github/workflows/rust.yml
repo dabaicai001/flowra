@@ -78,3 +78,20 @@ jobs:
           FLOWRA_DISPOSABLE_MYSQL=yes FLOWRA_F10_BROWSER=yes "$python" scripts/test_mysql_source.py
           FLOWRA_DISPOSABLE_MYSQL=yes "$python" scripts/test_mysql_sink.py
           FLOWRA_DISPOSABLE_MYSQL=yes FLOWRA_F13_BROWSER=yes "$python" scripts/test_mysql_sync.py
+
+  storage:
+    # Real external adapters for P02a: disposable PostgreSQL 16 plus a
+    # RustFS S3-compatible container on loopback fixture ports. This job only
+    # proves the adapter contract against real services; it does not replace
+    # P02b multi-host/Coordinator switching or P12 production validation.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Run P02a live storage verification
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: python3 scripts/test_p02a_storage.py --s3-backend rustfs

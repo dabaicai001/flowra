@@ -5,6 +5,7 @@ members = [
     "crates/flowra-native-sdk",
     "crates/flowra-plugin-sdk",
     "crates/flowra-resource",
+    "crates/flowra-store",
     "examples/plugins/normalize",
     "examples/plugins/normalize-v2",
     "examples/plugins/synthetic-source",
