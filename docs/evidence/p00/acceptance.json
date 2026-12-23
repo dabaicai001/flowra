@@ -1,0 +1,72 @@
+{
+  "task": "P00",
+  "title": "production readiness audit, remediation schedule and production-first contract",
+  "branch": "codex/p00-production-readiness",
+  "baseline": "07140f8",
+  "date": "2026-12-23",
+  "status": "local_verified_remote_pending",
+  "conclusion": "not_production_ready; F14 paused; P01-P12 remediation required before resuming F14",
+  "scope": [
+    "audit F01-F13 implementation, deployment assumptions and acceptance evidence against production deployment requirements",
+    "record R01-R13 findings with baseline source locations, production requirements and remediation tasks",
+    "insert P01-P12 remediation work packages before F14 with dependencies, acceptance evidence, performance targets and rollback",
+    "pause F14 and freeze prior W32-W33 / W34-W75 estimates pending re-estimation after remediation",
+    "mandate production-first, performance, Rust-first plugins/connectors and no Python on the production path in AGENTS.md",
+    "align architecture, roadmap, plugin contract, READMEs, deployment/troubleshooting notes and F13 handoff"
+  ],
+  "changed_scope": {
+    "runtime_source_changed": false,
+    "dependencies_changed": false,
+    "docs_only": true,
+    "files": [
+      "AGENTS.md",
+      "README.md",
+      "README.en.md",
+      "docs/p00.md",
+      "docs/architecture.md",
+      "docs/development-plan.md",
+      "docs/roadmap.md",
+      "docs/plugins.md",
+      "docs/f13.md",
+      "docs/streaming-cdc.md",
+      "docs/deployment.md",
+      "docs/troubleshooting.md",
+      "docs/evidence/p00/acceptance.json"
+    ]
+  },
+  "findings": {
+    "blocking_risks": ["R01", "R02", "R03", "R04", "R05", "R06", "R07", "R08"],
+    "high_risks": ["R09", "R10", "R11", "R12", "R13"],
+    "remediation_tasks": ["P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P11", "P12"],
+    "python_policy": "Python connectors from F10-F13 are historical local-development prototypes only; official plugins/connectors are Rust-first; production implementation, rollback and acceptance paths must not depend on Python",
+    "f14_resume_conditions": "P01-P11 accepted and P12 performance, >=72h soak, chaos recovery, backup/restore, security and no-Python checks all pass on a multi-host production-candidate topology"
+  },
+  "environment": {
+    "os": "Windows",
+    "node": "24.22.0",
+    "checks": "local Markdown/link/anchor/schedule consistency checks; runtime tests not rerun because P00 changes documentation only"
+  },
+  "commands": {
+    "diff_check": "git diff --check",
+    "doc_links_and_anchors": "node scripts/_tmp_verify_p00.mjs (temporary local checker, not committed)",
+    "stale_f14_guidance": "rg -n '下一可领取任务为 F14|下一项为 F14|F14 · W32|F14 · 0\\.2 故障演练' AGENTS.md README.md README.en.md docs",
+    "changed_files": "git status --short --branch",
+    "runtime_checks": "not applicable: no runtime source, dependency or build file changed"
+  },
+  "results": {
+    "diff_check": "passed",
+    "doc_links_and_anchors": "passed after evidence JSON creation: relative links/anchors resolved, 46 source line anchors valid, R01-R13 sections present, P01-P12 rows present in p00.md and development-plan.md, no stale current F14 claim",
+    "stale_f14_guidance": "passed: no current guidance to claim F14; historical F12->F13 handoff only",
+    "runtime_checks": "not run by P00; prior F13 local/remote evidence remains scoped to local development only",
+    "local_verification": "passed",
+    "remote_ci": "pending"
+  },
+  "screenshots": [],
+  "known_limits": [
+    "P00 is a documentation audit only; no performance, soak, chaos or security test was executed",
+    "Existing F08-F13 acceptance evidence proves local-development functionality only and must not be presented as production readiness or performance proof",
+    "P01-P12 estimates are work-package estimates; detailed subtasks and re-baselined weeks are set when each task is claimed"
+  ],
+  "rollback": "Revert the P00 documentation commit; runtime artifacts and data are unaffected. If the remediation schedule is withdrawn, all production pause notices in AGENTS.md, architecture, development plan, roadmap, READMEs and plugin contract must be reverted together; do not delete only docs/p00.md while leaving old F14 guidance.",
+  "remote_ci_record": null
+}

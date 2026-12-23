@@ -2,6 +2,8 @@
 
 [项目首页](../README.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)
 
+> **P00 生产就绪转向（2026-12-23）：本文 F10–F13 的 `python-source-v1` / `python-sink-v1` 受信进程接口、`connectors/` 下的 Python 实现与相关测试，只记录本地开发阶段已交付原型，不是生产插件路线。** 正式 source、sink、transform 与后续算子/连接器以 Rust 为默认和首选：纯计算走 Rust→WASM 沙箱；受信连接器为 Rust 常驻原生进程/批量会话（P01）。MySQL 源与目标将由 P04/P05 用 Rust 重写，P01 落实 OS 级资源隔离与无 Python 运行时依赖。**生产路径、回退方案与生产验收不得依赖 Python 解释器**；跨主机 TLS、共享持久存储与多 Worker 分片分别由 P02–P07 交付。详见 [P00 生产就绪专项审查](p00.md) 与[整改排期](development-plan.md#p-remediation)。F14 已暂停。
+
 目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。[F06](f06.md) 已实现动态表单；F10–F12 增加显式 Worker 授权的受信 Python 进程接口，F12 起 `sink` 类型经 `python-sink-v1` 可执行并声明 `output_level`（见 [F12](f12.md)）。CDC、聚合、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注。当前实现细节和逐项实测见 [F05](f05.md)。
 
 ## 1. 从描述到表单
@@ -117,9 +119,9 @@ Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全
 - **不可变与完整性**：产物按 SHA-256 存入内容寻址目录。同 `(id, version)` 完全一致重装是幂等的 `created=false`；清单、表单或摘要任一改变返回 `version_conflict`。Worker 每次运行前核对启用状态、固定摘要和磁盘字节：`plugin_disabled`、`missing_artifact`、`artifact_digest_mismatch`、`artifact_mismatch` 都终止本次运行，不隐式换版本。
 - **运行时隔离**：每个请求创建全新的 wasmi `Store` 和实例，结束后丢弃线性内存和表状态。线性内存上限 16 MiB，表 1 个/16,384 元素，实例 1 个，燃料 60,000,000；无文件、网络、环境变量或凭据导入。`fuel_exhausted` 和 `plugin_trap` 成为作业 `Failed` 的可读错误，Worker 不退出、槽位归还。后续作业重新从全新状态启动。
 - **容量边界**：本地 payload 文件 ≤ 24 KiB，请求/响应各 ≤ 32 KiB，控制指令中的 `PluginRun` ≤ 32 KiB，控制帧上限 128 KiB（协议 v5）。每批最多 1024 条输入记录；结果在回传前再次按 schema 检查。超限错误明确，不截断数据。
-- **部署边界**：F05 的目录是 HTTP 之外的共享本地 SQLite + 文件目录（WAL），适合本机一个 Coordinator 与两个开发 Worker。它不是生产级 Hub：没有账号权限、来源签名、远端同步或对象存储；Worker 在注册时快照启用产物，目录变化后用 `reload` 重新连接并刷新，不静默更改运行中的快照。WASM 边界不是 OS 级 CPU 配额；`cpuMillis`/`memoryMiB` 仍为调度预留，真正的进程级资源隔离仍在路线图。
+- **部署边界**：F05 的目录是 HTTP 之外的共享本地 SQLite + 文件目录（WAL），适合本机一个 Coordinator 与两个开发 Worker。它不是生产级 Hub：没有账号权限、来源签名、远端同步或对象存储；Worker 在注册时快照启用产物，目录变化后用 `reload` 重新连接并刷新，不静默更改运行中的快照。WASM 边界不是 OS 级 CPU 配额；`cpuMillis`/`memoryMiB` 仅做调度预留，真正的进程级资源隔离已纳入 P01，生产持久存储与目录由 P02 交付，P01/P02 验收前不得用于生产。
 
-## F10 可信进程源
+## F10 可信进程源（本地开发阶段实现；P00 后仅作历史参考）
 
 [MySQL 单表快照](f10.md) 复用 SDK v1 的 JSON 信封、版本固定与调度。仅 `type="source"` 可单独声明 `permissions=["python-source-v1"]`，目录或 tar 内使用 UTF-8 `plugin.py` 替代 `plugin.wasm`。清单、表单、文件名和摘要检查不运行脚本。Worker 还需通过目录外的授权文件批准完整 ID、版本、脚本 SHA-256、解释器和连接配置文件。纯计算 WASM 的导入权限不变。该模式只适合可信代码和隔离测试数据。
 
@@ -127,7 +129,7 @@ Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全
 
 [F11](f11.md) 使用同一进程源接口。MySQL 插件 0.2.0 在动态配置中声明 `cdc` 和 `follow_seconds`，在 `result.snapshot` 中返回本批句柄、父句柄、全量高低位与事务进度。升级需单独安装并授权新版本与脚本摘要。旧作业继续固定原产物，SDK v1、控制协议 v6 与只读预览限制不变。
 
-## F12 受信进程目标
+## F12 受信进程目标（本地开发阶段实现；P00 后仅作历史参考）
 
 [F12](f12.md) 增加 `type = "sink"` 与权限 `python-sink-v1`，目录或 tar 内仍用 `plugin.py`；授权文件由独立的 Worker 环境变量 `FLOWRA_SINK_POLICY` 指定，条目仍为 `{plugin, python, profiles}`，子进程只接收 `FLOWRA_SINK_PROFILES`，看不到源端授权文件。未授权、摘要不匹配、崩溃、超时（`sink_timeout`）与超大回复分别被拒绝或以 `process_sink_denied`、`sink_process_failed`、`response_too_large` 失败；宿主只接受满足 sink 契约的信封与结果。`org.flowra.mysql.sink@0.1.0`（F12 验收版本）声明 `output_level = "end_to_end_exactly_once"`，范围为本地单表批次；其授权示例、账本表、结构门禁与回退见 [F12](f12.md)。旧作业固定 `{id, version, digest}`，升级源插件到 0.3.0 不会替换 0.2.0 作业。
 
@@ -136,7 +138,9 @@ F13 把当前目标插件升为 `org.flowra.mysql.sink@0.2.0`（同版本摘要�
 - `test` 只读检查连接、MySQL 8.0 版本、目标表是否存在、当前列、是否存在数据与已有账本；不创建 `_flowra_sink_*`。
 - `rebase` 仅由 F13 同步控制器在用户完成范围预览并提交确认令牌后，使用同一次确认所对应的新代次基线句柄调用。它在单个 InnoDB 事务内校验源列契约与目标结构，按主键覆盖全部源键并删除目标多余行，账本 `seq` 继续递增；危险结构变化仍返回 `schema_change_blocked`。普通 `apply` 对已存在账本的旧基线/分支仍以 `stale_batch` 拒绝。
 
-## F13 同步连接器协议（当前受信进程子集）
+<a id="f13-sync-protocol"></a>
+
+## F13 同步连接器协议（当前受信进程子集；本地开发阶段实现）
 
 F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依赖插件类型与下列由当前受信进程连接器约定的配置键；具体配置表单仍由插件 `schema.json` 动态提供：
 
@@ -151,4 +155,4 @@ F05 的逐项输入、故障、预期结果、测试名和本地输出摘要见 
 - 普通数据源、CDC、算子和输出端继续走统一 SDK、目录与动态表单。不要把具体插件 ID、数据库驱动或字段写死在通用内核和页面中；元数据发现不能执行插件代码。
 - 插件公开的全部可读状态、配置和自定义操作同步进入 [AI 能力目录](ai-cli.md)，提供输入输出模式、权限、影响和确认要求。读取描述不能触发执行。F05a 已补齐现有控制台与目录的统一非交互 JSON CLI、回环管理 API、权限/幂等/审计和插件覆盖项；F06 起每项变更同步交付机器接口、覆盖清单与测试。F12 的插件摘要新增可选 `outputLevel`，只由声明了 `output_level` 的 sink 返回。
 - 新的表单控件必须经过宿主支持和版本协商。优先用声明式条件、联动选项、字段映射和受限预览表达复杂界面。不得将清单内的 HTML 或脚本直接注入管理页面。
-- 新增外部连接器应使用独立进程和版本化协议并施加 OS 限制；纯计算插件优先沿用受限 WASM 路径。验收至少覆盖无前端改动注册新类型、升级后旧任务仍运行、恶意描述和未授权导入被拒、缺失或篡改产物可见、插件崩溃被隔离并释放资源。
+- 自 P00 起，正式插件与外部连接器必须使用 Rust：纯计算沿用 Rust→WASM 受限路径；受信连接器使用 Rust 常驻原生进程/批量会话和版本化协议，并施加 OS 级 CPU/内存/IO 限制与背压（P01）。生产实现、生产回退和生产验收路径不得包含 Python 解释器、每批重启子进程、逐行 JSON/SQLite 物化或同步阻塞轮询；现有 F10–F13 Python 连接器由 P04/P05 的 Rust 实现替代。验收至少覆盖无前端改动注册新类型、升级后旧任务仍运行、恶意描述和未授权导入被拒、缺失或篡改产物可见、插件崩溃被隔离并释放资源、Rust 产物与摘要固定、常驻复用、真实资源配额和性能门槛。
