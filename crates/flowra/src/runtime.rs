@@ -417,7 +417,7 @@ pub(crate) fn plugin_failure(action: &str, error: PluginError) -> Value {
 }
 
 pub(crate) fn plugin_summary(record: &PluginRecord) -> Value {
-    json!({
+    let mut summary = json!({
         "id": record.manifest.id,
         "name": record.manifest.name,
         "version": record.manifest.version,
@@ -430,7 +430,11 @@ pub(crate) fn plugin_summary(record: &PluginRecord) -> Value {
         "placement": record.placement(),
         "enabled": record.enabled,
         "installedAtMs": record.installed_at_ms,
-    })
+    });
+    if let Some(level) = record.manifest.output_level {
+        summary["outputLevel"] = json!(level);
+    }
+    summary
 }
 
 pub(crate) fn unix_ms() -> u64 {

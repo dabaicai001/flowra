@@ -14,7 +14,8 @@
     "F08",
     "F09",
     "F10",
-    "F11"
+    "F11",
+    "F12"
   ],
   "readables": [
     {
@@ -398,7 +399,8 @@
       "id": "plugin.catalog",
       "tasks": [
         "F05",
-        "F06"
+        "F06",
+        "F12"
       ],
       "surface": "management:resources.list/get plugin; cli plugins list",
       "resourceType": "plugin",
@@ -413,6 +415,7 @@
         "sdkVersion",
         "permissions",
         "placement",
+        "outputLevel",
         "enabled",
         "installedAtMs"
       ],
@@ -1066,6 +1069,40 @@
         "error"
       ],
       "test": "scripts/test_mysql_source.py"
+    },
+    {
+      "id": "output.sink",
+      "tasks": ["F12"],
+      "surface": "resources get job, plugins and Studio sink form",
+      "resourceType": "job",
+      "fields": [
+        "result.sink.table",
+        "result.sink.handle",
+        "result.sink.parent",
+        "result.sink.seq",
+        "result.sink.kind",
+        "result.sink.applied",
+        "result.sink.alreadyApplied",
+        "result.sink.rows",
+        "result.sink.written",
+        "result.sink.deleted",
+        "result.sink.transactions",
+        "result.sink.schemaVersion",
+        "result.sink.schemaDigest",
+        "result.sink.output.level",
+        "result.sink.output.scope",
+        "result.sink.schemaStatus",
+        "result.sink.schemaClassification",
+        "result.sink.schemaDetail",
+        "result.sink.contractDigest",
+        "result.sink.sourceSchemaDigest",
+        "result.sink.schemaPolicy",
+        "result.sink.batchStatus",
+        "result.sink.ledger.seq",
+        "result.sink.ledger.head",
+        "error"
+      ],
+      "test": "scripts/test_mysql_sink.py"
     }
   ],
   "actions": [
@@ -1454,6 +1491,16 @@
       "mutating": true,
       "confirmation": false,
       "test": "scripts/test_mysql_source.py"
+    },
+    {
+      "id": "output.sink",
+      "tasks": ["F12"],
+      "surface": "jobs.submit sink apply/inspect with input.batch and config.profile/schema_policy",
+      "operation": "jobs.submit",
+      "resourceType": "job",
+      "mutating": true,
+      "confirmation": false,
+      "test": "scripts/test_mysql_sink.py"
     }
   ]
 }

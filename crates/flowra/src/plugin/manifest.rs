@@ -1,3 +1,4 @@
+use crate::output::OutputLevel;
 use flowra_plugin_sdk::PluginError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -64,6 +65,7 @@ fn empty_config() -> Value {
 pub(crate) enum PluginKind {
     Source,
     Transform,
+    Sink,
 }
 
 impl PluginKind {
@@ -71,6 +73,7 @@ impl PluginKind {
         match self {
             Self::Source => "source",
             Self::Transform => "transform",
+            Self::Sink => "sink",
         }
     }
 
@@ -78,6 +81,7 @@ impl PluginKind {
         match self {
             Self::Source => Placement::Connections,
             Self::Transform => Placement::Operators,
+            Self::Sink => Placement::Outputs,
         }
     }
 }
@@ -87,6 +91,7 @@ impl PluginKind {
 pub(crate) enum Placement {
     Connections,
     Operators,
+    Outputs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +132,9 @@ pub(crate) struct Manifest {
     pub sdk_version: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
+    /// Only sink artifacts declare an output delivery level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_level: Option<OutputLevel>,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +156,8 @@ struct RawPlugin {
     sdk_version: u32,
     #[serde(default)]
     permissions: Vec<String>,
+    #[serde(default)]
+    output_level: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +219,16 @@ impl Manifest {
         self.kind == PluginKind::Source && self.permissions == [flowra_plugin_sdk::PROCESS_SOURCE]
     }
 
+    pub fn process_sink(&self) -> bool {
+        self.kind == PluginKind::Sink && self.permissions == [flowra_plugin_sdk::PROCESS_SINK]
+    }
+
+    /// Trusted process plugins (sources and sinks) ship `plugin.py` instead
+    /// of `plugin.wasm` and are always authorized by an explicit Worker policy.
+    pub fn process_plugin(&self) -> bool {
+        self.process_source() || self.process_sink()
+    }
+
     pub fn parse(text: &str) -> Result<Self, PluginError> {
         let raw: RawManifest = toml::from_str(text).map_err(|_| invalid_manifest())?;
         let plugin = raw.plugin;
@@ -236,7 +256,8 @@ impl Manifest {
         let kind = match plugin.kind.as_str() {
             "source" => PluginKind::Source,
             "transform" => PluginKind::Transform,
-            "cdc" | "aggregate" | "sink" => {
+            "sink" => PluginKind::Sink,
+            "cdc" | "aggregate" => {
                 return Err(PluginError::new("unsupported_plugin_type"));
             }
             _ => return Err(PluginError::at("invalid_plugin_type", "/plugin/type")),
@@ -267,6 +288,12 @@ impl Manifest {
             {
                 continue;
             }
+            if permission == flowra_plugin_sdk::PROCESS_SINK
+                && kind == PluginKind::Sink
+                && plugin.permissions.len() == 1
+            {
+                continue;
+            }
             if permission != flowra_plugin_sdk::PERMISSION_CLOCK {
                 return Err(PluginError::at(
                     "unsupported_permission",
@@ -274,6 +301,25 @@ impl Manifest {
                 ));
             }
         }
+        if kind == PluginKind::Sink && !(plugin.permissions == [flowra_plugin_sdk::PROCESS_SINK]) {
+            return Err(PluginError::at(
+                "unsupported_permission",
+                "/plugin/permissions",
+            ));
+        }
+        let output_level = match (plugin.output_level.as_deref(), kind) {
+            (Some(text), PluginKind::Sink) => Some(
+                text.parse::<OutputLevel>()
+                    .map_err(|_| PluginError::at("invalid_output_level", "/plugin/output_level"))?,
+            ),
+            (None, PluginKind::Sink) | (Some(_), _) => {
+                return Err(PluginError::at(
+                    "invalid_output_level",
+                    "/plugin/output_level",
+                ));
+            }
+            (None, _) => None,
+        };
         Ok(Self {
             id: plugin.id,
             name: plugin.name,
@@ -283,6 +329,7 @@ impl Manifest {
             description: plugin.description,
             sdk_version: plugin.sdk_version,
             permissions: plugin.permissions,
+            output_level,
         })
     }
 
@@ -518,6 +565,63 @@ sdk_version = 1
         ))
         .unwrap();
         assert_eq!(clock.permissions, ["clock"]);
+    }
+
+    #[test]
+    fn sink_declares_process_permission_and_output_level() {
+        let sink = MANIFEST
+            .replace("org.example.normalize", "org.example.sink")
+            .replace("type = \"transform\"", "type = \"sink\"")
+            .replace(
+                "sdk_version = 1",
+                "sdk_version = 1\npermissions = [\"python-sink-v1\"]\n\
+                 output_level = \"end_to_end_exactly_once\"",
+            );
+        let parsed = Manifest::parse(&sink).unwrap();
+        assert_eq!(parsed.kind, PluginKind::Sink);
+        assert_eq!(parsed.kind.placement(), Placement::Outputs);
+        assert!(parsed.process_sink() && parsed.process_plugin() && !parsed.process_source());
+        assert_eq!(
+            parsed.output_level,
+            Some(crate::output::OutputLevel::EndToEndExactlyOnce)
+        );
+        for (text, code) in [
+            (
+                sink.replace("output_level = \"end_to_end_exactly_once\"\n", ""),
+                "invalid_output_level",
+            ),
+            (
+                sink.replace("end_to_end_exactly_once", "exactly_once"),
+                "invalid_output_level",
+            ),
+            (
+                sink.replace("python-sink-v1", "python-source-v1"),
+                "unsupported_permission",
+            ),
+            (
+                sink.replace("permissions = [\"python-sink-v1\"]\n", ""),
+                "unsupported_permission",
+            ),
+            (
+                MANIFEST.replace(
+                    "sdk_version = 1",
+                    "sdk_version = 1\noutput_level = \"at_least_once\"",
+                ),
+                "invalid_output_level",
+            ),
+        ] {
+            assert_eq!(Manifest::parse(&text).unwrap_err().code, code);
+        }
+        for level in [
+            "at_least_once",
+            "per_key_eventual",
+            "end_to_end_exactly_once",
+        ] {
+            assert!(
+                Manifest::parse(&sink.replace("end_to_end_exactly_once", level)).is_ok(),
+                "{level}"
+            );
+        }
     }
 
     #[test]

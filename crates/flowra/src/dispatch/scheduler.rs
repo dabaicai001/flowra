@@ -1070,14 +1070,18 @@ fn validate_submit_request(request: &Submit) -> Result<(), &'static str> {
     }
     // Snapshot plans live in the selected Worker's local staging store.
     // Reassigning to another Worker could silently recompute shard cuts.
-    if request
-        .plugin
-        .as_ref()
-        .is_some_and(|run| run.operation == "snapshot")
-        && (request.placement.mode != PlacementMode::Required
-            || request.placement.worker_ids.len() != 1)
-    {
-        return Err("snapshot_worker_required");
+    if let Some(run) = &request.plugin {
+        let required = match run.operation.as_str() {
+            "snapshot" => Some("snapshot_worker_required"),
+            "apply" | "inspect" => Some("sink_worker_required"),
+            _ => None,
+        };
+        if let Some(code) = required
+            && (request.placement.mode != PlacementMode::Required
+                || request.placement.worker_ids.len() != 1)
+        {
+            return Err(code);
+        }
     }
     if let Some(run) = &request.plugin
         && (!run.plugin.valid()

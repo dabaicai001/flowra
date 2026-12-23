@@ -16,7 +16,7 @@ try {
   }
   await page.goto(base);
   const field = name => page.getByTestId(name);
-  await field("add-node-org.flowra.mysql.snapshot@0.2.0").click();
+  await field("add-node-org.flowra.mysql.snapshot@0.3.0").click();
   await field("field-profile").fill("reader");
   assert.equal(await field("field-shard_rows").inputValue(), "1000");
   await field("preview-button").click();

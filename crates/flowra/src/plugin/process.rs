@@ -30,27 +30,40 @@ pub(super) struct Policy {
     profiles: PathBuf,
 }
 
-fn denied() -> PluginError {
-    PluginError::new("process_source_denied")
+fn denied(kind: PluginKind) -> PluginError {
+    PluginError::new(match kind {
+        PluginKind::Sink => "process_sink_denied",
+        _ => "process_source_denied",
+    })
 }
 
-fn failed(_: std::io::Error) -> PluginError {
-    PluginError::new("source_process_failed")
+fn failed(kind: PluginKind) -> impl Fn(std::io::Error) -> PluginError {
+    move |_| {
+        PluginError::new(match kind {
+            PluginKind::Sink => "sink_process_failed",
+            _ => "source_process_failed",
+        })
+    }
 }
 
 impl Policy {
-    pub fn authorized(plugin: &PluginArtifact) -> Result<Self, PluginError> {
-        let path = std::env::var_os("FLOWRA_SOURCE_POLICY").ok_or_else(denied)?;
+    pub fn authorized(kind: PluginKind, plugin: &PluginArtifact) -> Result<Self, PluginError> {
+        let variable = match kind {
+            PluginKind::Source => "FLOWRA_SOURCE_POLICY",
+            PluginKind::Sink => "FLOWRA_SINK_POLICY",
+            PluginKind::Transform => return Err(denied(kind)),
+        };
+        let path = std::env::var_os(variable).ok_or_else(|| denied(kind))?;
         let mut bytes = Vec::new();
         File::open(path)
-            .map_err(|_| denied())?
+            .map_err(|_| denied(kind))?
             .take(65537)
             .read_to_end(&mut bytes)
-            .map_err(|_| denied())?;
+            .map_err(|_| denied(kind))?;
         if bytes.len() > 65536 {
-            return Err(denied());
+            return Err(denied(kind));
         }
-        let policies: Vec<Self> = serde_json::from_slice(&bytes).map_err(|_| denied())?;
+        let policies: Vec<Self> = serde_json::from_slice(&bytes).map_err(|_| denied(kind))?;
         policies
             .into_iter()
             .find(|p| {
@@ -60,26 +73,42 @@ impl Policy {
                     && p.profiles.is_absolute()
                     && p.profiles.is_file()
             })
-            .ok_or_else(denied)
+            .ok_or_else(|| denied(kind))
     }
 
-    pub fn start(self, bytes: Vec<u8>, request: Request) -> Result<Execution, PluginError> {
+    pub fn start(
+        self,
+        bytes: Vec<u8>,
+        request: Request,
+        kind: PluginKind,
+    ) -> Result<Execution, PluginError> {
         let input =
             serde_json::to_vec(&request).map_err(|_| PluginError::new("invalid_request"))?;
         let (tx, rx) = oneshot::channel();
         let task = tokio::spawn(async move {
             let result = tokio::time::timeout(
                 Duration::from_secs(60),
-                self.run(bytes, input, request.operation),
+                self.run(bytes, input, request.operation, kind),
             )
             .await
-            .unwrap_or_else(|_| Err(PluginError::new("source_timeout")));
+            .unwrap_or_else(|_| {
+                Err(PluginError::new(match kind {
+                    PluginKind::Sink => "sink_timeout",
+                    _ => "source_timeout",
+                }))
+            });
             let _ = tx.send(result);
         });
         Ok(Execution::Pending(task, rx))
     }
 
-    async fn run(self, bytes: Vec<u8>, input: Vec<u8>, operation: String) -> Response {
+    async fn run(
+        self,
+        bytes: Vec<u8>,
+        input: Vec<u8>,
+        operation: String,
+        kind: PluginKind,
+    ) -> Response {
         // Execute the verified in-memory bytes. Never re-open a mutable package
         // path, inherit the Worker's credentials or pass user data on argv.
         let bootstrap = r#"import io, os, sys, threading
@@ -110,16 +139,22 @@ exec(compile(source, 'plugin.py', 'exec'), {'__name__': '__main__'})
             .args(["-I", "-B", "-c", bootstrap])
             .arg(bytes.len().to_string())
             .arg(input.len().to_string())
-            .env("FLOWRA_SOURCE_PROFILES", self.profiles)
+            .env(
+                match kind {
+                    PluginKind::Sink => "FLOWRA_SINK_PROFILES",
+                    _ => "FLOWRA_SOURCE_PROFILES",
+                },
+                self.profiles,
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .map_err(failed)?;
+            .map_err(failed(kind))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
-        stdin.write_all(&bytes).await.map_err(failed)?;
-        stdin.write_all(&input).await.map_err(failed)?;
+        stdin.write_all(&bytes).await.map_err(failed(kind))?;
+        stdin.write_all(&input).await.map_err(failed(kind))?;
         // Hold stdin open until completion so a dead Worker also stops the helper.
         let mut output = Vec::new();
         child
@@ -129,15 +164,15 @@ exec(compile(source, 'plugin.py', 'exec'), {'__name__': '__main__'})
             .take(MAX_REPLY as u64 + 1)
             .read_to_end(&mut output)
             .await
-            .map_err(failed)?;
+            .map_err(failed(kind))?;
         if output.len() > MAX_REPLY {
             return Err(PluginError::new("response_too_large"));
         }
-        if !child.wait().await.map_err(failed)?.success() {
-            return Err(PluginError::new("source_process_failed"));
+        if !child.wait().await.map_err(failed(kind))?.success() {
+            return Err(failed(kind)(std::io::Error::other("plugin helper exited")));
         }
         let result = runtime::decode_response(&output)?;
-        runtime::validate_result(PluginKind::Source, &operation, &result)?;
+        runtime::validate_result(kind, &operation, &result)?;
         if serde_json::to_vec(&result).map_or(true, |v| v.len() > MAX_REPLY) {
             return Err(PluginError::new("response_too_large"));
         }

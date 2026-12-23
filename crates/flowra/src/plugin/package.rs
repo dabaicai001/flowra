@@ -86,7 +86,7 @@ fn finish(manifest: Manifest, schema: &[u8], bytes: Vec<u8>) -> Result<Package, 
     if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
         return Err(PluginError::new("package_too_large"));
     }
-    if manifest.process_source() {
+    if manifest.process_plugin() {
         if bytes.is_empty() || bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
             return Err(PluginError::new("invalid_process_source"));
         }
@@ -106,7 +106,7 @@ fn from_directory(directory: &Path) -> Result<Package, PluginError> {
     let manifest = read_package_file(directory, MANIFEST_FILE, MAX_MANIFEST_BYTES)?;
     let schema = read_package_file(directory, SCHEMA_FILE, MAX_SCHEMA_BYTES)?;
     let manifest = parse_manifest(&manifest)?;
-    let file = if manifest.process_source() {
+    let file = if manifest.process_plugin() {
         PROCESS_FILE
     } else {
         ARTIFACT_FILE
@@ -217,7 +217,7 @@ fn from_tar(bytes: Vec<u8>) -> Result<Package, PluginError> {
     let manifest = manifest.ok_or_else(|| missing(MANIFEST_FILE))?;
     let schema = schema.ok_or_else(|| missing(SCHEMA_FILE))?;
     let manifest = parse_manifest(&manifest)?;
-    let bytes = if manifest.process_source() {
+    let bytes = if manifest.process_plugin() {
         process
     } else {
         wasm
