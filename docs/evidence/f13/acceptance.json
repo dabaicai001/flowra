@@ -2,7 +2,7 @@
   "task": "F13",
   "branch": "codex/f13-sync-wizard",
   "baseline": "2d39067",
-  "status": "local_verified_remote_ci_pending",
+  "status": "accepted_local_and_remote_ci",
   "date": "2026-12-23",
   "scope": [
     "five-step sync wizard and field-level blockers",
@@ -50,5 +50,16 @@
     "docs/evidence/f13/calibration-preview.png",
     "docs/evidence/f13/dashboard.png"
   ],
-  "remote_ci": "pending push"
+  "remote_ci": {
+    "event": "push",
+    "head_sha": "34c4270acc2a92a218ac1a4f42f371575f62b237",
+    "run_id": 51243747482,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51243747482",
+    "conclusion": "success",
+    "jobs": [
+      "check (ubuntu-latest): success",
+      "check (windows-latest): success",
+      "studio: success"
+    ]
+  }
 }

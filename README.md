@@ -16,7 +16,7 @@
 
 **F12 · MySQL 幂等目标批写（已验收：本地与 [`384ade6` 的 Windows、Ubuntu、Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51229277163)）** [目标插件](connectors/mysql-sink) `org.flowra.mysql.sink@0.1.0` 在另一被授权 Worker 进程中消费 F11 句柄：`apply` 在一个 InnoDB 事务内完成全量对账删除多余行或按序号删除旧键并覆写新键，同时写入 `_flowra_sink_*` 批次账本；同句柄重试幂等返回 `alreadyApplied`，旧写入/分支被 `stale_batch` 拒绝。新增 `python-sink-v1` 权限、Worker 的 `FLOWRA_SINK_POLICY` 目标授权、`outputLevel`（本插件声明 `end_to_end_exactly_once`，范围限本地单表批次）和目标结构契约：兼容新增列按 `additive` 策略自动应用，`block` 或删列、改类型、改主键等危险变化被 `schema_change_blocked` 阻止并留痕。详见 [F12 指南与实测](docs/f12.md)。
 
-**F13 · 五步同步向导、进度、延迟、暂停恢复、校准与诊断（本地全链路通过，待推送后的远端 CI 验收）** Coordinator 新增 `sync` 资源与 `syncs.save/test/start/pause/resume/calibrate/diagnose`：在 Studio 通过连接、选表、方式、映射、确认五步创建本机单表同步，在指定 Worker 上建立基线并持续按批追平增量；详情页显示提交后的精确全量行数/分片、目标账本序号、累计写入/删除、增量事务/变更/空闲批次、源位点与延迟（空闲不累计）。暂停等待当前批次在目标提交完成后再生效，恢复从最后已提交源句柄续读。校准先返回破坏性修改范围并要求一次性确认令牌，确认后在新代次重读源快照、由目标插件 `org.flowra.mysql.sink@0.2.0` 的 `rebase` 对账覆盖并删除目标多余行；同版本新增只读 `test` 供向导检查连接与目标结构。`syncs.diagnose` 与页面诊断定位日志断档、结构变化、等待原因、最后有效位点/句柄并给出修复动作。AI 覆盖清单扩为 62 条可读项/39 条动作映射；详见 [F13 指南与本地实测](docs/f13.md)。
+**F13 · 五步同步向导、进度、延迟、暂停恢复、校准与诊断（已验收：本地与 [`34c4270` 的 Windows、Ubuntu、Studio CI](https://github.com/dabaicai001/flowra/actions/runs/51243747482)）** Coordinator 新增 `sync` 资源与 `syncs.save/test/start/pause/resume/calibrate/diagnose`：在 Studio 通过连接、选表、方式、映射、确认五步创建本机单表同步，在指定 Worker 上建立基线并持续按批追平增量；详情页显示提交后的精确全量行数/分片、目标账本序号、累计写入/删除、增量事务/变更/空闲批次、源位点与延迟（空闲不累计）。暂停等待当前批次在目标提交完成后再生效，恢复从最后已提交源句柄续读。校准先返回破坏性修改范围并要求一次性确认令牌，确认后在新代次重读源快照、由目标插件 `org.flowra.mysql.sink@0.2.0` 的 `rebase` 对账覆盖并删除目标多余行；同版本新增只读 `test` 供向导检查连接与目标结构。`syncs.diagnose` 与页面诊断定位日志断档、结构变化、等待原因、最后有效位点/句柄并给出修复动作。AI 覆盖清单扩为 62 条可读项/39 条动作映射；详见 [F13 指南与本地实测](docs/f13.md)。
 
 ## 本地试运行
 
