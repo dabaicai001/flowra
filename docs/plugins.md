@@ -168,6 +168,15 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 - **数据与状态**：快照行块写 `ObjectKind::Snapshot`，binlog 变更块写 `ObjectKind::LogShard`，句柄清单以规范化 JSON 校验和写入共享 `RuntimeRecordsStore` 的 `mysql-source.handles` scope。历史 Python 插件的本机 SQLite/文件暂存不进入此路径；旧 `python-source-v1` 仍仅作为 F10–F13 历史本地原型。
 - **失败语义**：`binlog_gap`、`binlog_checksum_failed`、`binlog_corrupt`、`schema_changed`、`snapshot_quota_exceeded`、`binlog_transaction_quota_exceeded`、`row_too_large`、`unsupported_binlog_statement`、`binlog_transaction_compression_unsupported` 均显式失败且不发布部分事务/句柄；父句柄保留。完整实现、实测与未验证项见 [P04](p04.md)、[规模和性能复验](p04-validation.md)、[持续新写与上传中断](p04-pressure.md)、[源端故障与异常载荷](p04-faults.md)和[验收摘要](evidence/p04/acceptance.json)。
 
+## P05 Rust MySQL 8.0 目标连接器（本地开发范围验收通过，生产就绪未声明）
+
+[`flowra-mysql-sink`](../crates/flowra-mysql-sink) 是正式 Rust 目标连接器，权限固定为 `rust-sink-v1`，插件清单 [`connectors/mysql-sink-rust/plugin.toml`](../connectors/mysql-sink-rust/plugin.toml) 为 `org.flowra.mysql.sink@1.0.0`，输出等级 `end_to_end_exactly_once`（scope `single_table_batch`）。常驻原生进程经 `native-v1` 帧处理 `apply`、`rebase`、`inspect`、`test`，复用目标 MySQL 连接池、共享元数据与对象存储客户端；动态表单字段为 `profile`、`schema_policy`、`ledger_retention_batches`，无 Python/本地源文件依赖。
+
+- **输入与共享消费**：`input.batch` 为 32 位小写十六进制源句柄；连接器经 `HandleStore` 与 S3 不可变对象流式读取 P04 Rust 源连接器写入的快照块/日志变更块，校验 protocol、schema、事务计数、对象大小/SHA-256/行数。基线批对账目标多余主键并从不可变源数据批量覆写；增量按源事务归并每键最终镜像后批量删除/upsert。
+- **同事务幂等账本**：目标库 `_flowra_sink_state`、`_flowra_sink_batches`、`_flowra_sink_schema` 与业务行在同一 InnoDB 事务提交；`GET_LOCK` 覆盖事务至 COMMIT/ROLLBACK 之后。重复提交当前/已提交句柄返回 `alreadyApplied=true` 且不重复写行；旧句柄 `stale_batch`，未知父链/缺基线 `batch_out_of_order`，摘要不符 `source_batch_corrupt`。
+- **结构门禁**：`block` 默认阻止任何目标结构差异；`additive` 仅允许有安全默认值的非主键新增列并递增 `schema_version`；删除/改类型或顺序/改主键/无安全默认新增列均 `schema_change_blocked`，持久化 blocked 审计并复用相同 change_id。`rebase` 只接受 parent 为空的校准基线，普通 `apply` 对旧基线仍拒绝。`ledger_retention_batches` 为 P10 预备基础裁剪。
+- **验证与边界**：真实一次性 TLS MySQL 源/目标 + PostgreSQL/RustFS 标准套件 4/4（原生帧常驻/8 KiB、幂等、并发、结构门禁/rebase、账本裁剪、错误 CA 拒绝），百万行基线 13.38 秒与单事务 15,000 变更 0.41 秒重场景通过；本机 release 混合负载对 F13 Python 基线 8.33×、增量 P99 39.24 ms（单看基线阶段 1.49×，已如实记录）。真实多主机故障切换、≥72 小时综合长稳、完整 GC/可观测性与提交后进程强杀注入归 P06/P10–P12。详见 [P05](p05.md) 与[验收摘要](evidence/p05/acceptance.json)。
+
 ## 6. 验收与交接
 
 F05 的逐项输入、故障、预期结果、测试名和本地输出摘要见 [F05 实现与验收](f05.md)。后续任务必须保持的边界：

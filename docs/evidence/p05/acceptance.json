@@ -1,0 +1,161 @@
+{
+  "task": "P05",
+  "title": "Rust MySQL 8.0 idempotent batch target connector",
+  "status": "local_development_scope_accepted_production_gates_pending",
+  "accepted": true,
+  "production_ready": false,
+  "acceptance_scope": "local development: real-service target connector functionality, idempotent ledger, schema gates/rebase, ledger retention, native-v1 resident frames, million-row base and large single-transaction increment, local release throughput/tail-latency comparison with the F13 Python baseline on one WSL2 host; not production readiness",
+  "branch": "codex/p05-rust-mysql-sink",
+  "base_commit": "60638a293fa7a2f301336762c2ae92586a6e7758",
+  "implementation_commits": [
+    "8305aac",
+    "d4f85f6"
+  ],
+  "report": "../p05.md",
+  "plugin": {
+    "id": "org.flowra.mysql.sink",
+    "version": "1.0.0",
+    "permission": "rust-sink-v1",
+    "output_level": "end_to_end_exactly_once",
+    "output_scope": "single_table_batch",
+    "form_fields": [
+      "profile",
+      "schema_policy",
+      "ledger_retention_batches"
+    ]
+  },
+  "local_runs": {
+    "standard_live": {
+      "tests": [
+        "live_01_apply_base_incremental_idempotency_and_order_checks",
+        "live_02_schema_gates_rebase_concurrent_retry_and_tls",
+        "live_03_native_sink_frames_are_resident_bounded_and_reject_bad_config",
+        "live_04_ledger_retention_bounds_history_without_losing_head"
+      ],
+      "passed": 4,
+      "failed": 0,
+      "debug_seconds": 2.9,
+      "release_seconds": 1.93
+    },
+    "heavy_debug": {
+      "passed": 1,
+      "failed": 0,
+      "total_seconds": 39.1,
+      "base_rows": 1000000,
+      "base_apply_seconds": 13.383,
+      "incremental_single_transaction_changes": 15000,
+      "incremental_changes_breakdown": {
+        "updates": 5000,
+        "deletes": 5000,
+        "inserts": 5000
+      },
+      "incremental_apply_seconds": 0.406,
+      "result": {
+        "rows": 15000,
+        "written": 10000,
+        "deleted": 10000,
+        "transactions": 1
+      },
+      "verified_aggregates": [
+        "COUNT(*)",
+        "MIN(id)",
+        "MAX(id)",
+        "SUM(amount) as text",
+        "SUM(id) as text"
+      ]
+    },
+    "unit_tests": {
+      "passed": 9,
+      "failed": 0
+    }
+  },
+  "benchmark": {
+    "evidence": "bench.json",
+    "scripts": [
+      "scripts/bench_p05_python.py",
+      "crates/flowra-mysql-sink/tests/bench.rs"
+    ],
+    "profile": "release",
+    "workload": {
+      "base_rows": 20000,
+      "incremental_batches": 10,
+      "changes_per_batch": 1000,
+      "changes_total": 10000
+    },
+    "rust": {
+      "base_seconds": 0.295,
+      "base_rows_per_second": 67716,
+      "incremental_changes_per_second": 26341,
+      "incremental_p50_ms": 38.1,
+      "incremental_p95_ms": 39.24,
+      "incremental_p99_ms": 39.24,
+      "process_cpu_ms_total": 230,
+      "process_peak_rss_kib": 35540
+    },
+    "python_f13_baseline": {
+      "base_seconds": 0.44,
+      "base_rows_per_second": 45405,
+      "incremental_changes_per_second": 1929,
+      "incremental_p50_ms": 513.89,
+      "incremental_p95_ms": 548.17,
+      "incremental_p99_ms": 548.17,
+      "process_cpu_ms_total": 1826,
+      "process_peak_rss_kib": 47264
+    },
+    "ratios": {
+      "base_rows_throughput": 1.49,
+      "incremental_changes_throughput": 13.65,
+      "combined_mixed_workload_items_throughput": 8.33
+    },
+    "gate": "combined mixed-workload item throughput >= 5x F13 baseline",
+    "gate_passed": true,
+    "caveats": [
+      "Base phase alone is 1.49x, below 5x; target InnoDB write and fixed SQL cost dominate that phase.",
+      "Rust process CPU/RSS include the in-process benchmark driver and source connector; they are upper bounds for the plugin, not isolated native process measurements.",
+      "In-flight network bytes are not separately instrumented; control responses are bounded to 8 KiB."
+    ]
+  },
+  "coordinator_quality": {
+    "lock_scope": "GET_LOCK held until after COMMIT/ROLLBACK; fixed before final acceptance tests",
+    "incremental_apply": "changes are validated and coalesced per source transaction into final key images before batched deletes/upserts in one target transaction"
+  },
+  "not_verified_or_open_gates": [
+    "Single-host WSL2 loopback fixture only; no real multi-host latency/packet loss/network partition, target primary failover/read-only cutover or object-storage cluster outage.",
+    "No end-to-end P06 checkpoint/commit state machine or Coordinator/Worker synchronized run with the Rust source and Rust target together; P06/P07/P01b/P10/P12 remain open.",
+    "No process-kill fault injection between target COMMIT and response delivery; idempotency is covered by same-handle replay and concurrent duplicate submission against the committed ledger.",
+    "Ledger retention deletes old batch/audit rows only; full GC/TTL, archive/restore and backup drill belong to P10/P11/P12.",
+    "At least 72 hours of integrated soak is deferred until all project features are complete, then verified under P10/P11/P12.",
+    "No direct adoption of an existing F13 Python local ledger was implemented or claimed; Python is baseline/history only.",
+    "F14 remains paused; no production release authorization."
+  ],
+  "rollback": [
+    "Stop submitting and drain in-flight jobs; pin/retain the verified Rust artifact version and digest.",
+    "Roll back only to a prior stable Rust artifact that still supports the same flowra.mysql-sink.v1 ledger/protocol version; keep target tables and _flowra_sink_* ledgers intact.",
+    "Repair calibration requires explicit operator confirmation and a stop-write window; back up and verify target tables plus _flowra_sink_* before rebase, never hand-edit the ledger.",
+    "Never fall back to the Python sink, local SQLite/file staging, loopback or plaintext paths as a production path."
+  ],
+  "remote_ci": {
+    "run": 51581287173,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51581287173",
+    "head": "d4f85f605a2b5ca899d08527e48486e20b54d77d",
+    "status": "completed",
+    "conclusion": "success",
+    "jobs_passed": 9,
+    "p05_job": {
+      "live": {
+        "passed": 4,
+        "failed": 0,
+        "elapsed_seconds": 2.0
+      },
+      "heavy": {
+        "passed": 1,
+        "failed": 0,
+        "elapsed_seconds": 40.56,
+        "base_apply_seconds": 13.0,
+        "incremental_apply_seconds": 0.443,
+        "total_seconds": 40.34
+      },
+      "note": "CI runs functional/scale suites only; performance benchmark is local release evidence."
+    }
+  }
+}
