@@ -1282,7 +1282,11 @@ mod tests {
             .unwrap();
         assert_eq!(run.operation, "snapshot");
         assert_eq!(run.input["snapshotId"], "native-snapshot-1");
-        for invalid in [json!({}), json!({"snapshotId": ""}), json!({"snapshotId": 7})] {
+        for invalid in [
+            json!({}),
+            json!({"snapshotId": ""}),
+            json!({"snapshotId": 7}),
+        ] {
             let bad = RunPayload {
                 operation: Some("snapshot".into()),
                 config: json!({"rows": 3}),

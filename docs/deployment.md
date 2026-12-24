@@ -259,7 +259,50 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 - 首次启用共享存储须先按 [P02a 迁移契约](p02.md) 建 schema；`migrate:true` 仅在显式运维授权下允许启动时把旧 schema 前进到当前版本，永不降级更新版本；运行时发现更新 schema 会拒绝启动。禁止双写或删掉 `storage` 回退到本地 SQLite/目录来继续生产写入。
 - 本地 `cache_dir`/`plugin-cache`/`checkpoint-cache` 只作可校验重建缓存（默认 `storage-cache`，`cache_max_bytes` 有界）；清空后必须从共享对象存储与元数据恢复。对象层仍是 S3 兼容 P02a 适配器；真实多主机/高可用/备份恢复/长周期运行见 P04–P12。
 
-### 5.4 Studio 进程选项
+### 5.4 Rust MySQL 源连接器（P04；性能验收未完成，不得据此宣称生产就绪）
+
+实现、限制与真实服务验证见 [P04](p04.md)。当前部署注意：
+
+1. 在 Worker 主机构建本平台二进制并制作原生包：`cargo build --locked -p flowra-mysql-source --bin flowra-mysql-source`，把目标目录中的 `flowra-mysql-source`（Windows 为 `.exe`）复制为 `connectors/mysql-source-rust/plugin.bin`，再按与其它插件相同的目录/tar 安装流程安装 `org.flowra.mysql.source@1.0.0`（`plugin.toml`、`schema.json`、`plugin.bin` 固定摘要；不要提交 `plugin.bin`）。
+2. Worker 控制配置仍需 `plugins` 目录与 `native_policy` 路径；策略文件条目包含完整 `artifact`（id/version/digest）、`permission: "rust-source-v1"` 与平台。Worker 进程（或服务管理器）还需提供三个绝对路径环境变量：`FLOWRA_NATIVE_PROFILES`（0600 非秘密 profile JSON）、`FLOWRA_VAULT`（P03 加密 vault）、`FLOWRA_VAULT_KEY_FILE`（0600 密钥文件）。宿主只把这三个路径传给原生插件子进程，不继承其它环境变量；口令/S3 密钥在 vault 中设置（`flowra security vault-set ...`），profile 只引用名称。
+3. profile 示例（`mode` 默认 production；本地夹具用 `development`，生产必须 `verify_full` + `ca_cert` + `server_name`，S3 端点必须 HTTPS；`state` 支持独立 PostgreSQL/MySQL 元数据存储，`migrate` 仅在受控迁移时显式设为 true）：
+
+```json
+{
+  "profiles": {
+    "source-p04": {
+      "mode": "production",
+      "mysql": {
+        "host": "mysql.internal", "port": 3306,
+        "user_secret": "p04-mysql-user", "password_secret": "p04-mysql-password",
+        "database": "flowra_source", "ssl_mode": "verify_full",
+        "ca_cert": "/etc/flowra/mysql-ca.pem", "server_name": "mysql.internal",
+        "connect_timeout_ms": 10000
+      },
+      "state": {
+        "backend": "postgres", "host": "metadata.internal", "port": 5432,
+        "user_secret": "p04-pg-user", "password_secret": "p04-pg-password",
+        "database": "flowra_runtime", "ssl_mode": "verify_full",
+        "ca_cert": "/etc/flowra/pg-ca.pem", "connect_timeout_ms": 10000,
+        "migrate": false
+      },
+      "objects": {
+        "endpoint": "https://objects.internal:9000", "region": "us-east-1",
+        "bucket": "flowra-runtime", "prefix": "p04",
+        "access_key_secret": "p04-s3-access", "secret_key_secret": "p04-s3-secret",
+        "allow_insecure_http": false, "max_object_bytes": 1073741824,
+        "multipart_threshold": 8388608, "part_size": 8388608,
+        "request_timeout_ms": 30000
+      }
+    }
+  }
+}
+```
+
+4. **源 MySQL 与元数据存储必须分离**：若元数据与源共用同一 MySQL 实例/binlog 流，句柄写入自身会触发增量位点推进；P04 实测/推荐使用独立 PostgreSQL 16 或独立 MySQL 实例作为共享元数据。
+5. 原生连接器当前只支持 InnoDB 单表、单一非空整数主键与受支持标量列；增量模式拒绝生成列/外键，要求 MySQL 8.0、ROW/FULL/FULL 元数据、CRC32、未压缩/未加密 binlog；`follow_seconds` 只接受 `0`。Worker 单次分配 60 秒固定超时与大表连续追平仍归 P06/P08；`scripts/test_p04_mysql_source.py` 只能在 WSL/Linux 一次性 Docker 服务上运行，不能替代多主机生产验收。
+
+### 5.5 Studio 进程选项
 
 ```text
 flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
@@ -268,7 +311,7 @@ flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
 
 `--config` 默认 `run/cluster/coordinator.json`（或 `FLOWRA_CONFIG`）；`--identity` 默认 `admin`（或 `FLOWRA_IDENTITY`），用 `viewer` 启动只读页面；`--listen` 默认 `127.0.0.1:9752`。开发模式必须显式传 `--development`，只能回环且不能与 TLS 参数同用；非开发模式必须给 `--tls-cert`/`--tls-key` 并监听非回环具体地址，可选 `--tls-ca` 要求浏览器客户端证书。`--timeout-ms` 范围 1–600000。Studio 不执行插件，不持有业务数据面；配置里的 Coordinator 令牌仅由 TLS 代理进程使用，不会出现在 HTML/JS/日志中。
 
-### 5.5 CLI 全局选项与退出码
+### 5.6 CLI 全局选项与退出码
 
 `flowra [--config PATH] [--identity NAME] [--timeout-ms N] [--json] <command>`；默认配置为 `run/cluster/coordinator.json`，默认身份 `admin`，默认超时 10 秒。退出码：
 
