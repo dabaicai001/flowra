@@ -764,10 +764,12 @@ dependencies = [
 name = "flowra"
 version = "0.1.0-dev"
 dependencies = [
+ "async-trait",
  "ctrlc",
  "flowra-native-runtime",
  "flowra-plugin-sdk",
  "flowra-security",
+ "flowra-store",
  "getrandom 0.4.4",
  "rcgen",
  "rusqlite",

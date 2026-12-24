@@ -11,6 +11,7 @@ pub mod plan;
 mod plugin;
 mod queue;
 mod runtime;
+mod storage;
 mod studio;
 mod transport;
 
@@ -109,6 +110,19 @@ fn start(role: Role) -> Result<(), String> {
     let Some((mut config, console)) = options(role)? else {
         return Ok(());
     };
+    let shared = config
+        .storage
+        .as_ref()
+        .map(|settings| {
+            storage::SharedBackend::open(
+                settings,
+                &config.base,
+                config.mode,
+                config.management.as_ref(),
+            )
+            .map(Arc::new)
+        })
+        .transpose()?;
     let jobs = Arc::new(Mutex::new(config.max_pending.map(PendingJobs::new)));
     let control = config
         .control
@@ -121,6 +135,7 @@ fn start(role: Role) -> Result<(), String> {
                 &config.base,
                 config.max_pending,
                 config.mode,
+                shared.clone(),
             )
         })
         .transpose()?
@@ -160,6 +175,7 @@ fn start(role: Role) -> Result<(), String> {
             &config.node_id,
             role,
             config.mode,
+            shared.clone(),
         )?)
     } else {
         None

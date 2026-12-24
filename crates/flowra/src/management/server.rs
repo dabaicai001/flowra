@@ -61,13 +61,20 @@ pub(crate) fn start(
     node_id: &str,
     role: Role,
     mode: flowra_security::Mode,
+    shared: Option<Arc<crate::storage::SharedBackend>>,
 ) -> Result<Handle, String> {
     settings.validate(mode)?;
     token_entries(&settings, base)?;
-    let store_path = base.join(&settings.store);
-    let checkpoint_dir = (role == Role::Coordinator).then(|| base.join(&settings.checkpoint_dir));
-    let store = Store::open_with_checkpoints(&store_path, checkpoint_dir.as_deref())
-        .map_err(str::to_owned)?;
+    let store = if let Some(shared) = shared {
+        let checkpoint_cache = (role == Role::Coordinator).then(|| base.join("checkpoint-cache"));
+        Store::open_shared(shared, checkpoint_cache.as_deref()).map_err(str::to_owned)?
+    } else {
+        let store_path = base.join(&settings.store);
+        let checkpoint_dir =
+            (role == Role::Coordinator).then(|| base.join(&settings.checkpoint_dir));
+        Store::open_with_checkpoints(&store_path, checkpoint_dir.as_deref())
+            .map_err(str::to_owned)?
+    };
     let listener = TcpListener::bind(settings.address)
         .map_err(|e| format!("management bind failed: {}", e.kind()))?;
     let address = listener

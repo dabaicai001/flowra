@@ -1,9 +1,24 @@
 use super::scheduler::Job;
+use crate::storage::SharedBackend;
+use flowra_store::{DeleteRecord, ExpectedRevision, RecordMutation, RecordOrder, RecordWrite};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde_json::Value;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-pub struct Store(Connection);
+const JOB_SCOPE: &str = "dispatch.job";
+const ACTIVE_SCOPE: &str = "dispatch.active";
+const RUN_SCOPE: &str = "dispatch.run";
+
+pub struct Store {
+    backend: Backend,
+}
+
+enum Backend {
+    Local(Connection),
+    Shared(Arc<SharedBackend>),
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self, &'static str> {
@@ -42,100 +57,227 @@ impl Store {
         }
         db.execute_batch("COMMIT")
             .map_err(|_| "cannot lock job store")?;
-        Ok(Self(db))
+        Ok(Self {
+            backend: Backend::Local(db),
+        })
+    }
+
+    pub fn open_shared(shared: Arc<SharedBackend>) -> Result<Self, &'static str> {
+        Ok(Self {
+            backend: Backend::Shared(shared),
+        })
     }
 
     pub fn active(&self, limit: usize) -> Result<Vec<Job>, &'static str> {
-        let mut statement = self
-            .0
-            .prepare("SELECT job_id,record FROM jobs WHERE active=1 ORDER BY rowid LIMIT ?")
-            .map_err(|_| "invalid job store")?;
-        let rows = statement
-            .query_map([limit + 1], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
-            .map_err(|_| "cannot read jobs")?;
-        let mut jobs = Vec::new();
-        for row in rows {
-            let (id, record) = row.map_err(|_| "cannot read job")?;
-            let job = decode(&id, &record)?;
-            if job.phase.is_terminal() || jobs.len() == limit {
-                return Err("invalid active job or capacity below stored jobs");
+        match &self.backend {
+            Backend::Local(db) => {
+                let mut statement = db
+                    .prepare("SELECT job_id,record FROM jobs WHERE active=1 ORDER BY rowid LIMIT ?")
+                    .map_err(|_| "invalid job store")?;
+                let rows = statement
+                    .query_map([limit + 1], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|_| "cannot read jobs")?;
+                let mut jobs = Vec::new();
+                for row in rows {
+                    let (id, record) = row.map_err(|_| "cannot read jobs")?;
+                    let job = decode(&id, &record)?;
+                    if job.phase.is_terminal() || jobs.len() == limit {
+                        return Err("invalid active job or capacity below stored jobs");
+                    }
+                    jobs.push(job);
+                }
+                Ok(jobs)
             }
-            jobs.push(job);
+            Backend::Shared(shared) => {
+                let records = shared
+                    .list_records(
+                        ACTIVE_SCOPE,
+                        "",
+                        RecordOrder::OrdinalAscending,
+                        (limit + 1) as u32,
+                        0,
+                    )
+                    .map_err(|_| "cannot read active jobs")?;
+                let mut jobs = Vec::new();
+                for record in records {
+                    let id = record.key.as_str();
+                    let job = decode_value(id, record.value)?;
+                    if job.phase.is_terminal() || jobs.len() == limit {
+                        return Err("invalid active job or capacity below stored jobs");
+                    }
+                    jobs.push(job);
+                }
+                Ok(jobs)
+            }
         }
-        Ok(jobs)
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Job>, &'static str> {
-        let record: Option<String> = self
-            .0
-            .query_row("SELECT record FROM jobs WHERE job_id=?", [id], |r| r.get(0))
-            .optional()
-            .map_err(|_| "cannot read job")?;
-        record.map(|s| decode(id, &s)).transpose()
+        match &self.backend {
+            Backend::Local(db) => {
+                let record: Option<String> = db
+                    .query_row("SELECT record FROM jobs WHERE job_id=?", [id], |r| r.get(0))
+                    .optional()
+                    .map_err(|_| "cannot read job")?;
+                record.map(|s| decode(id, &s)).transpose()
+            }
+            Backend::Shared(shared) => shared
+                .get_record(JOB_SCOPE, id)
+                .map_err(|_| "cannot read job")?
+                .map(|record| decode_value(id, record.value))
+                .transpose(),
+        }
     }
 
     pub fn list(&self, limit: usize, offset: usize) -> Result<Vec<Job>, &'static str> {
-        let mut statement = self
-            .0
-            .prepare("SELECT job_id,record FROM jobs ORDER BY rowid LIMIT ?1 OFFSET ?2")
-            .map_err(|_| "invalid job store")?;
-        let rows = statement
-            .query_map(params![limit as i64, offset as i64], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|_| "cannot read jobs")?;
-        let mut jobs = Vec::new();
-        for row in rows {
-            let (id, record) = row.map_err(|_| "cannot read job")?;
-            jobs.push(decode(&id, &record)?);
+        match &self.backend {
+            Backend::Local(db) => {
+                let mut statement = db
+                    .prepare("SELECT job_id,record FROM jobs ORDER BY rowid LIMIT ?1 OFFSET ?2")
+                    .map_err(|_| "invalid job store")?;
+                let rows = statement
+                    .query_map(params![limit as i64, offset as i64], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|_| "cannot read jobs")?;
+                let mut jobs = Vec::new();
+                for row in rows {
+                    let (id, record) = row.map_err(|_| "cannot read jobs")?;
+                    jobs.push(decode(&id, &record)?);
+                }
+                Ok(jobs)
+            }
+            Backend::Shared(shared) => shared
+                .list_records(
+                    JOB_SCOPE,
+                    "",
+                    RecordOrder::OrdinalAscending,
+                    limit.min(1000) as u32,
+                    offset as u64,
+                )
+                .map_err(|_| "cannot read jobs")?
+                .into_iter()
+                .map(|record| decode_value(&record.key, record.value))
+                .collect(),
         }
-        Ok(jobs)
     }
 
     pub fn by_run_id(&self, run_id: &str) -> Result<Option<Job>, &'static str> {
-        let record: Option<String> = self
-            .0
-            .query_row(
-                "SELECT record FROM jobs WHERE json_extract(record,'$.run_id')=?1
-                 ORDER BY rowid DESC LIMIT 1",
-                [run_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| "cannot read job")?;
-        let Some(record) = record else {
-            return Ok(None);
-        };
-        let job: Job = serde_json::from_str(&record).map_err(|_| "invalid job record")?;
-        if !job.valid() {
-            return Err("invalid job record");
+        match &self.backend {
+            Backend::Local(db) => {
+                let record: Option<String> = db
+                    .query_row(
+                        "SELECT record FROM jobs WHERE json_extract(record,'$.run_id')=?1
+                         ORDER BY rowid DESC LIMIT 1",
+                        [run_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| "cannot read job")?;
+                let Some(record) = record else {
+                    return Ok(None);
+                };
+                let job: Job = serde_json::from_str(&record).map_err(|_| "invalid job record")?;
+                if !job.valid() {
+                    return Err("invalid job record");
+                }
+                Ok(Some(job))
+            }
+            Backend::Shared(shared) => {
+                let Some(index) = shared
+                    .get_record(RUN_SCOPE, run_id)
+                    .map_err(|_| "cannot read job index")?
+                else {
+                    return Ok(None);
+                };
+                let Some(job_id) = index.value.as_str() else {
+                    return Err("invalid job index");
+                };
+                self.get(job_id)
+            }
         }
-        Ok(Some(job))
     }
 
-    pub fn transaction(&self) -> Result<rusqlite::Transaction<'_>, &'static str> {
-        self.0
-            .unchecked_transaction()
-            .map_err(|_| "cannot begin scheduling decision")
+    /// Persist a set of scheduling mutations atomically.
+    pub fn save_many(&self, jobs: &[Job]) -> Result<(), &'static str> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        match &self.backend {
+            Backend::Local(db) => {
+                let tx = db
+                    .unchecked_transaction()
+                    .map_err(|_| "cannot begin scheduling decision")?;
+                for job in jobs {
+                    let data = serde_json::to_string(job).map_err(|_| "cannot encode job")?;
+                    tx.execute(
+                        "INSERT INTO jobs(job_id,active,record) VALUES(?1,?2,?3)
+                         ON CONFLICT(job_id) DO UPDATE SET active=excluded.active,record=excluded.record",
+                        params![job.job_id, !job.phase.is_terminal(), data],
+                    )
+                    .map_err(|_| "cannot commit job")?;
+                }
+                tx.commit().map_err(|_| "cannot commit scheduling decision")
+            }
+            Backend::Shared(shared) => {
+                let mut mutations = Vec::with_capacity(jobs.len() * 3);
+                for job in jobs {
+                    let value = serde_json::to_value(job).map_err(|_| "cannot encode job")?;
+                    mutations.push(RecordMutation::Write(RecordWrite {
+                        scope: JOB_SCOPE.into(),
+                        key: job.job_id.clone(),
+                        expected: ExpectedRevision::Any,
+                        sort_key: 0,
+                        value,
+                    }));
+                    mutations.push(RecordMutation::Write(RecordWrite {
+                        scope: RUN_SCOPE.into(),
+                        key: job.run_id.clone(),
+                        expected: ExpectedRevision::Any,
+                        sort_key: 0,
+                        value: Value::String(job.job_id.clone()),
+                    }));
+                    if job.phase.is_terminal() {
+                        mutations.push(RecordMutation::Delete(DeleteRecord {
+                            scope: ACTIVE_SCOPE.into(),
+                            key: job.job_id.clone(),
+                            expected: ExpectedRevision::Any,
+                        }));
+                    } else {
+                        mutations.push(RecordMutation::Write(RecordWrite {
+                            scope: ACTIVE_SCOPE.into(),
+                            key: job.job_id.clone(),
+                            expected: ExpectedRevision::Any,
+                            sort_key: 0,
+                            value: serde_json::to_value(job).map_err(|_| "cannot encode job")?,
+                        }));
+                    }
+                }
+                shared
+                    .mutate_records(&mutations)
+                    .map(|_| ())
+                    .map_err(|_| "cannot commit scheduling decision")
+            }
+        }
     }
 
     pub fn save(&self, job: &Job) -> Result<(), &'static str> {
-        let data = serde_json::to_string(job).map_err(|_| "cannot encode job")?;
-        self.0
-            .execute(
-                "INSERT INTO jobs(job_id,active,record) VALUES(?1,?2,?3)
-            ON CONFLICT(job_id) DO UPDATE SET active=excluded.active,record=excluded.record",
-                params![job.job_id, !job.phase.is_terminal(), data],
-            )
-            .map_err(|_| "cannot commit job")?;
-        Ok(())
+        self.save_many(std::slice::from_ref(job))
     }
 }
 
 fn decode(id: &str, record: &str) -> Result<Job, &'static str> {
     let job: Job = serde_json::from_str(record).map_err(|_| "invalid job record")?;
+    if job.job_id != id || !job.valid() {
+        return Err("invalid job record");
+    }
+    Ok(job)
+}
+
+fn decode_value(id: &str, record: Value) -> Result<Job, &'static str> {
+    let job: Job = serde_json::from_value(record).map_err(|_| "invalid job record")?;
     if job.job_id != id || !job.valid() {
         return Err("invalid job record");
     }

@@ -22,8 +22,9 @@ pub(crate) fn start(
     node_id: &str,
     role: crate::Role,
     mode: flowra_security::Mode,
+    shared: Option<std::sync::Arc<crate::storage::SharedBackend>>,
 ) -> Result<Handle, String> {
-    server::start(runtime, settings, base, node_id, role, mode)
+    server::start(runtime, settings, base, node_id, role, mode, shared)
 }
 
 #[cfg(test)]

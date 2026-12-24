@@ -56,6 +56,10 @@ CLI 失败时标准输出仍是单个 JSON；把 `error.code/kind/retryable/path
 | `flowra-studio` 输出 `{"event":"error","role":"studio","reason":"bind_failed"...}` | Studio 端口被占用/无权限；开发用 `--development --listen 127.0.0.1:<空闲端口>`，生产用 `--listen <非回环具体地址>:<端口> --tls-cert <证书> --tls-key <私钥>`。`requires TLS`/`--development requires a loopback`/`invalid Studio identity` 分别修模式、TLS、地址与身份名。TLS 管理代理失败时核对 `management.tls.ca/certificate/key/serverName` 与发现文件 |
 | 进程 `started` 事件没有 `control_address` 或没有管理监听 | 检查对应配置是否省略了 `control`/`management`；0.1 正常完整部署二者均应配置。忽略 `control` 会回到 F01 无调度模式（见第 6 节 `dispatch_unavailable`） |
 | 第二天启动全部 TLS 失败 | 开发证书只有一天有效期（生成时 `now-60s` 到 `now+24h`）。停集群并备份后重新生成隔离目录，不能只换单边文件 |
+| `cannot open storage encrypted vault` / `missing or invalid storage secret` / `shared storage requires an external vault key file` | P02b 共享存储启动失败：检查 `storage.vault`、`storage.vault_key_file`（或 `FLOWRA_STORAGE_VAULT_KEY_FILE`）相对配置目录的路径和 0600 权限，并确认 vault 中有 `*_secret` 引用的条目；不要把密码写进配置作为修复 |
+| `shared metadata schema is behind v3` / `shared metadata schema is newer than this runtime` | 共享元数据库 schema 迁移问题：停写并用受控迁移升级旧库；更高版本必须保持停写，升级兼容运行时或恢复匹配备份，禁止手改版本号或降级猜测 |
+| `production shared metadata requires TLS verification` / `MySQL TLS requires caCert and serverName` / `production object storage requires HTTPS` | Production `storage` 配置必须启用数据库 TLS/CA/主机名校验与 HTTPS S3 endpoint；开发隔离夹具的明文选项不能带入生产。检查证书/主机名/地址，不能降级 |
+| 清空本地缓存后读不到插件或快照 | 权威副本应在共享 S3/数据库；确认 `storage.metadata` 与 `storage.objects` 指向同一集群，查对象存储可达性/权限和 `storage.cache_dir`，清空本地 `plugin-cache`/`storage-cache`/`checkpoint-cache` 只触发重建，不能改回本地目录做权威存储。详见 [P02b](p02b.md) |
 
 配置修改只在重启对应进程后生效；静态 `resources`、证书和 `control.plugins` 不是热配置。不要同时编辑运行中的 SQLite 或手改节点身份来绕过约束。
 

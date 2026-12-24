@@ -1,6 +1,6 @@
 # Flowra 0.1 部署与运行手册
 
-[P01a 宿主](p01.md) 已通过本地与远端 CI 验收（仅宿主侧），使用 Worker 独立授权和内核隔离；[P03](p03.md) 已交付跨主机 TLS/mTLS、节点 PKI、加密密钥库与 MySQL TLS/凭证基础（本地隔离验证）。此处的 `dev_cluster` 生成配置显式标记 `mode:"development"`，仅用于单机开发。P02b、P04–P12 完成前不要将本手册用于生产。
+[P01a 宿主](p01.md) 已通过本地与远端 CI 验收（仅宿主侧），使用 Worker 独立授权和内核隔离；[P03](p03.md) 已交付跨主机 TLS/mTLS、节点 PKI、加密密钥库与 MySQL TLS/凭证基础（本地隔离验证）；[P02b](p02b.md) 已交付共享存储运行时切换（显式 `storage` 配置使用 vault 凭证、PostgreSQL 16/MySQL 记录契约与 S3 不可变对象；WSL 真实 PostgreSQL/RustFS 1 Coordinator + 3 Worker 主库恢复切换验证与[远端 CI run 51527252071](https://github.com/dabaicai001/flowra/actions/runs/51527252071) 七作业通过）。此处的 `dev_cluster` 生成配置显式标记 `mode:"development"`，仅用于单机开发。P04–P12 完成前不要将本手册用于生产；无 `storage` 的本机 SQLite/目录路径仍只允许开发验收。
 
 [项目首页](../README.md) · [路线图](roadmap.md) · [开发排期](development-plan.md) · [排障手册](troubleshooting.md) · [F07 验收记录](f07.md)
 
@@ -214,7 +214,52 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 - `confirmationTtlMs` 默认 60000，范围 10–3,600,000；目前仅 `process.shutdown` 声明需要确认。
 - `viewer` 可以读资源/调用只读操作，但所有写操作都返回 `permission_denied`；0.1 没有对象级 ACL、用户账号、CSRF/登录会话或审计导出。Studio 以进程 `--identity` 代浏览器访问，不能暴露到不受信网络。
 
-### 5.3 Studio 进程选项
+### 5.3 `storage`（P02b 共享存储切换）
+
+顶层可选 `storage`：显式配置后，Coordinator/Worker 的管理草稿、幂等请求、操作/事件、计划/同步任务、调度作业、插件目录/制品、检查点决议/清单与快照使用共享后端；`management.store`、`checkpointDir`、`control.job_store` 的本地文件不再是权威状态，`storage.cache_dir` 与 `plugin-cache` 等本地目录只是可删除重建的缓存。示例（字段为 snake_case；凭证名不是凭证值）：
+
+```json
+{
+  "storage": {
+    "metadata": {
+      "backend": "postgres",
+      "host": "pg.internal",
+      "port": 5432,
+      "user": "flowra",
+      "database": "flowra",
+      "password_secret": "metadata-password",
+      "ssl_mode": "verify_full",
+      "ca_cert": "tls/pg-ca.pem",
+      "connect_timeout_ms": 10000
+    },
+    "objects": {
+      "backend": "s3",
+      "endpoint": "https://s3.internal:9000",
+      "region": "us-east-1",
+      "bucket": "flowra",
+      "prefix": "prod",
+      "access_key_secret": "objects-access",
+      "secret_key_secret": "objects-secret",
+      "max_object_bytes": 67108864,
+      "multipart_threshold": 8388608,
+      "part_size": 8388608,
+      "request_timeout_ms": 30000
+    },
+    "vault": "vault.json",
+    "vault_key_file": "master.key",
+    "cache_dir": "storage-cache",
+    "cache_max_bytes": 67108864,
+    "migrate": false
+  }
+}
+```
+
+- `metadata.backend` 支持 `postgres`/`mysql`；所有数据库/S3 凭证只通过 `flowra security vault-set` 写入加密 vault，用 `*_secret` 名称引用（名称不是密码），主密钥来自外部 `vaultKeyFile`/`FLOWRA_STORAGE_VAULT_KEY_FILE`（或 `FLOWRA_VAULT_KEY_FILE`，也可继承 `management.vaultKeyFile`）。不要把密码、访问密钥或真实连接串写进配置/仓库/日志。
+- Production 配置要求数据库 `ssl_mode:"verify_full"`（MySQL 还需 `ca_cert` 与 `server_name`）和 HTTPS endpoint；`ssl_mode:"disable"`/`allow_insecure_http:true` 只允许显式 development 隔离夹具。`metadata.host` 与 endpoint 由 `mode` 校验，回环/明文开发配置不得带入生产。vault 文件权限 0600，主密钥不随 vault 同处明文分发。
+- 首次启用共享存储须先按 [P02a 迁移契约](p02.md) 建 schema；`migrate:true` 仅在显式运维授权下允许启动时把旧 schema 前进到当前版本，永不降级更新版本；运行时发现更新 schema 会拒绝启动。禁止双写或删掉 `storage` 回退到本地 SQLite/目录来继续生产写入。
+- 本地 `cache_dir`/`plugin-cache`/`checkpoint-cache` 只作可校验重建缓存（默认 `storage-cache`，`cache_max_bytes` 有界）；清空后必须从共享对象存储与元数据恢复。对象层仍是 S3 兼容 P02a 适配器；真实多主机/高可用/备份恢复/长周期运行见 P04–P12。
+
+### 5.4 Studio 进程选项
 
 ```text
 flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
@@ -223,7 +268,7 @@ flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
 
 `--config` 默认 `run/cluster/coordinator.json`（或 `FLOWRA_CONFIG`）；`--identity` 默认 `admin`（或 `FLOWRA_IDENTITY`），用 `viewer` 启动只读页面；`--listen` 默认 `127.0.0.1:9752`。开发模式必须显式传 `--development`，只能回环且不能与 TLS 参数同用；非开发模式必须给 `--tls-cert`/`--tls-key` 并监听非回环具体地址，可选 `--tls-ca` 要求浏览器客户端证书。`--timeout-ms` 范围 1–600000。Studio 不执行插件，不持有业务数据面；配置里的 Coordinator 令牌仅由 TLS 代理进程使用，不会出现在 HTML/JS/日志中。
 
-### 5.4 CLI 全局选项与退出码
+### 5.5 CLI 全局选项与退出码
 
 `flowra [--config PATH] [--identity NAME] [--timeout-ms N] [--json] <command>`；默认配置为 `run/cluster/coordinator.json`，默认身份 `admin`，默认超时 10 秒。退出码：
 
@@ -239,7 +284,7 @@ flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
 
 ## 6. 备份、升级与回退（本地开发）
 
-0.1 的持久状态就是本地文件，没有远程元数据库、迁移工具或自动备份。下面的操作仅适用于开发/验收环境：
+0.1 开发夹具默认持久状态就是本地文件，没有远程元数据库、迁移工具或自动备份。**若配置了 P02b `storage`**，权威状态在外部 PostgreSQL/MySQL 与 S3 兼容对象存储；此时备份必须覆盖共享数据库与对象（本地 `management.sqlite`/`checkpoints/`/`plugin-cache` 不能作为恢复依据）。P02b 的域隔离脚本演示了停写后 `pg_dump` 恢复到第二个主库并清空本地缓存重建，但不是生产备份方案；正式备份/恢复演练归 P11/P12，详见 [P02b 边界与回退](p02b.md#生产影响风险与限制)。下面步骤仅适用于本地开发/验收环境：
 
 1. **停写**：正常停止 Studio、所有 Worker、Coordinator。不要在运行中复制 SQLite 或 vault。
 2. **备份**：复制整个 `run/cluster` 目录（配置、`pki/` CA/叶/trust bundle/撤销状态、开发令牌、加密 vault 与外部主密钥、`plugins/`、`jobs.sqlite`、`management.sqlite`、F09 `checkpoints/` 与发现文件）；备份包含开发私钥/令牌，按秘密妥善保管且不提交。P03 生产形态下备份/轮换/吊销的密钥必须在离线管理员环境单独受控保存，主密钥不与 vault 同处明文分发；详见 [P03 回退与限制](p03.md#已知限制与交接)。

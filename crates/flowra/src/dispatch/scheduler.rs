@@ -86,7 +86,7 @@ impl Wait {
 #[serde(deny_unknown_fields)]
 pub(super) struct Job {
     pub job_id: String,
-    run_id: String,
+    pub(super) run_id: String,
     generation: u64,
     capability: String,
     units: u8,
@@ -680,27 +680,39 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn open(path: &Path, limit: usize) -> Result<Self, &'static str> {
+        Self::from_store(Store::open(path)?, limit)
+    }
+
+    pub fn open_shared(
+        shared: std::sync::Arc<crate::storage::SharedBackend>,
+        limit: usize,
+    ) -> Result<Self, &'static str> {
+        Self::from_store(Store::open_shared(shared)?, limit)
+    }
+
+    fn from_store(store: Store, limit: usize) -> Result<Self, &'static str> {
         if limit > 1024 {
             return Err("dispatch supports at most 1024 active jobs");
         }
-        let store = Store::open(path)?;
         let mut active = store.active(limit)?;
         let now_ms = unix_ms().max(1);
+        let mut recovered = Vec::new();
         for job in &mut active {
             // Records written before F03b had no queue timestamp. Start their
             // wait clock when they are first loaded instead of at the epoch.
             if job.enqueued_at_ms == 0 {
                 job.enqueued_at_ms = now_ms;
-                store.save(job)?;
+                recovered.push(job.clone());
             }
             if matches!(
                 job.phase,
                 Phase::Running | Phase::Starting | Phase::Reserving
             ) {
                 job.release(Phase::Recovering);
-                store.save(job)?;
+                recovered.push(job.clone());
             }
         }
+        store.save_many(&recovered)?;
         Ok(Self {
             store,
             active,
@@ -716,9 +728,10 @@ impl Scheduler {
         if self.active.is_empty() {
             return Ok(());
         }
-        // Persist all acknowledgements and placements from this round before
-        // returning any commands. On failure the dispatcher stops serving.
-        let tx = self.store.transaction()?;
+        // Persist all acknowledgements and placements from this round in one
+        // atomic batch before returning any commands. On failure the
+        // dispatcher stops serving and the shared store remains unchanged.
+        let mut changed = Vec::new();
         let now = Instant::now();
         let now_ms = unix_ms();
         let mut free: BTreeMap<String, UnitResources> = nodes
@@ -734,7 +747,7 @@ impl Scheduler {
             }
             job.advance(nodes, now)?;
             if *job != before {
-                self.store.save(job)?;
+                changed.push(job.clone());
             }
             for b in &job.assignments {
                 if nodes
@@ -755,10 +768,10 @@ impl Scheduler {
             let count = job.assignments.len();
             job.plan(nodes, &mut free, now)?;
             if job.assignments.len() != count {
-                self.store.save(job)?;
+                changed.push(job.clone());
             }
         }
-        tx.commit().map_err(|_| "cannot commit scheduling decision")
+        self.store.save_many(&changed)
     }
 
     fn scheduling_order(&self, now_ms: u64) -> Vec<usize> {
