@@ -6,6 +6,11 @@
 //! * `FLOWRA_BLOB_DATA_DIR` (required, durable node data directory)
 //! * `FLOWRA_BLOB_TOKEN` or `FLOWRA_BLOB_TOKEN_FILE` (required shared bearer token)
 //! * `FLOWRA_BLOB_MAX_OBJECT_BYTES` (optional, default 64 MiB)
+//! * `FLOWRA_BLOB_QUOTA_BYTES`, `FLOWRA_BLOB_MAX_OBJECTS`,
+//!   `FLOWRA_BLOB_RETENTION_SECS`, `FLOWRA_BLOB_MAX_CONCURRENT_REQUESTS`
+//!   (optional bounded quota/retention/concurrency limits)
+//! * `FLOWRA_BLOB_GC_TOKEN_FILE` (optional independent GC credential file)
+//! * `FLOWRA_BLOB_ALLOW_INSECURE_HTTP` (explicit loopback test mode only)
 //! * `FLOWRA_BLOB_TLS_CERT_FILE` and `FLOWRA_BLOB_TLS_KEY_FILE` (optional pair)
 
 use std::net::SocketAddr;
