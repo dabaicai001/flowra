@@ -1,0 +1,16 @@
+{
+  "fields": [
+    {
+      "key": "profile",
+      "label": "Worker 目标连接别名（含目标 MySQL 与共享源存储；凭证在加密 vault，勿填密码）",
+      "component": "text",
+      "required": true
+    },
+    {
+      "key": "schema_policy",
+      "label": "目标结构变化策略（block 阻止，additive 允许兼容新增列自动应用）",
+      "component": "text",
+      "default": "block"
+    }
+  ]
+}
