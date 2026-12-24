@@ -1,4 +1,4 @@
-use super::tls::Pins;
+use super::tls::ServerAssets;
 use super::wire::{Message, Rejection, VERSION, read, write};
 use super::{Dispatch, HANDSHAKE, LEASE, Lease, Result, Shared, before, identifier};
 use crate::dispatch::{Resources, matches_batch};
@@ -7,17 +7,16 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep};
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
+use tokio_rustls::server::TlsStream;
 
 pub(super) async fn serve(
     listener: TcpListener,
-    acceptor: TlsAcceptor,
-    pins: Pins,
+    assets: ServerAssets,
     state: Shared,
     dispatch: Option<Dispatch>,
 ) {
     let slots = Arc::new(Semaphore::new(64));
-    let pins = Arc::new(pins);
+    let assets = Arc::new(assets);
     loop {
         let Ok((socket, _)) = listener.accept().await else {
             sleep(Duration::from_millis(100)).await;
@@ -27,11 +26,11 @@ pub(super) async fn serve(
             state.lock().unwrap().last_error = Some("connection_limit");
             continue;
         };
-        let (tls, pins, state) = (acceptor.clone(), pins.clone(), state.clone());
+        let (assets, state) = (assets.clone(), state.clone());
         let dispatcher = dispatch.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(reason) = handle(socket, tls, &pins, state.clone(), dispatcher).await {
+            if let Err(reason) = handle(socket, &assets, state.clone(), dispatcher).await {
                 state.lock().unwrap().last_error = Some(reason);
             }
         });
@@ -51,13 +50,16 @@ async fn reject(stream: &mut TlsStream<TcpStream>, reason: Rejection) -> Result<
 
 async fn handle(
     socket: TcpStream,
-    tls: TlsAcceptor,
-    pins: &Pins,
+    assets: &ServerAssets,
     state: Shared,
     dispatch: Option<Dispatch>,
 ) -> Result<()> {
     socket.set_nodelay(true).map_err(|_| "socket_error")?;
     let deadline = Instant::now() + HANDSHAKE;
+    // Re-read certificate, key, peer trust bundles and revocations for each
+    // incoming handshake so atomic rotation applies without a restart.
+    let tls = assets.acceptor()?;
+    let pins = assets.pins()?;
     let mut stream = before(deadline, async {
         tls.accept(socket).await.map_err(|_| "tls_rejected")
     })
@@ -77,8 +79,15 @@ async fn handle(
         .1
         .peer_certificates()
         .and_then(|chain| chain.first())
-        .ok_or("missing_certificate")?;
-    if pins.get(&node_id) != Some(peer) || !crate::config::valid_id(&instance) {
+        .ok_or("missing_certificate")?
+        .as_ref()
+        .to_vec();
+    if !crate::config::valid_id(&instance)
+        || !pins
+            .get(&node_id)
+            .is_some_and(|certs| certs.iter().any(|cert| cert.as_ref() == peer.as_slice()))
+        || assets.verify_peer(&node_id, &peer).is_err()
+    {
         return before(deadline, reject(&mut stream, Rejection::IdentityMismatch)).await;
     }
     let version = resources.as_ref().map_or(VERSION, Resources::protocol);

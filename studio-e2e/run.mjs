@@ -201,7 +201,7 @@ async function main() {
     const studioProc = new Proc(
       "studio",
       bin("flowra-studio"),
-      ["--config", coordinatorConfig, "--listen", "127.0.0.1:0"],
+      ["--development", "--config", coordinatorConfig, "--listen", "127.0.0.1:0"],
       cluster,
     );
     procs.push(studioProc);

@@ -9,6 +9,7 @@ publish = false
 tempfile = "3"
 ctrlc = { version = "3.5", features = ["termination"] }
 flowra-native-runtime = { path = "../flowra-native-runtime" }
+flowra-security = { path = "../flowra-security" }
 flowra-plugin-sdk = { path = "../flowra-plugin-sdk" }
 getrandom = "0.4"
 rusqlite = { version = "0.37", features = ["bundled"] }

@@ -1,4 +1,5 @@
 use crate::control::Settings;
+use flowra_security::Mode;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;
@@ -19,6 +20,8 @@ pub enum Role {
 pub(crate) struct Config {
     role: Role,
     pub node_id: String,
+    #[serde(default)]
+    pub mode: Mode,
     #[serde(default, deserialize_with = "explicit_value")]
     pub max_pending: Option<usize>,
     #[serde(default, deserialize_with = "explicit_value")]
@@ -55,6 +58,7 @@ impl Config {
                     Role::Worker => "worker-1",
                 }
                 .into(),
+                mode: Mode::default(),
                 max_pending: None,
                 control: None,
                 management: None,
@@ -73,7 +77,7 @@ impl Config {
             );
         }
         if let Some(management) = &config.management {
-            management.validate()?;
+            management.validate(config.mode)?;
         }
         match role {
             Role::Coordinator => {

@@ -17,7 +17,8 @@
     "F11",
     "F12",
     "F13",
-    "P01a"
+    "P01a",
+    "P03"
   ],
   "readables": [
     {
@@ -1246,6 +1247,39 @@
         "error.code"
       ],
       "test": "control::plugin::native_rust_source_and_sink_run_without_python_and_release_slots_after_crash"
+    },
+    {
+      "id": "security.config-summary",
+      "tasks": [
+        "P03"
+      ],
+      "surface": "flowra resources get security <node> --json; flowra invoke security.status --json; flowra resources get process",
+      "resourceType": "security",
+      "fields": [
+        "nodeId",
+        "deploymentMode",
+        "loopbackAllowed",
+        "controlMutualTls",
+        "managementTls",
+        "vaultConfigured",
+        "secretBackedIdentities"
+      ],
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "operator.pki-security",
+      "tasks": [
+        "P03"
+      ],
+      "surface": "flowra security pki-show DIR; flowra security pki-verify CERT_FILE; flowra security vault-list",
+      "evidence": "Local offline operator JSON reports CA/leaf serial/fingerprint/expiry and secret names/versions only; never returns secret values or private keys. Pending stateful integration test.",
+      "fields": [
+        "ok",
+        "status.caSerial",
+        "status.nodes",
+        "secrets"
+      ],
+      "test": "scripts/test_p03_multihost.sh"
     }
   ],
   "actions": [
@@ -1744,6 +1778,38 @@
       "mutating": true,
       "confirmation": false,
       "test": "control::plugin::native_rust_source_and_sink_run_without_python_and_release_slots_after_crash"
+    },
+    {
+      "id": "security.status",
+      "tasks": [
+        "P03"
+      ],
+      "surface": "flowra invoke security.status --json; GET /api/v1/security status",
+      "operation": "security.status",
+      "resourceType": "security",
+      "mutating": false,
+      "confirmation": false,
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+    },
+    {
+      "id": "operator.pki.issue-rotate-revoke",
+      "tasks": [
+        "P03"
+      ],
+      "surface": "flowra security pki-issue|pki-rotate-node|pki-revoke|pki-rotate-ca|pki-retire-previous-ca",
+      "mutating": true,
+      "confirmation": true,
+      "test": "scripts/test_p03_multihost.sh"
+    },
+    {
+      "id": "operator.vault.write",
+      "tasks": [
+        "P03"
+      ],
+      "surface": "flowra security vault-keygen|vault-init|vault-set|vault-rotate|vault-finalize|vault-remove|vault-rekey (secret on stdin)",
+      "mutating": true,
+      "confirmation": true,
+      "test": "scripts/test_p03_multihost.sh"
     }
   ]
 }

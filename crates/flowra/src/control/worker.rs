@@ -1,4 +1,5 @@
 use super::exchange::Network;
+use super::tls::Credentials;
 use super::wire::{Message, Rejection, VERSION, read, write};
 use super::{HANDSHAKE, LEASE, Lease, Result, Shared, before};
 use crate::dispatch::{Executor, Resources};
@@ -9,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep, sleep_until};
-use tokio_rustls::{TlsConnector, rustls::pki_types::ServerName};
-
 pub(super) struct WorkerConnection {
     pub address: SocketAddr,
-    pub tls: TlsConnector,
+    pub tls: Credentials,
+    pub server_name: String,
+    pub server_id: String,
     pub id: String,
     pub instance: String,
     pub state: Shared,
@@ -27,6 +28,8 @@ pub(super) async fn connect(setup: WorkerConnection) {
     let WorkerConnection {
         address,
         tls,
+        server_name,
+        server_id,
         id,
         instance,
         state,
@@ -47,6 +50,8 @@ pub(super) async fn connect(setup: WorkerConnection) {
             SessionContext {
                 address,
                 tls: &tls,
+                server_name: &server_name,
+                server_id: &server_id,
                 id: &id,
                 instance: &instance,
                 state: &state,
@@ -67,7 +72,9 @@ pub(super) async fn connect(setup: WorkerConnection) {
 
 struct SessionContext<'a> {
     address: SocketAddr,
-    tls: &'a TlsConnector,
+    tls: &'a Credentials,
+    server_name: &'a str,
+    server_id: &'a str,
     id: &'a str,
     instance: &'a str,
     state: &'a Shared,
@@ -79,6 +86,8 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
     let SessionContext {
         address,
         tls,
+        server_name,
+        server_id,
         id,
         instance,
         state,
@@ -87,13 +96,31 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
     } = context;
     let resources = executor.as_ref().map(Executor::resources);
     let deadline = Instant::now() + HANDSHAKE;
+    let connector = tls.client()?;
+    let name = crate::transport::server_name(server_name)?;
     let mut stream = before(deadline, async {
         let socket = TcpStream::connect(address)
             .await
             .map_err(|_| "connect_failed")?;
         socket.set_nodelay(true).map_err(|_| "socket_error")?;
-        let name = ServerName::try_from("localhost").map_err(|_| "invalid_server_name")?;
-        tls.connect(name, socket).await.map_err(|_| "tls_rejected")
+        let stream = connector
+            .connect(name, socket)
+            .await
+            .map_err(|_| "tls_rejected")?;
+        let peer = stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+            .ok_or("missing_certificate")?
+            .as_ref()
+            .to_vec();
+        tls.verify_peer(
+            &peer,
+            server_id,
+            flowra_security::pki::NodeRole::Coordinator,
+        )?;
+        Ok(stream)
     })
     .await?;
     // Start the local lease at send time so a late ACK cannot extend it.

@@ -47,13 +47,13 @@ CLI 失败时标准输出仍是单个 JSON；把 `error.code/kind/retryable/path
 | `config role does not match executable` | 拿 `flowra-worker` 读了 `coordinator.json`，或反之。使用各自身份的配置 |
 | `invalid node_id: expected 1-64 ASCII letters, digits, '.', '_' or '-'` | `node_id` 不满足规则；同时检查 `control.workers` 与证书绑定 ID |
 | `max_pending must be in 1..=65536` / `max_pending is coordinator-only` | 仅 Coordinator 可设排队上限；Worker 删除该字段 |
-| `control.address must be loopback` / `management.address must be loopback` | 只支持 IPv4 回环；改为 `127.0.0.1:…`，不要监听 `0.0.0.0` 或对外网卡 |
+| `invalid control.address` / `invalid management.address` / production loopback/tls 相关启动失败 | 配置默认 `mode:"production"`，要求非回环具体地址、明确端口、TLS 凭据与撤销状态；跨主机修复地址/证书/CA/vault，不能改回回环降级。仅在隔离开发时显式设 `mode:"development"` 并使用回环地址。见 [P03](p03.md) 与[部署手册](deployment.md) |
 | `worker needs a nonzero port and no worker allowlist` / `control bind failed` | Worker 的 `control.address` 必须是 Coordinator 已监听的非零端口；Coordinator 端口冲突时更换 `coordinator.control.address` 并同步改所有 Worker 的 `control.address` |
 | `resources are worker-only` / `invalid worker resources or job_store` / `worker resources invalid` | 只有 Worker 有 `resources`；槽位 1–8、CPU/内存为正、能力/标签/池名合法。Coordinator 不写 `resources` 或 `exchange` |
 | `plugins requires a directory` / `plugins require resources` / `plugins require plugin capability` | `control.plugins` 必须是目录而非 `:memory:`/空；Worker 同时要有 `resources` 与 `plugin` 能力；确保 Coordinator 和 Worker 就目录解析到同一实际路径 |
 | `management.identities needs at least one admin`、`token for identity X is invalid`、`cannot open token file for identity X` | 至少一个 admin；令牌文件是 ≤4 KiB 普通文件（非符号链接），内容为 16–256 个 ASCII 图形字符，不含引号/反斜杠。检查路径相对配置目录与权限 |
 | `management.store requires a file`、`management.confirmationTtlMs must be in 10..=3600000` | 管理存储用文件路径与 `jobs.sqlite` 分开；确认 TTL 在范围内 |
-| `flowra-studio` 输出 `{"event":"error","role":"studio","reason":"bind_failed"...}` | Studio 端口被占用/无权限；用 `--listen 127.0.0.1:<空闲端口>`。`unknown option`/`--listen must be a loopback address`/`invalid Studio identity` 分别修参数、地址与身份名 |
+| `flowra-studio` 输出 `{"event":"error","role":"studio","reason":"bind_failed"...}` | Studio 端口被占用/无权限；开发用 `--development --listen 127.0.0.1:<空闲端口>`，生产用 `--listen <非回环具体地址>:<端口> --tls-cert <证书> --tls-key <私钥>`。`requires TLS`/`--development requires a loopback`/`invalid Studio identity` 分别修模式、TLS、地址与身份名。TLS 管理代理失败时核对 `management.tls.ca/certificate/key/serverName` 与发现文件 |
 | 进程 `started` 事件没有 `control_address` 或没有管理监听 | 检查对应配置是否省略了 `control`/`management`；0.1 正常完整部署二者均应配置。忽略 `control` 会回到 F01 无调度模式（见第 6 节 `dispatch_unavailable`） |
 | 第二天启动全部 TLS 失败 | 开发证书只有一天有效期（生成时 `now-60s` 到 `now+24h`）。停集群并备份后重新生成隔离目录，不能只换单边文件 |
 
@@ -137,7 +137,7 @@ Coordinator 的 `health.last_control_error` 只保留最近一次控制错误摘
 
 ## 8. Studio 页面问题
 
-- **页面打不开/端口错误**：Studio 进程可能未启动、绑定失败或 `--listen` 非回环被拒；看其标准输出 `studio_started`/标准错误 `error`。默认地址 `http://127.0.0.1:9752`。浏览器用 `http://` 访问回环，不要端口转发到不可信网络。
+- **页面打不开/端口错误**：Studio 进程可能未启动、绑定失败或模式/TLS 参数不匹配；看其标准输出 `studio_started`/标准错误 `error`。开发模式默认 `http://127.0.0.1:9752` 并需 `--development`；生产模式 `studio_started` 的 `address` 是 `https://…`，浏览器须信任配置的 CA 与服务器名/IP SAN，不能把开发模式端口转发到不可信网络。
 - **Studio 离线视图**：Studio 可独立于 Coordinator 运行；`GET /api/v1/studio` 返回 503 `service_unavailable` 时页面给出重试。恢复 Coordinator 后点“重新连接”。这不代表草稿丢失，但不要继续对离线页面提交修订。
 - **横幅保存失败**：`draft_conflict` 按提示重新加载；`permission_denied` 说明当前 Studio 以 `viewer` 启动（只读），重启为 admin 才可写；`service_unavailable` 是 Coordinator/管理接口离线；`invalid_*` 类错误按表单字段与错误路径修正。
 - **预览等待**：页面会每约 500ms 轮询 `GET /api/v1/jobs/{id}`。`plugin_unavailable` → 在 Worker `reload`；`placement_unavailable`/`insufficient_resources` → 恢复指定 Worker/释放资源；成功后同一等待作业会在页面自动更新，无需重发（重发会产生新预览作业并消耗新幂等键）。严格约束/等待原因不会被页面静默放宽。

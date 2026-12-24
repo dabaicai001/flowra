@@ -414,7 +414,7 @@ async function main() {
   await waitWorkerExecution("a");
   await waitWorkerExecution("b");
 
-  studio = new Proc("studio", bin("flowra-studio"), ["--config", coordinatorConfigPath, "--listen", "127.0.0.1:0"], dir);
+    studio = new Proc("studio", bin("flowra-studio"), ["--development", "--config", coordinatorConfigPath, "--listen", "127.0.0.1:0"], dir);
   procs.push(studio);
   const studioStarted = await studio.waitFor((e) => e.event === "studio_started", "studio started");
   base = studioStarted.address;
@@ -1706,7 +1706,7 @@ async function main() {
     browserFacts.offlineRecovery = { waitedReason: "placement_unavailable", executedOn: "worker-a", result: "Grace", pageAutoRecovered: true };
 
     // A viewer-backed Studio page sees the same data and cannot write.
-    const viewerStudio = new Proc("viewer-studio", bin("flowra-studio"), ["--config", coordinatorConfigPath, "--listen", "127.0.0.1:0", "--identity", "viewer"], dir);
+    const viewerStudio = new Proc("viewer-studio", bin("flowra-studio"), ["--development", "--config", coordinatorConfigPath, "--listen", "127.0.0.1:0", "--identity", "viewer"], dir);
     procs.push(viewerStudio);
     const viewerStarted = await viewerStudio.waitFor((e) => e.event === "studio_started", "viewer studio started");
     const viewerBase = viewerStarted.address;

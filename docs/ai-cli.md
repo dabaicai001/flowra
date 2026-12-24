@@ -12,6 +12,8 @@
 
 [F13](f13.md) 接管本机单表同步的五步向导、执行与诊断，新增 `sync` 资源与 `syncs.save/test/start/pause/resume/calibrate/diagnose` 七个操作，覆盖清单扩为 **62 条可读项与 39 条动作映射**（14 资源、30 操作）。`resources get sync <id>` 返回 `wizard`（5 步、阻塞与字段路径）、`checks`（源/目标只读预览状态与结果）、`mapping`（自动列匹配、类型收窄、目标已有数据/账本阻塞）、`progress`（全量提交后精确行数/分片、目标 seq、累计写入/删除、增量事务/变更、源位置与延迟）、`diagnostics`、`history`、`calibrations`。目标插件当前版本升为 `org.flowra.mysql.sink@0.2.0`，只读 `test` 可经 `jobs.preview` 预览，`apply`/`rebase` 禁止预览。viewer 可读取列表/详情并调用只读 `syncs.diagnose`，全部写操作需要管理员；Coordinator 执行控制，Worker 返回 `coordinator_only`。见下方 F13 节与 [F13 实现与取证](f13.md)。
 
+[P03](p03.md) 新增只读 `security` 资源与 `security.status` 操作，并交付离线 `flowra security` 子命令，覆盖清单扩为 **65 条可读项与 43 条动作映射**（15 资源、31 操作）。`resources get security <node>` 或 `invoke security.status` 返回 `nodeId`、`deploymentMode`、`loopbackAllowed`、`controlMutualTls`、`managementTls`、`vaultConfigured`、`secretBackedIdentities`；只读且不返回令牌、密码、私钥或证书原文。PKI 签发/轮换/吊销与 vault 写入/导出是离线运维命令（不经过在线管理 API，避免私钥进入响应/操作记录/审计）；秘密只从有界 stdin 输入，输出仅元数据，导出只写新建 0600 文件。部署、轮换与回退步骤见 [P03](p03.md) 与[部署手册](deployment.md)。
+
 AI 应能从一个入口自行找到资源、字段含义、关联对象和可用动作，获取当前值与历史，规划修改、执行、观察进度、处理失败、验证效果。不能要求 AI 预先知道资源 ID、解析界面文案、模拟点击、直接改库或依赖某款模型。Studio 仍是面向人的主要入口。
 
 ## 覆盖范围
