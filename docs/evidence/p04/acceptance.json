@@ -4,6 +4,30 @@
   "status": "implementation_and_real_service_functional_verification_passed_performance_gate_pending",
   "accepted": false,
   "branch": "codex/p04-rust-mysql-source",
+  "validation": {
+    "branch": "codex/p04-source-validation",
+    "base": "f96e854",
+    "report": "../p04-validation.md",
+    "risks": ["R11", "R13"],
+    "plugin_version": "1.0.1",
+    "windows": {"passed": 241, "failed": 0, "ignored": 33, "format": true, "clippy": true},
+    "local_hot_read": {
+      "raw": ["bench-f13.json", "bench-before.json", "bench-seek.json", "bench-rust.json"],
+      "candidate_ratios_vs_f13": {"snapshot_steady": 8.39, "snapshot_saturation": 7.07, "cdc_steady": 6.99, "cdc_saturation": 8.05},
+      "verified_handles_per_run": 50,
+      "production_gate_closed": false
+    },
+    "release_live": {
+      "passed": 7, "failed": 0, "filtered": 0, "elapsed_seconds": 63.26,
+      "snapshot_rows": 1000001, "shards": 1001, "transaction_payload_bytes": 268435456,
+      "interrupt": "first shared object visible, concurrent delete/update/insert, SIGKILL, full restart and bytewise check",
+      "rotation": {
+        "rejected_cap": 64, "files": 65, "transactions": 65, "changes": 104000,
+        "binlog_bytes": 71813580, "encoded_bytes": 82265630, "elapsed_seconds": 4.814407651,
+        "parent_preserved": true, "resume_delete_only": true
+      }
+    }
+  },
   "baseline_commit": "71e59d4e006616fef89d66410b0df39a6b5e8d5f",
   "code_commit": "cf4ace9",
   "scope": [
@@ -53,10 +77,46 @@
       "heavy: 2048 x 128 KiB = 256 MiB single INSERT transaction replayed as one transaction across multiple objects in 36.52s and verified by fresh snapshot"
     ]
   },
+  "pressure_validation": {
+    "branch": "codex/p04-source-backpressure",
+    "base": "75036e16c0d2f40e7f03b971c33f65eb2bbea832",
+    "commit": "57602e9acea8abbb858710f374fb4eab6ad837d9",
+    "report": "../p04-pressure.md",
+    "evidence": "pressure.json",
+    "raw_samples": "pressure-samples.csv",
+    "plugin_version": "1.0.1",
+    "scope": "single-host WSL2 600-second fixed-rate fresh-write, slow object-store reply and upload-disconnect retry check; not the production performance or soak gate",
+    "remote_ci": {
+      "run": 51556421897,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51556421897",
+      "status": "completed",
+      "conclusion": "success",
+      "jobs_passed": 8,
+      "p04_live_heavy": {"passed": 7, "failed": 0, "ignored": 0, "elapsed_seconds": 62.18},
+      "p04_pressure_smoke": {"passed": 1, "failed": 0, "ignored": 0, "seconds": 20, "timed_transactions": 81, "disconnects": 4, "caught_up_ms": 428, "peak_pending_put_bytes": 131423, "elapsed_seconds": 20.46}
+    },
+    "local_result": {
+      "exit_ok": true,
+      "seconds": 600,
+      "timed_transactions": 2401,
+      "changes": 1234114,
+      "verified_final_rows_including_warmup": 1227422,
+      "disconnects": 4,
+      "failure_error": "shared_storage_unavailable",
+      "failure_ms": 915,
+      "parent_preserved": true,
+      "max_backlog_tx": 179,
+      "caught_up_ms": 6742,
+      "peak_pending_put_bytes": 131423,
+      "pending_put_limit_bytes": 132097,
+      "plugin_peak_rss_kib": 14436,
+      "plugin_cpu_ms": 18900
+    }
+  },
   "not_verified_or_open_gates": [
-    "No F13 Python baseline comparison and no measured >=5x throughput gate, CPU usage, P50/P95/P99, peak memory, in-flight byte or saturation report; timings above are debug-build functional measurements only.",
+    "Local hot-read comparison and a single-host 10-minute fixed-rate fresh-write run exist (see pressure_validation). Fresh-write throughput, end-to-end data-plane in-flight bytes, storage backpressure and sustained bounded memory on the multi-host reference topology remain unverified.",
     "No full P06/P05 sync controller + sink integration on the Rust source; P07 multi-Worker distribution, P01b revalidation and P12 production verification remain open.",
-    "No independent 32 MiB/64-range binlog replay report; 128 MiB snapshot and 256 MiB single transaction were exercised.",
+    "The 65-file rotation check is a single local functional run. Corruption, encrypted logs and compressed transactions still need real-service fault injection.",
     "follow_seconds > 0 is explicitly rejected with follow_not_supported; continuous follow/polling belongs to P06/P10.",
     "No multi-host network partitions, source failover/GTID resume across servers, clock skew, storage outage injection, backup/restore, GC/lifecycle or >=72h soak.",
     "Metadata store must not share the same MySQL binlog stream as the source (tested with PostgreSQL 16 metadata); a same-server metadata configuration can self-advance the source binlog through handle writes.",

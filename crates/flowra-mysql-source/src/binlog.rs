@@ -120,7 +120,14 @@ pub fn build_pool(profile: &ResolvedProfile, max_connections: usize) -> Result<P
             "SET SESSION time_zone = '+00:00'",
             "SET SESSION lock_wait_timeout = 5",
         ])
-        .pool_opts(mysql_async::PoolOpts::new().with_constraints(constraints));
+        // min=0 with the driver's default zero TTL closes *every* returned
+        // connection. Keep reset sessions reusable between adjacent requests,
+        // while still allowing an idle connector to shrink to zero.
+        .pool_opts(
+            mysql_async::PoolOpts::new()
+                .with_constraints(constraints)
+                .with_inactive_connection_ttl(std::time::Duration::from_secs(30)),
+        );
     if let Some(ca) = &config.root_ca {
         let ssl = mysql_async::SslOpts::default()
             .with_root_certs(vec![ca.clone().into()])

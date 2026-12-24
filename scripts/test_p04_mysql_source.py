@@ -14,12 +14,16 @@ file, and runs the ignored Rust live suite:
     handles verified key-by-key against MySQL;
   * schema DDL tracking, explicit quota failure with the parent retained,
     and purged-log gap detection;
-  * a >=128 MiB snapshot interrupted by process termination and restarted;
+  * a 128 MiB snapshot interrupted after its first object and restarted;
+  * retry across 65 binlog ranges with 104,000 ordered changes;
   * native-v1 plugin frames over stdin/stdout with vault-backed credentials.
 
 Run from WSL/Linux with Docker and a Linux Cargo build. Pass
-FLOWRA_P04_HEAVY=1 to also run the 1,000,000-row / >=256 MiB transaction
+FLOWRA_P04_HEAVY=1 to also run the 1,000,001-row / >=256 MiB transaction
 stress case.
+
+Use FLOWRA_P04_PRESSURE=smoke or ten-minutes to run only the fresh-write
+and interrupted-upload scenario in a new isolated database.
 """
 
 from __future__ import annotations
@@ -36,7 +40,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(os.environ.get("FLOWRA_P04_BIN_DIR", ROOT / "target/debug")).resolve()
+RELEASE = os.environ.get("FLOWRA_P04_RELEASE") == "1"
+PROFILE = "release" if RELEASE else "debug"
+TARGET = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target"))
+BIN = Path(os.environ.get("FLOWRA_P04_BIN_DIR", TARGET / PROFILE)).resolve()
 
 
 def run(command, *, input_data=None, check=True, timeout=120, env=None, cwd=None):
@@ -182,7 +189,7 @@ def start_mysql(name: str, tls: Path, root_password: str) -> tuple[Docker, int]:
                 "--name",
                 name,
                 "-e",
-                f"MYSQL_ROOT_PASSWORD={root_password}",
+                "MYSQL_ROOT_PASSWORD",
                 "-e",
                 "MYSQL_ROOT_HOST=%",
                 "-p",
@@ -205,6 +212,7 @@ def start_mysql(name: str, tls: Path, root_password: str) -> tuple[Docker, int]:
                 "--ssl-cert=/etc/mysql/tls/server-cert.pem",
                 "--ssl-key=/etc/mysql/tls/server-key.pem",
             ],
+            env=dict(os.environ, MYSQL_ROOT_PASSWORD=root_password),
             timeout=120,
         )
 
@@ -214,14 +222,16 @@ def start_mysql(name: str, tls: Path, root_password: str) -> tuple[Docker, int]:
                     "docker",
                     "exec",
                     "-e",
-                    f"MYSQL_PWD={root_password}",
+                    "MYSQL_PWD",
                     name,
                     "mysql",
+                    "--protocol=tcp",
                     "-uroot",
                     "-e",
                     "SELECT 1",
                 ],
                 check=False,
+                env=dict(os.environ, MYSQL_PWD=root_password),
                 timeout=10,
             )
             return ping.returncode == 0
@@ -290,7 +300,7 @@ def start_postgres(password: str) -> tuple[Docker, int]:
     return service, port
 
 
-def main() -> None:
+def with_services(scenario) -> None:
     if os.name == "nt":
         raise SystemExit("run this script in WSL/Linux where Docker is available")
     for tool in ["docker", "openssl", "cargo", "curl"]:
@@ -301,6 +311,7 @@ def main() -> None:
             [
                 "cargo",
                 "build",
+                *(["--release"] if RELEASE else []),
                 "--locked",
                 "-p",
                 "flowra",
@@ -380,12 +391,13 @@ def main() -> None:
                 "exec",
                 "-i",
                 "-e",
-                f"MYSQL_PWD={root_password}",
+                "MYSQL_PWD",
                 mysql.name,
                 "mysql",
                 "-uroot",
             ],
             input_data=sql,
+            env=dict(os.environ, MYSQL_PWD=root_password),
         )
 
         vault_key = workspace / "vault.key"
@@ -485,52 +497,54 @@ def main() -> None:
                 "FLOWRA_P04_ROOT_PASSWORD": root_password,
             }
         )
-        if os.environ.get("FLOWRA_P04_HEAVY") == "1":
-            env["FLOWRA_P04_HEAVY"] = "1"
-        result = run(
-            [
-                "cargo",
-                "test",
-                "--locked",
-                "-p",
-                "flowra-mysql-source",
-                "--test",
-                "live",
-                "--",
-                "--ignored",
-                "--nocapture",
-                "--test-threads=1",
-            ],
-            check=False,
-            timeout=3600,
-            env=env,
-            cwd=ROOT,
-        )
-        sys.stdout.buffer.write(result.stdout)
-        sys.stderr.buffer.write(result.stderr)
-        if result.returncode != 0:
-            raise RuntimeError("P04 live suite failed")
-        print(
-            json.dumps(
-                {
-                    "ok": True,
-                    "scenario": "P04 Rust MySQL source: TLS, sharded snapshot, binlog CDC, shared handles, DDL/gap/quota, >=128MiB interrupted snapshot",
-                    "mysql_port": mysql_port,
-                    "objects_port": s3_port,
-                    "heavy": env.get("FLOWRA_P04_HEAVY") == "1",
-                },
-                ensure_ascii=False,
-            )
-        )
+        scenario(env)
     finally:
         for service in reversed(services):
             service.remove()
         shutil.rmtree(workspace, ignore_errors=True)
 
 
+def live(env):
+    env.pop("FLOWRA_P04_ROOT_PASSWORD")
+    pressure = env.get("FLOWRA_P04_PRESSURE")
+    if pressure:
+        if pressure not in {"smoke", "ten-minutes"}:
+            raise ValueError("expected smoke or ten-minutes")
+        result = run(
+            [
+                "cargo", "test", *(["--release"] if RELEASE else []),
+                "--locked", "-p", "flowra-mysql-source", "--test", "pressure",
+                "--", "--ignored", "--nocapture",
+            ],
+            check=False, timeout=1800, env=env, cwd=ROOT,
+        )
+        sys.stdout.buffer.write(result.stdout)
+        sys.stderr.buffer.write(result.stderr)
+        if result.returncode or b"P04_PRESSURE {" not in result.stdout:
+            raise RuntimeError("P04 pressure test failed or missing report")
+        return
+    heavy = env.get("FLOWRA_P04_HEAVY") == "1"
+    result = run(
+        [
+            "cargo", "test", *(["--release"] if RELEASE else []),
+            "--locked", "-p", "flowra-mysql-source", "--test", "live", "--",
+            "--ignored", "--nocapture", "--test-threads=1",
+            *([] if heavy else ["--skip", "live_05_heavy"]),
+        ],
+        check=False, timeout=3600, env=env, cwd=ROOT,
+    )
+    sys.stdout.buffer.write(result.stdout)
+    sys.stderr.buffer.write(result.stderr)
+    if result.returncode != 0 or b"live_06_rotated_binlog_quota_retry_and_exact_resume" not in result.stdout:
+        raise RuntimeError("P04 live suite failed")
+    if heavy and b"live_05_heavy_million_rows_and_256mib_transaction" not in result.stdout:
+        raise RuntimeError("missing heavy P04 test")
+    print(json.dumps({"ok": True, "scenario": "P04 live", "heavy": heavy, "profile": PROFILE}))
+
+
 if __name__ == "__main__":
     try:
-        main()
+        with_services(live)
     except Exception as error:
         print(f"P04 MYSQL SOURCE FAILED: {error}", file=sys.stderr)
         sys.exit(1)

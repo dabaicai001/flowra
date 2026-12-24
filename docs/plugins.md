@@ -160,13 +160,13 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 
 ## P04 Rust MySQL 8.0 源连接器（实现与真实服务功能验证通过，性能验收未完成）
 
-[`flowra-mysql-source`](../crates/flowra-mysql-source) 是首个交付的正式 Rust 数据源连接器，权限固定为 `rust-source-v1`，插件清单 [`connectors/mysql-source-rust/plugin.toml`](../connectors/mysql-source-rust/plugin.toml) 为 `org.flowra.mysql.source@1.0.0`。它是常驻原生进程，经 `native-v1` 长度前缀 JSON 帧处理 `discover`、受限 `read`/`snapshot`；同一分配内复用 MySQL 连接池、共享对象存储与共享元数据客户端。宿主对 native source 的 `snapshot` 输入只接受 `{snapshotId}`，本连接器动态表单字段全部进入 `config`，不把插件 ID、数据库驱动或密码写死在 Coordinator/Studio/AI 通用内核中。
+[`flowra-mysql-source`](../crates/flowra-mysql-source) 是首个交付的正式 Rust 数据源连接器，权限固定为 `rust-source-v1`，插件清单 [`connectors/mysql-source-rust/plugin.toml`](../connectors/mysql-source-rust/plugin.toml) 为 `org.flowra.mysql.source@1.0.1`。它是常驻原生进程，经 `native-v1` 长度前缀 JSON 帧处理 `discover`、受限 `read`/`snapshot`；同一分配内复用 MySQL 连接池、共享对象存储与共享元数据客户端。宿主对 native source 的 `snapshot` 输入只接受 `{snapshotId}`，本连接器动态表单字段全部进入 `config`，不把插件 ID、数据库驱动或密码写死在 Coordinator/Studio/AI 通用内核中。
 
 - **凭证**：Worker 在进程级提供 `FLOWRA_NATIVE_PROFILES`（0600 非秘密 profile 文件，只含 vault 条目名称、host/port/database、TLS 模式、CA 路径、S3 端点/桶等）、`FLOWRA_VAULT` 与 `FLOWRA_VAULT_KEY_FILE`。宿主 `NativeSession::spawn_with_env` 只注入这三个绝对路径；密码、S3 AK/SK 由插件打开 P03 AES-256-GCM vault 获取。不得把凭证写入表单、任务、审计、日志或镜像。
 - **TLS**：生产 profile 强制 `verify_full` 并同时给出 CA 与 server name；`disable` 与回环夹具只在显式 `development` profile 允许。MySQL 8.0 预检要求 ROW/FULL/FULL 元数据、CRC32、UTC、大小写敏感与足够 binlog 保留期及 SELECT/RELOAD/REPLICATION 权限。
 - **操作**：`snapshot` 在 `config.cdc` 为空时返回纯一致快照；`cdc="start"` 返回基线加 `(low,high]` 已提交变更的句柄；`config.cdc=<32hex 父句柄>` 返回从父提交位点继续的增量批次。成功结果含 `result.snapshot.handle/parent/schemaDigest/planDigest/position/transactions/changes/base`，句柄 32 位十六进制；有界原生响应仍须 ≤8 KiB，数据只在共享内容寻址对象中。`follow_seconds>0` 当前显式返回 `follow_not_supported`（持续追平归 P06/P10）。
 - **数据与状态**：快照行块写 `ObjectKind::Snapshot`，binlog 变更块写 `ObjectKind::LogShard`，句柄清单以规范化 JSON 校验和写入共享 `RuntimeRecordsStore` 的 `mysql-source.handles` scope。历史 Python 插件的本机 SQLite/文件暂存不进入此路径；旧 `python-source-v1` 仍仅作为 F10–F13 历史本地原型。
-- **失败语义**：`binlog_gap`、`binlog_checksum_failed`、`binlog_corrupt`、`schema_changed`、`snapshot_quota_exceeded`、`binlog_transaction_quota_exceeded`、`row_too_large`、`unsupported_binlog_statement`、`binlog_transaction_compression_unsupported` 均显式失败且不发布部分事务/句柄；父句柄保留。完整实现、实测与未验证项见 [P04](p04.md) 与[验收摘要](evidence/p04/acceptance.json)。
+- **失败语义**：`binlog_gap`、`binlog_checksum_failed`、`binlog_corrupt`、`schema_changed`、`snapshot_quota_exceeded`、`binlog_transaction_quota_exceeded`、`row_too_large`、`unsupported_binlog_statement`、`binlog_transaction_compression_unsupported` 均显式失败且不发布部分事务/句柄；父句柄保留。完整实现、实测与未验证项见 [P04](p04.md)、[规模和性能复验](p04-validation.md)、[持续新写与上传中断](p04-pressure.md)和[验收摘要](evidence/p04/acceptance.json)。
 
 ## 6. 验收与交接
 
