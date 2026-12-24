@@ -77,8 +77,34 @@
       "heavy: 2048 x 128 KiB = 256 MiB single INSERT transaction replayed as one transaction across multiple objects in 36.52s and verified by fresh snapshot"
     ]
   },
+  "pressure_validation": {
+    "branch": "codex/p04-source-backpressure",
+    "base": "75036e16c0d2f40e7f03b971c33f65eb2bbea832",
+    "report": "../p04-pressure.md",
+    "evidence": "pressure.json",
+    "raw_samples": "pressure-samples.csv",
+    "plugin_version": "1.0.1",
+    "scope": "single-host WSL2 600-second fixed-rate fresh-write, slow object-store reply and upload-disconnect retry check; not the production performance or soak gate",
+    "local_result": {
+      "exit_ok": true,
+      "seconds": 600,
+      "timed_transactions": 2401,
+      "changes": 1234114,
+      "verified_final_rows_including_warmup": 1227422,
+      "disconnects": 4,
+      "failure_error": "shared_storage_unavailable",
+      "failure_ms": 915,
+      "parent_preserved": true,
+      "max_backlog_tx": 179,
+      "caught_up_ms": 6742,
+      "peak_pending_put_bytes": 131423,
+      "pending_put_limit_bytes": 132097,
+      "plugin_peak_rss_kib": 14436,
+      "plugin_cpu_ms": 18900
+    }
+  },
   "not_verified_or_open_gates": [
-    "Local hot-read comparison only. Fresh-write throughput, actual data-plane in-flight bytes, storage backpressure and sustained bounded memory on the reference topology remain unverified.",
+    "Local hot-read comparison and a single-host 10-minute fixed-rate fresh-write run exist (see pressure_validation). Fresh-write throughput, end-to-end data-plane in-flight bytes, storage backpressure and sustained bounded memory on the multi-host reference topology remain unverified.",
     "No full P06/P05 sync controller + sink integration on the Rust source; P07 multi-Worker distribution, P01b revalidation and P12 production verification remain open.",
     "The 65-file rotation check is a single local functional run. Corruption, encrypted logs and compressed transactions still need real-service fault injection.",
     "follow_seconds > 0 is explicitly rejected with follow_not_supported; continuous follow/polling belongs to P06/P10.",

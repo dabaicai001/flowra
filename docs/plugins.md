@@ -166,7 +166,7 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 - **TLS**：生产 profile 强制 `verify_full` 并同时给出 CA 与 server name；`disable` 与回环夹具只在显式 `development` profile 允许。MySQL 8.0 预检要求 ROW/FULL/FULL 元数据、CRC32、UTC、大小写敏感与足够 binlog 保留期及 SELECT/RELOAD/REPLICATION 权限。
 - **操作**：`snapshot` 在 `config.cdc` 为空时返回纯一致快照；`cdc="start"` 返回基线加 `(low,high]` 已提交变更的句柄；`config.cdc=<32hex 父句柄>` 返回从父提交位点继续的增量批次。成功结果含 `result.snapshot.handle/parent/schemaDigest/planDigest/position/transactions/changes/base`，句柄 32 位十六进制；有界原生响应仍须 ≤8 KiB，数据只在共享内容寻址对象中。`follow_seconds>0` 当前显式返回 `follow_not_supported`（持续追平归 P06/P10）。
 - **数据与状态**：快照行块写 `ObjectKind::Snapshot`，binlog 变更块写 `ObjectKind::LogShard`，句柄清单以规范化 JSON 校验和写入共享 `RuntimeRecordsStore` 的 `mysql-source.handles` scope。历史 Python 插件的本机 SQLite/文件暂存不进入此路径；旧 `python-source-v1` 仍仅作为 F10–F13 历史本地原型。
-- **失败语义**：`binlog_gap`、`binlog_checksum_failed`、`binlog_corrupt`、`schema_changed`、`snapshot_quota_exceeded`、`binlog_transaction_quota_exceeded`、`row_too_large`、`unsupported_binlog_statement`、`binlog_transaction_compression_unsupported` 均显式失败且不发布部分事务/句柄；父句柄保留。完整实现、实测与未验证项见 [P04](p04.md)、[规模和性能复验](p04-validation.md)与[验收摘要](evidence/p04/acceptance.json)。
+- **失败语义**：`binlog_gap`、`binlog_checksum_failed`、`binlog_corrupt`、`schema_changed`、`snapshot_quota_exceeded`、`binlog_transaction_quota_exceeded`、`row_too_large`、`unsupported_binlog_statement`、`binlog_transaction_compression_unsupported` 均显式失败且不发布部分事务/句柄；父句柄保留。完整实现、实测与未验证项见 [P04](p04.md)、[规模和性能复验](p04-validation.md)、[持续新写与上传中断](p04-pressure.md)和[验收摘要](evidence/p04/acceptance.json)。
 
 ## 6. 验收与交接
 

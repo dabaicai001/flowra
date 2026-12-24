@@ -21,6 +21,9 @@ file, and runs the ignored Rust live suite:
 Run from WSL/Linux with Docker and a Linux Cargo build. Pass
 FLOWRA_P04_HEAVY=1 to also run the 1,000,001-row / >=256 MiB transaction
 stress case.
+
+Use FLOWRA_P04_PRESSURE=smoke or ten-minutes to run only the fresh-write
+and interrupted-upload scenario in a new isolated database.
 """
 
 from __future__ import annotations
@@ -503,6 +506,23 @@ def with_services(scenario) -> None:
 
 def live(env):
     env.pop("FLOWRA_P04_ROOT_PASSWORD")
+    pressure = env.get("FLOWRA_P04_PRESSURE")
+    if pressure:
+        if pressure not in {"smoke", "ten-minutes"}:
+            raise ValueError("expected smoke or ten-minutes")
+        result = run(
+            [
+                "cargo", "test", *(["--release"] if RELEASE else []),
+                "--locked", "-p", "flowra-mysql-source", "--test", "pressure",
+                "--", "--ignored", "--nocapture",
+            ],
+            check=False, timeout=1800, env=env, cwd=ROOT,
+        )
+        sys.stdout.buffer.write(result.stdout)
+        sys.stderr.buffer.write(result.stderr)
+        if result.returncode or b"P04_PRESSURE {" not in result.stdout:
+            raise RuntimeError("P04 pressure test failed or missing report")
+        return
     heavy = env.get("FLOWRA_P04_HEAVY") == "1"
     result = run(
         [

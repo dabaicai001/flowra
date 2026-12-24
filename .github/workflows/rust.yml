@@ -125,6 +125,12 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
           FLOWRA_P04_HEAVY: "1"
         run: python3 scripts/test_p04_mysql_source.py
+      - name: Fresh writes and storage interruption (20-second smoke only)
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          FLOWRA_P04_PRESSURE: smoke
+          FLOWRA_P04_SKIP_BUILD: "1"
+        run: python3 scripts/test_p04_mysql_source.py
 
   storage-backends:
     # P02a supplemental adapters: MySQL 8 metadata, HDFS via WebHDFS and the
