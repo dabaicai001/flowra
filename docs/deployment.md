@@ -1,6 +1,6 @@
 # Flowra 0.1 部署与运行手册
 
-[P01a 宿主](p01.md) 已通过本地与远端 CI 验收（仅宿主侧），使用 Worker 独立授权和内核隔离；[P03](p03.md) 已交付跨主机 TLS/mTLS、节点 PKI、加密密钥库与 MySQL TLS/凭证基础（本地隔离验证）；[P02b](p02b.md) 已交付共享存储运行时切换（显式 `storage` 配置使用 vault 凭证、PostgreSQL 16/MySQL 记录契约与 S3 不可变对象；WSL 真实 PostgreSQL/RustFS 1 Coordinator + 3 Worker 主库恢复切换验证通过，远端 CI 以交付记录为准）。此处的 `dev_cluster` 生成配置显式标记 `mode:"development"`，仅用于单机开发。P04–P12 完成前不要将本手册用于生产；无 `storage` 的本机 SQLite/目录路径仍只允许开发验收。
+[P01a 宿主](p01.md) 已通过本地与远端 CI 验收（仅宿主侧），使用 Worker 独立授权和内核隔离；[P03](p03.md) 已交付跨主机 TLS/mTLS、节点 PKI、加密密钥库与 MySQL TLS/凭证基础（本地隔离验证）；[P02b](p02b.md) 已交付共享存储运行时切换（显式 `storage` 配置使用 vault 凭证、PostgreSQL 16/MySQL 记录契约与 S3 不可变对象；WSL 真实 PostgreSQL/RustFS 1 Coordinator + 3 Worker 主库恢复切换验证与[远端 CI run 51527252071](https://github.com/dabaicai001/flowra/actions/runs/51527252071) 七作业通过）。此处的 `dev_cluster` 生成配置显式标记 `mode:"development"`，仅用于单机开发。P04–P12 完成前不要将本手册用于生产；无 `storage` 的本机 SQLite/目录路径仍只允许开发验收。
 
 [项目首页](../README.md) · [路线图](roadmap.md) · [开发排期](development-plan.md) · [排障手册](troubleshooting.md) · [F07 验收记录](f07.md)
 

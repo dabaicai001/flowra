@@ -1,6 +1,6 @@
 {
   "task": "P02b",
-  "status": "local_and_live_passed_remote_ci_pending",
+  "status": "local_live_and_remote_ci_passed",
   "date": "2026-12-24",
   "baseline": "924bca0",
   "branch": "codex/p02b-shared-runtime",
@@ -55,5 +55,20 @@
       "no performance, long-duration, backup-restore automation or GC/retention evidence (P10/P11/P12)"
     ]
   },
-  "remote_ci": "pending push; update after run"
+  "remote_ci": {
+    "code_commit": "307810f975a134105d56cefd6b7137a62f29baa3",
+    "push_run": 51527252071,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51527252071",
+    "jobs": [
+      "check (windows-latest)",
+      "check (ubuntu-latest)",
+      "studio",
+      "storage",
+      "storage-backends",
+      "security",
+      "p02b"
+    ],
+    "result": "all 7 jobs passed",
+    "earlier_failure": "First push run 51525933846 failed only in the new p02b job because the disposable PostgreSQL restore did not wait for TCP readiness on the CI runner; fixed in 307810f by using -h 127.0.0.1 for pg_isready/pg_dump/psql without relaxing assertions."
+  }
 }
