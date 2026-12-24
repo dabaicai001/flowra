@@ -1,0 +1,903 @@
+//! Real-service P04 verification. Run through
+//! `scripts/test_p04_mysql_source.py` (MySQL 8 TLS + RustFS + vault).
+//! Tests are ignored for normal `cargo test` so no local Docker is assumed.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use flowra_mysql_source::binlog::get_position;
+use flowra_mysql_source::{
+    Connector, Limits, RowChange, SnapshotHandle, build_mysql_pool, load_profile,
+};
+use flowra_native_sdk::{
+    API_VERSION as NATIVE_API, NativeRequest, NativeResponse, read_frame, write_frame,
+};
+use mysql_async::prelude::*;
+use mysql_async::{Conn, Pool};
+use serde_json::{Map, Value as Json, json};
+
+fn require_env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("missing environment variable {name}"))
+}
+
+async fn connector() -> Connector {
+    let profile = load_profile("flowra").expect("flowra profile");
+    Connector::open(profile).await.expect("open connector")
+}
+
+fn writer_pool(connector: &Connector) -> Pool {
+    build_mysql_pool(connector.profile(), 8).expect("source pool")
+}
+
+async fn fresh(conn: &mut Conn, sql: &str) {
+    conn.query_drop(sql)
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error}"));
+}
+
+fn row_by_id(rows: Vec<Map<String, Json>>) -> BTreeMap<i64, Map<String, Json>> {
+    let mut output = BTreeMap::new();
+    for row in rows {
+        let id = row["id"].as_i64().expect("integer id");
+        assert!(output.insert(id, row).is_none(), "duplicate key {id}");
+    }
+    output
+}
+
+fn apply_change(rows: &mut BTreeMap<i64, Map<String, Json>>, change: &RowChange) {
+    let key = change.primary_key.as_i64().expect("signed key");
+    match &change.after {
+        Some(after) => {
+            assert_eq!(after["id"].as_i64(), Some(key));
+            rows.insert(key, after.clone());
+        }
+        None => {
+            let before = change.before.as_ref().expect("delete has before image");
+            assert_eq!(before["id"].as_i64(), Some(key));
+            assert!(rows.remove(&key).is_some(), "delete of missing key {key}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_01_tls_profile_snapshot_consistency_preview_and_quota() {
+    let insecure = load_profile("insecure-production").unwrap_err();
+    assert_eq!(insecure.code, "mysql_tls_required");
+
+    let wrong = load_profile("wrongca").expect("wrongca profile parses");
+    let wrong_pool = build_mysql_pool(&wrong, 2).expect("pool configuration");
+    assert!(
+        wrong_pool.get_conn().await.is_err(),
+        "server certificate signed by a different CA must be rejected"
+    );
+    drop(wrong_pool);
+    assert!(
+        Connector::open(wrong).await.is_err(),
+        "connector must not open with an untrusted server certificate"
+    );
+
+    let connector = connector().await;
+    let pool = writer_pool(&connector);
+    {
+        let mut conn = pool.get_conn().await.unwrap();
+        fresh(&mut conn, "DROP TABLE IF EXISTS accounts").await;
+        fresh(
+            &mut conn,
+            "CREATE TABLE accounts(id BIGINT NOT NULL PRIMARY KEY, balance BIGINT NOT NULL, note VARCHAR(64) NOT NULL) ENGINE=InnoDB",
+        )
+        .await;
+        let ids: Vec<u64> = (1..=20_000).collect();
+        for chunk in ids.chunks(500) {
+            let values = chunk
+                .iter()
+                .map(|id| format!("({id},100,'account-{id}')"))
+                .collect::<Vec<_>>()
+                .join(",");
+            fresh(
+                &mut conn,
+                &format!("INSERT INTO accounts(id,balance,note) VALUES {values}"),
+            )
+            .await;
+        }
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer_stop = stop.clone();
+    let writer_pool = pool.clone();
+    let writer = tokio::spawn(async move {
+        let mut conn = writer_pool.get_conn().await.unwrap();
+        let mut iterations = 0_u64;
+        while !writer_stop.load(Ordering::Relaxed) {
+            let from = (iterations.wrapping_mul(37) % 20_000 + 1) as i64;
+            let to = (iterations.wrapping_mul(91 + 7) % 20_000 + 1) as i64;
+            if from != to {
+                conn.query_drop("START TRANSACTION").await.unwrap();
+                conn.exec_drop("UPDATE accounts SET balance=balance-1 WHERE id=?", (from,))
+                    .await
+                    .unwrap();
+                conn.exec_drop("UPDATE accounts SET balance=balance+1 WHERE id=?", (to,))
+                    .await
+                    .unwrap();
+                conn.query_drop("COMMIT").await.unwrap();
+            }
+            iterations += 1;
+        }
+        iterations
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let limits = Limits {
+        shard_rows: 137,
+        max_shards: 4096,
+        parallelism: 4,
+        batch_bytes: 4096,
+        binlog_batch_bytes: 1024,
+        binlog_batch_changes: 100,
+        ..Limits::default()
+    };
+    let snapshot = connector
+        .snapshot("accounts", "live-consistent-1", None, &limits)
+        .await
+        .expect("consistent snapshot");
+    stop.store(true, Ordering::Relaxed);
+    let writer_iterations = writer.await.unwrap();
+    assert!(
+        writer_iterations > 0,
+        "concurrent writer must have committed transactions"
+    );
+    assert_eq!(snapshot.handle.shard_count, 146);
+    assert_eq!(snapshot.handle.shards.len(), 146);
+    let mut chunks = 0;
+    for (index, shard) in snapshot.handle.shards.iter().enumerate() {
+        assert_eq!(shard.index, index as u32);
+        assert!(!shard.chunks.is_empty());
+        chunks += shard.chunks.len();
+        for chunk in &shard.chunks {
+            assert_eq!(chunk.digest.len(), 64);
+            assert!(chunk.bytes > 0 && chunk.rows > 0);
+        }
+    }
+    assert!(
+        chunks > 146,
+        "small object target must split rows into multiple chunks"
+    );
+    let rows = connector
+        .snapshot_rows(&snapshot.handle)
+        .await
+        .expect("read shared snapshot objects");
+    let by_id = row_by_id(rows);
+    assert_eq!(
+        by_id.len(),
+        20_000,
+        "writer transfers must not add or delete rows"
+    );
+    let sum: i64 = by_id
+        .values()
+        .map(|row| row["balance"].as_i64().unwrap())
+        .sum();
+    assert_eq!(
+        sum, 2_000_000,
+        "two-row transfer transactions must be atomic in the snapshot"
+    );
+    for (id, row) in &by_id {
+        assert_eq!(row["note"], format!("account-{id}"));
+    }
+    let _ = &snapshot.handle.schema;
+
+    let preview = connector
+        .preview("accounts", 20, None, &limits)
+        .await
+        .expect("preview page 1");
+    assert_eq!(preview["records"].as_array().unwrap().len(), 20);
+    assert_eq!(preview["done"], false);
+    assert_eq!(preview["next"], "20");
+    let preview2 = connector
+        .preview("accounts", 20, Some("20"), &limits)
+        .await
+        .expect("preview page 2");
+    let first = preview["records"].as_array().unwrap();
+    let second = preview2["records"].as_array().unwrap();
+    assert_eq!(first[0]["id"], 1);
+    assert_eq!(second[0]["id"], 21);
+    assert_eq!(preview2["next"], "40");
+
+    let mut quota = limits.clone();
+    quota.snapshot_max_rows = 100;
+    let failure = connector
+        .snapshot("accounts", "live-quota-1", None, &quota)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "snapshot_quota_exceeded");
+    let mut shard_quota = limits.clone();
+    shard_quota.max_shards = 2;
+    let failure = connector
+        .snapshot("accounts", "live-shards-1", None, &shard_quota)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "too_many_shards");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_02_native_v1_plugin_reuses_connector_and_vault_profile() {
+    let connector = connector().await;
+    let pool = writer_pool(&connector);
+    {
+        let mut conn = pool.get_conn().await.unwrap();
+        fresh(&mut conn, "DROP TABLE IF EXISTS native_items").await;
+        fresh(
+            &mut conn,
+            "CREATE TABLE native_items(id INT NOT NULL PRIMARY KEY, name VARCHAR(32) NOT NULL) ENGINE=InnoDB",
+        )
+        .await;
+        fresh(
+            &mut conn,
+            "INSERT INTO native_items(id,name) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')",
+        )
+        .await;
+    }
+    let plugin = require_env("FLOWRA_P04_PLUGIN_BIN");
+    let environment: Vec<(String, String)> = [
+        "FLOWRA_NATIVE_PROFILES",
+        "FLOWRA_VAULT",
+        "FLOWRA_VAULT_KEY_FILE",
+    ]
+    .iter()
+    .map(|name| (name.to_string(), require_env(name)))
+    .collect();
+    let results = tokio::task::spawn_blocking(move || -> Result<Vec<Json>, String> {
+        let mut child = std::process::Command::new(&plugin)
+            .env_clear()
+            .envs(environment)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| format!("spawn plugin: {error}"))?;
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut results = Vec::new();
+        let requests = [
+            NativeRequest {
+                api_version: NATIVE_API.into(),
+                id: 1,
+                operation: "discover".into(),
+                config: json!({"profile":"flowra","table":"native_items","cdc":"","follow_seconds":0}),
+                input: json!({}),
+            },
+            NativeRequest {
+                api_version: NATIVE_API.into(),
+                id: 2,
+                operation: "read".into(),
+                config: json!({"profile":"flowra","table":"native_items"}),
+                input: json!({"limit":2}),
+            },
+            NativeRequest {
+                api_version: NATIVE_API.into(),
+                id: 3,
+                operation: "snapshot".into(),
+                config: json!({"profile":"flowra","table":"native_items","cdc":"","follow_seconds":0}),
+                input: json!({"snapshotId":"native-v1-test"}),
+            },
+        ];
+        for request in requests {
+            let payload = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+            write_frame(&mut stdin, &payload).map_err(|error| format!("write: {}", error.code))?;
+            let response = read_frame(&mut stdout)
+                .map_err(|error| format!("read: {}", error.code))?
+                .ok_or_else(|| "plugin closed stdout".to_owned())?;
+            let response: NativeResponse =
+                serde_json::from_slice(&response).map_err(|error| error.to_string())?;
+            if response.id != request.id || response.api_version != NATIVE_API || !response.ok {
+                return Err(format!("unexpected native response: {response:?}"));
+            }
+            results.push(response.result.unwrap_or(Json::Null));
+        }
+        drop(stdin);
+        let status = child.wait().map_err(|error| error.to_string())?;
+        if !status.success() {
+            return Err(format!("plugin exited with {status}"));
+        }
+        Ok(results)
+    })
+    .await
+    .unwrap()
+    .expect("native plugin exchange");
+    assert_eq!(results[0]["schema"][0]["name"], "id");
+    assert_eq!(results[1]["records"].as_array().unwrap().len(), 2);
+    assert_eq!(results[1]["records"][1]["name"], "b");
+    assert_eq!(results[1]["next"], "2");
+    let handle = results[2]["snapshot"]["handle"].as_str().unwrap();
+    let stored = connector
+        .store()
+        .get_handle(handle)
+        .await
+        .expect("durable plugin handle");
+    assert_eq!(stored.table, "native_items");
+    assert_eq!(stored.row_count, 5);
+    let rows = connector.snapshot_rows(&stored).await.unwrap();
+    assert_eq!(rows.len(), 5);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn replay_until<F>(
+    connector: &Connector,
+    connector_pool: &Pool,
+    table: &str,
+    snapshot_id: &str,
+    start: SnapshotHandle,
+    high: flowra_mysql_source::BinlogPosition,
+    limits: &Limits,
+    mut on_handle: F,
+) -> (SnapshotHandle, Vec<RowChange>, Vec<SnapshotHandle>)
+where
+    F: FnMut(&SnapshotHandle, &[RowChange]),
+{
+    let mut current = start;
+    let mut changes = Vec::new();
+    let mut handles = Vec::new();
+    let mut control = connector_pool.get_conn().await.unwrap();
+    for _ in 0..2048 {
+        let position = get_position(&mut control).await.unwrap();
+        if current.position.file == position.file && current.position.offset == position.offset {
+            break;
+        }
+        let step = connector
+            .snapshot(table, snapshot_id, Some(&current.handle), limits)
+            .await
+            .unwrap_or_else(|error| panic!("incremental step failed: {error:?}"));
+        assert_eq!(step.handle.parent.as_deref(), Some(current.handle.as_str()));
+        assert_eq!(
+            step.handle
+                .transactions
+                .iter()
+                .map(|t| t.changes)
+                .sum::<u64>(),
+            step.handle.changes
+        );
+        let step_changes = connector.change_rows(&step.handle).await.unwrap();
+        assert_eq!(step_changes.len() as u64, step.handle.changes);
+        let before = (&current.position.file, current.position.offset);
+        let after = (&step.handle.position.file, step.handle.position.offset);
+        assert!(
+            after > before,
+            "incremental batch must advance position: {before:?} -> {after:?}"
+        );
+        on_handle(&step.handle, &step_changes);
+        changes.extend(step_changes);
+        handles.push(step.handle.clone());
+        current = step.handle;
+    }
+    let position = get_position(&mut control).await.unwrap();
+    assert_eq!(
+        current.position.file, position.file,
+        "cursor must reach requested high"
+    );
+    assert_eq!(
+        current.position.offset, position.offset,
+        "cursor must reach requested high"
+    );
+    if !high.file.is_empty() {
+        assert_eq!(position.file, high.file);
+        assert_eq!(position.offset, high.offset);
+    }
+    (current, changes, handles)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_03_binlog_transactions_batches_gtid_quota_ddl_and_gap() {
+    let connector = connector().await;
+    let pool = writer_pool(&connector);
+    {
+        let mut conn = pool.get_conn().await.unwrap();
+        fresh(&mut conn, "DROP TABLE IF EXISTS items").await;
+        fresh(
+            &mut conn,
+            "CREATE TABLE items(id INT NOT NULL PRIMARY KEY, name LONGTEXT NOT NULL, qty INT NOT NULL, amount DECIMAL(12,2) NOT NULL, updated_at DATETIME NOT NULL) ENGINE=InnoDB",
+        )
+        .await;
+        let values = (1..=100)
+            .map(|id| {
+                format!(
+                    "({id},'item-{id}',{id},'{}.50','2026-12-24 10:00:00')",
+                    id * 2
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        fresh(
+            &mut conn,
+            &format!("INSERT INTO items(id,name,qty,amount,updated_at) VALUES {values}"),
+        )
+        .await;
+    }
+    let small = Limits {
+        shard_rows: 13,
+        max_shards: 128,
+        parallelism: 3,
+        batch_bytes: 2048,
+        binlog_batch_bytes: 1024,
+        binlog_batch_changes: 5,
+        max_row_bytes: 1024 * 1024,
+        ..Limits::default()
+    };
+    let start = connector
+        .snapshot("items", "cdc-live-1", Some("start"), &small)
+        .await
+        .expect("snapshot + change baseline");
+    assert_eq!(start.handle.row_count, 100);
+    let mut rows = row_by_id(connector.snapshot_rows(&start.handle).await.unwrap());
+    for change in connector.change_rows(&start.handle).await.unwrap() {
+        apply_change(&mut rows, &change);
+    }
+    assert_eq!(rows.len(), 100);
+
+    let mut writer = pool.get_conn().await.unwrap();
+    // tx1: multi-row insert; tx2: multi-row update; tx3: delete; tx4: enough
+    // changes to cross multiple configured batch targets while staying atomic.
+    let inserted = (101..=110)
+        .map(|id| {
+            format!(
+                "({id},'new-{id}',{id},'{}.25','2026-12-24 11:00:00')",
+                id * 3
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    fresh(
+        &mut writer,
+        &format!("INSERT INTO items(id,name,qty,amount,updated_at) VALUES {inserted}"),
+    )
+    .await;
+    fresh(
+        &mut writer,
+        "UPDATE items SET qty=qty+5, amount=amount+1.00, updated_at='2026-12-24 11:01:00' WHERE id IN (2,40,99)",
+    )
+    .await;
+    fresh(&mut writer, "DELETE FROM items WHERE id IN (5,90)").await;
+    for id in 200..260 {
+        fresh(
+            &mut writer,
+            &format!(
+                "INSERT INTO items(id,name,qty,amount,updated_at) VALUES ({id},'batch-{id}',{id},'1.00','2026-12-24 11:02:00')"
+            ),
+        )
+        .await;
+    }
+    let high = get_position(&mut writer).await.unwrap();
+    assert_eq!(
+        writer
+            .query_first::<u64, _>("SELECT @@GLOBAL.gtid_mode = 'ON'")
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    let (current, all_changes, handles) = replay_until(
+        &connector,
+        &pool,
+        "items",
+        "cdc-live-1",
+        start.handle.clone(),
+        high,
+        &small,
+        |_, _| {},
+    )
+    .await;
+    assert!(
+        handles.len() >= 2,
+        "small targets must split committed transactions across handles"
+    );
+    for change in &all_changes {
+        apply_change(&mut rows, change);
+    }
+    let gtid_count = handles
+        .iter()
+        .flat_map(|handle| handle.transactions.iter())
+        .filter(|transaction| transaction.gtid.is_some())
+        .count();
+    assert!(
+        gtid_count > 0,
+        "GTIDs must be captured from gtid_mode=ON binlogs"
+    );
+    assert_eq!(all_changes.len(), 10 + 3 + 2 + 60);
+
+    let fresh_handle = connector
+        .snapshot("items", "cdc-fresh-1", None, &Limits::default())
+        .await
+        .unwrap();
+    let fresh_rows = row_by_id(connector.snapshot_rows(&fresh_handle.handle).await.unwrap());
+    assert_eq!(fresh_rows.len(), rows.len());
+    for (id, expected) in &fresh_rows {
+        assert_eq!(
+            rows.get(id),
+            Some(expected),
+            "key {id} differs after replay"
+        );
+    }
+
+    // One large transaction: stream its changes through many objects and keep
+    // the whole transaction in a single batch even when it exceeds targets.
+    let payload = "p".repeat(2048);
+    fresh(&mut writer, "START TRANSACTION").await;
+    for id in 1000..1100 {
+        fresh(
+            &mut writer,
+            &format!(
+                "INSERT INTO items(id,name,qty,amount,updated_at) VALUES ({id},'{payload}',{id},'0.00','2026-12-24 11:03:00')"
+            ),
+        )
+        .await;
+    }
+    fresh(&mut writer, "COMMIT").await;
+    let high2 = get_position(&mut writer).await.unwrap();
+    let mut big_tx_chunks = 0_usize;
+    let mut big_tx_seen = false;
+    let (current, all_changes2, _) = replay_until(
+        &connector,
+        &pool,
+        "items",
+        "cdc-live-1",
+        current.clone(),
+        high2,
+        &small,
+        |handle, changes| {
+            if let Some(tx) = handle.transactions.iter().find(|tx| tx.changes == 100) {
+                big_tx_seen = true;
+                big_tx_chunks = handle.change_chunks.len();
+                assert_eq!(changes.len() as u64, tx.changes.max(100));
+            }
+        },
+    )
+    .await;
+    assert!(
+        big_tx_seen,
+        "large transaction must be exposed as one committed transaction"
+    );
+    assert!(
+        big_tx_chunks >= 50,
+        "large transaction must stream through many bounded objects"
+    );
+    for change in &all_changes2 {
+        apply_change(&mut rows, change);
+    }
+    let fresh_handle = connector
+        .snapshot("items", "cdc-fresh-2", None, &Limits::default())
+        .await
+        .unwrap();
+    let fresh_rows = row_by_id(connector.snapshot_rows(&fresh_handle.handle).await.unwrap());
+    assert_eq!(fresh_rows.len(), rows.len());
+    assert_eq!(fresh_rows, rows);
+
+    // Explicit quota failure keeps the parent handle unchanged and retryable.
+    fresh(&mut writer, "INSERT INTO items(id,name,qty,amount,updated_at) VALUES (9001,'q1',1,'1.00','2026-12-24 12:00:00'),(9002,'q2',2,'2.00','2026-12-24 12:00:00')").await;
+    let mut quota = small.clone();
+    quota.max_transaction_changes = 1;
+    let failure = connector
+        .snapshot("items", "cdc-live-1", Some(&current.handle), &quota)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "binlog_transaction_quota_exceeded");
+    assert!(connector.store().get_handle(&current.handle).await.is_ok());
+    let retry = connector
+        .snapshot("items", "cdc-live-1", Some(&current.handle), &small)
+        .await
+        .expect("retry after raising quota");
+    let retry_changes = connector.change_rows(&retry.handle).await.unwrap();
+    assert_eq!(retry_changes.len(), 2);
+
+    // Unrelated DDL is tracked without blocking; tracked table DDL fails
+    // explicitly and leaves the cursor intact for operator action.
+    fresh(&mut writer, "CREATE TABLE unrelated(x INT)").await;
+    let unrelated = connector
+        .snapshot(
+            "items",
+            "cdc-live-1",
+            Some(&retry.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .expect("unrelated DDL is harmless");
+    assert_eq!(unrelated.handle.ddl.len(), 1);
+    assert!(!unrelated.handle.ddl[0].affected_tracked_table);
+    fresh(
+        &mut writer,
+        "ALTER TABLE items ADD COLUMN extra INT NULL DEFAULT 0",
+    )
+    .await;
+    let changed = connector
+        .snapshot(
+            "items",
+            "cdc-live-1",
+            Some(&unrelated.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(changed.code, "schema_changed");
+    assert!(
+        connector
+            .store()
+            .get_handle(&unrelated.handle.handle)
+            .await
+            .is_ok()
+    );
+
+    // Purged logs: a cursor whose next needed file is gone must fail, never
+    // skip ahead to the latest master position.
+    fresh(&mut writer, "DROP TABLE IF EXISTS gap_items").await;
+    fresh(
+        &mut writer,
+        "CREATE TABLE gap_items(id INT NOT NULL PRIMARY KEY, v INT NOT NULL) ENGINE=InnoDB",
+    )
+    .await;
+    fresh(
+        &mut writer,
+        "INSERT INTO gap_items(id,v) VALUES (1,10),(2,20)",
+    )
+    .await;
+    let gap_start = connector
+        .snapshot("gap_items", "gap-live-1", Some("start"), &Limits::default())
+        .await
+        .expect("gap baseline");
+    fresh(&mut writer, "INSERT INTO gap_items(id,v) VALUES (3,30)").await;
+    fresh(&mut writer, "FLUSH BINARY LOGS").await;
+    let latest = get_position(&mut writer).await.unwrap().file;
+    fresh(&mut writer, &format!("PURGE BINARY LOGS TO '{latest}'")).await;
+    let gap = connector
+        .snapshot(
+            "gap_items",
+            "gap-live-1",
+            Some(&gap_start.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(gap.code, "binlog_gap");
+    assert!(
+        connector
+            .store()
+            .get_handle(&gap_start.handle.handle)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_04_large_snapshot_kill_restart_and_128mib_streaming() {
+    let connector = connector().await;
+    let pool = writer_pool(&connector);
+    {
+        let mut conn = pool.get_conn().await.unwrap();
+        fresh(&mut conn, "DROP TABLE IF EXISTS big_snapshot").await;
+        fresh(
+            &mut conn,
+            "CREATE TABLE big_snapshot(id INT NOT NULL PRIMARY KEY, payload LONGTEXT NOT NULL) ENGINE=InnoDB",
+        )
+        .await;
+        let digits = "(SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+        fresh(
+            &mut conn,
+            &format!(
+                "INSERT INTO big_snapshot(id,payload) \
+                 SELECT n, REPEAT('x',131072) FROM (\
+                   SELECT a.d+10*b.d+100*c.d+1000*d.d AS n \
+                   FROM {digits} a CROSS JOIN {digits} b CROSS JOIN {digits} c CROSS JOIN {digits} d\
+                 ) t WHERE n < 1024"
+            ),
+        )
+        .await;
+        let counts: (u64, u64) = conn
+            .query_first("SELECT COUNT(*), SUM(LENGTH(payload)) FROM big_snapshot")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            counts,
+            (1024, 134_217_728),
+            "fixture must be exactly 128 MiB"
+        );
+    }
+
+    // Terminate a concurrent connector snapshot process mid-flight. Orphan
+    // immutable objects are allowed; no handle becomes visible for it.
+    let cli = require_env("FLOWRA_P04_CLI_BIN");
+    let mut child = tokio::process::Command::new(cli)
+        .args(["snapshot", "flowra", "big_snapshot", "snap-killed"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn snapshot helper");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let _ = child.start_kill();
+    let status = child.wait().await.expect("wait killed snapshot");
+    eprintln!("killed snapshot helper status: {status}");
+
+    let limits = Limits {
+        shard_rows: 128,
+        max_shards: 64,
+        parallelism: 4,
+        batch_bytes: 4 * 1024 * 1024,
+        ..Limits::default()
+    };
+    let snapshot = connector
+        .snapshot("big_snapshot", "snap-big-restart", None, &limits)
+        .await
+        .expect("restarted 128 MiB snapshot");
+    assert_eq!(snapshot.handle.row_count, 1024);
+    assert_eq!(snapshot.handle.shard_count, 8);
+    let total_chunks: usize = snapshot
+        .handle
+        .shards
+        .iter()
+        .map(|shard| shard.chunks.len())
+        .sum();
+    assert!(
+        total_chunks >= 32,
+        "128 MiB / 4 MiB target must stream through >=32 objects"
+    );
+    let rows = connector
+        .snapshot_rows(&snapshot.handle)
+        .await
+        .expect("read 128 MiB back");
+    assert_eq!(rows.len(), 1024);
+    let mut total_payload = 0_u64;
+    let mut seen = BTreeMap::new();
+    for row in rows {
+        let id = row["id"].as_u64().unwrap();
+        let payload = row["payload"].as_str().unwrap();
+        assert_eq!(payload.len(), 131_072);
+        total_payload += payload.len() as u64;
+        seen.insert(id, payload.len());
+    }
+    assert_eq!(seen.len(), 1024);
+    assert_eq!(total_payload, 134_217_728);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_05_heavy_million_rows_and_256mib_transaction() {
+    if std::env::var("FLOWRA_P04_HEAVY").ok().as_deref() != Some("1") {
+        eprintln!("skipping heavy P04 scenario: set FLOWRA_P04_HEAVY=1");
+        return;
+    }
+    let connector = connector().await;
+    let pool = writer_pool(&connector);
+    let digits = "(SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+    {
+        let mut conn = pool.get_conn().await.unwrap();
+        fresh(&mut conn, "DROP TABLE IF EXISTS million_rows").await;
+        fresh(
+            &mut conn,
+            "CREATE TABLE million_rows(id INT NOT NULL PRIMARY KEY, name VARCHAR(32) NOT NULL, note VARCHAR(64) NOT NULL) ENGINE=InnoDB",
+        )
+        .await;
+        fresh(
+            &mut conn,
+            &format!(
+                "INSERT INTO million_rows(id,name,note) \
+                 SELECT n, CONCAT('n-',n), REPEAT('z',64) FROM (\
+                   SELECT a.d+10*b.d+100*c.d+1000*d.d+10000*e.d+100000*f.d AS n \
+                   FROM {digits} a CROSS JOIN {digits} b CROSS JOIN {digits} c \
+                   CROSS JOIN {digits} d CROSS JOIN {digits} e CROSS JOIN {digits} f\
+                 ) t WHERE n < 1000000"
+            ),
+        )
+        .await;
+    }
+    let limits = Limits {
+        shard_rows: 1000,
+        max_shards: 4096,
+        parallelism: 8,
+        batch_bytes: 4 * 1024 * 1024,
+        ..Limits::default()
+    };
+    let started = std::time::Instant::now();
+    let snapshot = connector
+        .snapshot("million_rows", "million-1", None, &limits)
+        .await
+        .expect("one million row snapshot");
+    eprintln!(
+        "million-row snapshot: {} rows, {} shards in {:?}",
+        snapshot.handle.row_count,
+        snapshot.handle.shard_count,
+        started.elapsed()
+    );
+    assert_eq!(snapshot.handle.row_count, 1_000_000);
+    assert_eq!(snapshot.handle.shard_count, 1000);
+    assert_eq!(
+        snapshot
+            .handle
+            .shards
+            .iter()
+            .map(|shard| shard.rows)
+            .sum::<u64>(),
+        1_000_000
+    );
+    // Decode all object chunks without retaining them, checking row counts.
+    let mut decoded = 0_u64;
+    for shard in &snapshot.handle.shards {
+        decoded += connector
+            .snapshot_rows(&SnapshotHandle {
+                shards: vec![shard.clone()],
+                ..snapshot.handle.clone()
+            })
+            .await
+            .unwrap()
+            .len() as u64;
+    }
+    assert_eq!(decoded, 1_000_000);
+
+    {
+        let mut conn = pool.get_conn().await.unwrap();
+        fresh(&mut conn, "DROP TABLE IF EXISTS big_tx").await;
+        fresh(
+            &mut conn,
+            "CREATE TABLE big_tx(id INT NOT NULL PRIMARY KEY, payload LONGTEXT NOT NULL) ENGINE=InnoDB",
+        )
+        .await;
+    }
+    let small = Limits {
+        shard_rows: 64,
+        parallelism: 3,
+        batch_bytes: 4 * 1024 * 1024,
+        binlog_batch_bytes: 8 * 1024 * 1024,
+        binlog_batch_changes: 50,
+        ..Limits::default()
+    };
+    let start = connector
+        .snapshot("big_tx", "big-tx-1", Some("start"), &small)
+        .await
+        .expect("empty baseline");
+    let mut writer = pool.get_conn().await.unwrap();
+    let started = std::time::Instant::now();
+    fresh(
+        &mut writer,
+        &format!(
+            "INSERT INTO big_tx(id,payload) \
+             SELECT n, REPEAT('q',131072) FROM (\
+               SELECT a.d+10*b.d+100*c.d+1000*d.d AS n \
+               FROM {digits} a CROSS JOIN {digits} b CROSS JOIN {digits} c CROSS JOIN {digits} d\
+             ) t WHERE n < 2048"
+        ),
+    )
+    .await;
+    let high = get_position(&mut writer).await.unwrap();
+    let mut single_transaction_seen = false;
+    let (_, changes, handles) = replay_until(
+        &connector,
+        &pool,
+        "big_tx",
+        "big-tx-1",
+        start.handle.clone(),
+        high,
+        &small,
+        |handle, _| {
+            for transaction in &handle.transactions {
+                if transaction.changes == 2048 {
+                    single_transaction_seen = true;
+                    assert!(
+                        transaction.bytes >= 268_435_456,
+                        "transaction must be >=256 MiB"
+                    );
+                }
+            }
+        },
+    )
+    .await;
+    assert!(
+        single_transaction_seen,
+        "2048 x 128 KiB must be one streamed transaction"
+    );
+    assert_eq!(changes.len(), 2048);
+    eprintln!(
+        ">=256 MiB single transaction replayed in {} batches and {:?}",
+        handles.len(),
+        started.elapsed()
+    );
+}

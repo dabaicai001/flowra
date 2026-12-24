@@ -1,0 +1,39 @@
+[package]
+name = "flowra-mysql-source"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "flowra-mysql-source"
+path = "src/bin/native.rs"
+
+[[bin]]
+name = "flowra-mysql-source-cli"
+path = "src/bin/cli.rs"
+
+[dependencies]
+flowra-native-sdk = { path = "../flowra-native-sdk" }
+flowra-plugin-sdk = { path = "../flowra-plugin-sdk" }
+flowra-security = { path = "../flowra-security" }
+flowra-store = { path = "../flowra-store" }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+hex = "0.4"
+mysql_async = { version = "0.37", default-features = false, features = ["default-rustls", "binlog"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
+
+[dev-dependencies]
+async-trait = "0.1"
+flowra-native-sdk = { path = "../flowra-native-sdk" }
+tempfile = "3"
+
+[lints]
+workspace = true

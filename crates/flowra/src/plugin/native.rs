@@ -244,8 +244,23 @@ pub(super) fn start(
             let dir = tokio::task::spawn_blocking(move || executable(bytes))
                 .await
                 .map_err(|_| PluginError::new("native_staging_failed"))??;
-            let mut session =
-                NativeSession::spawn(&dir.0.path().join("connector.exe"), limits).await?;
+            // Pass only host-configured non-secret file references. The
+            // connector opens the encrypted vault itself; credential values
+            // never enter the job config, control plane or native frames.
+            let environment: Vec<(String, std::ffi::OsString)> = [
+                "FLOWRA_NATIVE_PROFILES",
+                "FLOWRA_VAULT",
+                "FLOWRA_VAULT_KEY_FILE",
+            ]
+            .into_iter()
+            .filter_map(|name| std::env::var_os(name).map(|value| (name.to_owned(), value)))
+            .collect();
+            let mut session = NativeSession::spawn_with_env(
+                &dir.0.path().join("connector.exe"),
+                limits,
+                &environment,
+            )
+            .await?;
             let result = tokio::time::timeout(limits.timeout, run(&mut session, kind, request))
                 .await
                 .unwrap_or_else(|_| Err(PluginError::new("native_timeout")));

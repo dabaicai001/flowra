@@ -1267,6 +1267,42 @@ mod tests {
     }
 
     #[test]
+    fn native_source_prepare_accepts_snapshot_with_stable_id_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut catalog = PluginStore::open(&tmp.path().join("store")).unwrap();
+        let source = native_package("native-source", "flowra-native-source");
+        let (record, _) = catalog.install(source).unwrap();
+        let payload = RunPayload {
+            operation: Some("snapshot".into()),
+            config: json!({"rows": 3}),
+            input: json!({"snapshotId": "native-snapshot-1"}),
+        };
+        let run = catalog
+            .prepare(&record.artifact.id, &record.artifact.version, &payload)
+            .unwrap();
+        assert_eq!(run.operation, "snapshot");
+        assert_eq!(run.input["snapshotId"], "native-snapshot-1");
+        for invalid in [
+            json!({}),
+            json!({"snapshotId": ""}),
+            json!({"snapshotId": 7}),
+        ] {
+            let bad = RunPayload {
+                operation: Some("snapshot".into()),
+                config: json!({"rows": 3}),
+                input: invalid,
+            };
+            assert_eq!(
+                catalog
+                    .prepare(&record.artifact.id, &record.artifact.version, &bad)
+                    .unwrap_err()
+                    .code,
+                "invalid_snapshot_id"
+            );
+        }
+    }
+
+    #[test]
     fn native_plugins_install_execute_and_production_blocks_legacy_python() {
         let tmp = tempfile::tempdir().unwrap();
         let mut catalog = PluginStore::open(&tmp.path().join("store")).unwrap();

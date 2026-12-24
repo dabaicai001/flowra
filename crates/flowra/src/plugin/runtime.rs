@@ -282,7 +282,7 @@ fn valid_test_input(input: &Value) -> bool {
 /// Returns the operation (after the role default) and config with defaults.
 pub(crate) fn validate_request(
     kind: super::PluginKind,
-    process_source: bool,
+    trusted_source: bool,
     form: &super::PluginForm,
     operation: Option<&str>,
     config: &Value,
@@ -307,7 +307,7 @@ pub(crate) fn validate_request(
         } else if !valid_batch_input(input) {
             return Err(PluginError::at("invalid_batch_handle", "/input/batch"));
         }
-    } else if process_source && operation == "snapshot" {
+    } else if trusted_source && operation == "snapshot" {
         if !input.as_object().is_some_and(|obj| {
             obj.len() == 1
                 && obj

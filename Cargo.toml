@@ -8,6 +8,7 @@ members = [
     "crates/flowra-blob",
     "crates/flowra-security",
     "crates/flowra-store",
+    "crates/flowra-mysql-source",
     "examples/plugins/normalize",
     "examples/plugins/normalize-v2",
     "examples/plugins/synthetic-source",
