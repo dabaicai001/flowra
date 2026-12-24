@@ -524,7 +524,7 @@ def main(directory):
         # Optional real-browser E2E against the same cluster and MySQL.
         if os.environ.get("FLOWRA_F13_BROWSER"):
             url = f"127.0.0.1:{port()}"
-        start("studio", "studio", "--development", "--config", cluster / "coordinator.json", "--listen", url)
+            start("studio", "studio", "--development", "--config", cluster / "coordinator.json", "--listen", url)
             subprocess.run(["node", ROOT / "studio-e2e/f13.mjs", "http://" + url], check=True)
             checks("browser wizard, pause/resume and calibration")
 

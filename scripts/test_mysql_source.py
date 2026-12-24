@@ -449,8 +449,8 @@ else:
         assert status(retry)["generation"] == 1
         if os.environ.get("FLOWRA_F10_BROWSER"):
             url = f"127.0.0.1:{port()}"
-        stack.enter_context(process(directory, "flowra-studio", "--development", "--config",
-            cluster / "coordinator.json", "--listen", url))
+            stack.enter_context(process(directory, "flowra-studio", "--development", "--config",
+                cluster / "coordinator.json", "--listen", url))
             subprocess.run(["node", ROOT / "studio-e2e/f10.mjs", "http://" + url], check=True)
         test_cdc(cur, stage, submit, finish, invoke, cli, status, reader_holds_table)
         finish(submit("changed", snapshot), "plan_mismatch")
