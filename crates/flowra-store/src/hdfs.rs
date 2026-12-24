@@ -6,14 +6,13 @@
 //! the returned bytes against the requested digest. HDFS block checksums and
 //! replication are provided by the configured cluster.
 //!
-//! The adapter uses WebHDFS simple `user.name` authentication in this
-//! phase; production Kerberos/SPNEGO, delegation-token policy and TLS
-//! identity are part of P03. HTTPS endpoints are the default and plaintext
-//! HTTP requires an explicit `allow_insecure_http` acknowledgement.
+//! Secure WebHDFS uses HTTPS and Kerberos SPNEGO or Hadoop delegation
+//! tokens. Simple authentication is restricted to explicit loopback tests.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -34,7 +33,114 @@ const HDFS_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'~');
 const MAX_PATH_BYTES: usize = 512;
-static UPLOAD_COUNTER: AtomicU64 = AtomicU64::new(1);
+const MAX_CONTROL_BYTES: usize = 64 * 1024;
+
+/// The deployment's GSS provider creates a fresh HTTP service ticket
+/// for this NameNode on each attempt. Never persist a Negotiate header.
+#[async_trait]
+pub trait KerberosSpnego: Send + Sync {
+    async fn negotiate(&self, hostname: &str) -> Result<String, StoreError>;
+}
+
+/// Linux Kerberos via the process's current system credential cache.
+/// No secrets, negotiator subprocesses or tickets in Flowra configuration.
+/// Only preemptive single-round HTTP Negotiate is supported. A further
+/// challenge fails closed and must never fall back to simple authentication.
+#[cfg(all(feature = "kerberos", target_os = "linux"))]
+pub struct SystemKerberos;
+
+#[cfg(all(feature = "kerberos", target_os = "linux"))]
+#[async_trait]
+impl KerberosSpnego for SystemKerberos {
+    async fn negotiate(&self, hostname: &str) -> Result<String, StoreError> {
+        use base64::Engine;
+        use libgssapi::{
+            context::{ClientCtx, CtxFlags},
+            name::Name,
+            oid::{GSS_MECH_SPNEGO, GSS_NT_HOSTBASED_SERVICE},
+        };
+        static PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+        let permit = PERMITS.acquire().await.map_err(|_| auth_error())?;
+        let name = format!("HTTP@{hostname}");
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let service = Name::new(name.as_bytes(), Some(GSS_NT_HOSTBASED_SERVICE))
+                .map_err(|_| auth_error())?;
+            let mut ctx = ClientCtx::new(None, service, CtxFlags::empty(), Some(GSS_MECH_SPNEGO));
+            let token = ctx
+                .step(None, None)
+                .map_err(|_| auth_error())?
+                .ok_or_else(auth_error)?;
+            Ok(base64::engine::general_purpose::STANDARD.encode(&*token))
+        })
+        .await
+        .map_err(|_| auth_error())?
+    }
+}
+
+#[derive(Clone)]
+pub struct HdfsCredentials(Arc<RwLock<Option<(String, SystemTime)>>>);
+impl HdfsCredentials {
+    pub fn new(token: String, expires: SystemTime) -> Result<Self, StoreError> {
+        let credentials = Self(Arc::new(RwLock::new(None)));
+        credentials.rotate(token, expires)?;
+        Ok(credentials)
+    }
+    pub fn rotate(&self, token: String, expires: SystemTime) -> Result<(), StoreError> {
+        if !valid_token(&token) || expires <= SystemTime::now() {
+            return Err(StoreError::Config(
+                "invalid or expired WebHDFS delegation token".into(),
+            ));
+        }
+        *self.0.write().map_err(|_| auth_error())? = Some((token, expires));
+        Ok(())
+    }
+    pub fn revoke(&self) -> Result<(), StoreError> {
+        *self.0.write().map_err(|_| auth_error())? = None;
+        Ok(())
+    }
+    fn current(&self) -> Result<String, StoreError> {
+        self.0
+            .read()
+            .map_err(|_| auth_error())?
+            .as_ref()
+            .filter(|(_, expiry)| *expiry > SystemTime::now())
+            .map(|(token, _)| token.clone())
+            .ok_or_else(auth_error)
+    }
+}
+fn auth_error() -> StoreError {
+    StoreError::Backend("WebHDFS credential unavailable or expired".into())
+}
+fn valid_token(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 16384
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_=+/".contains(&b))
+}
+fn loopback(url: &Url) -> bool {
+    url.host_str().is_some_and(|h| {
+        h.trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+async fn control_body(response: reqwest::Response) -> Result<String, StoreError> {
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk
+            .map_err(|_| StoreError::Unavailable("WebHDFS control stream interrupted".into()))?;
+        if body.len() + chunk.len() > MAX_CONTROL_BYTES {
+            return Err(StoreError::Corrupt(
+                "oversized WebHDFS control response".into(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    String::from_utf8(body)
+        .map_err(|_| StoreError::Corrupt("invalid WebHDFS response encoding".into()))
+}
 
 #[derive(Clone)]
 pub struct HdfsConfig {
@@ -47,6 +153,10 @@ pub struct HdfsConfig {
     pub max_object_bytes: u64,
     pub retry: crate::s3::RetryPolicy,
     pub ca_cert_pem: Option<String>,
+    pub delegation: Option<HdfsCredentials>,
+    pub spnego: Option<Arc<dyn KerberosSpnego>>,
+    /// Exact HTTPS origins trusted to receive DataNode requests.
+    pub datanode_origins: Vec<String>,
 }
 
 impl HdfsConfig {
@@ -64,6 +174,9 @@ impl HdfsConfig {
             max_object_bytes: 512 * 1024 * 1024,
             retry: crate::s3::RetryPolicy::default(),
             ca_cert_pem: None,
+            delegation: None,
+            spnego: None,
+            datanode_origins: Vec::new(),
         }
     }
 }
@@ -72,7 +185,7 @@ impl fmt::Debug for HdfsConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("HdfsConfig")
-            .field("namenode_url", &self.namenode_url)
+            .field("namenode_url", &"<configured>")
             .field("base_path", &self.base_path)
             .field("user", &self.user)
             .field("allow_insecure_http", &self.allow_insecure_http)
@@ -104,14 +217,20 @@ impl HdfsObjectStore {
     pub fn new(config: HdfsConfig) -> Result<Self, StoreError> {
         validate_hdfs_config(&config)?;
         let mut builder = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_millis(config.request_timeout_ms))
             .connect_timeout(Duration::from_millis(config.request_timeout_ms.min(10_000)));
         if let Some(pem) = &config.ca_cert_pem {
-            let certificate = reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|_| {
-                StoreError::Config("ca_cert_pem is not a valid PEM certificate".to_string())
-            })?;
-            builder = builder.add_root_certificate(certificate);
+            let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
+                .map_err(|_| StoreError::Config("invalid WebHDFS CA bundle".into()))?;
+            if certs.is_empty() {
+                return Err(StoreError::Config("empty WebHDFS CA bundle".into()));
+            }
+            builder = builder.tls_built_in_root_certs(false);
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
         }
         let client = builder.build().map_err(|error| {
             StoreError::Config(format!("cannot build HDFS HTTP client: {error}"))
@@ -134,17 +253,15 @@ impl HdfsObjectStore {
         format!("{}/objects/v1/{}/{}", self.root, kind.as_str(), digest)
     }
 
-    fn staging_path(&self, digest: &str) -> String {
-        let nonce = format!(
-            "{}-{}-{}",
-            std::process::id(),
-            UPLOAD_COUNTER.fetch_add(1, Ordering::Relaxed),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or(0)
-        );
-        format!("{}/objects/v1/_staging/upload-{nonce}-{digest}", self.root)
+    fn staging_path(&self, digest: &str) -> Result<String, StoreError> {
+        let mut buf = [0u8; 16];
+        getrandom::fill(&mut buf)
+            .map_err(|_| StoreError::Unavailable("cannot allocate staging ID".into()))?;
+        let nonce = u128::from_be_bytes(buf);
+        Ok(format!(
+            "{}/objects/v1/_staging/upload-{nonce:032x}-{digest}",
+            self.root
+        ))
     }
 
     fn webhdfs_url(
@@ -160,7 +277,9 @@ impl HdfsObjectStore {
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("op", operation);
-            query.append_pair("user.name", &self.config.user);
+            if self.config.allow_insecure_http {
+                query.append_pair("user.name", &self.config.user);
+            }
             for (name, value) in extra {
                 query.append_pair(name, value);
             }
@@ -168,14 +287,43 @@ impl HdfsObjectStore {
         Ok(url)
     }
 
-    fn validate_redirect(&self, location: &str) -> Result<Url, StoreError> {
+    fn validate_redirect(
+        &self,
+        location: &str,
+        original: &Url,
+        op: &str,
+    ) -> Result<Url, StoreError> {
         let url = Url::parse(location)
             .map_err(|_| StoreError::Backend("WebHDFS redirect has an invalid URL".to_string()))?;
         validate_scheme(&url, self.config.allow_insecure_http)?;
-        if url.host_str().is_none() {
-            return Err(StoreError::Backend(
-                "WebHDFS redirect has no host".to_string(),
-            ));
+        let allowed = if self.config.allow_insecure_http {
+            loopback(&url) && url.scheme() == "http"
+        } else {
+            self.config
+                .datanode_origins
+                .iter()
+                .any(|origin| Url::parse(origin).is_ok_and(|u| u.origin() == url.origin()))
+        };
+        let params = |key: &str| {
+            url.query_pairs()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.into_owned())
+                .collect::<Vec<_>>()
+        };
+        if !allowed
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || url.path() != original.path()
+            || params("op") != [op]
+            || (op == "CREATE" && params("overwrite") != ["false"])
+            || (!self.config.allow_insecure_http
+                && (!params("user.name").is_empty()
+                    || !params("doas").is_empty()
+                    || params("delegation").len() != 1
+                    || !valid_token(&params("delegation")[0])))
+        {
+            return Err(StoreError::Backend("untrusted WebHDFS redirect".into()));
         }
         Ok(url)
     }
@@ -194,7 +342,44 @@ impl HdfsObjectStore {
         };
         let mut last = String::new();
         for attempt in 1..=attempts {
-            let mut request = self.client.request(method.clone(), url.clone());
+            let mut target = url.clone();
+            let mut header = None;
+            if !self.config.allow_insecure_http {
+                if let Some(credential) = &self.config.delegation {
+                    let token = credential.current()?;
+                    let fields: Vec<_> = target
+                        .query_pairs()
+                        .filter(|(k, _)| !k.eq_ignore_ascii_case("delegation"))
+                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                        .collect();
+                    target
+                        .query_pairs_mut()
+                        .clear()
+                        .extend_pairs(fields)
+                        .append_pair("delegation", &token);
+                } else if !target.query_pairs().any(|(k, _)| k == "delegation") {
+                    let provider = self.config.spnego.as_ref().ok_or_else(auth_error)?;
+                    let token = tokio::time::timeout(
+                        Duration::from_millis(self.config.request_timeout_ms),
+                        provider.negotiate(target.host_str().ok_or_else(auth_error)?),
+                    )
+                    .await
+                    .map_err(|_| auth_error())?
+                    .map_err(|_| auth_error())?;
+                    if !valid_token(&token) {
+                        return Err(auth_error());
+                    }
+                    let mut auth =
+                        reqwest::header::HeaderValue::from_str(&format!("Negotiate {token}"))
+                            .map_err(|_| auth_error())?;
+                    auth.set_sensitive(true);
+                    header = Some(auth);
+                }
+            }
+            let mut request = self.client.request(method.clone(), target);
+            if let Some(auth) = header {
+                request = request.header(reqwest::header::AUTHORIZATION, auth);
+            }
             if let Some(body) = body.clone() {
                 request = request
                     .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
@@ -235,13 +420,10 @@ impl HdfsObjectStore {
 
     async fn failure(&self, operation: &str, response: reqwest::Response) -> StoreError {
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = control_body(response).await.unwrap_or_default();
         let exception = parse_remote_exception(&body);
-        let detail = exception
-            .as_ref()
-            .map(|(name, message)| format!("{name}: {message}"))
-            .unwrap_or_else(|| body.chars().take(160).collect::<String>());
-        let context = format!("{operation} (HTTP {}): {detail}", status.as_u16());
+        // Hadoop exceptions can echo request URLs, including delegation credentials.
+        let context = format!("{operation} (HTTP {})", status.as_u16());
         if status == StatusCode::NOT_FOUND || exception_is_missing(&exception) {
             return StoreError::NotFound(context);
         }
@@ -272,10 +454,7 @@ impl HdfsObjectStore {
                 other => Err(other),
             };
         }
-        let body = response
-            .text()
-            .await
-            .map_err(|_| StoreError::Unavailable("cannot read HDFS status response".to_string()))?;
+        let body = control_body(response).await?;
         let value: Value = serde_json::from_str(&body).map_err(|_| {
             StoreError::Backend("HDFS status response is not valid JSON".to_string())
         })?;
@@ -285,7 +464,7 @@ impl HdfsObjectStore {
         let file_type = file_status
             .get("type")
             .and_then(Value::as_str)
-            .unwrap_or("FILE");
+            .ok_or_else(|| StoreError::Corrupt("missing HDFS file type".into()))?;
         if file_type != "FILE" {
             return Err(StoreError::Corrupt(format!(
                 "HDFS path {path} is a {file_type}, not a file"
@@ -295,7 +474,7 @@ impl HdfsObjectStore {
             file_status
                 .get("length")
                 .and_then(Value::as_u64)
-                .unwrap_or(0),
+                .ok_or_else(|| StoreError::Corrupt("missing HDFS file size".into()))?,
         ))
     }
 
@@ -304,6 +483,14 @@ impl HdfsObjectStore {
         let response = self.send_resilient(Method::PUT, url, None, true).await?;
         if !response.status().is_success() {
             return Err(self.failure("create HDFS directory", response).await);
+        }
+        let body = control_body(response).await?;
+        if serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v["boolean"].as_bool())
+            != Some(true)
+        {
+            return Err(StoreError::Backend("HDFS directory creation failed".into()));
         }
         Ok(())
     }
@@ -318,7 +505,7 @@ impl HdfsObjectStore {
                 other => Err(other),
             };
         }
-        let body = response.text().await.unwrap_or_default();
+        let body = control_body(response).await.unwrap_or_default();
         Ok(serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|value| value.get("boolean").and_then(Value::as_bool))
@@ -337,7 +524,9 @@ impl HdfsObjectStore {
             "CREATE",
             &[("overwrite", "false"), ("createparent", "true")],
         )?;
-        let first = self.send_resilient(Method::PUT, url, None, true).await?;
+        let first = self
+            .send_resilient(Method::PUT, url.clone(), None, true)
+            .await?;
         let status = first.status();
         let response = if status == StatusCode::TEMPORARY_REDIRECT
             || status == StatusCode::PERMANENT_REDIRECT
@@ -350,7 +539,7 @@ impl HdfsObjectStore {
                     StoreError::Backend("WebHDFS CREATE redirect has no Location".to_string())
                 })?
                 .to_string();
-            let redirect = self.validate_redirect(&location)?;
+            let redirect = self.validate_redirect(&location, &url, "CREATE")?;
             self.send_resilient(
                 Method::PUT,
                 redirect,
@@ -358,10 +547,14 @@ impl HdfsObjectStore {
                 false,
             )
             .await?
+        } else if first.status().is_success() {
+            return Err(StoreError::Backend(
+                "WebHDFS CREATE did not redirect to a DataNode".into(),
+            ));
         } else {
             first
         };
-        if response.status().is_success() {
+        if response.status() == StatusCode::CREATED {
             Ok(())
         } else {
             Err(self.failure("create HDFS staging file", response).await)
@@ -371,7 +564,9 @@ impl HdfsObjectStore {
     async fn read_verified(&self, kind: ObjectKind, digest: &str) -> Result<Vec<u8>, StoreError> {
         let path = self.object_path(kind, digest);
         let url = self.webhdfs_url(&path, "OPEN", &[])?;
-        let first = self.send_resilient(Method::GET, url, None, true).await?;
+        let first = self
+            .send_resilient(Method::GET, url.clone(), None, true)
+            .await?;
         let status = first.status();
         if status == StatusCode::NOT_FOUND {
             return Err(StoreError::NotFound(format!("{kind} object {digest}")));
@@ -387,7 +582,7 @@ impl HdfsObjectStore {
                     StoreError::Backend("WebHDFS OPEN redirect has no Location".to_string())
                 })?
                 .to_string();
-            let redirect = self.validate_redirect(&location)?;
+            let redirect = self.validate_redirect(&location, &url, "OPEN")?;
             self.send_resilient(Method::GET, redirect, None, true)
                 .await?
         } else {
@@ -474,9 +669,11 @@ impl ObjectStore for HdfsObjectStore {
         let staging_dir = format!("{}/objects/v1/_staging", self.root);
         self.mkdirs(parent).await?;
         self.mkdirs(&staging_dir).await?;
-        let staging = self.staging_path(&digest);
+        let staging = self.staging_path(&digest)?;
         if let Err(error) = self.create_file(&staging, bytes).await {
-            self.delete(&staging).await;
+            if !matches!(error, StoreError::Conflict(_)) {
+                self.delete(&staging).await;
+            }
             return Err(error);
         }
         let renamed = match self.rename(&staging, &final_path).await {
@@ -570,7 +767,42 @@ fn validate_hdfs_config(config: &HdfsConfig) -> Result<(), StoreError> {
             "namenode_url must include a host".to_string(),
         ));
     }
+    if config.allow_insecure_http {
+        if !loopback(&url)
+            || url.scheme() != "http"
+            || config.spnego.is_some()
+            || config.delegation.is_some()
+        {
+            return Err(StoreError::Config(
+                "simple WebHDFS is limited to explicit HTTP loopback fixtures".into(),
+            ));
+        }
+    } else {
+        if config.spnego.is_some() == config.delegation.is_some()
+            || config.datanode_origins.is_empty()
+        {
+            return Err(StoreError::Config("HTTPS WebHDFS requires either SPNEGO or delegation credentials and trusted DataNode origins".into()));
+        }
+        for origin in &config.datanode_origins {
+            if !Url::parse(origin).is_ok_and(|u| {
+                u.scheme() == "https"
+                    && u.path() == "/"
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none()
+            }) {
+                return Err(StoreError::Config("invalid DataNode HTTPS origin".into()));
+            }
+        }
+    }
     validate_hdfs_base_path(&config.base_path)?;
+    if config.base_path.len() + "/objects/v1/_staging/upload-".len() + 32 + 1 + 64 > MAX_PATH_BYTES
+    {
+        return Err(StoreError::Config(
+            "base_path leaves no space for a staging key".into(),
+        ));
+    }
     if config.user.is_empty()
         || config.user.len() > 256
         || config
@@ -626,7 +858,7 @@ fn validate_hdfs_base_path(path: &str) -> Result<(), StoreError> {
     if path == "/" {
         return Ok(());
     }
-    for segment in path.trim_end_matches('/').split('/').skip(1) {
+    for segment in path.strip_suffix('/').unwrap_or(path).split('/').skip(1) {
         if segment.is_empty() || segment == "." || segment == ".." {
             return Err(StoreError::Config(
                 "HDFS base_path contains an empty or relative segment".to_string(),
@@ -717,6 +949,17 @@ mod tests {
         config.allow_insecure_http = true;
         assert!(validate_hdfs_config(&config).is_ok());
         let mut config = HdfsConfig::new("https://nn.internal:9871/", "/flowra", "flowra");
+        assert!(validate_hdfs_config(&config).is_err());
+        config.delegation = Some(
+            HdfsCredentials::new(
+                "fixture".into(),
+                SystemTime::now() + Duration::from_secs(60),
+            )
+            .unwrap(),
+        );
+        config
+            .datanode_origins
+            .push("https://dn.internal:9865".into());
         assert!(validate_hdfs_config(&config).is_ok());
         config.base_path = "/flowra/../other".to_string();
         assert!(validate_hdfs_config(&config).is_err());
@@ -743,5 +986,66 @@ mod tests {
         assert_eq!(parsed.0, "FileNotFoundException");
         assert!(exception_is_missing(&Some(parsed)));
         assert!(!exception_is_exists(&None));
+    }
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+    #[tokio::test]
+    async fn create_must_send_the_body_before_publish() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = HdfsConfig::new(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "/flowra",
+            "alice",
+        );
+        cfg.allow_insecure_http = true;
+        let store = HdfsObjectStore::new(cfg).unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).contains("op=CREATE"));
+            stream
+                .write_all(
+                    b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        assert!(store.create_file("/test", b"nonempty").await.is_err());
+        task.await.unwrap();
+    }
+    #[test]
+    fn validate_origins_and_paths() {
+        let mut cfg = HdfsConfig::new("https://nn", "/flowra", "test");
+        cfg.delegation = Some(
+            HdfsCredentials::new(
+                "fixture".into(),
+                SystemTime::now() + Duration::from_secs(120),
+            )
+            .unwrap(),
+        );
+        cfg.datanode_origins.push("https://dn".into());
+        let s = HdfsObjectStore::new(cfg).unwrap();
+        let original = s.webhdfs_url("/test", "CREATE", &[]).unwrap();
+        let dest = "https://dn/webhdfs/v1/test?op=CREATE&overwrite=false&delegation=fixture";
+        assert!(s.validate_redirect(dest, &original, "CREATE").is_ok());
+        for bad in [
+            dest.replace("https", "http"),
+            dest.replace("dn", "dn.invalid"),
+            dest.replace("test", "other"),
+            dest.replace("false", "true"),
+            format!("{dest}&op=DELETE"),
+            format!("{dest}&user.name=test"),
+        ] {
+            assert!(s.validate_redirect(&bad, &original, "CREATE").is_err());
+        }
+        assert!(validate_hdfs_base_path("/a//").is_err());
+        let mut remote = HdfsConfig::new("http://nn", "/test", "alice");
+        remote.allow_insecure_http = true;
+        assert!(HdfsObjectStore::new(remote).is_err());
     }
 }

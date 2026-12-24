@@ -517,8 +517,8 @@ async fn handle_proxy(
         && query.contains("op=RENAME")
         && state.rename_drop_once.swap(false, Ordering::SeqCst)
     {
-        state.rename_faults.fetch_add(1, Ordering::SeqCst);
         drop_after_forward(&mut client, backend, &buffer).await?;
+        state.rename_faults.fetch_add(1, Ordering::SeqCst);
         return Ok(());
     }
     if matches!(kind, ProxyKind::DataNode)
@@ -526,8 +526,8 @@ async fn handle_proxy(
         && path.contains("_staging")
         && state.stage_put_drop_once.swap(false, Ordering::SeqCst)
     {
-        state.stage_faults.fetch_add(1, Ordering::SeqCst);
         drop_after_forward(&mut client, backend, &buffer).await?;
+        state.stage_faults.fetch_add(1, Ordering::SeqCst);
         return Ok(());
     }
 
@@ -561,14 +561,27 @@ async fn drop_after_forward(
 ) -> std::io::Result<()> {
     if let Ok(mut backend_stream) = TcpStream::connect(backend).await {
         if let Some(position) = find_header_end(request) {
-            let head = String::from_utf8_lossy(&request[..position - 4]).to_string();
+            let head = String::from_utf8_lossy(&request[..position]).to_string();
             let forwarded = format!("{head}\r\nConnection: close\r\n\r\n");
             let _ = backend_stream.write_all(forwarded.as_bytes()).await;
-            let _ = backend_stream.write_all(&request[position..]).await;
+            let _ = backend_stream.write_all(&request[position + 4..]).await;
             let _ = backend_stream.flush().await;
         }
         let mut sink = Vec::new();
-        let _ = backend_stream.read_to_end(&mut sink).await;
+        backend_stream.read_to_end(&mut sink).await?;
+        let sink = sink
+            .strip_prefix(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .unwrap_or(&sink);
+        assert!(
+            sink.starts_with(b"HTTP/1.1 2"),
+            "injected response loss requires confirmed backend success: {:?}",
+            String::from_utf8_lossy(sink).lines().next()
+        );
+        if request.windows(9).any(|part| part == b"op=RENAME") {
+            assert!(String::from_utf8_lossy(sink).contains("true"));
+        }
+    } else {
+        panic!("backend connection failed before response loss");
     }
     let _ = client.shutdown().await;
     Ok(())

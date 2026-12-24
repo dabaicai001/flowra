@@ -5,10 +5,10 @@ Provisioning mode (default, requires Docker + Linux/WSL) starts:
   * a disposable MySQL 8.0 container,
   * a disposable Apache Hadoop 3.3.6 container running NameNode + DataNode,
 and runs:
-  * flowra-store mysql_live (real MySQL 8 metadata contract, 5 scenarios),
+  * flowra-store mysql_live (real MySQL 8 metadata contract, 6 scenarios),
   * flowra-store hdfs_live (real HDFS via WebHDFS, 2 scenarios),
   * flowra-blob blob_live (self-starts three real flowra-blob-node
-    processes with isolated data directories, 2 scenarios).
+    processes with isolated data directories, 4 scenarios).
 
 The script verifies each suite reports exactly the expected number of passed
 tests and never counts an ignored/skipped test as success. `--external` uses
@@ -103,7 +103,7 @@ def provision_mysql(docker: str, image: str) -> tuple[str, dict[str, str]]:
         probe_env = dict(os.environ)
         probe_env["MYSQL_PWD"] = password
         code, _ = docker_output(
-            [docker, "exec", "-e", "MYSQL_PWD", container, "mysqladmin", "ping", "-uroot", "--silent"],
+            [docker, "exec", "-e", "MYSQL_PWD", container, "mysqladmin", "--protocol=tcp", "ping", "-uroot", "--silent"],
             env=probe_env,
         )
         if code == 0:
@@ -280,7 +280,7 @@ def main() -> int:
                     "cargo", "test", "--locked", "-p", "flowra-store", "--test", "mysql_live", "--",
                     "--ignored", "--test-threads=1",
                 ],
-                5,
+                6,
                 env,
             ) and ok
         if args.suite in ("all", "hdfs"):
@@ -298,7 +298,7 @@ def main() -> int:
                     "cargo", "test", "--locked", "-p", "flowra-blob", "--test", "blob_live", "--",
                     "--ignored", "--test-threads=1",
                 ],
-                2,
+                4,
                 env,
             ) and ok
         if not ok:

@@ -261,6 +261,7 @@ impl fmt::Debug for MySqlConfig {
 /// MySQL 8 metadata store implementing [`MetadataStore`].
 pub struct MySqlMetadataStore {
     pool: Pool,
+    timeout: Duration,
 }
 
 impl fmt::Debug for MySqlMetadataStore {
@@ -281,7 +282,8 @@ impl MySqlMetadataStore {
             .pass(Some(config.password.as_str()))
             .db_name(Some(config.database.as_str()))
             .prefer_socket(false)
-            .tcp_nodelay(true);
+            .tcp_nodelay(true)
+            .setup(vec!["SET SESSION time_zone = '+00:00'"]);
         builder = match config.ssl_mode {
             MySqlSslMode::Disable => builder.ssl_opts(None),
             MySqlSslMode::VerifyFull => builder.ssl_opts(Some(mysql_async::SslOpts::default())),
@@ -296,11 +298,24 @@ impl MySqlMetadataStore {
         .map_err(connect_error)?;
         read_state(&mut conn).await?;
         drop(conn);
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            timeout: Duration::from_millis(config.connect_timeout_ms),
+        })
     }
 
     async fn conn(&self) -> Result<Conn, StoreError> {
-        self.pool.get_conn().await.map_err(db_error)
+        tokio::time::timeout(self.timeout, self.pool.get_conn())
+            .await
+            .map_err(|_| StoreError::Unavailable("MySQL pool timeout".into()))?
+            .map_err(db_error)
+    }
+
+    async fn transaction(&self) -> Result<mysql_async::Transaction<'static>, StoreError> {
+        tokio::time::timeout(self.timeout, self.pool.start_transaction(TxOpts::default()))
+            .await
+            .map_err(|_| StoreError::Unavailable("MySQL transaction start timeout".into()))?
+            .map_err(db_error)
     }
 }
 
@@ -348,11 +363,7 @@ impl MetadataStore for MySqlMetadataStore {
         }
         validate_digest(&plan.digest)?;
         validate_json("plan document", &plan.document, MAX_DOCUMENT_BYTES)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let inserted = tx
             .exec_drop(
                 "INSERT INTO flowra_plans (plan_id, task_id, version, digest, document) VALUES (?, ?, ?, ?, ?)",
@@ -475,11 +486,7 @@ impl MetadataStore for MySqlMetadataStore {
         }
         validate_text("job state", &job.state, 128)?;
         validate_json("job payload", &job.payload, MAX_JSON_BYTES)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let inserted = tx
             .exec_drop(
                 "INSERT INTO flowra_jobs \
@@ -574,11 +581,7 @@ impl MetadataStore for MySqlMetadataStore {
         }
         validate_text("job state", new_state, 128)?;
         validate_json("job payload", &new_payload, MAX_JSON_BYTES)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let affected = affected_rows(
             tx.exec_iter(
                 "UPDATE flowra_jobs SET generation = generation + 1, state = ?, \
@@ -632,11 +635,7 @@ impl MetadataStore for MySqlMetadataStore {
         validate_id("sync_id", &sync.sync_id)?;
         validate_text("sync state", &sync.state, 128)?;
         validate_json("sync payload", &sync.payload, MAX_JSON_BYTES)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let inserted = tx
             .exec_drop(
                 "INSERT INTO flowra_sync_tasks (sync_id, revision, state, payload) VALUES (?, 1, ?, ?)",
@@ -721,11 +720,7 @@ impl MetadataStore for MySqlMetadataStore {
         }
         validate_text("sync state", state, 128)?;
         validate_json("sync payload", &payload, MAX_JSON_BYTES)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let affected = affected_rows(
             tx.exec_iter(
                 "UPDATE flowra_sync_tasks SET revision = revision + 1, state = ?, \
@@ -788,11 +783,7 @@ impl MetadataStore for MySqlMetadataStore {
         }
         validate_json("commit manifest", &input.manifest, MAX_JSON_BYTES)?;
         let manifest_digest = canonical_json_sha256_hex(&input.manifest)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         // Lock the run-fence row for this run inside the transaction.
         tx.exec_drop(
             "INSERT INTO flowra_run_fences (run_id, max_epoch) VALUES (?, 0) \
@@ -914,11 +905,7 @@ impl MetadataStore for MySqlMetadataStore {
         validate_id("idempotency scope", scope)?;
         validate_text("idempotency key", key, 512)?;
         validate_digest(request_digest)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let inserted = tx
             .exec_drop(
                 "INSERT INTO flowra_idempotency (scope, `key`, request_digest, state) \
@@ -976,11 +963,7 @@ impl MetadataStore for MySqlMetadataStore {
         validate_text("idempotency key", key, 512)?;
         validate_digest(request_digest)?;
         validate_json("idempotency response", &response, MAX_JSON_BYTES)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let row = tx
             .exec_first::<Row, _, _>(
                 "SELECT request_digest, state, response FROM flowra_idempotency \
@@ -1036,11 +1019,7 @@ impl MetadataStore for MySqlMetadataStore {
         validate_id("idempotency scope", scope)?;
         validate_text("idempotency key", key, 512)?;
         validate_digest(request_digest)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let row = tx
             .exec_first::<Row, _, _>(
                 "SELECT request_digest, state FROM flowra_idempotency \
@@ -1076,11 +1055,7 @@ impl MetadataStore for MySqlMetadataStore {
 
     async fn append_audit(&mut self, event: &AuditEvent) -> Result<i64, StoreError> {
         validate_audit(event)?;
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let seq = insert_audit(&mut tx, event).await?;
         tx.commit().await.map_err(db_error)?;
         Ok(seq)
@@ -1101,7 +1076,7 @@ impl MetadataStore for MySqlMetadataStore {
         let rows = conn
             .exec::<Row, _, _>(
                 &format!(
-                    "SELECT {AUDIT_COLUMNS} FROM flowra_audit WHERE seq > ? ORDER BY seq ASC LIMIT ?"
+                    "SELECT {AUDIT_COLUMNS} FROM flowra_audit WHERE seq > ? ORDER BY seq ASC LIMIT ? FOR SHARE"
                 ),
                 pos!(after_seq, limit as i64),
             )
@@ -1129,11 +1104,7 @@ impl MetadataStore for MySqlMetadataStore {
             ));
         }
         let kind = input.object_kind.as_str();
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .await
-            .map_err(db_error)?;
+        let mut tx = self.transaction().await?;
         let inserted = tx
             .exec_drop(
                 "INSERT INTO flowra_object_refs \
@@ -1357,12 +1328,18 @@ async fn affected_rows(
 }
 
 fn text_col(row: &Row, index: usize, field: &str) -> Result<String, StoreError> {
-    row.get::<String, _>(index)
+    row.get_opt::<String, _>(index)
+        .transpose()
+        .map_err(|_| StoreError::Corrupt(format!("malformed MySQL column {field}")))?
         .ok_or_else(|| StoreError::Database(format!("missing or malformed MySQL column {field}")))
 }
 
 fn opt_text_col(row: &Row, index: usize, field: &str) -> Result<Option<String>, StoreError> {
-    match row.get::<Option<String>, _>(index) {
+    match row
+        .get_opt::<Option<String>, _>(index)
+        .transpose()
+        .map_err(|_| StoreError::Corrupt(format!("malformed MySQL column {field}")))?
+    {
         Some(value) => Ok(value),
         None => Err(StoreError::Database(format!(
             "missing or malformed nullable MySQL column {field}"
@@ -1377,7 +1354,9 @@ fn json_col(row: &Row, index: usize, field: &str) -> Result<Value, StoreError> {
 }
 
 fn i64_col(row: &Row, index: usize, field: &str) -> Result<i64, StoreError> {
-    row.get::<i64, _>(index)
+    row.get_opt::<i64, _>(index)
+        .transpose()
+        .map_err(|_| StoreError::Corrupt(format!("malformed MySQL column {field}")))?
         .ok_or_else(|| StoreError::Database(format!("missing or malformed MySQL column {field}")))
 }
 
@@ -1486,6 +1465,12 @@ async fn insert_audit(
     event: &AuditEvent,
 ) -> Result<i64, StoreError> {
     validate_audit(event)?;
+    // Serialize allocation through commit. AUTO_INCREMENT alone orders
+    // reservations, not visibility to after_seq readers.
+    tx.query_first::<i64, _>("SELECT schema_version FROM flowra_store_meta WHERE id=1 FOR UPDATE")
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| StoreError::Corrupt("missing store metadata".into()))?;
     tx.exec_drop(
         "INSERT INTO flowra_audit (actor, action, resource, outcome, correlation_id, details) \
          VALUES (?, ?, ?, ?, ?, ?)",
@@ -1531,13 +1516,10 @@ async fn read_state(conn: &mut Conn) -> Result<(bool, i64), StoreError> {
                     .to_string(),
             ));
         }
-        return Ok((false, 0));
+        return empty_bootstrap(conn).await;
     }
     if !has_migrations {
-        return Err(StoreError::Database(
-            "metadata bootstrap is partial: store metadata exists without migrations table"
-                .to_string(),
-        ));
+        return empty_bootstrap(conn).await;
     }
     let meta = conn
         .exec_first::<Row, _, _>(
@@ -1545,16 +1527,16 @@ async fn read_state(conn: &mut Conn) -> Result<(bool, i64), StoreError> {
             (),
         )
         .await
-        .map_err(db_error)?
-        .ok_or_else(|| {
-            StoreError::Database("flowra_store_meta is missing its singleton row".to_string())
-        })?;
-    let format_version: i32 = meta
-        .get(0)
-        .ok_or_else(|| StoreError::Database("invalid format_version column".to_string()))?;
-    let schema_version: i64 = meta
-        .get(1)
-        .ok_or_else(|| StoreError::Database("invalid schema_version column".to_string()))?;
+        .map_err(db_error)?;
+    let Some(meta) = meta else {
+        return empty_bootstrap(conn).await;
+    };
+    let format_version = meta
+        .get_opt::<i32, _>(0)
+        .transpose()
+        .map_err(|_| StoreError::Corrupt("invalid format_version".into()))?
+        .ok_or_else(|| StoreError::Corrupt("missing format_version".into()))?;
+    let schema_version = i64_col(&meta, 1, "schema_version")?;
     if format_version != METADATA_FORMAT_VERSION {
         return Err(StoreError::UnsupportedVersion(format!(
             "metadata format v{format_version} is not supported by this reader (expected v{METADATA_FORMAT_VERSION})"
@@ -1574,9 +1556,12 @@ async fn read_state(conn: &mut Conn) -> Result<(bool, i64), StoreError> {
         .map_err(db_error)?;
     let mut max_version = 0i64;
     for row in rows {
-        let version: i64 = row
-            .get(0)
-            .ok_or_else(|| StoreError::Database("invalid migration version".to_string()))?;
+        let version = i64_col(&row, 0, "version")?;
+        if version != max_version + 1 {
+            return Err(StoreError::UnsupportedVersion(
+                "non-contiguous MySQL migration history".into(),
+            ));
+        }
         let name: String = text_col(&row, 1, "name")?;
         let checksum: String = text_col(&row, 2, "checksum")?;
         let migration = MIGRATIONS
@@ -1607,74 +1592,114 @@ async fn read_state(conn: &mut Conn) -> Result<(bool, i64), StoreError> {
     Ok((true, schema_version))
 }
 
-async fn migrate_locked(conn: &mut Conn, target: i64) -> Result<i64, StoreError> {
-    let has_meta = table_exists(conn, "flowra_store_meta").await?;
-    let has_migrations = table_exists(conn, "flowra_schema_migrations").await?;
-    match (has_meta, has_migrations) {
-        (false, false) => {
-            for statement in BOOTSTRAP {
-                conn.query_drop(*statement).await.map_err(db_error)?;
-            }
-            conn.exec_drop(
-                "INSERT INTO flowra_store_meta (id, format_version, schema_version) VALUES (1, ?, 0)",
-                pos!(METADATA_FORMAT_VERSION),
-            )
-            .await
-            .map_err(db_error)?;
-        }
-        (true, true) => {}
-        _ => {
-            return Err(StoreError::Database(
-                "metadata bootstrap is partial; refusing to guess schema state".to_string(),
+// An interrupted bootstrap is resumable only if no application data or
+// migration history exists. Never initialize over a damaged live store.
+async fn empty_bootstrap(conn: &mut Conn) -> Result<(bool, i64), StoreError> {
+    let tables:i64=conn.query_first("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND LEFT(table_name,7)='flowra_' AND table_name NOT IN ('flowra_store_meta','flowra_schema_migrations')").await.map_err(db_error)?.unwrap_or(0);
+    if tables != 0 {
+        return Err(StoreError::Corrupt(
+            "incomplete metadata bootstrap with existing tables".into(),
+        ));
+    }
+    for table in ["flowra_store_meta", "flowra_schema_migrations"] {
+        if table_exists(conn, table).await?
+            && conn
+                .query_first::<i64, _>(format!("SELECT 1 FROM {table} LIMIT 1"))
+                .await
+                .map_err(db_error)?
+                .is_some()
+        {
+            return Err(StoreError::Corrupt(
+                "incomplete bootstrap with existing records".into(),
             ));
         }
     }
-    let (_, current) = read_state(conn).await?;
-    if current < target {
-        let steps: Vec<&Migration> = MIGRATIONS
+    Ok((false, 0))
+}
+
+async fn migrate_locked(conn: &mut Conn, target: i64) -> Result<i64, StoreError> {
+    let (initialized, mut current) = read_state(conn).await?;
+    if target == 0 {
+        // One atomic InnoDB DDL statement. Preserve the published v1/v2
+        // checksums, including their original ordered down statements.
+        let names = MIGRATIONS
             .iter()
-            .filter(|migration| migration.version > current && migration.version <= target)
-            .collect();
-        for migration in steps {
+            .rev()
+            .flat_map(|m| m.down)
+            .map(|sql| {
+                sql.strip_prefix("DROP TABLE IF EXISTS ")
+                    .expect("drop migration")
+            })
+            .collect::<Vec<_>>();
+        conn.query_drop(format!("DROP TABLE IF EXISTS {}", names.join(", ")))
+            .await
+            .map_err(db_error)?;
+        return Ok(0);
+    }
+    if !initialized {
+        for statement in BOOTSTRAP {
+            conn.query_drop(*statement).await.map_err(db_error)?;
+        }
+        conn.exec_drop(
+            "INSERT INTO flowra_store_meta (id, format_version, schema_version) VALUES (1, ?, 0)",
+            pos!(METADATA_FORMAT_VERSION),
+        )
+        .await
+        .map_err(db_error)?;
+    }
+    while current != target {
+        let next = current + (target - current).signum();
+        let migration = &MIGRATIONS[(current.max(next) - 1) as usize];
+        let up = next > current;
+        if up {
             for statement in migration.up {
                 conn.query_drop(*statement).await.map_err(db_error)?;
             }
-            conn.exec_drop(
+        }
+        // DDL commits implicitly. The history and the singleton must always
+        // move together, including on 0 -> 2 interrupted between steps.
+        let mut tx = conn
+            .start_transaction(TxOpts::default())
+            .await
+            .map_err(db_error)?;
+        if up {
+            tx.exec_drop(
                 "INSERT INTO flowra_schema_migrations (version, name, checksum) VALUES (?, ?, ?)",
                 pos!(migration.version, migration.name, migration.checksum()),
             )
             .await
             .map_err(db_error)?;
-        }
-    } else if current > target {
-        let steps: Vec<&Migration> = MIGRATIONS
-            .iter()
-            .rev()
-            .filter(|migration| migration.version <= current && migration.version > target)
-            .collect();
-        for migration in steps {
-            for statement in migration.down {
-                conn.query_drop(*statement).await.map_err(db_error)?;
-            }
-            if migration.version > 1 {
-                conn.exec_drop(
-                    "DELETE FROM flowra_schema_migrations WHERE version = ?",
-                    pos!(migration.version),
-                )
+        } else {
+            // v2 -> v1. Clear references in the same transaction, so a
+            // crash before DROP cannot resurrect them during re-upgrade.
+            tx.query_drop("DELETE FROM flowra_object_refs")
                 .await
                 .map_err(db_error)?;
-            }
+            tx.exec_drop(
+                "DELETE FROM flowra_schema_migrations WHERE version = ?",
+                pos!(migration.version),
+            )
+            .await
+            .map_err(db_error)?;
         }
+        tx.exec_drop("UPDATE flowra_store_meta SET schema_version = ?, updated_at = CURRENT_TIMESTAMP(3) WHERE id = 1",pos!(next)).await.map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        current = next;
     }
-    if target > 0 {
-        conn.exec_drop(
-            "UPDATE flowra_store_meta SET schema_version = ?, updated_at = CURRENT_TIMESTAMP(3) WHERE id = 1",
-            pos!(target),
-        )
-        .await
-        .map_err(db_error)?;
+    if current == 1 && table_exists(conn, "flowra_object_refs").await? {
+        if conn
+            .query_first::<i64, _>("SELECT 1 FROM flowra_object_refs LIMIT 1")
+            .await
+            .map_err(db_error)?
+            .is_some()
+        {
+            return Err(StoreError::Corrupt(
+                "unexpected references in schema v1".into(),
+            ));
+        }
+        conn.query_drop(V2_DOWN[0]).await.map_err(db_error)?;
     }
-    Ok(target)
+    Ok(current)
 }
 
 #[cfg(test)]

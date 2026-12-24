@@ -107,7 +107,13 @@ async fn spawn(
     max_object_bytes: u64,
 ) -> std::io::Result<Child> {
     tokio::fs::create_dir_all(data_dir).await?;
+    let credential = data_dir.join("test-gc-credential");
+    tokio::fs::write(&credential, sha256_hex(token.as_bytes())).await?;
     Command::new(env!("CARGO_BIN_EXE_flowra-blob-node"))
+        .env("FLOWRA_BLOB_GC_TOKEN_FILE", credential)
+        .env("FLOWRA_BLOB_RETENTION_SECS", "1")
+        .env("FLOWRA_BLOB_QUOTA_BYTES", max_object_bytes.to_string())
+        .env("FLOWRA_BLOB_ALLOW_INSECURE_HTTP", "true")
         .env("FLOWRA_BLOB_BIND", format!("127.0.0.1:{port}"))
         .env("FLOWRA_BLOB_DATA_DIR", data_dir)
         .env("FLOWRA_BLOB_TOKEN", token)
@@ -469,4 +475,133 @@ async fn blob_node_auth_version_partial_upload_and_partial_put_are_rejected() {
     for node in &mut fixture.nodes {
         node.stop().await;
     }
+}
+
+struct Retired(String);
+#[async_trait::async_trait]
+impl flowra_blob::BlobRetirement for Retired {
+    async fn retired(&self, kind: ObjectKind, digest: &str) -> Result<bool, StoreError> {
+        Ok(kind == ObjectKind::Snapshot && digest == self.0)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "starts three real flowra-blob-node processes"]
+async fn blob_maintenance_repairs_and_collects_only_retired_versions() {
+    let mut f = Fixture::start().await;
+    let k = ObjectKind::Snapshot;
+    let x = vec![11; 2048];
+    let y = vec![14; 2048];
+    let digest = sha256_hex(&x);
+    let store = std::sync::Arc::new(f.store);
+    store.put(k, &x).await.unwrap();
+    store.put(k, &y).await.unwrap();
+    let path = f.nodes[1].object_path(k, &digest);
+    tokio::fs::remove_file(&path).await.unwrap();
+    let bad = f.nodes[2].object_path(k, &sha256_hex(&y));
+    tokio::fs::write(&bad, b"bad").await.unwrap();
+    let mut watch = store
+        .start_maintenance(Duration::from_secs(60), None)
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), watch.reports.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(watch.reports.borrow().repaired, 2);
+    assert_eq!(watch.reports.borrow().failures, 0);
+    drop(watch);
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), x);
+    assert_eq!(tokio::fs::read(&bad).await.unwrap(), y);
+    // A partial write cannot become a majority via anti-entropy.
+    for n in &f.nodes[1..] {
+        tokio::fs::remove_file(n.object_path(k, &digest))
+            .await
+            .unwrap();
+    }
+    assert!(store.maintain_once(None).await.failures > 0);
+    assert!(!path.exists());
+    assert!(store.get(k, &digest).await.is_err());
+    store.put(k, &x).await.unwrap();
+
+    let gc_secret = sha256_hex(f.token.as_bytes());
+    let gc = flowra_blob::BlobGc::new(
+        gc_secret.clone(),
+        std::sync::Arc::new(Retired(digest.clone())),
+    )
+    .unwrap();
+    let ep = f.nodes[0].endpoint();
+    let client = reqwest::Client::new();
+    let listing = client
+        .get(format!("{ep}/v1/inventory"))
+        .header("x-flowra-schema", 1)
+        .bearer_auth(&f.token)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let rev = listing
+        .lines()
+        .find(|l| l.contains(&digest))
+        .unwrap()
+        .split_once(' ')
+        .unwrap()
+        .1;
+    store.put(k, &x).await.unwrap();
+    let url = format!("{ep}/v1/objects/snapshot/{digest}");
+    let delete = |token: &str| {
+        client
+            .delete(&url)
+            .bearer_auth(token)
+            .header("x-flowra-schema", 1)
+            .header("if-match", rev)
+    };
+    assert_eq!(delete(&f.token).send().await.unwrap().status(), 401);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(delete(&gc_secret).send().await.unwrap().status(), 412);
+    assert_eq!(store.maintain_once(Some(&gc)).await.collected, 3);
+    assert!(store.head(k, &digest).await.unwrap().is_none());
+    assert_eq!(store.get(k, &sha256_hex(&y)).await.unwrap(), y);
+    for n in &mut f.nodes {
+        n.stop().await;
+    }
+}
+#[tokio::test]
+#[ignore = "starts a disposable node with small disk quota"]
+async fn quota_survives_restart_and_backpressures_without_losing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = unique_token();
+    let mut node = NodeProcess::start(free_port(), dir.path().to_owned(), &token, 1024).await;
+    let mut cfg = BlobClusterConfig::new(vec![node.endpoint()], &token);
+    cfg.allow_insecure_http = true;
+    cfg.retry.max_attempts = 1;
+    let store = BlobClusterStore::new(cfg).unwrap();
+    let k = ObjectKind::Snapshot;
+    let a = vec![1; 1024];
+    let b = vec![2; 1024];
+    let (x, y) = tokio::join!(store.put(k, &a), store.put(k, &b));
+    assert_ne!(x.is_ok(), y.is_ok());
+    let (data, other) = if x.is_ok() { (a, b) } else { (b, a) };
+    let digest = sha256_hex(&data);
+    node.stop().await;
+    node.restart(&token, 1024).await;
+    assert!(
+        matches!(store.put(k,&other).await,Err(StoreError::Unavailable(msg)) if msg.contains("quota"))
+    );
+    assert_eq!(store.get(k, &digest).await.unwrap(), data);
+    assert_eq!(
+        store.put(k, &data).await.unwrap().status,
+        PutStatus::AlreadyPresent
+    );
+    let gc = flowra_blob::BlobGc::new(
+        sha256_hex(token.as_bytes()),
+        std::sync::Arc::new(Retired(digest)),
+    )
+    .unwrap();
+    assert_eq!(store.maintain_once(Some(&gc)).await.retained, 1);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(store.maintain_once(Some(&gc)).await.collected, 1);
+    store.put(k, &other).await.unwrap();
+    node.stop().await;
 }

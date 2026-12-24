@@ -19,17 +19,18 @@
 //!   or unavailable replica does not hide a quorum-committed object, while
 //!   fewer than quorum verified copies fail closed and are never returned.
 //!
-//! P02a/backend scope: replica anti-entropy/repair of missing or corrupt
-//! replicas, lifecycle GC and production TLS/identity/credentials policy
-//! (P03/P10/P11) are not claimed here. Optional TLS uses a rustls
-//! certificate/key pair; plaintext HTTP requires an explicit loopback-test
-//! acknowledgement.
+//! A maintenance loop repairs replicas only from verified majorities.
+//! Collection requires an independent authorization and a durable retirement.
+//! Plaintext HTTP requires explicit loopback-test acknowledgement.
+mod disk;
+mod maintenance;
+pub use maintenance::{BlobGc, BlobRetirement, Maintenance, MaintenanceReport};
 
+use std::collections::HashSet;
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -47,10 +48,12 @@ use flowra_store::{
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use reqwest::Url;
-use tokio::io::AsyncWriteExt;
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 
 const TOKEN_HEADER: &str = "x-flowra-schema";
+const ID_HEADER: &str = "x-flowra-node";
+const REPAIR_HEADER: &str = "x-flowra-repair";
 const ERROR_HEADER: &str = "x-flowra-error";
 const DEFAULT_MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_NODES: usize = 16;
@@ -62,6 +65,12 @@ const MAX_NODES: usize = 16;
 #[derive(Clone)]
 pub struct BlobNodeConfig {
     pub bind: SocketAddr,
+    pub allow_insecure_http: bool,
+    pub quota_bytes: u64,
+    pub max_objects: usize,
+    pub retention_secs: u64,
+    pub gc_token: Option<String>,
+    pub max_concurrent_requests: usize,
     pub data_dir: PathBuf,
     pub token: String,
     pub max_object_bytes: u64,
@@ -73,6 +82,12 @@ impl BlobNodeConfig {
     pub fn new(bind: SocketAddr, data_dir: impl Into<PathBuf>, token: impl Into<String>) -> Self {
         Self {
             bind,
+            allow_insecure_http: false,
+            quota_bytes: 64 * 1024 * 1024 * 1024,
+            max_objects: 100_000,
+            retention_secs: 86400,
+            gc_token: None,
+            max_concurrent_requests: 8,
             data_dir: data_dir.into(),
             token: token.into(),
             max_object_bytes: DEFAULT_MAX_OBJECT_BYTES,
@@ -106,7 +121,9 @@ struct NodeState {
     data_dir: PathBuf,
     token: String,
     max_object_bytes: u64,
-    counter: AtomicU64,
+    gc_token: Option<String>,
+    disk: disk::Disk,
+    requests: Arc<tokio::sync::Semaphore>,
 }
 
 impl NodeState {
@@ -117,22 +134,6 @@ impl NodeState {
             .join(kind.as_str())
             .join(digest)
     }
-
-    fn temp_path(&self, kind: ObjectKind) -> PathBuf {
-        self.data_dir
-            .join("objects")
-            .join("v1")
-            .join(kind.as_str())
-            .join(format!(
-                ".tmp-{}-{}-{}",
-                std::process::id(),
-                self.counter.fetch_add(1, Ordering::Relaxed),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            ))
-    }
 }
 
 fn validate_node_config(config: &BlobNodeConfig) -> Result<(), StoreError> {
@@ -141,9 +142,11 @@ fn validate_node_config(config: &BlobNodeConfig) -> Result<(), StoreError> {
             "blob node data_dir must not be empty".to_string(),
         ));
     }
-    if config.token.len() < 16
-        || config.token.len() > 4096
-        || config.token.bytes().any(|byte| byte.is_ascii_control())
+    if !valid_secret(&config.token)
+        || config
+            .gc_token
+            .as_ref()
+            .is_some_and(|gc| !valid_secret(gc) || *gc == config.token)
     {
         return Err(StoreError::Config(
             "blob node token must be 16..=4096 printable bytes".to_string(),
@@ -152,6 +155,22 @@ fn validate_node_config(config: &BlobNodeConfig) -> Result<(), StoreError> {
     if config.max_object_bytes == 0 || config.max_object_bytes > 5 * 1024 * 1024 * 1024 {
         return Err(StoreError::Config(
             "blob node max_object_bytes must be between 1 and 5 GiB".to_string(),
+        ));
+    }
+    if config.quota_bytes == 0
+        || !(1..=10_000_000).contains(&config.max_objects)
+        || config.retention_secs == 0
+        || !(1..=128).contains(&config.max_concurrent_requests)
+    {
+        return Err(StoreError::Config(
+            "invalid quota, retention or request concurrency".into(),
+        ));
+    }
+    if config.tls_cert_path.is_none()
+        && !(config.allow_insecure_http && config.bind.ip().is_loopback())
+    {
+        return Err(StoreError::Config(
+            "blob node requires TLS except explicit loopback tests".into(),
         ));
     }
     if config.tls_cert_path.is_some() != config.tls_key_path.is_some() {
@@ -165,26 +184,32 @@ fn validate_node_config(config: &BlobNodeConfig) -> Result<(), StoreError> {
 /// Start the blob node and serve until shutdown/error.
 pub async fn serve(config: BlobNodeConfig) -> Result<(), StoreError> {
     validate_node_config(&config)?;
-    tokio::fs::create_dir_all(config.data_dir.join("objects").join("v1"))
+    let cfg = config.clone();
+    let disk = tokio::task::spawn_blocking(move || disk::Disk::open(&cfg))
         .await
-        .map_err(|error| {
-            StoreError::Unavailable(format!("cannot create blob data directory: {error}"))
-        })?;
-    cleanup_temps(&config.data_dir.join("objects").join("v1")).await;
+        .map_err(|_| StoreError::Unavailable("blob startup interrupted".into()))?
+        .map_err(|e| StoreError::Unavailable(format!("cannot open blob directory: {e}")))?;
     let state = Arc::new(NodeState {
         data_dir: config.data_dir.clone(),
         token: config.token.clone(),
         max_object_bytes: config.max_object_bytes,
-        counter: AtomicU64::new(1),
+        disk,
+        gc_token: config.gc_token.clone(),
+        requests: Arc::new(tokio::sync::Semaphore::new(config.max_concurrent_requests)),
     });
     let body_limit = usize::try_from(config.max_object_bytes).unwrap_or(usize::MAX);
     let app = Router::new()
-        .route("/healthz", get(health))
+        .route("/v1/inventory", get(inventory))
         .route(
             "/v1/objects/{kind}/{digest}",
-            get(get_object).head(head_object).put(put_object),
+            get(get_object)
+                .head(head_object)
+                .put(put_object)
+                .delete(collect_object),
         )
         .layer(DefaultBodyLimit::max(body_limit))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), admit))
+        .route("/healthz", get(health))
         .with_state(Arc::clone(&state));
     let listener = TcpListener::bind(config.bind).await.map_err(|error| {
         StoreError::Unavailable(format!("cannot bind blob node {}: {error}", config.bind))
@@ -218,24 +243,78 @@ pub async fn serve(config: BlobNodeConfig) -> Result<(), StoreError> {
     }
 }
 
-async fn cleanup_temps(root: &Path) {
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(directory) = stack.pop() {
-        let Ok(mut entries) = tokio::fs::read_dir(&directory).await else {
-            continue;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type().await else {
-                continue;
-            };
-            if file_type.is_dir() {
-                stack.push(path);
-            } else if entry.file_name().to_string_lossy().starts_with(".tmp-") {
-                let _ = tokio::fs::remove_file(&path).await;
-            }
-        }
+fn valid_secret(token: &str) -> bool {
+    (16..=4096).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
+}
+async fn admit(
+    State(state): State<Arc<NodeState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let token = if request.method() == Method::DELETE {
+        state.gc_token.as_deref()
+    } else {
+        Some(state.token.as_str())
+    };
+    if !token.is_some_and(|token| authorized(request.headers(), token)) {
+        return StatusCode::UNAUTHORIZED.into_response();
     }
+    if let Err(response) = check_schema(request.headers()) {
+        return response;
+    }
+    let Ok(permit) = state.requests.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let mut req = request;
+    let permit = Arc::new(permit);
+    req.extensions_mut().insert(permit.clone());
+    let Ok(mut response) = tokio::time::timeout(Duration::from_secs(120), next.run(req)).await
+    else {
+        return StatusCode::REQUEST_TIMEOUT.into_response();
+    };
+    drop(permit);
+    response
+        .headers_mut()
+        .insert(ID_HEADER, state.disk.id.clone());
+    response
+        .headers_mut()
+        .insert(TOKEN_HEADER, HeaderValue::from_static("1"));
+    response
+}
+async fn inventory(State(state): State<Arc<NodeState>>, headers: HeaderMap) -> Response {
+    let after = headers
+        .get("x-flowra-after")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    if after.len() > 100 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match tokio::task::spawn_blocking(move || state.disk.page(&after)).await {
+        Ok(result) => result.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+async fn collect_object(
+    State(state): State<Arc<NodeState>>,
+    AxumPath((kind, digest)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let (kind, digest) = match parse_object_request(&headers, &kind, &digest) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let Some(rev) = headers
+        .get("if-match")
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_owned)
+    else {
+        return StatusCode::PRECONDITION_REQUIRED.into_response();
+    };
+    tokio::task::spawn_blocking(move || state.disk.collect(&state, kind, &digest, &rev))
+        .await
+        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+        .into_response()
 }
 
 async fn health() -> &'static str {
@@ -279,12 +358,7 @@ fn check_schema(headers: &HeaderMap) -> Result<(), Response> {
             "malformed x-flowra-schema header",
         ));
     };
-    if version > OBJECT_SCHEMA_VERSION {
-        return Err(text_response(
-            StatusCode::PRECONDITION_FAILED,
-            "unsupported flowra blob schema version",
-        ));
-    }
+
     if version != OBJECT_SCHEMA_VERSION {
         return Err(text_response(
             StatusCode::PRECONDITION_FAILED,
@@ -336,6 +410,7 @@ async fn put_object(
     State(state): State<Arc<NodeState>>,
     AxumPath((kind_raw, digest)): AxumPath<(String, String)>,
     headers: HeaderMap,
+    axum::Extension(permit): axum::Extension<Arc<tokio::sync::OwnedSemaphorePermit>>,
     body: Bytes,
 ) -> Response {
     if !authorized(&headers, &state.token) {
@@ -355,7 +430,17 @@ async fn put_object(
             "request body does not match content digest",
         );
     }
-    match store_verified(&state, kind, &digest, &body).await {
+    let repair = headers.get(REPAIR_HEADER).is_some_and(|h| h == "1");
+    let write = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        state.disk.store(&state, kind, &digest, &body, repair)
+    })
+    .await;
+    match write.unwrap_or_else(|_| Err(StoreFailure::Unavailable("blob write interrupted".into())))
+    {
+        Err(StoreFailure::Quota) => {
+            text_response(StatusCode::INSUFFICIENT_STORAGE, "blob quota exhausted")
+        }
         Ok(true) => success_response("created"),
         Ok(false) => success_response("already_present"),
         Err(StoreFailure::Conflict(message)) => text_response(StatusCode::CONFLICT, &message),
@@ -366,89 +451,9 @@ async fn put_object(
 }
 
 enum StoreFailure {
+    Quota,
     Conflict(String),
     Unavailable(String),
-}
-
-async fn store_verified(
-    state: &NodeState,
-    kind: ObjectKind,
-    digest: &str,
-    body: &[u8],
-) -> Result<bool, StoreFailure> {
-    let final_path = state.object_path(kind, digest);
-    let parent = final_path
-        .parent()
-        .ok_or_else(|| StoreFailure::Unavailable("invalid blob object path".to_string()))?;
-    tokio::fs::create_dir_all(parent).await.map_err(|error| {
-        StoreFailure::Unavailable(format!("cannot create object directory: {error}"))
-    })?;
-    let temp_path = state.temp_path(kind);
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp_path)
-        .await
-        .map_err(|error| {
-            StoreFailure::Unavailable(format!("cannot create temp object: {error}"))
-        })?;
-    if let Err(error) = async {
-        file.write_all(body).await?;
-        file.sync_all().await
-    }
-    .await
-    {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        return Err(StoreFailure::Unavailable(format!(
-            "cannot write temp object: {error}"
-        )));
-    }
-    drop(file);
-    match tokio::fs::hard_link(&temp_path, &final_path).await {
-        Ok(()) => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            sync_directory(parent).await;
-            Ok(true)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            match read_verified(state, kind, digest).await {
-                Ok(_) => Ok(false),
-                Err(ReadFailure::NotFound) => Err(StoreFailure::Conflict(
-                    "existing object disappeared during verification".to_string(),
-                )),
-                Err(ReadFailure::Corrupt) => Err(StoreFailure::Conflict(
-                    "existing object does not match its digest".to_string(),
-                )),
-                Err(ReadFailure::Unavailable(message)) => Err(StoreFailure::Unavailable(message)),
-            }
-        }
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            Err(StoreFailure::Unavailable(format!(
-                "cannot publish object: {error}"
-            )))
-        }
-    }
-}
-
-async fn sync_directory(directory: &Path) {
-    // Directory fsync makes the hard-link publication durable on filesystems
-    // that support directory sync; other platforms ignore it best-effort.
-    let directory = directory.to_path_buf();
-    let _ = tokio::task::spawn_blocking(move || {
-        #[cfg(unix)]
-        {
-            if let Ok(file) = std::fs::File::open(&directory) {
-                let _ = file.sync_all();
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = directory;
-        }
-    })
-    .await;
 }
 
 fn success_response(body: &'static str) -> Response {
@@ -485,16 +490,33 @@ async fn read_verified(
     if metadata.len() > state.max_object_bytes {
         return Err(ReadFailure::Corrupt);
     }
-    let bytes = tokio::fs::read(&path)
+    let file = tokio::fs::File::open(&path)
         .await
-        .map_err(|error| ReadFailure::Unavailable(format!("cannot read stored object: {error}")))?;
-    if sha256_hex(&bytes) != digest {
+        .map_err(|_| ReadFailure::Unavailable("cannot open object".into()))?;
+    let mut bytes =
+        Vec::with_capacity(usize::try_from(metadata.len()).map_err(|_| ReadFailure::Corrupt)?);
+    file.take(state.max_object_bytes + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| ReadFailure::Unavailable("cannot read object".into()))?;
+    if bytes.len() as u64 > state.max_object_bytes || sha256_hex(&bytes) != digest {
         return Err(ReadFailure::Corrupt);
     }
     Ok(bytes)
 }
 
+// Hold admission through the last buffer clone owned by the HTTP transport.
+struct ResponseBytes {
+    bytes: Vec<u8>,
+    _permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+}
+impl AsRef<[u8]> for ResponseBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
 async fn get_object(
+    axum::Extension(permit): axum::Extension<Arc<tokio::sync::OwnedSemaphorePermit>>,
     State(state): State<Arc<NodeState>>,
     AxumPath((kind_raw, digest)): AxumPath<(String, String)>,
     headers: HeaderMap,
@@ -508,7 +530,11 @@ async fn get_object(
     };
     match read_verified(&state, kind, &digest).await {
         Ok(bytes) => {
-            let mut response = bytes.into_response();
+            let mut response = Bytes::from_owner(ResponseBytes {
+                bytes,
+                _permit: permit,
+            })
+            .into_response();
             response
                 .headers_mut()
                 .insert(TOKEN_HEADER, HeaderValue::from_static("1"));
@@ -593,7 +619,7 @@ impl fmt::Debug for BlobClusterConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("BlobClusterConfig")
-            .field("endpoints", &self.endpoints)
+            .field("replicas", &self.endpoints.len())
             .field("auth_token", &"<redacted>")
             .field("allow_insecure_http", &self.allow_insecure_http)
             .field("request_timeout_ms", &self.request_timeout_ms)
@@ -623,7 +649,7 @@ impl fmt::Debug for BlobClusterStore {
 
 #[derive(Debug)]
 enum NodeError {
-    NotFound,
+    NotFound(String),
     Conflict(String),
     Corrupt(String),
     UnsupportedVersion(String),
@@ -635,7 +661,7 @@ enum NodeError {
 impl NodeError {
     fn message(&self) -> String {
         match self {
-            NodeError::NotFound => "not found".to_string(),
+            NodeError::NotFound(_) => "not found".to_string(),
             NodeError::Conflict(message)
             | NodeError::Corrupt(message)
             | NodeError::UnsupportedVersion(message)
@@ -657,17 +683,28 @@ impl BlobClusterStore {
         let endpoints: Vec<String> = config
             .endpoints
             .iter()
-            .map(|endpoint| endpoint.trim_end_matches('/').to_string())
+            .map(|endpoint| {
+                Url::parse(endpoint)
+                    .expect("validated")
+                    .origin()
+                    .ascii_serialization()
+            })
             .collect();
         let mut builder = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_millis(config.request_timeout_ms))
             .connect_timeout(Duration::from_millis(config.request_timeout_ms.min(10_000)));
         if let Some(pem) = &config.ca_cert_pem {
-            let certificate = reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|_| {
-                StoreError::Config("ca_cert_pem is not a valid PEM certificate".to_string())
-            })?;
-            builder = builder.add_root_certificate(certificate);
+            let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
+                .map_err(|_| StoreError::Config("invalid blob CA bundle".into()))?;
+            if certs.is_empty() {
+                return Err(StoreError::Config("empty blob CA bundle".into()));
+            }
+            builder = builder.tls_built_in_root_certs(false);
+            for certificate in certs {
+                builder = builder.add_root_certificate(certificate);
+            }
         }
         let client = builder.build().map_err(|error| {
             StoreError::Config(format!("cannot build blob HTTP client: {error}"))
@@ -693,10 +730,7 @@ impl BlobClusterStore {
         let url = format!("{}/v1/objects/{}/{}", endpoint, kind.as_str(), digest);
         self.client
             .request(method, url)
-            .header(
-                "authorization",
-                format!("Bearer {}", self.config.auth_token),
-            )
+            .bearer_auth(&self.config.auth_token)
             .header(TOKEN_HEADER, OBJECT_SCHEMA_VERSION.to_string())
     }
 
@@ -707,11 +741,15 @@ impl BlobClusterStore {
         kind: ObjectKind,
         digest: &str,
         body: Option<Bytes>,
+        repair: bool,
     ) -> Result<reqwest::Response, NodeError> {
         let attempts = self.config.retry.max_attempts.max(1);
         let mut last = String::new();
         for attempt in 1..=attempts {
             let mut request = self.request_for(endpoint, method.clone(), kind, digest);
+            if repair {
+                request = request.header(REPAIR_HEADER, "1");
+            }
             if let Some(body) = body.clone() {
                 request = request
                     .header(CONTENT_TYPE, "application/octet-stream")
@@ -720,7 +758,7 @@ impl BlobClusterStore {
             match request.send().await {
                 Ok(response) => {
                     let status = response.status();
-                    if status.is_success() {
+                    if status == StatusCode::OK {
                         return Ok(response);
                     }
                     if status == StatusCode::INTERNAL_SERVER_ERROR
@@ -736,16 +774,16 @@ impl BlobClusterStore {
                     }
                     let retryable = status == StatusCode::REQUEST_TIMEOUT
                         || status == StatusCode::TOO_MANY_REQUESTS
-                        || status.is_server_error();
-                    let message = response
-                        .text()
-                        .await
-                        .unwrap_or_default()
-                        .chars()
-                        .take(200)
-                        .collect::<String>();
+                        || (status.is_server_error() && status != StatusCode::INSUFFICIENT_STORAGE);
+                    let message = if status == StatusCode::INSUFFICIENT_STORAGE {
+                        "blob quota exhausted".to_owned()
+                    } else {
+                        format!("replica status {}", status.as_u16())
+                    };
                     let error = match status {
-                        StatusCode::NOT_FOUND => NodeError::NotFound,
+                        StatusCode::NOT_FOUND => {
+                            NodeError::NotFound(replica(&self.verify_response_schema(response)?)?)
+                        }
                         StatusCode::CONFLICT => NodeError::Conflict(message),
                         StatusCode::PRECONDITION_FAILED => NodeError::UnsupportedVersion(message),
                         StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE => {
@@ -791,18 +829,22 @@ impl BlobClusterStore {
         kind: ObjectKind,
         digest: &str,
         body: Bytes,
-    ) -> Result<NodeWrite, NodeError> {
+        repair: bool,
+    ) -> Result<(String, NodeWrite), NodeError> {
         let response = self
-            .send_with_retry(endpoint, Method::PUT, kind, digest, Some(body))
+            .send_with_retry(endpoint, Method::PUT, kind, digest, Some(body), repair)
             .await?;
-        let text = response.text().await.unwrap_or_default();
+        let response = self.verify_response_schema(response)?;
+        let id = replica(&response)?;
+        let text = bounded_text(response, 32)
+            .await
+            .map_err(|_| NodeError::Backend("invalid put response".into()))?;
         match text.trim() {
-            "created" => Ok(NodeWrite::Created),
-            "already_present" => Ok(NodeWrite::AlreadyPresent),
-            other => Err(NodeError::Backend(format!(
-                "replica returned unexpected put response: {}",
-                other.chars().take(120).collect::<String>()
-            ))),
+            "created" => Ok((id, NodeWrite::Created)),
+            "already_present" => Ok((id, NodeWrite::AlreadyPresent)),
+            _ => Err(NodeError::Backend(
+                "unexpected replica write response".into(),
+            )),
         }
     }
 
@@ -872,7 +914,7 @@ impl BlobClusterStore {
             .trim()
             .parse()
             .map_err(|_| NodeError::Corrupt("replica schema header is malformed".to_string()))?;
-        if version > OBJECT_SCHEMA_VERSION || version != OBJECT_SCHEMA_VERSION {
+        if version != OBJECT_SCHEMA_VERSION {
             return Err(NodeError::UnsupportedVersion(format!(
                 "replica returned schema version {version}, client supports {OBJECT_SCHEMA_VERSION}"
             )));
@@ -885,11 +927,14 @@ impl BlobClusterStore {
         endpoint: &str,
         kind: ObjectKind,
         digest: &str,
-    ) -> Result<(ObjectInfo, Vec<u8>), NodeError> {
+    ) -> Result<(String, Vec<u8>), NodeError> {
         let response = self
-            .send_with_retry(endpoint, Method::GET, kind, digest, None)
+            .send_with_retry(endpoint, Method::GET, kind, digest, None, false)
             .await?;
-        self.read_response_bytes(response, kind, digest).await
+        let id = replica(&response)?;
+        self.read_response_bytes(response, kind, digest)
+            .await
+            .map(|(_, bytes)| (id, bytes))
     }
 
     async fn head_one(
@@ -897,9 +942,9 @@ impl BlobClusterStore {
         endpoint: &str,
         kind: ObjectKind,
         digest: &str,
-    ) -> Result<ObjectInfo, NodeError> {
+    ) -> Result<(String, ObjectInfo), NodeError> {
         let response = self
-            .send_with_retry(endpoint, Method::HEAD, kind, digest, None)
+            .send_with_retry(endpoint, Method::HEAD, kind, digest, None, false)
             .await?;
         let response = self.verify_response_schema(response)?;
         let size = response
@@ -915,13 +960,107 @@ impl BlobClusterStore {
                 "replica object exceeds client object limit".to_string(),
             ));
         }
-        Ok(ObjectInfo {
-            kind,
-            digest: digest.to_string(),
-            size,
-            schema_version: OBJECT_SCHEMA_VERSION,
-        })
+        Ok((
+            replica(&response)?,
+            ObjectInfo {
+                kind,
+                digest: digest.to_string(),
+                size,
+                schema_version: OBJECT_SCHEMA_VERSION,
+            },
+        ))
     }
+
+    async fn verified_read(
+        &self,
+        kind: ObjectKind,
+        digest: &str,
+        repair: bool,
+    ) -> Result<(Vec<u8>, u64), StoreError> {
+        validate_digest(digest)?;
+        let mut pending = self
+            .endpoints
+            .iter()
+            .map(|endpoint| async move { (endpoint, self.get_one(endpoint, kind, digest).await) })
+            .collect::<futures_util::stream::FuturesUnordered<_>>();
+        let mut valid = HashSet::new();
+        let mut missing = HashSet::new();
+        let mut value = None;
+        let mut errors = Vec::new();
+        let mut targets = Vec::new();
+        while let Some((endpoint, result)) = pending.next().await {
+            match result {
+                Ok((id, bytes)) => {
+                    valid.insert(id);
+                    if value.is_none() {
+                        value = Some(bytes);
+                    }
+                }
+                Err(NodeError::NotFound(id)) => {
+                    missing.insert(id);
+                    targets.push(endpoint);
+                }
+                Err(error) => {
+                    if matches!(error, NodeError::Corrupt(_)) {
+                        targets.push(endpoint);
+                    }
+                    errors.push(error);
+                }
+            }
+        }
+        if valid.len() >= self.config.read_quorum {
+            let bytes = value.expect("quorum is positive");
+            let mut repaired = 0;
+            if repair && !targets.is_empty() {
+                let body = Bytes::copy_from_slice(&bytes);
+                for endpoint in targets {
+                    let (_, write) = self
+                        .put_one(endpoint, kind, digest, body.clone(), true)
+                        .await
+                        .map_err(|e| aggregate_errors("blob repair", vec![e]))?;
+                    if matches!(write, NodeWrite::Created) {
+                        repaired += 1;
+                    }
+                }
+            }
+            return Ok((bytes, repaired));
+        }
+        if errors.iter().any(|e| matches!(e, NodeError::Corrupt(_))) {
+            return Err(aggregate_errors("blob read", errors));
+        }
+        if valid.is_empty() && missing.len() >= self.config.read_quorum {
+            return Err(StoreError::NotFound(format!("{kind} object {digest}")));
+        }
+        Err(aggregate_errors(
+            "insufficient distinct verified replicas",
+            errors,
+        ))
+    }
+}
+fn replica(response: &reqwest::Response) -> Result<String, NodeError> {
+    response
+        .headers()
+        .get(ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .ok_or_else(|| NodeError::UnsupportedVersion("missing or invalid replica identity".into()))
+}
+async fn bounded_text(response: reqwest::Response, limit: usize) -> Result<String, StoreError> {
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk =
+            chunk.map_err(|_| StoreError::Unavailable("replica control stream failed".into()))?;
+        if bytes.len() + chunk.len() > limit {
+            return Err(StoreError::Corrupt(
+                "oversized replica control response".into(),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| StoreError::Corrupt("invalid control response encoding".into()))
 }
 
 #[async_trait]
@@ -939,19 +1078,29 @@ impl ObjectStore for BlobClusterStore {
         let results = join_all(self.endpoints.iter().map(|endpoint| {
             let body = body.clone();
             let digest = digest.clone();
-            async move { self.put_one(endpoint, kind, &digest, body).await }
+            async move { self.put_one(endpoint, kind, &digest, body, false).await }
         }))
         .await;
-        let success_count = results.iter().filter(|result| result.is_ok()).count();
+        let success_count = results
+            .iter()
+            .filter_map(|r| r.as_ref().ok().map(|(id, _)| id))
+            .collect::<HashSet<_>>()
+            .len();
         if success_count < self.config.write_quorum {
             return Err(aggregate_errors(
                 "blob write",
                 results.into_iter().filter_map(Result::err).collect(),
             ));
         }
-        let any_created = results
+        let already = results
             .iter()
-            .any(|result| matches!(result, Ok(NodeWrite::Created)));
+            .filter_map(|r| match r {
+                Ok((id, NodeWrite::AlreadyPresent)) => Some(id),
+                _ => None,
+            })
+            .collect::<HashSet<_>>()
+            .len();
+        let any_created = already < self.config.write_quorum;
         Ok(PutOutcome {
             info: ObjectInfo {
                 kind,
@@ -968,51 +1117,9 @@ impl ObjectStore for BlobClusterStore {
     }
 
     async fn get(&self, kind: ObjectKind, digest: &str) -> Result<Vec<u8>, StoreError> {
-        validate_digest(digest)?;
-        let results = join_all(
-            self.endpoints
-                .iter()
-                .map(|endpoint| async move { self.get_one(endpoint, kind, digest).await }),
-        )
-        .await;
-        let mut valid: Vec<(ObjectInfo, Vec<u8>)> = Vec::new();
-        let mut errors: Vec<NodeError> = Vec::new();
-        let mut not_found = 0usize;
-        let mut corrupt = 0usize;
-        for result in results {
-            match result {
-                Ok((info, bytes)) => valid.push((info, bytes)),
-                Err(NodeError::NotFound) => not_found += 1,
-                Err(NodeError::Corrupt(message)) => {
-                    corrupt += 1;
-                    errors.push(NodeError::Corrupt(message));
-                }
-                Err(error) => errors.push(error),
-            }
-        }
-        if valid.len() >= self.config.read_quorum {
-            let _ = valid;
-            return Ok(valid
-                .into_iter()
-                .next()
-                .map(|(_, bytes)| bytes)
-                .unwrap_or_default());
-        }
-        if corrupt > 0 {
-            return Err(aggregate_errors("blob read", errors));
-        }
-        if valid.is_empty() && not_found >= self.config.read_quorum {
-            return Err(StoreError::NotFound(format!("{kind} object {digest}")));
-        }
-        if !valid.is_empty() {
-            return Err(StoreError::Unavailable(format!(
-                "object {kind}/{digest} verified on only {} of {} replicas (read quorum {})",
-                valid.len(),
-                self.endpoints.len(),
-                self.config.read_quorum
-            )));
-        }
-        Err(aggregate_errors("blob read", errors))
+        self.verified_read(kind, digest, false)
+            .await
+            .map(|(bytes, _)| bytes)
     }
 
     async fn head(&self, kind: ObjectKind, digest: &str) -> Result<Option<ObjectInfo>, StoreError> {
@@ -1024,19 +1131,26 @@ impl ObjectStore for BlobClusterStore {
         )
         .await;
         let mut valid: Option<ObjectInfo> = None;
-        let mut valid_count = 0usize;
-        let mut not_found = 0usize;
+        let mut ids = HashSet::new();
+        let mut missing = HashSet::new();
         let mut errors = Vec::new();
         for result in results {
             match result {
-                Ok(info) => {
-                    valid_count += 1;
+                Ok((id, info)) => {
+                    if valid.as_ref().is_some_and(|v| v != &info) {
+                        return Err(StoreError::Corrupt("replica metadata disagrees".into()));
+                    }
+                    ids.insert(id);
                     valid = Some(info);
                 }
-                Err(NodeError::NotFound) => not_found += 1,
+                Err(NodeError::NotFound(id)) => {
+                    missing.insert(id);
+                }
                 Err(error) => errors.push(error),
             }
         }
+        let valid_count = ids.len();
+        let not_found = missing.len();
         if valid_count >= self.config.read_quorum {
             return Ok(valid);
         }
@@ -1123,12 +1237,19 @@ fn validate_cluster_config(config: &BlobClusterConfig) -> Result<(), StoreError>
             "blob cluster endpoints must contain 1..={MAX_NODES} entries"
         )));
     }
+    let mut seen = HashSet::new();
     for endpoint in &config.endpoints {
         let url = Url::parse(endpoint)
             .map_err(|_| StoreError::Config("blob endpoint is not a valid URL".to_string()))?;
         match url.scheme() {
             "https" => {}
-            "http" if config.allow_insecure_http => {}
+            "http"
+                if config.allow_insecure_http
+                    && url.host_str().is_some_and(|h| {
+                        h.trim_matches(['[', ']'])
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                    }) => {}
             "http" => {
                 return Err(StoreError::Config(
                     "plaintext blob endpoints require allow_insecure_http=true".to_string(),
@@ -1155,19 +1276,16 @@ fn validate_cluster_config(config: &BlobClusterConfig) -> Result<(), StoreError>
                 "blob endpoint must not contain a path prefix".to_string(),
             ));
         }
+        if !seen.insert(url.origin().ascii_serialization()) {
+            return Err(StoreError::Config("duplicate replica origin".into()));
+        }
         if url.host_str().is_none() {
             return Err(StoreError::Config(
                 "blob endpoint must include a host".to_string(),
             ));
         }
     }
-    if config.auth_token.len() < 16
-        || config.auth_token.len() > 4096
-        || config
-            .auth_token
-            .bytes()
-            .any(|byte| byte.is_ascii_control())
-    {
+    if !valid_secret(&config.auth_token) {
         return Err(StoreError::Config(
             "blob cluster auth_token must be 16..=4096 printable bytes".to_string(),
         ));
@@ -1181,10 +1299,11 @@ fn validate_cluster_config(config: &BlobClusterConfig) -> Result<(), StoreError>
             "blob read/write quorums must be within 1..=replica count".to_string(),
         ));
     }
-    if config.write_quorum + config.read_quorum <= config.endpoints.len() {
+    if config.write_quorum != config.read_quorum
+        || config.write_quorum * 2 <= config.endpoints.len()
+    {
         return Err(StoreError::Config(
-            "blob write and read quorums must overlap (write+read > replica count) so reads cannot miss an acknowledged write"
-                .to_string(),
+            "blob reads and writes require the same strict majority threshold".to_string(),
         ));
     }
     if !(100..=600_000).contains(&config.request_timeout_ms) {
@@ -1287,5 +1406,29 @@ mod tests {
             validate_node_config(&config),
             Err(StoreError::Config(_))
         ));
+    }
+}
+
+#[test]
+fn fail_closed_for_insecure_bind_duplicate_replicas_and_asymmetric_quorums() {
+    let token = "0123456789abcdef";
+    let mut node = BlobNodeConfig::new("0.0.0.0:9443".parse().unwrap(), "data", token);
+    assert!(validate_node_config(&node).is_err());
+    node.allow_insecure_http = true;
+    assert!(validate_node_config(&node).is_err());
+    let mut config = BlobClusterConfig::new(
+        vec![
+            "https://one".into(),
+            "https://ONE:443/".into(),
+            "https://three".into(),
+        ],
+        token,
+    );
+    assert!(validate_cluster_config(&config).is_err());
+    config.endpoints[1] = "https://two".into();
+    for (r, w) in [(3, 2), (1, 3), (2, 3), (3, 1)] {
+        config.read_quorum = r;
+        config.write_quorum = w;
+        assert!(validate_cluster_config(&config).is_err());
     }
 }

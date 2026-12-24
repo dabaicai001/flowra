@@ -28,7 +28,7 @@ pub mod s3;
 
 pub use cache::{CacheConfig, CachedObjectStore};
 pub use error::StoreError;
-pub use hdfs::{HdfsConfig, HdfsObjectStore};
+pub use hdfs::{HdfsConfig, HdfsCredentials, HdfsObjectStore, KerberosSpnego};
 pub use metadata::{
     AuditEvent, AuditRecord, CommitDecisionInput, CommitDecisionKind, CommitDecisionRecord,
     IdempotencyBegin, JobRecord, METADATA_FORMAT_VERSION, METADATA_LATEST_SCHEMA, MetadataStore,

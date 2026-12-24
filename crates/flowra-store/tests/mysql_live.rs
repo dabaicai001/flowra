@@ -1206,3 +1206,49 @@ async fn mysql_multiple_connections_contend_atomically() {
     drop(verify);
     db.drop_database().await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable MySQL 8"]
+async fn mysql_migration_resumes_and_audit_cursor_waits_for_commit() {
+    let db = TestDatabase::create("resume").await;
+    let mut raw = db.raw().await;
+    let mut store = MySqlMetadataStore::connect(&db.config).await.unwrap();
+    store.migrate_to(1).await.unwrap();
+    raw.query_drop("CREATE TRIGGER interrupt_upgrade BEFORE UPDATE ON flowra_store_meta FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='injected interruption'").await.unwrap();
+    assert!(store.migrate_to(2).await.is_err());
+    raw.query_drop("DROP TRIGGER interrupt_upgrade")
+        .await
+        .unwrap();
+    drop(store);
+    let mut store = MySqlMetadataStore::connect(&db.config).await.unwrap();
+    assert_eq!(store.schema_version().await.unwrap(), 1);
+    store.migrate_to(2).await.unwrap();
+    raw.query_drop("START TRANSACTION").await.unwrap();
+    raw.query_drop("INSERT INTO flowra_audit (actor,action,resource,outcome,details) VALUES ('a','b','c','d','{}')").await.unwrap();
+    let seq = store.append_audit(&sample_audit("second")).await.unwrap();
+    let mut page = Box::pin(store.list_audit(0, 10));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut page)
+            .await
+            .is_err()
+    );
+    raw.query_drop("COMMIT").await.unwrap();
+    let rows = page.await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].seq, seq);
+    raw.query_drop("UPDATE flowra_audit SET actor=X'FF' WHERE seq=1")
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.list_audit(0, 10).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    raw.query_drop("DELETE FROM flowra_schema_migrations WHERE version=1")
+        .await
+        .unwrap();
+    assert!(matches!(
+        MySqlMetadataStore::connect(&db.config).await,
+        Err(StoreError::UnsupportedVersion(_))
+    ));
+    db.drop_database().await;
+}

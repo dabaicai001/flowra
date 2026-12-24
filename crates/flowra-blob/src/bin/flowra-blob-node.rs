@@ -53,6 +53,32 @@ async fn run() -> Result<(), String> {
     };
     let mut config = BlobNodeConfig::new(bind, data_dir, token);
     config.max_object_bytes = max_object_bytes;
+    config.allow_insecure_http =
+        std::env::var("FLOWRA_BLOB_ALLOW_INSECURE_HTTP").as_deref() == Ok("true");
+    if let Ok(raw) = std::env::var("FLOWRA_BLOB_QUOTA_BYTES") {
+        config.quota_bytes = raw.parse().map_err(|_| "invalid FLOWRA_BLOB_QUOTA_BYTES")?;
+    }
+    if let Ok(raw) = std::env::var("FLOWRA_BLOB_MAX_OBJECTS") {
+        config.max_objects = raw.parse().map_err(|_| "invalid FLOWRA_BLOB_MAX_OBJECTS")?;
+    }
+    if let Ok(raw) = std::env::var("FLOWRA_BLOB_MAX_CONCURRENT_REQUESTS") {
+        config.max_concurrent_requests = raw
+            .parse()
+            .map_err(|_| "invalid FLOWRA_BLOB_MAX_CONCURRENT_REQUESTS")?;
+    }
+    if let Ok(raw) = std::env::var("FLOWRA_BLOB_RETENTION_SECS") {
+        config.retention_secs = raw
+            .parse()
+            .map_err(|_| "invalid FLOWRA_BLOB_RETENTION_SECS")?;
+    }
+    if let Some(path) = std::env::var_os("FLOWRA_BLOB_GC_TOKEN_FILE") {
+        config.gc_token = Some(
+            std::fs::read_to_string(path)
+                .map_err(|_| "cannot read FLOWRA_BLOB_GC_TOKEN_FILE")?
+                .trim()
+                .to_owned(),
+        );
+    }
     match (
         std::env::var("FLOWRA_BLOB_TLS_CERT_FILE").ok(),
         std::env::var("FLOWRA_BLOB_TLS_KEY_FILE").ok(),
