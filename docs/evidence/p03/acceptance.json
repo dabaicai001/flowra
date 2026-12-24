@@ -5,7 +5,9 @@
   "baseline": "d0f9ac0",
   "date": "2026-12-24",
   "scope": "Cross-host transport security, node PKI, encrypted credential vault, management/Studio TLS, exchange peer addressing, MySQL remote TLS config and credential reconnect basics",
-  "status": "local-isolated-and-remote-ci-pending",
+  "status": "accepted-local-isolated-and-remote-ci",
+  "code_commit": "c38681659fc1e52c7da974767038c5c1d6f03ab9",
+  "implementation_commit": "eb9834b0724bd2d76c29619b8ab1e68f83b13d47",
   "risks": ["R01", "R02", "R15", "R16", "R19"],
   "local_environment": {
     "windows": "Windows 11 Home 10.0.26300, Rust 1.98.0, cargo workspace tests with RUST_TEST_THREADS=4",
@@ -59,5 +61,19 @@
     "No performance/long-duration/backup-restore/cluster-failover evidence; P09/P11/P12 remain required; F14 paused."
   ],
   "rollback": "Stop new connections/work; preserve PKI, trust bundles, revocation list, vault and backups; keep old CA/leaf in overlap and unfinalized vault previous values, revoke compromised serial and distribute revocation state, rekey vault if master key suspected. Never disable TLS or return to loopback/plaintext/anonymous/Python/local-SQLite development fallback. No older production-compatible secure binary exists yet: hold writes and repair rather than rolling back to P03-pre development config.",
-  "remote_ci": null
+  "remote_ci": {
+    "run": 51504253793,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51504253793",
+    "head": "c38681659fc1e52c7da974767038c5c1d6f03ab9",
+    "conclusion": "success",
+    "jobs": {
+      "check (windows-latest)": "success",
+      "check (ubuntu-latest)": "success",
+      "studio": "success",
+      "storage": "success",
+      "storage-backends": "success",
+      "security": "success"
+    },
+    "first_run_failure": "run 51503004177 at eb9834b: studio MySQL-source step and storage-backends failed due to two Python regression-script indentation edits and new P03 ignored MySQL live test being selected by P02a --ignored without P03 env; fixed in c386816 by restoring indentation and explicit P02a --skip of P03 test; rerun all jobs succeeded"
+  }
 }
