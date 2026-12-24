@@ -702,8 +702,19 @@ async fn live_04_large_snapshot_kill_restart_and_128mib_streaming() {
         );
     }
 
-    // Terminate a concurrent connector snapshot process mid-flight. Orphan
-    // immutable objects are allowed; no handle becomes visible for it.
+    // Wait for the deterministic first 4 MiB-target object (31 rows plus
+    // JSON framing) so a slow startup cannot count as an interrupted upload.
+    let mut first = Vec::new();
+    let payload = "x".repeat(131_072);
+    for id in 0..31 {
+        serde_json::to_writer(&mut first, &json!({"id":id,"payload":payload})).unwrap();
+        first.push(b'\n');
+    }
+    let digest = flowra_store::sha256_hex(&first);
+    let objects = connector.store().objects();
+    let kind = flowra_store::ObjectKind::Snapshot;
+    assert!(objects.head(kind, &digest).await.unwrap().is_none());
+    let mut writer = pool.get_conn().await.unwrap();
     let cli = require_env("FLOWRA_P04_CLI_BIN");
     let mut child = tokio::process::Command::new(cli)
         .args(["snapshot", "flowra", "big_snapshot", "snap-killed"])
@@ -713,9 +724,40 @@ async fn live_04_large_snapshot_kill_restart_and_128mib_streaming() {
         .kill_on_drop(true)
         .spawn()
         .expect("spawn snapshot helper");
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let _ = child.start_kill();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while objects.head(kind, &digest).await.unwrap().is_none() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "helper exited before upload"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("first snapshot object not uploaded");
+    fresh(&mut writer, "START TRANSACTION").await;
+    fresh(&mut writer, "DELETE FROM big_snapshot WHERE id=0").await;
+    fresh(
+        &mut writer,
+        "UPDATE big_snapshot SET payload=REPEAT('y',131072) WHERE id=1",
+    )
+    .await;
+    fresh(
+        &mut writer,
+        "INSERT INTO big_snapshot VALUES (1024,REPEAT('z',131072))",
+    )
+    .await;
+    fresh(&mut writer, "COMMIT").await;
+    child
+        .start_kill()
+        .expect("interrupt snapshot after first upload");
     let status = child.wait().await.expect("wait killed snapshot");
+    assert!(!status.success());
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(9)
+    );
     eprintln!("killed snapshot helper status: {status}");
 
     let limits = Limits {
@@ -748,10 +790,17 @@ async fn live_04_large_snapshot_kill_restart_and_128mib_streaming() {
     assert_eq!(rows.len(), 1024);
     let mut total_payload = 0_u64;
     let mut seen = BTreeMap::new();
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
         let id = row["id"].as_u64().unwrap();
+        assert_eq!(id, index as u64 + 1);
         let payload = row["payload"].as_str().unwrap();
         assert_eq!(payload.len(), 131_072);
+        let expected = match id {
+            1 => b'y',
+            1024 => b'z',
+            _ => b'x',
+        };
+        assert!(payload.bytes().all(|byte| byte == expected));
         total_payload += payload.len() as u64;
         seen.insert(id, payload.len());
     }
@@ -762,10 +811,6 @@ async fn live_04_large_snapshot_kill_restart_and_128mib_streaming() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires scripts/test_p04_mysql_source.py real services"]
 async fn live_05_heavy_million_rows_and_256mib_transaction() {
-    if std::env::var("FLOWRA_P04_HEAVY").ok().as_deref() != Some("1") {
-        eprintln!("skipping heavy P04 scenario: set FLOWRA_P04_HEAVY=1");
-        return;
-    }
     let connector = connector().await;
     let pool = writer_pool(&connector);
     let digits = "(SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
@@ -774,19 +819,24 @@ async fn live_05_heavy_million_rows_and_256mib_transaction() {
         fresh(&mut conn, "DROP TABLE IF EXISTS million_rows").await;
         fresh(
             &mut conn,
-            "CREATE TABLE million_rows(id INT NOT NULL PRIMARY KEY, name VARCHAR(32) NOT NULL, note VARCHAR(64) NOT NULL) ENGINE=InnoDB",
+            "CREATE TABLE million_rows(id INT NOT NULL PRIMARY KEY, name VARCHAR(32) NOT NULL, note VARCHAR(144) NOT NULL) ENGINE=InnoDB",
         )
         .await;
         fresh(
             &mut conn,
             &format!(
                 "INSERT INTO million_rows(id,name,note) \
-                 SELECT n, CONCAT('n-',n), REPEAT('z',64) FROM (\
+                 SELECT n, CONCAT('n-',n), REPEAT('z',144) FROM (\
                    SELECT a.d+10*b.d+100*c.d+1000*d.d+10000*e.d+100000*f.d AS n \
                    FROM {digits} a CROSS JOIN {digits} b CROSS JOIN {digits} c \
                    CROSS JOIN {digits} d CROSS JOIN {digits} e CROSS JOIN {digits} f\
                  ) t WHERE n < 1000000"
             ),
+        )
+        .await;
+        fresh(
+            &mut conn,
+            "INSERT INTO million_rows VALUES (1000000,'n-1000000',REPEAT('z',144))",
         )
         .await;
     }
@@ -808,8 +858,9 @@ async fn live_05_heavy_million_rows_and_256mib_transaction() {
         snapshot.handle.shard_count,
         started.elapsed()
     );
-    assert_eq!(snapshot.handle.row_count, 1_000_000);
-    assert_eq!(snapshot.handle.shard_count, 1000);
+    assert_eq!(snapshot.handle.row_count, 1_000_001);
+    assert_eq!(snapshot.handle.shard_count, 1001);
+    assert!(snapshot.handle.shards.iter().map(|s| s.bytes).sum::<u64>() > 128 * 1024 * 1024);
     assert_eq!(
         snapshot
             .handle
@@ -817,21 +868,22 @@ async fn live_05_heavy_million_rows_and_256mib_transaction() {
             .iter()
             .map(|shard| shard.rows)
             .sum::<u64>(),
-        1_000_000
+        1_000_001
     );
-    // Decode all object chunks without retaining them, checking row counts.
+    // Decode one shard at a time and verify order and contents across boundaries.
     let mut decoded = 0_u64;
+    let note = "z".repeat(144);
+    let mut page = snapshot.handle.clone();
     for shard in &snapshot.handle.shards {
-        decoded += connector
-            .snapshot_rows(&SnapshotHandle {
-                shards: vec![shard.clone()],
-                ..snapshot.handle.clone()
-            })
-            .await
-            .unwrap()
-            .len() as u64;
+        page.shards = vec![shard.clone()];
+        for row in connector.snapshot_rows(&page).await.unwrap() {
+            assert_eq!(row["id"], decoded);
+            assert_eq!(row["name"], format!("n-{decoded}"));
+            assert_eq!(row["note"], note);
+            decoded += 1;
+        }
     }
-    assert_eq!(decoded, 1_000_000);
+    assert_eq!(decoded, 1_000_001);
 
     {
         let mut conn = pool.get_conn().await.unwrap();
@@ -895,9 +947,224 @@ async fn live_05_heavy_million_rows_and_256mib_transaction() {
         "2048 x 128 KiB must be one streamed transaction"
     );
     assert_eq!(changes.len(), 2048);
+    let payload = "q".repeat(131072);
+    let mut keys = vec![false; 2048];
+    for change in changes {
+        let row = change.after.unwrap();
+        let id = row["id"].as_u64().unwrap() as usize;
+        assert!(!std::mem::replace(&mut keys[id], true));
+        assert_eq!(row["payload"], payload);
+    }
     eprintln!(
         ">=256 MiB single transaction replayed in {} batches and {:?}",
         handles.len(),
         started.elapsed()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_06_rotated_binlog_quota_retry_and_exact_resume() {
+    use flowra_mysql_source::binlog::log_ranges;
+
+    const FILES: usize = 65;
+    const ROWS: usize = 1600;
+    let source = connector().await;
+    let mut writer = writer_pool(&source).get_conn().await.unwrap();
+    fresh(&mut writer, "DROP TABLE IF EXISTS rotated").await;
+    fresh(
+        &mut writer,
+        "CREATE TABLE rotated(id INT PRIMARY KEY, payload VARCHAR(680) NOT NULL) ENGINE=InnoDB",
+    )
+    .await;
+    let mut limits = Limits {
+        max_binlog_files: FILES - 1,
+        binlog_batch_bytes: 128 * 1024 * 1024,
+        binlog_batch_changes: 110_000,
+        batch_bytes: 512 * 1024,
+        ..Limits::default()
+    };
+    let start = source
+        .snapshot("rotated", "rotate", Some("start"), &limits)
+        .await
+        .unwrap()
+        .handle;
+    let mut commits = Vec::new();
+    for file in 0..FILES {
+        if file > 0 {
+            fresh(&mut writer, "FLUSH BINARY LOGS").await;
+        }
+        let values = (file * ROWS..(file + 1) * ROWS)
+            .map(|i| format!("({i},REPEAT('x',680))"))
+            .collect::<Vec<_>>()
+            .join(",");
+        fresh(&mut writer, &format!("INSERT INTO rotated VALUES {values}")).await;
+        commits.push(get_position(&mut writer).await.unwrap());
+    }
+    let high = commits.last().unwrap();
+    let ranges = log_ranges(&mut writer, &start.position, high, FILES)
+        .await
+        .unwrap();
+    assert_eq!(ranges.len(), FILES);
+    let bytes: u64 = ranges.iter().map(|(_, lo, hi)| hi - lo).sum();
+    assert!(bytes > 32 * 1024 * 1024);
+    let retry = || Some(start.handle.as_str());
+    let error = source
+        .snapshot("rotated", "rotate", retry(), &limits)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "binlog_limit_exceeded");
+    assert_eq!(
+        source
+            .store()
+            .get_handle(&start.handle)
+            .await
+            .unwrap()
+            .position,
+        start.position
+    );
+
+    limits.max_binlog_files = FILES;
+    let timer = std::time::Instant::now();
+    let batch = source
+        .snapshot("rotated", "rotate", retry(), &limits)
+        .await
+        .unwrap()
+        .handle;
+    let elapsed = timer.elapsed();
+    assert_eq!(batch.parent.as_deref(), retry());
+    assert_eq!(batch.position.file, high.file);
+    assert_eq!(batch.position.offset, high.offset);
+    assert_eq!(batch.transactions.len(), FILES);
+    assert_eq!(batch.changes, (FILES * ROWS) as u64);
+    let encoded = batch.change_chunks.iter().map(|c| c.bytes).sum::<u64>();
+    assert!(encoded > 64 * 1024 * 1024);
+    assert!(batch.change_chunks.len() > FILES);
+    eprintln!(
+        "rotation: {FILES} files, {bytes} binlog bytes, {encoded} encoded bytes, {} changes in {elapsed:?}",
+        batch.changes
+    );
+    let mut gtids = std::collections::HashSet::new();
+    for (tx, pos) in batch.transactions.iter().zip(&commits) {
+        assert_eq!(tx.commit.file, pos.file);
+        assert_eq!(tx.commit.offset, pos.offset);
+        assert!(gtids.insert(tx.gtid.as_ref().unwrap()));
+        assert_eq!(tx.changes, ROWS as u64);
+    }
+    let payload = "x".repeat(680);
+    let mut page = batch.clone();
+    let mut i = 0;
+    for chunk in &batch.change_chunks {
+        page.change_chunks = vec![chunk.clone()];
+        let changes = source.change_rows(&page).await.unwrap();
+        assert_eq!(changes.len() as u64, chunk.rows);
+        for change in changes {
+            assert_eq!(change.tx, (i / ROWS) as u64);
+            assert_eq!(change.seq, (i % ROWS) as u64);
+            assert_eq!(change.primary_key, i);
+            assert!(change.before.is_none());
+            let row = change.after.unwrap();
+            assert_eq!(row["id"], i);
+            assert_eq!(row["payload"], payload);
+            i += 1;
+        }
+    }
+    assert_eq!(i, FILES * ROWS);
+    fresh(&mut writer, "DELETE FROM rotated WHERE id=0").await;
+    let next = source
+        .snapshot("rotated", "rotate", Some(&batch.handle), &limits)
+        .await
+        .unwrap();
+    let tail = source.change_rows(&next.handle).await.unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].before.as_ref().unwrap()["id"], 0);
+    assert!(tail[0].after.is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_07_sparse_unsigned_boundaries_and_exact_quotas() {
+    let source = connector().await;
+    let pool = writer_pool(&source);
+    let mut writer = pool.get_conn().await.unwrap();
+    let id = writer.id();
+    fresh(&mut writer, "SET @flowra_session_marker=42").await;
+    drop(writer);
+    // Wait for the asynchronous connection reset. The pool must reuse the
+    // same TLS connection without exposing the previous session's variables.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pool.metrics().connections_in_pool.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("connection never returned to idle pool");
+    let mut writer = pool.get_conn().await.unwrap();
+    assert_eq!(writer.id(), id);
+    let reset: Option<u8> = writer
+        .query_first("SELECT @flowra_session_marker IS NULL AND @@session.time_zone = '+00:00'")
+        .await
+        .unwrap();
+    assert_eq!(reset, Some(1));
+    fresh(&mut writer, "DROP TABLE IF EXISTS sparse_keys").await;
+    fresh(
+        &mut writer,
+        "CREATE TABLE sparse_keys(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB",
+    )
+    .await;
+    let mut limits = Limits {
+        parallelism: 1,
+        shard_rows: 2,
+        max_shards: 2,
+        snapshot_max_rows: 4,
+        ..Limits::default()
+    };
+    let empty = source
+        .snapshot("sparse_keys", "empty", None, &limits)
+        .await
+        .unwrap();
+    assert_eq!(empty.handle.shard_count, 1);
+    assert!(empty.handle.cuts.is_empty());
+    let keys = [0, 17, 1_u64 << 63, u64::MAX];
+    let expected = keys
+        .iter()
+        .map(|id| format!("{{\"id\":{id}}}\n").len() as u64)
+        .sum::<u64>();
+    fresh(
+        &mut writer,
+        "INSERT INTO sparse_keys VALUES (17),(18446744073709551615),(0),(9223372036854775808)",
+    )
+    .await;
+    limits.snapshot_max_bytes = expected - 1;
+    let err = source
+        .snapshot("sparse_keys", "quota", None, &limits)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "snapshot_quota_exceeded");
+    limits.snapshot_max_bytes = expected;
+    let exact = source
+        .snapshot("sparse_keys", "exact", None, &limits)
+        .await
+        .unwrap();
+    assert_eq!(exact.handle.cuts.len(), 1);
+    assert_eq!(exact.handle.cuts[0].to_json(), keys[2]);
+    assert_eq!(exact.handle.shard_count, 2);
+    let rows = source.snapshot_rows(&exact.handle).await.unwrap();
+    assert_eq!(rows.len(), keys.len());
+    for (row, key) in rows.iter().zip(keys) {
+        assert_eq!(row["id"], key);
+    }
+    fresh(&mut writer, "INSERT INTO sparse_keys VALUES (42)").await;
+    let err = source
+        .snapshot("sparse_keys", "overflow", None, &limits)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "too_many_shards");
+    fresh(&mut writer, "DELETE FROM sparse_keys WHERE id=42").await;
+    let retry = source
+        .snapshot("sparse_keys", "retry", None, &limits)
+        .await
+        .unwrap();
+    assert_eq!(retry.handle.plan_digest, exact.handle.plan_digest);
+    assert_eq!(source.snapshot_rows(&retry.handle).await.unwrap(), rows);
 }

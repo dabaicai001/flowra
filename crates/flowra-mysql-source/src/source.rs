@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use flowra_plugin_sdk::PluginError;
 use flowra_store::{ObjectKind, canonical_json_sha256_hex};
 use mysql_async::prelude::*;
-use mysql_async::{Conn, Params, Pool};
+use mysql_async::{Conn, IsolationLevel, Params, Pool, Row, TxOpts};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json, json};
 
@@ -409,18 +409,16 @@ impl Connector {
         need_binlog: bool,
     ) -> Result<Draft, PluginError> {
         let database = self.profile.mysql.database.clone();
-        let mut plan_conn = self.connection().await?;
-        let preflight = preflight(&mut plan_conn, limits, need_binlog).await?;
-        let schema = describe(&mut plan_conn, &database, table, need_binlog).await?;
+        let mut lock_conn = self.connection().await?;
+        let preflight = preflight(&mut lock_conn, limits, need_binlog).await?;
+        let schema = describe(&mut lock_conn, &database, table, need_binlog).await?;
         let quoted = quote_table(&database, table)?;
-        let cuts = plan_cuts(&mut plan_conn, &quoted, &schema, limits).await?;
-        drop(plan_conn);
+        let cuts = plan_cuts(&mut lock_conn, &quoted, &schema, limits).await?;
         let shard_count = cuts.len() as u64 + 1;
 
         // Establish one common MVCC snapshot across all reader connections:
         // FLUSH TABLES WITH READ LOCK prevents commits only while each reader
         // opens its consistent snapshot transaction, then writes resume.
-        let mut lock_conn = self.connection().await?;
         lock_conn
             .query_drop("FLUSH TABLES WITH READ LOCK")
             .await
@@ -667,40 +665,73 @@ pub(crate) fn snapshot_result(handle: &SnapshotHandle, include_base: bool) -> Js
     json!({"snapshot": snapshot})
 }
 
-/// Plan half-open primary-key ranges from a streaming key-only scan. Every
-/// range is `[previous cut, next cut)` with unbounded first/last ends.
+/// Probe at most one boundary per reader, then stream the remaining keys
+/// in one query. Both phases share a repeatable-read planning view.
 async fn plan_cuts(
     conn: &mut Conn,
     quoted_table: &str,
     schema: &TableSchema,
     limits: &Limits,
 ) -> Result<Vec<Pk>, PluginError> {
-    let sql = format!(
-        "SELECT `{}` FROM {quoted_table} ORDER BY `{}`",
-        schema.key.name, schema.key.name
-    );
-    let max_keys = u64::from(limits.max_shards).saturating_mul(limits.shard_rows);
-    let mut rows = conn.query_iter(sql).await.map_err(mysql_error)?;
+    let key = format!("`{}`", schema.key.name);
+    let select = format!("SELECT {key} FROM {quoted_table}");
+    let order = format!("ORDER BY {key} LIMIT ?, 1");
+    let next = format!("{select} WHERE {key} >= ? {order}");
+    let mut options = TxOpts::default();
+    options
+        .with_isolation_level(IsolationLevel::RepeatableRead)
+        .with_readonly(true);
+    let mut tx = conn.start_transaction(options).await.map_err(mysql_error)?;
+    let mut boundary = tx
+        .exec_first::<Row, _, _>(format!("{select} {order}"), (limits.shard_rows,))
+        .await
+        .map_err(mysql_error)?;
     let mut cuts = Vec::new();
-    let mut seen: u64 = 0;
-    while let Some(row) = rows.next().await.map_err(mysql_error)? {
-        let value = row.as_ref(0).ok_or_else(|| err("invalid_primary_key"))?;
-        let key = Pk::from_mysql(value, schema.key.unsigned)?;
-        if seen >= max_keys {
+    let mut push_cut = |row: Row| -> Result<Pk, PluginError> {
+        if cuts.len() + 1 >= limits.max_shards as usize {
             return Err(PluginError::detail(
                 "too_many_shards",
                 Some("/config/max_shards".into()),
                 "primary-key plan exceeds max_shards * shard_rows; raise the configured bounds or shard_rows",
             ));
         }
-        if seen > 0 && seen.is_multiple_of(limits.shard_rows) {
-            if cuts.len() as u32 >= limits.max_shards {
-                return Err(err("too_many_shards"));
-            }
-            cuts.push(key);
+        let value = row.as_ref(0).ok_or_else(|| err("invalid_primary_key"))?;
+        let cut = Pk::from_mysql(value, schema.key.unsigned)?;
+        if cuts.last().is_some_and(|previous| *previous >= cut) {
+            return Err(err("snapshot_order_violation"));
         }
-        seen += 1;
+        cuts.push(cut);
+        Ok(cut)
+    };
+    for probe in 1..=limits.parallelism {
+        let Some(row) = boundary else { break };
+        let cut = push_cut(row)?;
+        if probe == limits.parallelism {
+            // Exclude the last cut: it already accounts for the first row
+            // of this shard. Every Nth subsequent key starts the next shard.
+            let mut rows = tx
+                .exec_iter(
+                    format!("{select} WHERE {key} > ? ORDER BY {key}"),
+                    (cut.to_mysql(),),
+                )
+                .await
+                .map_err(mysql_error)?;
+            let mut remaining = limits.shard_rows;
+            while let Some(row) = rows.next().await.map_err(mysql_error)? {
+                remaining -= 1;
+                if remaining == 0 {
+                    push_cut(row)?;
+                    remaining = limits.shard_rows;
+                }
+            }
+            break;
+        }
+        boundary = tx
+            .exec_first::<Row, _, _>(next.as_str(), (cut.to_mysql(), limits.shard_rows))
+            .await
+            .map_err(mysql_error)?;
     }
+    tx.rollback().await.map_err(mysql_error)?;
     Ok(cuts)
 }
 
@@ -770,6 +801,7 @@ async fn read_shard(
         .map_err(mysql_error)?;
     let mut chunks = Vec::new();
     let mut buffer = Vec::new();
+    let mut line = Vec::new();
     let mut chunk_rows = 0_u64;
     let mut rows_in_shard = 0_u64;
     let mut bytes_in_shard = 0_u64;
@@ -786,19 +818,23 @@ async fn read_shard(
         {
             return Err(err("snapshot_order_violation"));
         }
-        let committed_rows = total_rows.fetch_add(1, Ordering::SeqCst) + 1;
-        if limits.snapshot_max_rows > 0 && committed_rows > limits.snapshot_max_rows {
+        if limits.snapshot_max_rows > 0
+            && total_rows.fetch_add(1, Ordering::Relaxed) >= limits.snapshot_max_rows
+        {
             return Err(err("snapshot_quota_exceeded"));
         }
-        let mut line =
-            serde_json::to_vec(&Json::Object(record)).map_err(|_| err("invalid_source_data"))?;
+        line.clear();
+        serde_json::to_writer(&mut line, &record).map_err(|_| err("invalid_source_data"))?;
         if line.len() > limits.max_row_bytes {
             return Err(err("row_too_large"));
         }
         line.push(b'\n');
-        let committed_bytes =
-            total_bytes.fetch_add(line.len() as u64, Ordering::SeqCst) + line.len() as u64;
-        if limits.snapshot_max_bytes > 0 && committed_bytes > limits.snapshot_max_bytes {
+        if limits.snapshot_max_bytes > 0
+            && total_bytes
+                .fetch_add(line.len() as u64, Ordering::Relaxed)
+                .saturating_add(line.len() as u64)
+                > limits.snapshot_max_bytes
+        {
             return Err(err("snapshot_quota_exceeded"));
         }
         if chunk_rows > 0 && buffer.len().saturating_add(line.len()) > limits.batch_bytes {
