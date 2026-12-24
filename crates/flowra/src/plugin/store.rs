@@ -2,13 +2,17 @@ use super::manifest::{Manifest, PluginArtifact, PluginForm, PluginKind, PluginRu
 use super::package::{MAX_ARTIFACT_BYTES, Package, sha256_hex};
 use super::process::{Execution, Policy};
 use super::runtime::{self, validate_request};
+use crate::storage::SharedBackend;
 use flowra_native_runtime::NativeLimits;
 use flowra_plugin_sdk::{API_VERSION, MAX_REQUEST_BYTES, PluginError, Request};
+use flowra_store::{ExpectedRevision, ObjectKind, RecordMutation, RecordOrder, RecordWrite};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const APPLICATION_ID: i64 = 1_179_406_168;
@@ -48,8 +52,9 @@ impl PluginRecord {
 }
 
 pub(crate) struct PluginStore {
-    db: Connection,
+    db: Option<Connection>,
     root: PathBuf,
+    shared: Option<Arc<SharedBackend>>,
     production: bool,
     native_policy: Option<PathBuf>,
 }
@@ -149,11 +154,117 @@ impl PluginStore {
             _ => return Err("unsupported plugin catalog version"),
         }
         Ok(Self {
-            db,
+            db: Some(db),
             root: root.to_owned(),
+            shared: None,
             production: false,
             native_policy: None,
         })
+    }
+
+    pub fn open_shared(
+        shared: Arc<SharedBackend>,
+        cache_root: &Path,
+    ) -> Result<Self, &'static str> {
+        fs::create_dir_all(cache_root).map_err(|_| "cannot create plugin cache")?;
+        let metadata = fs::symlink_metadata(cache_root).map_err(|_| "cannot open plugin cache")?;
+        if !metadata.is_dir() {
+            return Err("plugin cache must be a directory");
+        }
+        Ok(Self {
+            db: None,
+            root: cache_root.to_owned(),
+            shared: Some(shared),
+            production: false,
+            native_policy: None,
+        })
+    }
+
+    fn local_db(&self) -> Result<&Connection, PluginError> {
+        self.db
+            .as_ref()
+            .ok_or_else(|| PluginError::new("catalog_backend_mismatch"))
+    }
+
+    fn shared_backend(&self) -> Result<&Arc<SharedBackend>, PluginError> {
+        self.shared
+            .as_ref()
+            .ok_or_else(|| PluginError::new("catalog_backend_mismatch"))
+    }
+
+    fn shared_key(id: &str, version: &str) -> String {
+        format!("{id}|{version}")
+    }
+
+    fn shared_record_to_plugin(value: Value) -> Result<PluginRecord, PluginError> {
+        let manifest: Manifest = serde_json::from_value(value["manifest"].clone())
+            .map_err(|_| PluginError::new("catalog_corrupt"))?;
+        let form: PluginForm = serde_json::from_value(value["form"].clone())
+            .map_err(|_| PluginError::new("catalog_corrupt"))?;
+        let digest = value["digest"]
+            .as_str()
+            .ok_or_else(|| PluginError::new("catalog_corrupt"))?
+            .to_owned();
+        let id = value["id"]
+            .as_str()
+            .ok_or_else(|| PluginError::new("catalog_corrupt"))?
+            .to_owned();
+        let version = value["version"]
+            .as_str()
+            .ok_or_else(|| PluginError::new("catalog_corrupt"))?
+            .to_owned();
+        if manifest.id != id || manifest.version != version {
+            return Err(PluginError::new("catalog_corrupt"));
+        }
+        Ok(PluginRecord {
+            artifact: PluginArtifact {
+                id,
+                version,
+                digest,
+            },
+            manifest,
+            form,
+            enabled: value["enabled"].as_bool().unwrap_or(false),
+            installed_at_ms: value["installedAtMs"].as_u64().unwrap_or(0),
+        })
+    }
+
+    fn shared_plugin_value(record: &PluginRecord) -> Result<Value, PluginError> {
+        Ok(serde_json::json!({
+            "id": record.artifact.id,
+            "version": record.artifact.version,
+            "digest": record.artifact.digest,
+            "manifest": record.manifest,
+            "form": record.form,
+            "enabled": record.enabled,
+            "installedAtMs": record.installed_at_ms,
+        }))
+    }
+
+    fn shared_list_all(&self) -> Result<Vec<flowra_store::Record>, PluginError> {
+        let shared = self.shared_backend()?;
+        const PAGE: u32 = 1000;
+        let mut result = Vec::new();
+        let mut offset = 0u64;
+        loop {
+            let page = shared
+                .list_records(
+                    "plugin.catalog",
+                    "",
+                    RecordOrder::OrdinalAscending,
+                    PAGE,
+                    offset,
+                )
+                .map_err(|_| PluginError::new("catalog_corrupt"))?;
+            let count = page.len();
+            result.extend(page);
+            if count < PAGE as usize {
+                return Ok(result);
+            }
+            offset = offset
+                .checked_add(count as u64)
+                .ok_or_else(|| PluginError::new("catalog_corrupt"))?;
+        }
     }
 
     pub fn set_native_policy(&mut self, path: PathBuf) {
@@ -195,8 +306,15 @@ impl PluginStore {
     }
 
     fn revision(&self) -> Result<u64, PluginError> {
-        let value: i64 = self
-            .db
+        if let Some(shared) = &self.shared {
+            return shared
+                .get_record("plugin.meta", "revision")
+                .map_err(|_| PluginError::new("catalog_corrupt"))?
+                .and_then(|record| record.value.as_u64())
+                .ok_or_else(|| PluginError::new("catalog_corrupt"));
+        }
+        let db = self.local_db()?;
+        let value: i64 = db
             .query_row("SELECT value FROM meta WHERE key='revision'", [], |row| {
                 row.get(0)
             })
@@ -240,8 +358,15 @@ impl PluginStore {
     }
 
     pub fn get(&self, id: &str, version: &str) -> Result<Option<PluginRecord>, PluginError> {
-        let row = self
-            .db
+        if let Some(shared) = &self.shared {
+            return shared
+                .get_record("plugin.catalog", &Self::shared_key(id, version))
+                .map_err(|_| PluginError::new("catalog_corrupt"))?
+                .map(|record| Self::shared_record_to_plugin(record.value))
+                .transpose();
+        }
+        let db = self.local_db()?;
+        let row = db
             .query_row(
                 "SELECT digest, record, enabled, installed_at_ms FROM plugins
                  WHERE id=?1 AND version=?2",
@@ -271,8 +396,22 @@ impl PluginStore {
     }
 
     pub fn list(&self) -> Result<Vec<PluginRecord>, PluginError> {
-        let mut statement = self
-            .db
+        if self.shared.is_some() {
+            let mut records: Vec<PluginRecord> = self
+                .shared_list_all()?
+                .into_iter()
+                .map(|record| Self::shared_record_to_plugin(record.value))
+                .collect::<Result<_, _>>()?;
+            records.sort_by(|left, right| {
+                left.artifact
+                    .id
+                    .cmp(&right.artifact.id)
+                    .then_with(|| left.artifact.version.cmp(&right.artifact.version))
+            });
+            return Ok(records);
+        }
+        let db = self.local_db()?;
+        let mut statement = db
             .prepare(
                 "SELECT id, version, digest, record, enabled, installed_at_ms
                  FROM plugins ORDER BY id, version",
@@ -311,6 +450,26 @@ impl PluginStore {
         digest: &str,
         format: ArtifactFormat,
     ) -> Result<Option<Vec<u8>>, PluginError> {
+        if let Some(shared) = &self.shared {
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            {
+                return Err(PluginError::new("invalid_digest"));
+            }
+            let limit = if format == ArtifactFormat::Native {
+                super::package::MAX_NATIVE_ARTIFACT_BYTES
+            } else {
+                MAX_ARTIFACT_BYTES
+            };
+            return match shared.get_object(ObjectKind::PluginPackage, digest) {
+                Ok(Some(bytes)) if bytes.len() as u64 <= limit => Ok(Some(bytes)),
+                Ok(Some(_)) => Err(PluginError::new("artifact_store_corrupt")),
+                Ok(None) => Ok(None),
+                Err(_) => Err(PluginError::new("artifact_store_corrupt")),
+            };
+        }
         let path = self.artifact_path(digest, format)?;
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
@@ -347,6 +506,20 @@ impl PluginStore {
         bytes: &[u8],
         format: ArtifactFormat,
     ) -> Result<(), PluginError> {
+        if let Some(shared) = &self.shared {
+            shared
+                .put_object(ObjectKind::PluginPackage, bytes)
+                .map_err(|_| PluginError::new("artifact_store_corrupt"))?;
+            let stored = shared
+                .get_object(ObjectKind::PluginPackage, digest)
+                .map_err(|_| PluginError::new("artifact_store_corrupt"))?
+                .ok_or_else(|| PluginError::new("artifact_store_corrupt"))?;
+            return if stored == bytes {
+                Ok(())
+            } else {
+                Err(PluginError::new("artifact_store_corrupt"))
+            };
+        }
         if let Some(existing) = self.read_verified_artifact(digest, format)? {
             if existing != bytes {
                 return Err(PluginError::new("artifact_store_corrupt"));
@@ -386,10 +559,166 @@ impl PluginStore {
         Ok(())
     }
 
+    fn install_shared(&mut self, package: Package) -> Result<(PluginRecord, bool), PluginError> {
+        let Package {
+            manifest,
+            form,
+            bytes,
+            digest,
+        } = package;
+        let shared = self.shared_backend()?.clone();
+        if let Some(existing) = self.get(&manifest.id, &manifest.version)? {
+            if existing.artifact.digest == digest
+                && existing.manifest == manifest
+                && existing.form == form
+            {
+                return Ok((existing, false));
+            }
+            return Err(PluginError::new("version_conflict"));
+        }
+        let format = ArtifactFormat::of(&manifest);
+        let max = if format == ArtifactFormat::Native {
+            super::package::MAX_NATIVE_ARTIFACT_BYTES
+        } else {
+            MAX_ARTIFACT_BYTES
+        };
+        if bytes.len() as u64 > max {
+            return Err(PluginError::new("artifact_too_large"));
+        }
+        self.write_artifact(&digest, &bytes, format)?;
+        let installed_at_ms = now_ms();
+        let record = PluginRecord {
+            artifact: manifest.artifact(&digest),
+            manifest,
+            form,
+            enabled: true,
+            installed_at_ms,
+        };
+        let value = Self::shared_plugin_value(&record)?;
+        for _ in 0..32 {
+            if self
+                .get(&record.artifact.id, &record.artifact.version)?
+                .is_some()
+            {
+                // A concurrent installer won the unique (id, version) slot.
+                let existing = self
+                    .get(&record.artifact.id, &record.artifact.version)?
+                    .ok_or_else(|| PluginError::new("catalog_busy"))?;
+                if existing.artifact.digest == record.artifact.digest
+                    && existing.manifest == record.manifest
+                    && existing.form == record.form
+                {
+                    return Ok((existing, false));
+                }
+                return Err(PluginError::new("version_conflict"));
+            }
+            if self.shared_list_all()?.len() >= MAX_VERSIONS {
+                return Err(PluginError::new("catalog_full"));
+            }
+            let meta = shared
+                .get_record("plugin.meta", "revision")
+                .map_err(|_| PluginError::new("catalog_busy"))?;
+            let next_revision = meta
+                .as_ref()
+                .and_then(|record| record.value.as_u64())
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| PluginError::new("catalog_busy"))?;
+            let writes = [
+                RecordMutation::Write(RecordWrite {
+                    scope: "plugin.catalog".into(),
+                    key: Self::shared_key(&record.artifact.id, &record.artifact.version),
+                    expected: ExpectedRevision::Missing,
+                    sort_key: installed_at_ms as i64,
+                    value: value.clone(),
+                }),
+                RecordMutation::Write(RecordWrite {
+                    scope: "plugin.meta".into(),
+                    key: "revision".into(),
+                    expected: meta
+                        .as_ref()
+                        .map(|record| ExpectedRevision::Revision(record.revision))
+                        .unwrap_or(ExpectedRevision::Missing),
+                    sort_key: 0,
+                    value: Value::from(next_revision),
+                }),
+            ];
+            match shared.mutate_records(&writes) {
+                Ok(_) => return Ok((record, true)),
+                Err(flowra_store::StoreError::Conflict(_))
+                | Err(flowra_store::StoreError::Fenced(_)) => continue,
+                Err(_) => return Err(PluginError::new("catalog_busy")),
+            }
+        }
+        Err(PluginError::new("catalog_busy"))
+    }
+
+    fn set_enabled_shared(
+        &mut self,
+        id: &str,
+        version: &str,
+        enabled: bool,
+    ) -> Result<PluginRecord, PluginError> {
+        let shared = self.shared_backend()?.clone();
+        for _ in 0..32 {
+            let Some(current) = self.get(id, version)? else {
+                return Err(PluginError::new("plugin_not_found"));
+            };
+            if current.enabled == enabled {
+                return Ok(current);
+            }
+            let stored = shared
+                .get_record("plugin.catalog", &Self::shared_key(id, version))
+                .map_err(|_| PluginError::new("catalog_busy"))?
+                .ok_or_else(|| PluginError::new("catalog_busy"))?;
+            let meta = shared
+                .get_record("plugin.meta", "revision")
+                .map_err(|_| PluginError::new("catalog_busy"))?;
+            let next_revision = meta
+                .as_ref()
+                .and_then(|record| record.value.as_u64())
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| PluginError::new("catalog_busy"))?;
+            let mut updated = current.clone();
+            updated.enabled = enabled;
+            let value = Self::shared_plugin_value(&updated)?;
+            let writes = [
+                RecordMutation::Write(RecordWrite {
+                    scope: "plugin.catalog".into(),
+                    key: Self::shared_key(id, version),
+                    expected: ExpectedRevision::Revision(stored.revision),
+                    sort_key: stored.sort_key,
+                    value,
+                }),
+                RecordMutation::Write(RecordWrite {
+                    scope: "plugin.meta".into(),
+                    key: "revision".into(),
+                    expected: meta
+                        .as_ref()
+                        .map(|record| ExpectedRevision::Revision(record.revision))
+                        .unwrap_or(ExpectedRevision::Missing),
+                    sort_key: 0,
+                    value: Value::from(next_revision),
+                }),
+            ];
+            match shared.mutate_records(&writes) {
+                Ok(_) => return Ok(updated),
+                Err(flowra_store::StoreError::Conflict(_))
+                | Err(flowra_store::StoreError::Fenced(_)) => continue,
+                Err(_) => return Err(PluginError::new("catalog_busy")),
+            }
+        }
+        Err(PluginError::new("catalog_busy"))
+    }
+
     /// Install an immutable `(id, version)` record. Reinstalling identical
     /// bytes is idempotent; changing the artifact or form for an existing
     /// version is rejected. Old versions stay installed and enabled.
     pub fn install(&mut self, package: Package) -> Result<(PluginRecord, bool), PluginError> {
+        if self.shared.is_some() {
+            return self.install_shared(package);
+        }
         let Package {
             manifest,
             form,
@@ -408,8 +737,8 @@ impl PluginStore {
             }
             return Err(PluginError::new("version_conflict"));
         }
-        let count: i64 = self
-            .db
+        let db = self.local_db()?;
+        let count: i64 = db
             .query_row("SELECT count(*) FROM plugins", [], |row| row.get(0))
             .map_err(|_| PluginError::new("catalog_corrupt"))?;
         if count >= MAX_VERSIONS as i64 {
@@ -425,8 +754,7 @@ impl PluginStore {
         };
         let record =
             serde_json::to_string(&stored).map_err(|_| PluginError::new("catalog_corrupt"))?;
-        let tx = self
-            .db
+        let tx = db
             .unchecked_transaction()
             .map_err(|_| PluginError::new("catalog_busy"))?;
         tx.execute(
@@ -460,14 +788,17 @@ impl PluginStore {
         version: &str,
         enabled: bool,
     ) -> Result<PluginRecord, PluginError> {
+        if self.shared.is_some() {
+            return self.set_enabled_shared(id, version, enabled);
+        }
         let mut record = self
             .get(id, version)?
             .ok_or_else(|| PluginError::new("plugin_not_found"))?;
         if record.enabled == enabled {
             return Ok(record);
         }
-        let tx = self
-            .db
+        let db = self.local_db()?;
+        let tx = db
             .unchecked_transaction()
             .map_err(|_| PluginError::new("catalog_busy"))?;
         tx.execute(

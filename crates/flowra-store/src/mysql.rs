@@ -30,6 +30,11 @@ use crate::metadata::{
     validate_json, validate_text,
 };
 use crate::object::{ObjectKind, canonical_json_sha256_hex, sha256_hex, validate_digest};
+use crate::records::{
+    ExpectedRevision, Record, RecordMutation, RecordOrder, RuntimeRecordsStore,
+    expected_revision_i64, record_list_window, record_order_clause, validate_record_key,
+    validate_record_mutations, validate_record_scope, validate_stored_record,
+};
 
 macro_rules! pos {
     ($($value:expr),* $(,)?) => {
@@ -171,7 +176,26 @@ const V2_UP: &[&str] = &[concat!(
 
 const V2_DOWN: &[&str] = &["DROP TABLE IF EXISTS flowra_object_refs"];
 
-static MIGRATIONS: [Migration; 2] = [
+const V3_UP: &[&str] = &[concat!(
+    "CREATE TABLE IF NOT EXISTS flowra_runtime_records (",
+    " scope VARBINARY(128) NOT NULL,",
+    " `key` VARBINARY(512) NOT NULL,",
+    " ordinal BIGINT NOT NULL AUTO_INCREMENT,",
+    " revision BIGINT NOT NULL,",
+    " sort_key BIGINT NOT NULL,",
+    " `value` JSON NOT NULL,",
+    " updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),",
+    " PRIMARY KEY (scope, `key`),",
+    " UNIQUE KEY flowra_runtime_records_ordinal_uq (ordinal),",
+    " KEY flowra_runtime_records_scope_ordinal_idx (scope, ordinal),",
+    " KEY flowra_runtime_records_scope_sort_idx (scope, sort_key DESC, `key` ASC),",
+    " CONSTRAINT flowra_runtime_records_revision_chk CHECK (revision >= 1)",
+    ") ENGINE=InnoDB"
+)];
+
+const V3_DOWN: &[&str] = &["DROP TABLE IF EXISTS flowra_runtime_records"];
+
+static MIGRATIONS: [Migration; 3] = [
     Migration {
         version: 1,
         name: "base_metadata",
@@ -183,6 +207,12 @@ static MIGRATIONS: [Migration; 2] = [
         name: "content_addressed_object_refs",
         up: V2_UP,
         down: V2_DOWN,
+    },
+    Migration {
+        version: 3,
+        name: "runtime_records",
+        up: V3_UP,
+        down: V3_DOWN,
     },
 ];
 
@@ -1280,6 +1310,281 @@ impl MetadataStore for MySqlMetadataStore {
     }
 }
 
+const RUNTIME_RECORD_COLUMNS: &str = "scope, `key`, revision, sort_key, `value`";
+
+/// Runtime document records stored in MySQL 8 (schema v3).
+///
+/// Each mutation batch is one InnoDB transaction. `scope` and `key` use
+/// `VARBINARY`, so lookups and ordering are byte-wise and case-sensitive.
+/// Optimistic concurrency comes from the primary key (see the atomic
+/// `ON DUPLICATE KEY UPDATE` for `Any`), conditional `UPDATE`/`DELETE`
+/// predicates and row locks; no process-local lock is involved.
+#[async_trait]
+impl RuntimeRecordsStore for MySqlMetadataStore {
+    async fn get_record(&self, scope: &str, key: &str) -> Result<Option<Record>, StoreError> {
+        if self.schema_version().await? < 3 {
+            return Err(StoreError::UnsupportedVersion(
+                "metadata schema is older than required v3; run migrate_to(3)".to_string(),
+            ));
+        }
+        validate_record_scope(scope)?;
+        validate_record_key(key)?;
+        let mut conn = self.conn().await?;
+        let row = conn
+            .exec_first::<Row, _, _>(
+                &format!(
+                    "SELECT {RUNTIME_RECORD_COLUMNS} FROM flowra_runtime_records \
+                     WHERE scope = ? AND `key` = ?"
+                ),
+                pos!(scope, key),
+            )
+            .await
+            .map_err(db_error)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let record = runtime_record_from_row(&row)?;
+        validate_stored_record(&record, scope, Some(key), None)?;
+        Ok(Some(record))
+    }
+
+    async fn list_records(
+        &self,
+        scope: &str,
+        prefix: &str,
+        order: RecordOrder,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<Record>, StoreError> {
+        if self.schema_version().await? < 3 {
+            return Err(StoreError::UnsupportedVersion(
+                "metadata schema is older than required v3; run migrate_to(3)".to_string(),
+            ));
+        }
+        let Some((limit, offset)) = record_list_window(scope, prefix, limit, offset)? else {
+            return Ok(Vec::new());
+        };
+        let mut conn = self.conn().await?;
+        let sql = format!(
+            "SELECT {RUNTIME_RECORD_COLUMNS} FROM flowra_runtime_records \
+             WHERE scope = ? AND LEFT(`key`, ?) = CAST(? AS BINARY) \
+             ORDER BY {} LIMIT ? OFFSET ?",
+            record_order_clause(order, "`key`")
+        );
+        let rows = conn
+            .exec::<Row, _, _>(
+                &sql,
+                pos!(scope, prefix.len() as i64, prefix, limit, offset),
+            )
+            .await
+            .map_err(db_error)?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let record = runtime_record_from_row(row)?;
+            validate_stored_record(&record, scope, None, Some(prefix))?;
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    async fn mutate_records(
+        &self,
+        mutations: &[RecordMutation],
+    ) -> Result<Vec<Option<Record>>, StoreError> {
+        if self.schema_version().await? < 3 {
+            return Err(StoreError::UnsupportedVersion(
+                "metadata schema is older than required v3; run migrate_to(3)".to_string(),
+            ));
+        }
+        validate_record_mutations(mutations)?;
+        let mut tx = self.transaction().await?;
+        let mut results = Vec::with_capacity(mutations.len());
+        for mutation in mutations {
+            match mutation {
+                RecordMutation::Write(write) => {
+                    let record = match write.expected {
+                        ExpectedRevision::Any => {
+                            tx.exec_drop(
+                                "INSERT INTO flowra_runtime_records \
+                                 (scope, `key`, revision, sort_key, `value`) \
+                                 VALUES (?, ?, 1, ?, ?) \
+                                 ON DUPLICATE KEY UPDATE \
+                                    revision = revision + 1, \
+                                    sort_key = VALUES(sort_key), \
+                                    `value` = VALUES(`value`), \
+                                    updated_at = CURRENT_TIMESTAMP(3)",
+                                pos!(
+                                    write.scope.as_str(),
+                                    write.key.as_str(),
+                                    write.sort_key,
+                                    json_param(&write.value)
+                                ),
+                            )
+                            .await
+                            .map_err(db_error)?;
+                            select_runtime_record_mysql(&mut tx, &write.scope, &write.key).await?
+                        }
+                        ExpectedRevision::Missing => {
+                            let inserted = tx
+                                .exec_drop(
+                                    "INSERT INTO flowra_runtime_records \
+                                     (scope, `key`, revision, sort_key, `value`) \
+                                     VALUES (?, ?, 1, ?, ?)",
+                                    pos!(
+                                        write.scope.as_str(),
+                                        write.key.as_str(),
+                                        write.sort_key,
+                                        json_param(&write.value)
+                                    ),
+                                )
+                                .await;
+                            if let Err(error) = inserted {
+                                if is_duplicate(&error) {
+                                    let _ = tx.rollback().await;
+                                    return Err(StoreError::Conflict(format!(
+                                        "runtime record {}/{} already exists",
+                                        write.scope, write.key
+                                    )));
+                                }
+                                return Err(db_error(error));
+                            }
+                            select_runtime_record_mysql(&mut tx, &write.scope, &write.key).await?
+                        }
+                        ExpectedRevision::Revision(expected) => {
+                            let Some(expected) = expected_revision_i64(expected) else {
+                                let _ = tx.rollback().await;
+                                return Err(StoreError::Fenced(format!(
+                                    "runtime record {}/{} cannot match expected revision {expected}",
+                                    write.scope, write.key
+                                )));
+                            };
+                            let result = tx
+                                .exec_iter(
+                                    "UPDATE flowra_runtime_records SET \
+                                        revision = revision + 1, sort_key = ?, `value` = ?, \
+                                        updated_at = CURRENT_TIMESTAMP(3) \
+                                     WHERE scope = ? AND `key` = ? AND revision = ?",
+                                    pos!(
+                                        write.sort_key,
+                                        json_param(&write.value),
+                                        write.scope.as_str(),
+                                        write.key.as_str(),
+                                        expected
+                                    ),
+                                )
+                                .await
+                                .map_err(db_error)?;
+                            if affected_rows(result).await? != 1 {
+                                let _ = tx.rollback().await;
+                                return Err(StoreError::Fenced(format!(
+                                    "runtime record {}/{} does not match expected revision {expected}",
+                                    write.scope, write.key
+                                )));
+                            }
+                            select_runtime_record_mysql(&mut tx, &write.scope, &write.key).await?
+                        }
+                    };
+                    validate_stored_record(&record, &write.scope, Some(&write.key), None)?;
+                    results.push(Some(record));
+                }
+                RecordMutation::Delete(delete) => {
+                    match delete.expected {
+                        ExpectedRevision::Any => {
+                            tx.exec_drop(
+                                "DELETE FROM flowra_runtime_records \
+                                 WHERE scope = ? AND `key` = ?",
+                                pos!(delete.scope.as_str(), delete.key.as_str()),
+                            )
+                            .await
+                            .map_err(db_error)?;
+                        }
+                        ExpectedRevision::Revision(expected) => {
+                            let Some(expected) = expected_revision_i64(expected) else {
+                                let _ = tx.rollback().await;
+                                return Err(StoreError::Fenced(format!(
+                                    "runtime record {}/{} cannot match expected revision {expected}",
+                                    delete.scope, delete.key
+                                )));
+                            };
+                            let result = tx
+                                .exec_iter(
+                                    "DELETE FROM flowra_runtime_records \
+                                     WHERE scope = ? AND `key` = ? AND revision = ?",
+                                    pos!(delete.scope.as_str(), delete.key.as_str(), expected),
+                                )
+                                .await
+                                .map_err(db_error)?;
+                            if affected_rows(result).await? != 1 {
+                                let _ = tx.rollback().await;
+                                return Err(StoreError::Fenced(format!(
+                                    "runtime record {}/{} does not match expected revision \
+                                     {expected} for delete",
+                                    delete.scope, delete.key
+                                )));
+                            }
+                        }
+                        ExpectedRevision::Missing => {
+                            let _ = tx.rollback().await;
+                            return Err(StoreError::InvalidInput(
+                                "runtime record delete requires ExpectedRevision::Any or Revision, \
+                                 not Missing"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                    results.push(None);
+                }
+            }
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(results)
+    }
+}
+
+async fn select_runtime_record_mysql(
+    tx: &mut mysql_async::Transaction<'_>,
+    scope: &str,
+    key: &str,
+) -> Result<Record, StoreError> {
+    let row = tx
+        .exec_first::<Row, _, _>(
+            &format!(
+                "SELECT {RUNTIME_RECORD_COLUMNS} FROM flowra_runtime_records \
+                 WHERE scope = ? AND `key` = ?"
+            ),
+            pos!(scope, key),
+        )
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| StoreError::Database("written runtime record not found".to_string()))?;
+    runtime_record_from_row(&row)
+}
+
+fn runtime_record_from_row(row: &Row) -> Result<Record, StoreError> {
+    let scope = text_col(row, 0, "scope")?;
+    let key = text_col(row, 1, "key")?;
+    let revision_raw = i64_col(row, 2, "revision")?;
+    let revision = u64::try_from(revision_raw).map_err(|_| {
+        StoreError::Corrupt(format!(
+            "runtime record {scope}/{key} has a negative revision"
+        ))
+    })?;
+    if revision == 0 {
+        return Err(StoreError::Corrupt(format!(
+            "runtime record {scope}/{key} has revision 0"
+        )));
+    }
+    let sort_key = i64_col(row, 3, "sort_key")?;
+    let value = json_col(row, 4, "value")?;
+    Ok(Record {
+        scope,
+        key,
+        revision,
+        sort_key,
+        value,
+    })
+}
+
 fn validate_mysql_config(config: &MySqlConfig) -> Result<(), StoreError> {
     if config.host.is_empty()
         || config.host.len() > 255
@@ -1735,6 +2040,14 @@ async fn migrate_locked(conn: &mut Conn, target: i64) -> Result<i64, StoreError>
             for statement in migration.up {
                 conn.query_drop(*statement).await.map_err(db_error)?;
             }
+        } else if migration.version > 2 {
+            // v3 -> v2 drops only the runtime-record table. MySQL DDL commits
+            // implicitly, so run it before the metadata transaction; the DROP
+            // is idempotent and a retry after an interruption completes the
+            // remaining metadata step.
+            for statement in migration.down {
+                conn.query_drop(*statement).await.map_err(db_error)?;
+            }
         }
         // DDL commits implicitly. The history and the singleton must always
         // move together, including on 0 -> 2 interrupted between steps.
@@ -1750,11 +2063,13 @@ async fn migrate_locked(conn: &mut Conn, target: i64) -> Result<i64, StoreError>
             .await
             .map_err(db_error)?;
         } else {
-            // v2 -> v1. Clear references in the same transaction, so a
-            // crash before DROP cannot resurrect them during re-upgrade.
-            tx.query_drop("DELETE FROM flowra_object_refs")
-                .await
-                .map_err(db_error)?;
+            if migration.version == 2 {
+                // v2 -> v1. Clear references in the same transaction, so a
+                // crash before DROP cannot resurrect them during re-upgrade.
+                tx.query_drop("DELETE FROM flowra_object_refs")
+                    .await
+                    .map_err(db_error)?;
+            }
             tx.exec_drop(
                 "DELETE FROM flowra_schema_migrations WHERE version = ?",
                 pos!(migration.version),
@@ -1801,11 +2116,19 @@ mod tests {
         assert_eq!(first.len(), 64);
         assert_eq!(first, MIGRATIONS[0].checksum());
         assert_ne!(first, MIGRATIONS[1].checksum());
+        assert_ne!(first, MIGRATIONS[2].checksum());
+        assert_ne!(MIGRATIONS[1].checksum(), MIGRATIONS[2].checksum());
         assert!(
             MIGRATIONS[0]
                 .up
                 .iter()
                 .any(|sql| sql.contains("flowra_run_fences"))
+        );
+        assert!(
+            MIGRATIONS[2]
+                .up
+                .iter()
+                .any(|sql| sql.contains("flowra_runtime_records"))
         );
     }
 

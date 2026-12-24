@@ -128,6 +128,81 @@ fn error_code<T>(result: Result<T, EngineError>) -> &'static str {
 }
 
 #[test]
+fn shared_checkpoint_switches_coordinators_clears_cache_and_fences_old_generation() {
+    let backend = crate::storage::test_support::memory_backend();
+    let cache = tempfile::tempdir().unwrap();
+    let mut first =
+        CheckpointCoordinator::open_shared(backend.clone(), cache.path().join("coord-one"))
+            .unwrap();
+    open_run(&mut first, "orders-run");
+    let mut second =
+        CheckpointCoordinator::open_shared(backend.clone(), cache.path().join("coord-two"))
+            .unwrap();
+    assert_eq!(
+        second.run_detail("orders-run").unwrap()["currentGeneration"],
+        1
+    );
+    second.start_checkpoint("orders-run", 1, 10).unwrap();
+    let digest = prepare_all(
+        &mut first,
+        "orders-run",
+        1,
+        1,
+        42,
+        &json!({"binlog": "file.000001", "pos": 120}),
+        &json!({"transaction": "tx-1"}),
+    );
+    let (decision, created) = second.resolve_checkpoint("orders-run", 1, 1, 30).unwrap();
+    assert!(created);
+    assert_eq!(decision["state"], "committed");
+    assert_eq!(decision["decision"], "commit");
+    let ack = first
+        .ack_output("orders-run", 1, "orders-run:1:out", "committed", 31)
+        .unwrap();
+    assert_eq!(ack["state"], "committed");
+    assert_eq!(ack["alreadyAcknowledged"], false);
+
+    second.start_checkpoint("orders-run", 1, 40).unwrap();
+    upload(
+        &mut first,
+        "orders-run",
+        1,
+        2,
+        "agg",
+        state_snapshot(99, Some(99)),
+    );
+    let recovery = second.recover("orders-run", 50).unwrap();
+    assert_eq!(recovery["action"], "rollback");
+    assert_eq!(recovery["abortedCheckpointId"], 2);
+    assert_eq!(recovery["generation"], 2);
+    assert_eq!(recovery["restore"]["checkpointId"], 1);
+    assert_eq!(recovery["restore"]["positions"][0]["position"]["pos"], 120);
+    assert_eq!(
+        error_code(first.prepare_source("orders-run", 1, 2, "src", json!({"pos": 1}), 51)),
+        "stale_generation"
+    );
+
+    // Each coordinator's local cache is disposable. A fresh coordinator
+    // reading only shared records and objects still sees the committed
+    // decision, manifest and verified snapshot.
+    drop(first);
+    drop(second);
+    fs::remove_dir_all(cache.path()).unwrap();
+    fs::create_dir_all(cache.path()).unwrap();
+    let fresh =
+        CheckpointCoordinator::open_shared(backend, cache.path().join("coord-three")).unwrap();
+    let detail = fresh.checkpoint_detail("orders-run", 1).unwrap();
+    assert_eq!(detail["state"], "committed");
+    assert_eq!(detail["manifestDigest"].as_str().unwrap().len(), 64);
+    let snapshot = fresh.snapshot_detail(&digest).unwrap();
+    assert_eq!(snapshot["digest"], digest);
+    assert!(snapshot["state"].is_object());
+    let run = fresh.run_detail("orders-run").unwrap();
+    assert_eq!(run["currentGeneration"], 2);
+    assert_eq!(run["lastCommittedCheckpoint"], 1);
+}
+
+#[test]
 fn run_lifecycle_persists_positions_snapshots_handles_and_deterministic_decision() {
     let mut fx = Fixture::new();
     open_run(&mut fx.coordinator, "orders-run");

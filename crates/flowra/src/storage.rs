@@ -1,0 +1,887 @@
+//! Shared production storage for P02b.
+//!
+//! All authoritative state is reached through `flowra-store` contracts:
+//! versioned metadata documents in PostgreSQL/MySQL and immutable
+//! content-addressed objects in S3-compatible storage. Local files are only
+//! bounded, rebuildable caches.
+
+use flowra_security::Mode;
+use flowra_security::vault::{SecretVault, load_key_file};
+use flowra_store::{
+    CacheConfig, CachedObjectStore, METADATA_LATEST_SCHEMA, MetadataStore, MySqlConfig,
+    MySqlMetadataStore, MySqlSslMode, ObjectKind, ObjectStore, PgConfig, PgMetadataStore,
+    PgSslMode, Record, RecordOrder, RuntimeRecordsStore, S3Config, S3ObjectStore, StoreError,
+};
+use serde::Deserialize;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+const DEFAULT_MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
+const DEFAULT_MULTIPART_THRESHOLD: u64 = 8 * 1024 * 1024;
+const DEFAULT_PART_SIZE: u64 = 8 * 1024 * 1024;
+const DEFAULT_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SslMode {
+    #[default]
+    VerifyFull,
+    Disable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum MetadataBackend {
+    Postgres,
+    Mysql,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MetadataSettings {
+    pub backend: MetadataBackend,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub database: String,
+    pub password_secret: String,
+    #[serde(default)]
+    pub ssl_mode: SslMode,
+    #[serde(default)]
+    pub ca_cert: Option<PathBuf>,
+    #[serde(default)]
+    pub server_name: Option<String>,
+    #[serde(default = "default_timeout")]
+    pub connect_timeout_ms: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "backend", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum ObjectsSettings {
+    S3 {
+        endpoint: String,
+        region: String,
+        bucket: String,
+        #[serde(default)]
+        prefix: Option<String>,
+        access_key_secret: String,
+        secret_key_secret: String,
+        #[serde(default)]
+        session_token_secret: Option<String>,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default = "default_max_object")]
+        max_object_bytes: u64,
+        #[serde(default = "default_multipart")]
+        multipart_threshold: u64,
+        #[serde(default = "default_part")]
+        part_size: u64,
+        #[serde(default = "default_timeout")]
+        request_timeout_ms: u64,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Settings {
+    pub metadata: MetadataSettings,
+    pub objects: ObjectsSettings,
+    pub vault: PathBuf,
+    #[serde(default)]
+    pub vault_key_file: Option<PathBuf>,
+    #[serde(default)]
+    pub cache_dir: Option<PathBuf>,
+    #[serde(default = "default_cache_bytes")]
+    pub cache_max_bytes: u64,
+    /// Explicitly advance an older shared metadata schema to the version
+    /// compiled into this runtime. Never downgrades a newer schema.
+    #[serde(default)]
+    pub migrate: bool,
+}
+
+fn default_timeout() -> u64 {
+    DEFAULT_TIMEOUT_MS
+}
+
+fn default_max_object() -> u64 {
+    DEFAULT_MAX_OBJECT_BYTES
+}
+
+fn default_multipart() -> u64 {
+    DEFAULT_MULTIPART_THRESHOLD
+}
+
+fn default_part() -> u64 {
+    DEFAULT_PART_SIZE
+}
+
+fn default_cache_bytes() -> u64 {
+    DEFAULT_CACHE_BYTES
+}
+
+fn bounded_relative(path: &Path, field: &str) -> Result<(), String> {
+    if path.as_os_str().is_empty()
+        || path == Path::new(":memory:")
+        || path.components().count() > 8
+        || path.is_absolute()
+    {
+        return Err(format!("storage.{field} must be a bounded relative path"));
+    }
+    Ok(())
+}
+
+fn validate_secret_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err("storage secret name is invalid".into());
+    }
+    Ok(())
+}
+
+impl Settings {
+    pub fn validate(&self, base: &Path, mode: Mode) -> Result<(), String> {
+        bounded_relative(&self.vault, "vault")?;
+        if let Some(path) = &self.vault_key_file {
+            bounded_relative(path, "vaultKeyFile")?;
+        }
+        if self.cache_max_bytes == 0 || self.cache_max_bytes > 16 * 1024 * 1024 * 1024 {
+            return Err("storage.cacheMaxBytes must be in 1..=16 GiB".into());
+        }
+        if let Some(path) = &self.cache_dir {
+            bounded_relative(path, "cacheDir")?;
+        }
+        let metadata = &self.metadata;
+        flowra_security::validate_remote_host(&metadata.host, mode, mode == Mode::Development)?;
+        if metadata.port == 0 {
+            return Err("storage.metadata.port must be non-zero".into());
+        }
+        if !(1..=300_000).contains(&metadata.connect_timeout_ms) {
+            return Err("storage.metadata.connectTimeoutMs is out of range".into());
+        }
+        validate_secret_name(&metadata.password_secret)?;
+        if let Some(ca) = &metadata.ca_cert {
+            bounded_relative(ca, "metadata.caCert")?;
+        }
+        if mode.is_production() && metadata.ssl_mode != SslMode::VerifyFull {
+            return Err("production shared metadata requires TLS verification".into());
+        }
+        if metadata.backend == MetadataBackend::Mysql
+            && metadata.ssl_mode == SslMode::VerifyFull
+            && (metadata.ca_cert.is_none() || metadata.server_name.is_none())
+        {
+            return Err("MySQL TLS requires caCert and serverName".into());
+        }
+        if metadata.backend == MetadataBackend::Postgres
+            && metadata.ca_cert.is_some()
+            && metadata
+                .ca_cert
+                .as_ref()
+                .is_some_and(|path| !base.join(path).is_file())
+        {
+            return Err("storage.metadata.caCert file is missing".into());
+        }
+        match &self.objects {
+            ObjectsSettings::S3 {
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                access_key_secret,
+                secret_key_secret,
+                session_token_secret,
+                allow_insecure_http,
+                max_object_bytes,
+                multipart_threshold,
+                part_size,
+                request_timeout_ms,
+            } => {
+                if endpoint.is_empty() || endpoint.len() > 512 || endpoint.contains('@') {
+                    return Err("storage.objects.endpoint is invalid".into());
+                }
+                if region.is_empty() || region.len() > 64 {
+                    return Err("storage.objects.region is invalid".into());
+                }
+                if bucket.is_empty() || bucket.len() > 63 || !bucket.is_ascii() {
+                    return Err("storage.objects.bucket is invalid".into());
+                }
+                if let Some(prefix) = prefix {
+                    flowra_store::object::validate_prefix(prefix)
+                        .map_err(|_| "storage.objects.prefix is invalid".to_string())?;
+                }
+                validate_secret_name(access_key_secret)?;
+                validate_secret_name(secret_key_secret)?;
+                if let Some(name) = session_token_secret {
+                    validate_secret_name(name)?;
+                }
+                if *allow_insecure_http && mode.is_production() {
+                    return Err("production object storage requires HTTPS".into());
+                }
+                if !endpoint.starts_with("https://") && !*allow_insecure_http {
+                    return Err("object storage endpoint requires HTTPS".into());
+                }
+                if *max_object_bytes == 0 || *max_object_bytes > 16 * 1024 * 1024 * 1024 {
+                    return Err("storage.objects.maxObjectBytes is out of range".into());
+                }
+                if *multipart_threshold == 0
+                    || *multipart_threshold > *max_object_bytes
+                    || *part_size < 5 * 1024 * 1024
+                    || *part_size > *max_object_bytes
+                {
+                    return Err("storage.objects multipart limits are invalid".into());
+                }
+                if !(1..=300_000).contains(request_timeout_ms) {
+                    return Err("storage.objects.requestTimeoutMs is out of range".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct SharedBackend {
+    runtime: tokio::runtime::Runtime,
+    metadata: Arc<dyn RuntimeRecordsStore>,
+    objects: Arc<dyn ObjectStore>,
+}
+
+impl std::fmt::Debug for SharedBackend {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SharedBackend")
+            .field("schemaVersion", &METADATA_LATEST_SCHEMA)
+            .finish_non_exhaustive()
+    }
+}
+
+fn store_error(error: StoreError) -> String {
+    error.to_string()
+}
+
+impl SharedBackend {
+    fn blocking<R: Send>(
+        &self,
+        operation: impl FnOnce(&tokio::runtime::Runtime) -> Result<R, StoreError> + Send,
+    ) -> Result<R, StoreError> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // Worker control handlers run inside the control runtime while
+            // management handlers run on plain threads. A nested Runtime::
+            // block_on is rejected by Tokio, so hop to a short-lived blocking
+            // thread that owns no ambient runtime and drives the dedicated
+            // storage runtime. The storage runtime itself stays reusable.
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| operation(&self.runtime))
+                    .join()
+                    .unwrap_or_else(|_| {
+                        Err(StoreError::Unavailable("storage operation panicked".into()))
+                    })
+            })
+        } else {
+            operation(&self.runtime)
+        }
+    }
+
+    pub fn open(
+        settings: &Settings,
+        base: &Path,
+        mode: Mode,
+        management: Option<&crate::management::Settings>,
+    ) -> Result<Self, String> {
+        settings.validate(base, mode)?;
+        let key_path = if let Some(path) = &settings.vault_key_file {
+            base.join(path)
+        } else if let Some(path) =
+            std::env::var_os("FLOWRA_STORAGE_VAULT_KEY_FILE").filter(|value| !value.is_empty())
+        {
+            PathBuf::from(path)
+        } else if let Some(path) = management.and_then(|settings| settings.vault_key_file.as_ref())
+        {
+            base.join(path)
+        } else if let Some(path) =
+            std::env::var_os("FLOWRA_VAULT_KEY_FILE").filter(|value| !value.is_empty())
+        {
+            PathBuf::from(path)
+        } else {
+            return Err("shared storage requires an external vault key file".into());
+        };
+        let key =
+            load_key_file(&key_path).map_err(|_| "cannot load storage vault key".to_owned())?;
+        let vault = SecretVault::open(&base.join(&settings.vault), &key)
+            .map_err(|_| "cannot open storage encrypted vault".to_owned())?;
+        let secret = |name: &str| -> Result<String, String> {
+            vault
+                .get(name)
+                .map_err(|_| format!("missing or invalid storage secret '{name}'"))?
+                .as_str()
+                .map(str::to_owned)
+                .map_err(|_| format!("storage secret '{name}' is not valid UTF-8"))
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|_| "cannot start shared storage runtime".to_owned())?;
+        let password = secret(&settings.metadata.password_secret)?;
+        let metadata: Arc<dyn RuntimeRecordsStore> = match settings.metadata.backend {
+            MetadataBackend::Postgres => {
+                let mut config = PgConfig::new(
+                    &settings.metadata.host,
+                    settings.metadata.port,
+                    &settings.metadata.user,
+                    password,
+                    &settings.metadata.database,
+                );
+                config.connect_timeout_ms = settings.metadata.connect_timeout_ms;
+                config.application_name = "flowra-runtime".into();
+                match settings.metadata.ssl_mode {
+                    SslMode::VerifyFull => {
+                        config.ssl_mode = PgSslMode::VerifyFull;
+                        if let Some(path) = &settings.metadata.ca_cert {
+                            config.ca_cert_pem = Some(
+                                fs::read_to_string(base.join(path))
+                                    .map_err(|_| "cannot read storage metadata CA".to_owned())?,
+                            );
+                        }
+                    }
+                    SslMode::Disable => {
+                        if mode.is_production() {
+                            return Err("production metadata TLS cannot be disabled".into());
+                        }
+                        config.ssl_mode = PgSslMode::Disable;
+                    }
+                }
+                let mut store = runtime
+                    .block_on(PgMetadataStore::connect(&config))
+                    .map_err(store_error)?;
+                let schema = runtime
+                    .block_on(MetadataStore::schema_version(&store))
+                    .map_err(store_error)?;
+                if schema > METADATA_LATEST_SCHEMA {
+                    return Err("shared metadata schema is newer than this runtime".into());
+                }
+                if schema < METADATA_LATEST_SCHEMA && settings.migrate {
+                    runtime
+                        .block_on(MetadataStore::migrate_to(
+                            &mut store,
+                            METADATA_LATEST_SCHEMA,
+                        ))
+                        .map_err(store_error)?;
+                }
+                if schema < METADATA_LATEST_SCHEMA && !settings.migrate {
+                    return Err(format!(
+                        "shared metadata schema is behind v{METADATA_LATEST_SCHEMA}; run controlled migration first"
+                    ));
+                }
+                Arc::new(store)
+            }
+            MetadataBackend::Mysql => {
+                let mut config = MySqlConfig::new(
+                    &settings.metadata.host,
+                    settings.metadata.port,
+                    &settings.metadata.user,
+                    password,
+                    &settings.metadata.database,
+                );
+                config.connect_timeout_ms = settings.metadata.connect_timeout_ms;
+                match settings.metadata.ssl_mode {
+                    SslMode::VerifyFull => {
+                        let ca = settings
+                            .metadata
+                            .ca_cert
+                            .as_ref()
+                            .ok_or("MySQL TLS requires caCert")?;
+                        let name = settings
+                            .metadata
+                            .server_name
+                            .as_ref()
+                            .ok_or("MySQL TLS requires serverName")?;
+                        config.ssl_mode = MySqlSslMode::VerifyFull;
+                        config.root_ca = Some(base.join(ca));
+                        config.server_name = Some(name.clone());
+                    }
+                    SslMode::Disable => {
+                        if mode.is_production() {
+                            return Err("production metadata TLS cannot be disabled".into());
+                        }
+                        config.ssl_mode = MySqlSslMode::Disable;
+                    }
+                }
+                let mut store = runtime
+                    .block_on(MySqlMetadataStore::connect(&config))
+                    .map_err(store_error)?;
+                let schema = runtime
+                    .block_on(MetadataStore::schema_version(&store))
+                    .map_err(store_error)?;
+                if schema > METADATA_LATEST_SCHEMA {
+                    return Err("shared metadata schema is newer than this runtime".into());
+                }
+                if schema < METADATA_LATEST_SCHEMA && settings.migrate {
+                    runtime
+                        .block_on(MetadataStore::migrate_to(
+                            &mut store,
+                            METADATA_LATEST_SCHEMA,
+                        ))
+                        .map_err(store_error)?;
+                }
+                if schema < METADATA_LATEST_SCHEMA && !settings.migrate {
+                    return Err(format!(
+                        "shared metadata schema is behind v{METADATA_LATEST_SCHEMA}; run controlled migration first"
+                    ));
+                }
+                Arc::new(store)
+            }
+        };
+        let objects: Arc<dyn ObjectStore> = match &settings.objects {
+            ObjectsSettings::S3 {
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                access_key_secret,
+                secret_key_secret,
+                session_token_secret,
+                allow_insecure_http,
+                max_object_bytes,
+                multipart_threshold,
+                part_size,
+                request_timeout_ms,
+            } => {
+                let access_key = secret(access_key_secret)?;
+                let secret_key = secret(secret_key_secret)?;
+                let session_token = session_token_secret
+                    .as_ref()
+                    .map(|name| secret(name))
+                    .transpose()?;
+                let mut config = S3Config::new(
+                    endpoint.clone(),
+                    region.clone(),
+                    bucket.clone(),
+                    access_key,
+                    secret_key,
+                );
+                config.prefix = prefix.clone();
+                config.session_token = session_token;
+                config.allow_insecure_http = *allow_insecure_http;
+                config.max_object_bytes = *max_object_bytes;
+                config.multipart_threshold = *multipart_threshold as usize;
+                config.part_size = *part_size as usize;
+                config.request_timeout_ms = *request_timeout_ms;
+                config.retry = flowra_store::RetryPolicy {
+                    max_attempts: 4,
+                    base_delay_ms: 100,
+                    max_delay_ms: 2_000,
+                };
+                let raw = S3ObjectStore::new(config).map_err(store_error)?;
+                let cache_dir = settings
+                    .cache_dir
+                    .as_ref()
+                    .map(|path| base.join(path))
+                    .unwrap_or_else(|| base.join("storage-cache"));
+                let cached = runtime
+                    .block_on(CachedObjectStore::new(
+                        raw,
+                        CacheConfig {
+                            directory: cache_dir,
+                            max_bytes: settings.cache_max_bytes,
+                        },
+                    ))
+                    .map_err(store_error)?;
+                Arc::new(cached)
+            }
+        };
+        Ok(Self {
+            runtime,
+            metadata,
+            objects,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(
+        metadata: Arc<dyn RuntimeRecordsStore>,
+        objects: Arc<dyn ObjectStore>,
+    ) -> Result<Self, String> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|_| "cannot start shared storage runtime".to_owned())?;
+        Ok(Self {
+            runtime,
+            metadata,
+            objects,
+        })
+    }
+
+    pub fn get_record(&self, scope: &str, key: &str) -> Result<Option<Record>, String> {
+        self.blocking(|runtime| runtime.block_on(self.metadata.get_record(scope, key)))
+            .map_err(store_error)
+    }
+
+    pub fn list_records(
+        &self,
+        scope: &str,
+        prefix: &str,
+        order: RecordOrder,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<Record>, String> {
+        self.blocking(|runtime| {
+            runtime.block_on(
+                self.metadata
+                    .list_records(scope, prefix, order, limit, offset),
+            )
+        })
+        .map_err(store_error)
+    }
+
+    pub fn mutate_records(
+        &self,
+        mutations: &[flowra_store::RecordMutation],
+    ) -> Result<Vec<Option<Record>>, StoreError> {
+        self.blocking(|runtime| runtime.block_on(self.metadata.mutate_records(mutations)))
+    }
+
+    pub fn put_object(&self, kind: ObjectKind, bytes: &[u8]) -> Result<(), String> {
+        self.blocking(|runtime| runtime.block_on(self.objects.put(kind, bytes)))
+            .map(|_| ())
+            .map_err(store_error)
+    }
+
+    pub fn get_object(&self, kind: ObjectKind, digest: &str) -> Result<Option<Vec<u8>>, String> {
+        match self.blocking(|runtime| runtime.block_on(self.objects.get(kind, digest))) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(StoreError::NotFound(_)) => Ok(None),
+            Err(error) => Err(store_error(error)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Settings {
+        Settings {
+            metadata: MetadataSettings {
+                backend: MetadataBackend::Postgres,
+                host: "127.0.0.1".into(),
+                port: 5432,
+                user: "flowra".into(),
+                database: "flowra".into(),
+                password_secret: "pg-password".into(),
+                ssl_mode: SslMode::Disable,
+                ca_cert: None,
+                server_name: None,
+                connect_timeout_ms: DEFAULT_TIMEOUT_MS,
+            },
+            objects: ObjectsSettings::S3 {
+                endpoint: "http://127.0.0.1:9000".into(),
+                region: "us-east-1".into(),
+                bucket: "flowra".into(),
+                prefix: None,
+                access_key_secret: "s3-access".into(),
+                secret_key_secret: "s3-secret".into(),
+                session_token_secret: None,
+                allow_insecure_http: true,
+                max_object_bytes: DEFAULT_MAX_OBJECT_BYTES,
+                multipart_threshold: DEFAULT_MULTIPART_THRESHOLD,
+                part_size: DEFAULT_PART_SIZE,
+                request_timeout_ms: DEFAULT_TIMEOUT_MS,
+            },
+            vault: "secrets.vault".into(),
+            vault_key_file: None,
+            cache_dir: None,
+            cache_max_bytes: DEFAULT_CACHE_BYTES,
+            migrate: false,
+        }
+    }
+
+    #[test]
+    fn production_requires_tls_for_shared_metadata_and_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = settings();
+        value.metadata.host = "10.0.0.12".into();
+        value.validate(dir.path(), Mode::Production).unwrap_err();
+        value.metadata.ssl_mode = SslMode::VerifyFull;
+        value.objects = ObjectsSettings::S3 {
+            endpoint: "https://objects.internal:9000".into(),
+            region: "us-east-1".into(),
+            bucket: "flowra".into(),
+            prefix: None,
+            access_key_secret: "s3-access".into(),
+            secret_key_secret: "s3-secret".into(),
+            session_token_secret: None,
+            allow_insecure_http: false,
+            max_object_bytes: DEFAULT_MAX_OBJECT_BYTES,
+            multipart_threshold: DEFAULT_MULTIPART_THRESHOLD,
+            part_size: DEFAULT_PART_SIZE,
+            request_timeout_ms: DEFAULT_TIMEOUT_MS,
+        };
+        value.validate(dir.path(), Mode::Production).unwrap();
+        value.metadata.host = "127.0.0.1".into();
+        value.validate(dir.path(), Mode::Production).unwrap_err();
+        value.validate(dir.path(), Mode::Development).unwrap();
+    }
+
+    #[test]
+    fn debug_output_never_contains_secret_values() {
+        let value = format!("{:?}", settings());
+        // Configuration stores only encrypted-vault entry names. There is no
+        // plaintext password, access key or secret key field to leak.
+        assert!(value.contains("pg-password"));
+        assert!(value.contains("s3-access"));
+        assert!(value.contains("s3-secret"));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use async_trait::async_trait;
+    use flowra_store::{
+        DeleteRecord, ExpectedRevision, ObjectInfo, ObjectStore, PutOutcome, PutStatus, Record,
+        RecordMutation, RecordOrder, RecordWrite, RuntimeRecordsStore, StoreError,
+    };
+    use serde_json::Value;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    #[derive(Clone)]
+    struct Entry {
+        revision: u64,
+        ordinal: u64,
+        sort_key: i64,
+        value: Value,
+    }
+
+    #[derive(Default)]
+    struct RecordsState {
+        records: BTreeMap<(String, String), Entry>,
+        next_ordinal: u64,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct MemoryRecords {
+        state: Mutex<RecordsState>,
+    }
+
+    impl MemoryRecords {
+        fn record(scope: &str, key: &str, entry: &Entry) -> Record {
+            Record {
+                scope: scope.to_owned(),
+                key: key.to_owned(),
+                revision: entry.revision,
+                sort_key: entry.sort_key,
+                value: entry.value.clone(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl RuntimeRecordsStore for MemoryRecords {
+        async fn get_record(&self, scope: &str, key: &str) -> Result<Option<Record>, StoreError> {
+            let state = self.state.lock().unwrap();
+            Ok(state
+                .records
+                .get(&(scope.to_owned(), key.to_owned()))
+                .map(|entry| Self::record(scope, key, entry)))
+        }
+
+        async fn list_records(
+            &self,
+            scope: &str,
+            prefix: &str,
+            order: RecordOrder,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<Record>, StoreError> {
+            let state = self.state.lock().unwrap();
+            let mut items: Vec<(String, Entry)> = state
+                .records
+                .iter()
+                .filter(|((item_scope, key), _)| item_scope == scope && key.starts_with(prefix))
+                .map(|((_, key), entry)| (key.clone(), entry.clone()))
+                .collect();
+            match order {
+                RecordOrder::OrdinalAscending => items.sort_by_key(|(_, entry)| entry.ordinal),
+                RecordOrder::SortDescending => items.sort_by(|left, right| {
+                    right
+                        .1
+                        .sort_key
+                        .cmp(&left.1.sort_key)
+                        .then_with(|| left.0.cmp(&right.0))
+                }),
+            }
+            Ok(items
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .map(|(key, entry)| Self::record(scope, &key, &entry))
+                .collect())
+        }
+
+        async fn mutate_records(
+            &self,
+            mutations: &[RecordMutation],
+        ) -> Result<Vec<Option<Record>>, StoreError> {
+            let mut state = self.state.lock().unwrap();
+            let mut trial = RecordsState {
+                records: state.records.clone(),
+                next_ordinal: state.next_ordinal,
+            };
+            let mut output = Vec::new();
+            for mutation in mutations {
+                match mutation {
+                    RecordMutation::Write(RecordWrite {
+                        scope,
+                        key,
+                        expected,
+                        sort_key,
+                        value,
+                    }) => {
+                        let map_key = (scope.clone(), key.clone());
+                        let existing = trial.records.get(&map_key).cloned();
+                        let revision = match (expected, &existing) {
+                            (ExpectedRevision::Any, Some(entry)) => entry.revision + 1,
+                            (ExpectedRevision::Any, None) => 1,
+                            (ExpectedRevision::Missing, Some(_)) => {
+                                return Err(StoreError::Conflict(format!("{scope}/{key}")));
+                            }
+                            (ExpectedRevision::Missing, None) => 1,
+                            (ExpectedRevision::Revision(wanted), Some(entry))
+                                if entry.revision == *wanted =>
+                            {
+                                wanted + 1
+                            }
+                            (ExpectedRevision::Revision(_), _) => {
+                                return Err(StoreError::Fenced(format!("{scope}/{key}")));
+                            }
+                        };
+                        let ordinal =
+                            existing
+                                .as_ref()
+                                .map(|entry| entry.ordinal)
+                                .unwrap_or_else(|| {
+                                    trial.next_ordinal += 1;
+                                    trial.next_ordinal
+                                });
+                        let entry = Entry {
+                            revision,
+                            ordinal,
+                            sort_key: *sort_key,
+                            value: value.clone(),
+                        };
+                        trial.records.insert(map_key, entry.clone());
+                        output.push(Some(Self::record(scope, key, &entry)));
+                    }
+                    RecordMutation::Delete(DeleteRecord {
+                        scope,
+                        key,
+                        expected,
+                    }) => {
+                        let map_key = (scope.clone(), key.clone());
+                        let existing = trial.records.get(&map_key).cloned();
+                        match expected {
+                            ExpectedRevision::Any => {
+                                trial.records.remove(&map_key);
+                                output.push(None);
+                            }
+                            ExpectedRevision::Revision(wanted)
+                                if existing
+                                    .as_ref()
+                                    .is_some_and(|entry| entry.revision == *wanted) =>
+                            {
+                                trial.records.remove(&map_key);
+                                output.push(None);
+                            }
+                            ExpectedRevision::Revision(_) => {
+                                return Err(StoreError::Fenced(format!("{scope}/{key}")));
+                            }
+                            ExpectedRevision::Missing => {
+                                return Err(StoreError::InvalidInput("delete missing".into()));
+                            }
+                        }
+                    }
+                }
+            }
+            *state = trial;
+            Ok(output)
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct MemoryObjects {
+        objects: Mutex<BTreeMap<(ObjectKind, String), Vec<u8>>>,
+    }
+
+    #[async_trait]
+    impl ObjectStore for MemoryObjects {
+        async fn put(&self, kind: ObjectKind, bytes: &[u8]) -> Result<PutOutcome, StoreError> {
+            let digest = flowra_store::sha256_hex(bytes);
+            let mut objects = self.objects.lock().unwrap();
+            let key = (kind, digest.clone());
+            let status = match objects.get(&key) {
+                Some(existing) if existing == bytes => PutStatus::AlreadyPresent,
+                Some(_) => return Err(StoreError::Corrupt("object mismatch".into())),
+                None => {
+                    objects.insert(key, bytes.to_vec());
+                    PutStatus::Created
+                }
+            };
+            Ok(PutOutcome {
+                info: ObjectInfo {
+                    kind,
+                    digest,
+                    size: bytes.len() as u64,
+                    schema_version: flowra_store::OBJECT_SCHEMA_VERSION,
+                },
+                status,
+            })
+        }
+
+        async fn get(&self, kind: ObjectKind, digest: &str) -> Result<Vec<u8>, StoreError> {
+            let objects = self.objects.lock().unwrap();
+            let bytes = objects
+                .get(&(kind, digest.to_owned()))
+                .cloned()
+                .ok_or_else(|| StoreError::NotFound(format!("{kind}/{digest}")))?;
+            if flowra_store::sha256_hex(&bytes) != digest {
+                return Err(StoreError::Corrupt("object digest mismatch".into()));
+            }
+            Ok(bytes)
+        }
+
+        async fn head(
+            &self,
+            kind: ObjectKind,
+            digest: &str,
+        ) -> Result<Option<ObjectInfo>, StoreError> {
+            let objects = self.objects.lock().unwrap();
+            Ok(objects
+                .get(&(kind, digest.to_owned()))
+                .map(|bytes| ObjectInfo {
+                    kind,
+                    digest: digest.to_owned(),
+                    size: bytes.len() as u64,
+                    schema_version: flowra_store::OBJECT_SCHEMA_VERSION,
+                }))
+        }
+    }
+
+    pub(crate) fn memory_backend() -> Arc<SharedBackend> {
+        Arc::new(
+            SharedBackend::new(
+                Arc::new(MemoryRecords::default()),
+                Arc::new(MemoryObjects::default()),
+            )
+            .unwrap(),
+        )
+    }
+}

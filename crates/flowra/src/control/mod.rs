@@ -178,6 +178,7 @@ impl Control {
         base: &Path,
         limit: Option<usize>,
         mode: flowra_security::Mode,
+        shared: Option<Arc<crate::storage::SharedBackend>>,
     ) -> Result<Self> {
         let mut address = settings.address;
         match role {
@@ -226,7 +227,12 @@ impl Control {
                 return Err("plugins requires a directory");
             }
             Some(path) => {
-                let mut store = PluginStore::open(&base.join(path))?;
+                let mut store = match &shared {
+                    Some(shared) => {
+                        PluginStore::open_shared(shared.clone(), &base.join("plugin-cache"))?
+                    }
+                    None => PluginStore::open(&base.join(path))?,
+                };
                 if let Some(policy) = &settings.native_policy {
                     if role != Role::Worker || policy.as_os_str().is_empty() {
                         return Err("native_policy requires a Worker policy file");
@@ -252,12 +258,21 @@ impl Control {
                 address = listener
                     .local_addr()
                     .map_err(|_| "missing listener address")?;
-                if let Some(path) = settings.job_store {
-                    if path.as_os_str().is_empty() || path == Path::new(":memory:") {
-                        return Err("job_store requires a file");
-                    }
-                    let scheduler =
-                        Scheduler::open(&base.join(path), limit.ok_or("missing job limit")?)?;
+                if let Some(path) = settings.job_store.clone()
+                    && (path.as_os_str().is_empty() || path == Path::new(":memory:"))
+                {
+                    return Err("job_store requires a file");
+                }
+                if settings.job_store.is_some() || shared.is_some() {
+                    let scheduler = match shared.clone() {
+                        Some(shared) => {
+                            Scheduler::open_shared(shared, limit.ok_or("missing job limit")?)?
+                        }
+                        None => Scheduler::open(
+                            &base.join(settings.job_store.as_ref().ok_or("missing job store")?),
+                            limit.ok_or("missing job limit")?,
+                        )?,
+                    };
                     let engine = Dispatch::new(state.clone(), scheduler);
                     runtime.spawn(engine.clone().maintain());
                     dispatch = Some(engine);

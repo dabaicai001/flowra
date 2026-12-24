@@ -37,6 +37,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod shared;
+
 pub const CHECKPOINT_FORMAT: &str = "flowra-checkpoint@1";
 pub const CHECKPOINT_STORE_FILE: &str = "checkpoints.sqlite";
 pub const SNAPSHOT_DIRECTORY: &str = "snapshots";
@@ -105,8 +107,10 @@ pub struct CheckpointCoordinator {
     root: PathBuf,
     snapshots_dir: PathBuf,
     db: Connection,
+    shared: Option<shared::SharedCheckpoint>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct RunRow {
     run_id: String,
     task_id: String,
@@ -122,6 +126,7 @@ struct RunRow {
     updated_at_ms: u64,
 }
 
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct CheckpointRow {
     run_id: String,
     checkpoint_id: u64,
@@ -134,6 +139,7 @@ struct CheckpointRow {
     decided_at_ms: Option<u64>,
 }
 
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct ReportRow {
     participant_id: String,
     generation: u64,
@@ -142,7 +148,7 @@ struct ReportRow {
     created_at_ms: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct HandleRow {
     handle_id: String,
     checkpoint_id: u64,
@@ -153,6 +159,7 @@ struct HandleRow {
     updated_at_ms: u64,
 }
 
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct BlobRow {
     digest: String,
     size_bytes: u64,
@@ -595,11 +602,32 @@ impl CheckpointCoordinator {
             root,
             snapshots_dir,
             db,
+            shared: None,
         };
         // Leftover temporary files from an interrupted upload are never
         // visible as snapshots; clean them when the store is opened.
         let _ = prune_temp_files(&coordinator.snapshots_dir);
         Ok(coordinator)
+    }
+
+    pub(crate) fn open_shared(
+        backend: std::sync::Arc<crate::storage::SharedBackend>,
+        cache_dir: PathBuf,
+    ) -> Result<Self, EngineError> {
+        let root = cache_dir;
+        fs::create_dir_all(&root)
+            .map_err(|_| storage_error("cannot create checkpoint cache directory"))?;
+        let snapshots_dir = root.join(SNAPSHOT_DIRECTORY);
+        fs::create_dir_all(&snapshots_dir)
+            .map_err(|_| storage_error("cannot create checkpoint cache directory"))?;
+        let db = Connection::open_in_memory()
+            .map_err(|_| storage_error("cannot initialize checkpoint handle"))?;
+        Ok(Self {
+            root,
+            snapshots_dir,
+            db,
+            shared: Some(shared::SharedCheckpoint::new(backend)),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -720,6 +748,9 @@ impl CheckpointCoordinator {
     /// declared participant set. Repeating the identical request returns the
     /// existing run (`created=false`); changing any pinned field conflicts.
     pub fn open_run(&mut self, spec: OpenRun, now_ms: u64) -> Result<(Value, bool), EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.open_run(spec, now_ms);
+        }
         if !valid_id(&spec.run_id) {
             return Err(invalid_id("invalid_run_id", "runId"));
         }
@@ -906,6 +937,9 @@ impl CheckpointCoordinator {
     }
 
     pub fn run_detail(&self, run_id: &str) -> Result<Value, EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.run_detail(run_id);
+        }
         let run = load_run(&self.db, run_id)?.ok_or_else(|| {
             error(
                 "run_not_found",
@@ -925,6 +959,9 @@ impl CheckpointCoordinator {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Value>, bool), EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.list_runs(limit, offset);
+        }
         let mut statement = self
             .db
             .prepare(
@@ -961,6 +998,9 @@ impl CheckpointCoordinator {
         generation: u64,
         now_ms: u64,
     ) -> Result<Value, EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.start_checkpoint(run_id, generation, now_ms);
+        }
         if !valid_id(run_id) {
             return Err(invalid_id("invalid_run_id", "runId"));
         }
@@ -1093,6 +1133,9 @@ impl CheckpointCoordinator {
         upload: SnapshotUpload,
         now_ms: u64,
     ) -> Result<(Value, bool), EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.upload_snapshot(upload, now_ms);
+        }
         let restored = StateStore::restore(&upload.state).map_err(|error| {
             EngineError::new(
                 error.code,
@@ -1288,6 +1331,16 @@ impl CheckpointCoordinator {
         position: Value,
         now_ms: u64,
     ) -> Result<Value, EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.prepare_source(
+                run_id,
+                generation,
+                checkpoint_id,
+                participant_id,
+                position,
+                now_ms,
+            );
+        }
         if position.is_null() {
             return Err(error("invalid_position", "position must not be null"));
         }
@@ -1322,6 +1375,16 @@ impl CheckpointCoordinator {
         snapshot_digest: &str,
         now_ms: u64,
     ) -> Result<Value, EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.prepare_operator(
+                run_id,
+                generation,
+                checkpoint_id,
+                participant_id,
+                snapshot_digest,
+                now_ms,
+            );
+        }
         if !is_digest(snapshot_digest) {
             return Err(error(
                 "invalid_snapshot_digest",
@@ -1352,6 +1415,16 @@ impl CheckpointCoordinator {
         output_handle: Value,
         now_ms: u64,
     ) -> Result<Value, EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.prepare_sink(
+                run_id,
+                generation,
+                checkpoint_id,
+                participant_id,
+                output_handle,
+                now_ms,
+            );
+        }
         if !output_handle.is_object() {
             return Err(error(
                 "invalid_output_handle",
@@ -1768,6 +1841,9 @@ impl CheckpointCoordinator {
         checkpoint_id: u64,
         now_ms: u64,
     ) -> Result<(Value, bool), EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.resolve_checkpoint(run_id, generation, checkpoint_id, now_ms);
+        }
         if !valid_id(run_id) {
             return Err(invalid_id("invalid_run_id", "runId"));
         }
@@ -1886,6 +1962,9 @@ impl CheckpointCoordinator {
         outcome: &str,
         now_ms: u64,
     ) -> Result<Value, EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.ack_output(run_id, generation, handle_id, outcome, now_ms);
+        }
         if !valid_id(run_id) {
             return Err(invalid_id("invalid_run_id", "runId"));
         }
@@ -2019,6 +2098,9 @@ impl CheckpointCoordinator {
     /// SQLite transaction. Old generations are rejected by every write path as
     /// soon as this returns.
     pub fn recover(&mut self, run_id: &str, now_ms: u64) -> Result<Value, EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.recover(run_id, now_ms);
+        }
         if !valid_id(run_id) {
             return Err(invalid_id("invalid_run_id", "runId"));
         }
@@ -2207,6 +2289,9 @@ impl CheckpointCoordinator {
         run_id: &str,
         checkpoint_id: u64,
     ) -> Result<Value, EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.checkpoint_detail(run_id, checkpoint_id);
+        }
         let run = load_run(&self.db, run_id)?.ok_or_else(|| {
             error(
                 "run_not_found",
@@ -2284,6 +2369,9 @@ impl CheckpointCoordinator {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Value>, bool), EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.list_checkpoints(run_filter, state_filter, limit, offset);
+        }
         if let Some(state) = state_filter
             && !matches!(state, "preparing" | "prepared" | "committed" | "aborted")
         {
@@ -2364,6 +2452,9 @@ impl CheckpointCoordinator {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Value>, bool), EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.list_snapshots(limit, offset);
+        }
         let mut statement = self
             .db
             .prepare(
@@ -2395,6 +2486,9 @@ impl CheckpointCoordinator {
     }
 
     pub fn snapshot_detail(&self, digest: &str) -> Result<Value, EngineError> {
+        if let Some(shared) = &self.shared {
+            return shared.snapshot_detail(digest);
+        }
         if !is_digest(digest) {
             return Err(error(
                 "invalid_snapshot_id",

@@ -1,16 +1,33 @@
 use crate::plan::CompiledPlan;
 use crate::plan::checkpoint::CheckpointCoordinator;
+use crate::storage::SharedBackend;
+use flowra_store::{ExpectedRevision, Record, RecordMutation, RecordOrder, RecordWrite};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 const APPLICATION_ID: i64 = 1_179_406_170;
 
 pub(crate) struct Store {
-    pub(crate) db: Connection,
+    backend: Backend,
     checkpoints: Option<CheckpointCoordinator>,
 }
+
+enum Backend {
+    Local(Connection),
+    Shared(Arc<SharedBackend>),
+}
+
+const DRAFT: &str = "management.draft";
+const PLAN: &str = "management.plan";
+const SYNC: &str = "management.sync";
+const REQUEST: &str = "management.request";
+const OPERATION: &str = "management.operation";
+const EVENT: &str = "management.event";
+const META: &str = "management.meta";
+const CONFIRMATION: &str = "management.confirmation";
 
 #[derive(Debug)]
 pub(crate) struct StoredRequest {
@@ -75,6 +92,20 @@ pub(crate) struct NewConfirmation<'a> {
 }
 
 impl Store {
+    fn local(&self) -> Result<&Connection, &'static str> {
+        match &self.backend {
+            Backend::Local(db) => Ok(db),
+            Backend::Shared(_) => Err("management_backend_mismatch"),
+        }
+    }
+
+    fn local_mut(&mut self) -> Result<&mut Connection, &'static str> {
+        match &mut self.backend {
+            Backend::Local(db) => Ok(db),
+            Backend::Shared(_) => Err("management_backend_mismatch"),
+        }
+    }
+
     #[cfg(test)]
     pub fn open(path: &Path) -> Result<Self, &'static str> {
         Self::open_with_checkpoints(path, None)
@@ -87,6 +118,35 @@ impl Store {
         path: &Path,
         checkpoint_dir: Option<&Path>,
     ) -> Result<Self, &'static str> {
+        Self::open_with_backend(path, checkpoint_dir, None)
+    }
+
+    pub fn open_shared(
+        shared: Arc<SharedBackend>,
+        cache_dir: Option<&Path>,
+    ) -> Result<Self, &'static str> {
+        let checkpoints = match cache_dir {
+            Some(directory) => Some(
+                CheckpointCoordinator::open_shared(shared.clone(), directory.to_path_buf())
+                    .map_err(|_| "cannot open checkpoint store")?,
+            ),
+            None => None,
+        };
+        Ok(Self {
+            backend: Backend::Shared(shared),
+            checkpoints,
+        })
+    }
+
+    fn open_with_backend(
+        path: &Path,
+        checkpoint_dir: Option<&Path>,
+        shared: Option<Arc<SharedBackend>>,
+    ) -> Result<Self, &'static str> {
+        if let Some(shared) = shared {
+            let _ = path;
+            return Self::open_shared(shared, checkpoint_dir);
+        }
         let db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -278,7 +338,10 @@ impl Store {
             ),
             None => None,
         };
-        Ok(Self { db, checkpoints })
+        Ok(Self {
+            backend: Backend::Local(db),
+            checkpoints,
+        })
     }
 
     pub fn checkpoints(&self) -> Option<&CheckpointCoordinator> {
@@ -289,14 +352,56 @@ impl Store {
         self.checkpoints.as_mut()
     }
 
+    fn request_key(identity: &str, operation: &str, request_id: &str) -> String {
+        flowra_store::sha256_hex(format!("{identity}\0{operation}\0{request_id}").as_bytes())
+    }
+
+    fn record_write(
+        scope: &str,
+        key: impl Into<String>,
+        value: Value,
+        sort_key: i64,
+    ) -> RecordWrite {
+        RecordWrite {
+            scope: scope.into(),
+            key: key.into(),
+            expected: ExpectedRevision::Any,
+            sort_key,
+            value,
+        }
+    }
+
     pub fn find_request(
         &self,
         identity: &str,
         operation: &str,
         request_id: &str,
     ) -> Result<Option<StoredRequest>, &'static str> {
-        let row = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            let document = shared
+                .get_record(REQUEST, &Self::request_key(identity, operation, request_id))
+                .map_err(|_| "cannot read request index")?;
+            let Some(document) = document else {
+                return Ok(None);
+            };
+            let fingerprint = document
+                .value
+                .get("fingerprint")
+                .and_then(Value::as_str)
+                .ok_or("invalid request record")?
+                .to_owned();
+            let response = document
+                .value
+                .get("response")
+                .cloned()
+                .ok_or("invalid request record")?;
+            return Ok(Some(StoredRequest {
+                fingerprint,
+                response,
+            }));
+        }
+        let db = self.local()?;
+        let row = db
             .query_row(
                 "SELECT fingerprint, response FROM requests
                  WHERE identity=?1 AND operation=?2 AND request_id=?3",
@@ -322,8 +427,45 @@ impl Store {
         operation: &OperationRecord,
         request: Option<&RequestIndex>,
     ) -> Result<(), &'static str> {
-        let tx = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            let mut mutations = Vec::with_capacity(2);
+            let value = serde_json::json!({
+                "id": operation.id,
+                "operation": operation.operation,
+                "identity": operation.identity,
+                "requestId": operation.request_id,
+                "status": operation.status,
+                "createdAtMs": operation.created_at_ms,
+                "finishedAtMs": operation.finished_at_ms,
+                "result": operation.result,
+                "error": operation.error,
+            });
+            mutations.push(RecordMutation::Write(Self::record_write(
+                OPERATION,
+                operation.id.clone(),
+                value,
+                operation.created_at_ms as i64,
+            )));
+            if let Some(index) = request {
+                mutations.push(RecordMutation::Write(Self::record_write(
+                    REQUEST,
+                    Self::request_key(&index.identity, &index.operation, &index.request_id),
+                    serde_json::json!({
+                        "fingerprint": index.fingerprint,
+                        "executionId": index.execution_id,
+                        "response": index.response,
+                        "createdAtMs": index.created_at_ms,
+                    }),
+                    index.created_at_ms as i64,
+                )));
+            }
+            shared
+                .mutate_records(&mutations)
+                .map_err(|_| "cannot store operation")?;
+            return Ok(());
+        }
+        let db = self.local_mut()?;
+        let tx = db
             .transaction()
             .map_err(|_| "cannot begin management write")?;
         let result = operation
@@ -378,8 +520,14 @@ impl Store {
     }
 
     pub fn operation(&self, id: &str) -> Result<Option<Value>, &'static str> {
-        let row = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            return shared
+                .get_record(OPERATION, id)
+                .map(|record| record.map(|record| normalize_operation(record.value)))
+                .map_err(|_| "cannot read operation");
+        }
+        let db = self.local()?;
+        let row = db
             .query_row(
                 "SELECT id, operation, identity, request_id, status,
                         created_at_ms, finished_at_ms, result, error
@@ -412,8 +560,26 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Value>, bool), &'static str> {
-        let mut statement = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            let records = list_all(shared, OPERATION, "")?;
+            let mut items: Vec<Value> = records
+                .into_iter()
+                .rev()
+                .map(|record| record.value)
+                .filter(|value| {
+                    operation.is_none_or(|v| value["operation"] == v)
+                        && identity.is_none_or(|v| value["identity"] == v)
+                        && status.is_none_or(|v| value["status"] == v)
+                })
+                .skip(offset)
+                .take(limit + 1)
+                .collect();
+            let has_more = items.len() > limit;
+            items.truncate(limit);
+            return Ok((items, has_more));
+        }
+        let db = self.local()?;
+        let mut statement = db
             .prepare(
                 "SELECT id, operation, identity, request_id, status,
                         created_at_ms, finished_at_ms
@@ -466,30 +632,85 @@ impl Store {
     }
 
     pub fn record_event(&mut self, event: &EventRecord) -> Result<u64, &'static str> {
-        self.db
-            .execute(
-                "INSERT INTO events(timestamp_ms, identity, operation, request_id,
+        if let Backend::Shared(shared) = &self.backend {
+            for _ in 0..32 {
+                let counter = shared
+                    .get_record(META, "event_seq")
+                    .map_err(|_| "cannot read event sequence")?;
+                let current = counter
+                    .as_ref()
+                    .and_then(|record| record.value.as_u64())
+                    .unwrap_or(0);
+                let next = current.checked_add(1).ok_or("event sequence exhausted")?;
+                let value = serde_json::json!({
+                    "seq": next,
+                    "timestampMs": event.timestamp_ms,
+                    "identity": event.identity,
+                    "operation": event.operation,
+                    "requestId": event.request_id,
+                    "resourceType": event.resource_type,
+                    "resourceId": event.resource_id,
+                    "outcome": event.outcome,
+                    "detail": event.detail,
+                    "dryRun": event.dry_run,
+                });
+                let writes = vec![
+                    RecordMutation::Write(RecordWrite {
+                        scope: META.into(),
+                        key: "event_seq".into(),
+                        expected: counter
+                            .as_ref()
+                            .map(|record| ExpectedRevision::Revision(record.revision))
+                            .unwrap_or(ExpectedRevision::Missing),
+                        sort_key: 0,
+                        value: Value::from(next),
+                    }),
+                    RecordMutation::Write(Self::record_write(
+                        EVENT,
+                        format!("{next:020}"),
+                        value,
+                        next as i64,
+                    )),
+                ];
+                match shared.mutate_records(&writes) {
+                    Ok(_) => return Ok(next),
+                    Err(flowra_store::StoreError::Fenced(_))
+                    | Err(flowra_store::StoreError::Conflict(_)) => continue,
+                    Err(_) => return Err("cannot record event"),
+                }
+            }
+            return Err("event sequence contention");
+        }
+        let db = self.local()?;
+        db.execute(
+            "INSERT INTO events(timestamp_ms, identity, operation, request_id,
                      resource_type, resource_id, outcome, detail, dry_run)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    event.timestamp_ms as i64,
-                    event.identity,
-                    event.operation,
-                    event.request_id,
-                    event.resource_type,
-                    event.resource_id,
-                    event.outcome,
-                    event.detail,
-                    i64::from(event.dry_run),
-                ],
-            )
-            .map_err(|_| "cannot record event")?;
-        Ok(self.db.last_insert_rowid().max(0) as u64)
+            params![
+                event.timestamp_ms as i64,
+                event.identity,
+                event.operation,
+                event.request_id,
+                event.resource_type,
+                event.resource_id,
+                event.outcome,
+                event.detail,
+                i64::from(event.dry_run),
+            ],
+        )
+        .map_err(|_| "cannot record event")?;
+        Ok(db.last_insert_rowid().max(0) as u64)
     }
 
     pub fn get_event(&self, seq: u64) -> Result<Option<Value>, &'static str> {
-        let mut statement = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            return shared
+                .get_record(EVENT, &format!("{seq:020}"))
+                .map(|record| record.map(|record| record.value))
+                .map_err(|_| "cannot read events");
+        }
+        let db = self.local()?;
+        let mut statement = db
             .prepare(
                 "SELECT seq, timestamp_ms, identity, operation, request_id,
                         resource_type, resource_id, outcome, detail, dry_run
@@ -514,8 +735,25 @@ impl Store {
         outcome: Option<&str>,
         limit: usize,
     ) -> Result<(Vec<Value>, bool), &'static str> {
-        let mut statement = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            let records = list_all(shared, EVENT, "")?;
+            let mut items: Vec<Value> = records
+                .into_iter()
+                .map(|record| record.value)
+                .filter(|value| {
+                    value["seq"].as_u64().is_some_and(|seq| seq > after_seq)
+                        && identity.is_none_or(|v| value["identity"] == v)
+                        && operation.is_none_or(|v| value["operation"] == v)
+                        && outcome.is_none_or(|v| value["outcome"] == v)
+                })
+                .take(limit + 1)
+                .collect();
+            let has_more = items.len() > limit;
+            items.truncate(limit);
+            return Ok((items, has_more));
+        }
+        let db = self.local()?;
+        let mut statement = db
             .prepare(
                 "SELECT seq, timestamp_ms, identity, operation, request_id,
                         resource_type, resource_id, outcome, detail, dry_run
@@ -552,50 +790,125 @@ impl Store {
         &mut self,
         confirmation: &NewConfirmation<'_>,
     ) -> Result<(), &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            return shared
+                .mutate_records(&[RecordMutation::Write(RecordWrite {
+                    scope: CONFIRMATION.into(),
+                    key: confirmation.token.into(),
+                    expected: ExpectedRevision::Missing,
+                    sort_key: confirmation.created_at_ms as i64,
+                    value: serde_json::json!({
+                        "identity": confirmation.identity,
+                        "operation": confirmation.operation,
+                        "fingerprint": confirmation.fingerprint,
+                        "summary": confirmation.summary,
+                        "createdAtMs": confirmation.created_at_ms,
+                        "expiresAtMs": confirmation.expires_at_ms,
+                        "consumed": false,
+                    }),
+                })])
+                .map(|_| ())
+                .map_err(|_| "cannot store confirmation");
+        }
+        let db = self.local()?;
         let summary = serde_json::to_string(confirmation.summary)
             .map_err(|_| "cannot encode confirmation")?;
-        self.db
-            .execute(
-                "INSERT INTO confirmations(token, identity, operation, fingerprint,
+        db.execute(
+            "INSERT INTO confirmations(token, identity, operation, fingerprint,
                      summary, created_at_ms, expires_at_ms, consumed)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
-                params![
-                    confirmation.token,
-                    confirmation.identity,
-                    confirmation.operation,
-                    confirmation.fingerprint,
-                    summary,
-                    confirmation.created_at_ms as i64,
-                    confirmation.expires_at_ms as i64
-                ],
-            )
-            .map_err(|_| "cannot store confirmation")?;
+            params![
+                confirmation.token,
+                confirmation.identity,
+                confirmation.operation,
+                confirmation.fingerprint,
+                summary,
+                confirmation.created_at_ms as i64,
+                confirmation.expires_at_ms as i64
+            ],
+        )
+        .map_err(|_| "cannot store confirmation")?;
         Ok(())
     }
 
     pub fn confirmation(&self, token: &str) -> Result<Option<Confirmation>, &'static str> {
-        self.db
-            .query_row(
-                "SELECT identity, operation, fingerprint, expires_at_ms, consumed
+        if let Backend::Shared(shared) = &self.backend {
+            let Some(record) = shared
+                .get_record(CONFIRMATION, token)
+                .map_err(|_| "cannot read confirmation")?
+            else {
+                return Ok(None);
+            };
+            let value = record.value;
+            return Ok(Some(Confirmation {
+                identity: value["identity"]
+                    .as_str()
+                    .ok_or("cannot read confirmation")?
+                    .to_owned(),
+                operation: value["operation"]
+                    .as_str()
+                    .ok_or("cannot read confirmation")?
+                    .to_owned(),
+                fingerprint: value["fingerprint"]
+                    .as_str()
+                    .ok_or("cannot read confirmation")?
+                    .to_owned(),
+                expires_at_ms: value["expiresAtMs"]
+                    .as_u64()
+                    .ok_or("cannot read confirmation")?,
+                consumed: value["consumed"].as_bool().unwrap_or(false),
+            }));
+        }
+        let db = self.local()?;
+        db.query_row(
+            "SELECT identity, operation, fingerprint, expires_at_ms, consumed
                  FROM confirmations WHERE token=?1",
-                [token],
-                |row| {
-                    Ok(Confirmation {
-                        identity: row.get(0)?,
-                        operation: row.get(1)?,
-                        fingerprint: row.get(2)?,
-                        expires_at_ms: row.get::<_, i64>(3)?.max(0) as u64,
-                        consumed: row.get::<_, i64>(4)? != 0,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|_| "cannot read confirmation")
+            [token],
+            |row| {
+                Ok(Confirmation {
+                    identity: row.get(0)?,
+                    operation: row.get(1)?,
+                    fingerprint: row.get(2)?,
+                    expires_at_ms: row.get::<_, i64>(3)?.max(0) as u64,
+                    consumed: row.get::<_, i64>(4)? != 0,
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| "cannot read confirmation")
     }
 
     pub fn consume_confirmation(&mut self, token: &str) -> Result<bool, &'static str> {
-        let changed = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            for _ in 0..8 {
+                let Some(record) = shared
+                    .get_record(CONFIRMATION, token)
+                    .map_err(|_| "cannot consume confirmation")?
+                else {
+                    return Ok(false);
+                };
+                if record.value["consumed"].as_bool().unwrap_or(false) {
+                    return Ok(false);
+                }
+                let mut value = record.value.clone();
+                value["consumed"] = Value::Bool(true);
+                match shared.mutate_records(&[RecordMutation::Write(RecordWrite {
+                    scope: CONFIRMATION.into(),
+                    key: token.into(),
+                    expected: ExpectedRevision::Revision(record.revision),
+                    sort_key: 0,
+                    value,
+                })]) {
+                    Ok(_) => return Ok(true),
+                    Err(flowra_store::StoreError::Fenced(_))
+                    | Err(flowra_store::StoreError::Conflict(_)) => continue,
+                    Err(_) => return Err("cannot consume confirmation"),
+                }
+            }
+            return Ok(false);
+        }
+        let db = self.local()?;
+        let changed = db
             .execute(
                 "UPDATE confirmations SET consumed=1 WHERE token=?1 AND consumed=0",
                 [token],
@@ -605,8 +918,14 @@ impl Store {
     }
 
     pub fn draft(&self, id: &str) -> Result<Option<Value>, &'static str> {
-        let record: Option<String> = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            return shared
+                .get_record(DRAFT, id)
+                .map(|record| record.map(|record| record.value))
+                .map_err(|_| "cannot read draft");
+        }
+        let db = self.local()?;
+        let record: Option<String> = db
             .query_row("SELECT record FROM drafts WHERE id=?1", [id], |row| {
                 row.get(0)
             })
@@ -624,8 +943,23 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Value>, bool), &'static str> {
-        let mut statement = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            let records = shared
+                .list_records(
+                    DRAFT,
+                    "",
+                    RecordOrder::SortDescending,
+                    (limit + 1) as u32,
+                    offset as u64,
+                )
+                .map_err(|_| "cannot read drafts")?;
+            let mut items: Vec<Value> = records.into_iter().map(|record| record.value).collect();
+            let has_more = items.len() > limit;
+            items.truncate(limit);
+            return Ok((items, has_more));
+        }
+        let db = self.local()?;
+        let mut statement = db
             .prepare(
                 "SELECT record FROM drafts
                  ORDER BY updated_at_ms DESC, id ASC LIMIT ?1 OFFSET ?2",
@@ -655,10 +989,51 @@ impl Store {
         expected_revision: Option<u64>,
         now_ms: u64,
     ) -> Result<Value, &'static str> {
-        let tx = self
-            .db
-            .transaction()
-            .map_err(|_| "cannot begin draft write")?;
+        if let Backend::Shared(shared) = &self.backend {
+            let existing = shared
+                .get_record(DRAFT, id)
+                .map_err(|_| "cannot read draft")?;
+            let (revision, created_at_ms, expected) = match &existing {
+                Some(current) => {
+                    let revision = current.revision;
+                    if expected_revision != Some(revision) {
+                        return Err("draft_conflict");
+                    }
+                    let created = current.value["createdAtMs"].as_u64().unwrap_or(now_ms);
+                    (
+                        revision.checked_add(1).ok_or("draft revision exhausted")?,
+                        created,
+                        ExpectedRevision::Revision(current.revision),
+                    )
+                }
+                None => {
+                    if expected_revision.is_some_and(|value| value != 0) {
+                        return Err("draft_not_found");
+                    }
+                    (1, now_ms, ExpectedRevision::Missing)
+                }
+            };
+            let mut value = record;
+            let Some(object) = value.as_object_mut() else {
+                return Err("invalid draft");
+            };
+            object.insert("id".into(), Value::String(id.to_owned()));
+            object.insert("revision".into(), Value::from(revision));
+            object.insert("createdAtMs".into(), Value::from(created_at_ms));
+            object.insert("updatedAtMs".into(), Value::from(now_ms));
+            shared
+                .mutate_records(&[RecordMutation::Write(RecordWrite {
+                    scope: DRAFT.into(),
+                    key: id.into(),
+                    expected,
+                    sort_key: now_ms as i64,
+                    value: value.clone(),
+                })])
+                .map_err(|_| "draft_conflict")?;
+            return Ok(value);
+        }
+        let db = self.local_mut()?;
+        let tx = db.transaction().map_err(|_| "cannot begin draft write")?;
         let existing: Option<(i64, String)> = tx
             .query_row(
                 "SELECT revision, record FROM drafts WHERE id=?1",
@@ -718,8 +1093,27 @@ impl Store {
 
     /// One immutable task version by `taskId@version`.
     pub fn plan(&self, plan_id: &str) -> Result<Option<Value>, &'static str> {
-        let record: Option<String> = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            let (task_id, version) = plan_id
+                .rsplit_once('@')
+                .and_then(|(task, version)| version.parse::<u64>().ok().map(|v| (task, v)))
+                .ok_or("invalid plan id")?;
+            let key = format!("{task_id}|{version:020}");
+            let Some(record) = shared
+                .get_record(PLAN, &key)
+                .map_err(|_| "cannot read plan")?
+            else {
+                return Ok(None);
+            };
+            let value = record
+                .value
+                .get("record")
+                .cloned()
+                .ok_or("invalid plan record")?;
+            return Ok(Some(value));
+        }
+        let db = self.local()?;
+        let record: Option<String> = db
             .query_row(
                 "SELECT record FROM plans WHERE plan_id=?1",
                 [plan_id],
@@ -734,8 +1128,35 @@ impl Store {
 
     /// Latest version of a task with its digest and stored record.
     pub fn latest_plan(&self, task_id: &str) -> Result<Option<(u64, String, Value)>, &'static str> {
-        let row: Option<(i64, String, String)> = self
-            .db
+        if let Backend::Shared(shared) = &self.backend {
+            let records = shared
+                .list_records(
+                    PLAN,
+                    &format!("{task_id}|"),
+                    RecordOrder::SortDescending,
+                    1,
+                    0,
+                )
+                .map_err(|_| "cannot read plan")?;
+            let Some(record) = records.into_iter().next() else {
+                return Ok(None);
+            };
+            let version = record.value["version"]
+                .as_u64()
+                .ok_or("invalid plan record")?;
+            let digest = record.value["digest"]
+                .as_str()
+                .ok_or("invalid plan record")?
+                .to_owned();
+            let value = record
+                .value
+                .get("record")
+                .cloned()
+                .ok_or("invalid plan record")?;
+            return Ok(Some((version, digest, value)));
+        }
+        let db = self.local()?;
+        let row: Option<(i64, String, String)> = db
             .query_row(
                 "SELECT version, digest, record FROM plans
                  WHERE task_id=?1 ORDER BY version DESC LIMIT 1",
@@ -764,10 +1185,77 @@ impl Store {
         identity: &str,
         now_ms: u64,
     ) -> Result<(Value, bool), &'static str> {
-        let tx = self
-            .db
-            .transaction()
-            .map_err(|_| "cannot begin plan write")?;
+        if let Backend::Shared(shared) = &self.backend {
+            for _ in 0..16 {
+                let latest = shared
+                    .list_records(
+                        PLAN,
+                        &format!("{task_id}|"),
+                        RecordOrder::SortDescending,
+                        1,
+                        0,
+                    )
+                    .map_err(|_| "cannot read plan")?;
+                if let Some(latest) = latest.first() {
+                    let latest_version = latest.value["version"]
+                        .as_u64()
+                        .ok_or("invalid plan record")?;
+                    let latest_digest = latest.value["digest"]
+                        .as_str()
+                        .ok_or("invalid plan record")?;
+                    if latest_digest == plan.digest {
+                        let existing = latest
+                            .value
+                            .get("record")
+                            .cloned()
+                            .ok_or("invalid plan record")?;
+                        let _ = latest_version;
+                        return Ok((existing, false));
+                    }
+                    let version = latest_version
+                        .checked_add(1)
+                        .ok_or("plan version exhausted")?;
+                    return match shared
+                        .mutate_records(&[RecordMutation::Write(RecordWrite {
+                            scope: PLAN.into(),
+                            key: format!("{task_id}|{version:020}"),
+                            expected: ExpectedRevision::Missing,
+                            sort_key: version as i64,
+                            value: plan_storage_value(plan, task_id, version, identity, now_ms),
+                        })])
+                        .map(|_| {
+                            let record =
+                                plan_runtime_value(plan, task_id, version, identity, now_ms);
+                            (record, true)
+                        }) {
+                        Ok(result) => Ok(result),
+                        Err(flowra_store::StoreError::Conflict(_))
+                        | Err(flowra_store::StoreError::Fenced(_)) => continue,
+                        Err(_) => Err("cannot store plan"),
+                    };
+                }
+                let version = 1;
+                let value = plan_storage_value(plan, task_id, version, identity, now_ms);
+                return match shared.mutate_records(&[RecordMutation::Write(RecordWrite {
+                    scope: PLAN.into(),
+                    key: format!("{task_id}|{version:020}"),
+                    expected: ExpectedRevision::Missing,
+                    sort_key: version as i64,
+                    value,
+                })]) {
+                    Ok(_) => Ok((
+                        plan_runtime_value(plan, task_id, version, identity, now_ms),
+                        true,
+                    )),
+                    Err(flowra_store::StoreError::Conflict(_))
+                    | Err(flowra_store::StoreError::Fenced(_)) => continue,
+                    Err(_) => Err("cannot store plan"),
+                };
+            }
+            return Err("plan publish contention");
+        }
+        let db = self.local_mut()?;
+        let tx = db.transaction().map_err(|_| "cannot begin plan write")?;
         let latest: Option<(i64, String, String)> = tx
             .query_row(
                 "SELECT version, digest, record FROM plans
@@ -824,11 +1312,28 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Value>, bool), &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            let prefix = task_id.map(|task| format!("{task}|")).unwrap_or_default();
+            let mut items: Vec<Value> = list_all(shared, PLAN, &prefix)?
+                .into_iter()
+                .filter_map(|record| record.value.get("record").cloned())
+                .collect();
+            items.sort_by(|left, right| {
+                left["taskId"]
+                    .as_str()
+                    .cmp(&right["taskId"].as_str())
+                    .then_with(|| right["version"].as_u64().cmp(&left["version"].as_u64()))
+            });
+            let total = items.len();
+            let items: Vec<Value> = items.into_iter().skip(offset).take(limit).collect();
+            let has_more = offset.saturating_add(items.len()) < total;
+            return Ok((items, has_more));
+        }
+        let db = self.local()?;
         let mut items = Vec::new();
         match task_id {
             Some(task_id) => {
-                let mut statement = self
-                    .db
+                let mut statement = db
                     .prepare(
                         "SELECT record FROM plans WHERE task_id=?1
                          ORDER BY task_id ASC, version DESC LIMIT ?2 OFFSET ?3",
@@ -845,8 +1350,7 @@ impl Store {
                 }
             }
             None => {
-                let mut statement = self
-                    .db
+                let mut statement = db
                     .prepare(
                         "SELECT record FROM plans
                          ORDER BY task_id ASC, version DESC LIMIT ?1 OFFSET ?2",
@@ -867,6 +1371,155 @@ impl Store {
         items.truncate(limit);
         Ok((items, has_more))
     }
+
+    pub fn sync_record(&self, id: &str) -> Result<Option<Value>, &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            return shared
+                .get_record(SYNC, id)
+                .map(|record| record.map(|record| record.value))
+                .map_err(|_| "sync_store_error");
+        }
+        let db = self.local()?;
+        let text: Option<String> = db
+            .query_row("SELECT record FROM sync_tasks WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|_| "sync_store_error")?;
+        text.map(|text| serde_json::from_str(&text).map_err(|_| "sync_store_corrupt"))
+            .transpose()
+    }
+
+    pub fn sync_records(&self) -> Result<Vec<Value>, &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            let mut values: Vec<Value> = list_all(shared, SYNC, "")
+                .map_err(|_| "sync_store_error")?
+                .into_iter()
+                .map(|record| record.value)
+                .collect();
+            values.sort_by(|left, right| {
+                right["updatedAtMs"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .cmp(&left["updatedAtMs"].as_i64().unwrap_or(0))
+                    .then_with(|| {
+                        left["id"]
+                            .as_str()
+                            .unwrap_or("")
+                            .cmp(right["id"].as_str().unwrap_or(""))
+                    })
+            });
+            return Ok(values);
+        }
+        let db = self.local()?;
+        let mut statement = db
+            .prepare("SELECT record FROM sync_tasks ORDER BY updated_at_ms DESC, id")
+            .map_err(|_| "sync_store_error")?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|_| "sync_store_error")?;
+        let mut records = Vec::new();
+        for row in rows {
+            let text = row.map_err(|_| "sync_store_error")?;
+            records.push(serde_json::from_str(&text).map_err(|_| "sync_store_corrupt")?);
+        }
+        Ok(records)
+    }
+
+    pub fn save_sync_record(&self, record: &Value) -> Result<(), &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            let id = record["id"].as_str().ok_or("sync_encode_error")?;
+            let sort_key = record["updatedAtMs"].as_i64().unwrap_or(0);
+            return shared
+                .mutate_records(&[RecordMutation::Write(Self::record_write(
+                    SYNC,
+                    id.to_owned(),
+                    record.clone(),
+                    sort_key,
+                ))])
+                .map(|_| ())
+                .map_err(|_| "sync_store_error");
+        }
+        let db = self.local()?;
+        let text = serde_json::to_string(record).map_err(|_| "sync_encode_error")?;
+        db.execute(
+            "INSERT INTO sync_tasks(id, revision, status, updated_at_ms, record)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                revision=excluded.revision,
+                status=excluded.status,
+                updated_at_ms=excluded.updated_at_ms,
+                record=excluded.record",
+            params![
+                record["id"].as_str().ok_or("sync_encode_error")?,
+                record["revision"].as_i64().unwrap_or(0),
+                record["status"].as_str().unwrap_or("draft"),
+                record["updatedAtMs"].as_i64().unwrap_or(0),
+                text
+            ],
+        )
+        .map_err(|_| "sync_store_error")?;
+        Ok(())
+    }
+}
+
+fn list_all(
+    shared: &Arc<SharedBackend>,
+    scope: &str,
+    prefix: &str,
+) -> Result<Vec<Record>, &'static str> {
+    const PAGE: u32 = 1000;
+    let mut result = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let page = shared
+            .list_records(scope, prefix, RecordOrder::OrdinalAscending, PAGE, offset)
+            .map_err(|_| "cannot read management store")?;
+        let count = page.len();
+        result.extend(page);
+        if count < PAGE as usize {
+            return Ok(result);
+        }
+        offset = offset
+            .checked_add(count as u64)
+            .ok_or("store page overflow")?;
+    }
+}
+
+fn normalize_operation(value: Value) -> Value {
+    value
+}
+
+fn plan_runtime_value(
+    plan: &CompiledPlan,
+    task_id: &str,
+    version: u64,
+    identity: &str,
+    now_ms: u64,
+) -> Value {
+    let plan_id = format!("{task_id}@{version}");
+    let mut value = serde_json::to_value(plan).expect("compiled plans are serializable");
+    if let Some(object) = value.as_object_mut() {
+        object.insert("planId".into(), Value::String(plan_id));
+        object.insert("version".into(), Value::from(version));
+        object.insert("publishedAtMs".into(), Value::from(now_ms));
+        object.insert("publishedBy".into(), Value::String(identity.to_owned()));
+    }
+    value
+}
+
+fn plan_storage_value(
+    plan: &CompiledPlan,
+    task_id: &str,
+    version: u64,
+    identity: &str,
+    now_ms: u64,
+) -> Value {
+    serde_json::json!({
+        "version": version,
+        "digest": plan.digest,
+        "record": plan_runtime_value(plan, task_id, version, identity, now_ms),
+    })
 }
 
 fn event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Value, &'static str>> {

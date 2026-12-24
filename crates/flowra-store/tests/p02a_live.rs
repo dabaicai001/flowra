@@ -2076,7 +2076,10 @@ async fn metadata_rejects_migration_checksum_tamper_and_newer_format() {
     let db = TestDatabase::create("tamper").await;
     {
         let store = open_migrated(&db.config).await;
-        assert_eq!(store.schema_version().await.unwrap(), 2);
+        assert_eq!(
+            store.schema_version().await.unwrap(),
+            METADATA_LATEST_SCHEMA
+        );
     }
     let raw = RawPg::open(&db.config).await;
     let original: String = raw
@@ -2112,7 +2115,10 @@ async fn metadata_rejects_migration_checksum_tamper_and_newer_format() {
         .unwrap();
     // A connection succeeds again once the recorded checksum is restored.
     let store = PgMetadataStore::connect(&db.config).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 2);
+    assert_eq!(
+        store.schema_version().await.unwrap(),
+        METADATA_LATEST_SCHEMA
+    );
 
     // A database written by a newer binary (higher schema version) must be
     // rejected by this reader rather than interpreted optimistically.
@@ -2132,8 +2138,8 @@ async fn metadata_rejects_migration_checksum_tamper_and_newer_format() {
     );
     raw.client
         .execute(
-            "UPDATE flowra_store_meta SET schema_version = 2 WHERE id = 1",
-            &[],
+            "UPDATE flowra_store_meta SET schema_version = $1 WHERE id = 1",
+            &[&METADATA_LATEST_SCHEMA],
         )
         .await
         .unwrap();
@@ -2161,7 +2167,10 @@ async fn metadata_rejects_migration_checksum_tamper_and_newer_format() {
         .await
         .unwrap();
     // The open store still reports the schema version accurately.
-    assert_eq!(store.schema_version().await.unwrap(), 2);
+    assert_eq!(
+        store.schema_version().await.unwrap(),
+        METADATA_LATEST_SCHEMA
+    );
     drop(store);
     drop(raw);
     db.drop_database().await;

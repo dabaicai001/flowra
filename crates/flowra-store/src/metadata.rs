@@ -2,8 +2,9 @@
 //!
 //! P02a defines the adapter and schema contract for the metadata classes that
 //! must be shared across Coordinator/Worker hosts: plans, jobs, sync tasks,
-//! commit decisions, idempotency records, audit events and (schema v2)
-//! content-addressed object references.
+//! commit decisions, idempotency records, audit events, (schema v2)
+//! content-addressed object references and (schema v3) versioned runtime
+//! records.
 //!
 //! Migrations are explicit and transactional through
 //! [`PgMetadataStore::migrate_to`], record a checksum for every applied
@@ -22,12 +23,17 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::error::StoreError;
 use crate::object::{ObjectKind, canonical_json_sha256_hex, sha256_hex, validate_digest};
+use crate::records::{
+    ExpectedRevision, Record, RecordMutation, RecordOrder, RuntimeRecordsStore,
+    expected_revision_i64, record_list_window, record_order_clause, validate_record_key,
+    validate_record_mutations, validate_record_scope, validate_stored_record,
+};
 
 /// On-disk metadata format. A database advertising another format version is
 /// rejected by this reader.
 pub const METADATA_FORMAT_VERSION: i32 = 1;
 /// Latest schema version implemented by this crate.
-pub const METADATA_LATEST_SCHEMA: i64 = 2;
+pub const METADATA_LATEST_SCHEMA: i64 = 3;
 const MIGRATION_LOCK_KEY: i64 = 0x666c_6f77_7261_6d31;
 pub(crate) const MAX_JSON_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
@@ -169,7 +175,29 @@ const V2_DOWN: &str = r#"
 DROP TABLE IF EXISTS flowra_object_refs;
 "#;
 
-static MIGRATIONS: [Migration; 2] = [
+const V3_UP: &str = r#"
+CREATE TABLE flowra_runtime_records (
+    scope text COLLATE "C" NOT NULL CHECK (octet_length(scope) BETWEEN 1 AND 128),
+    key text COLLATE "C" NOT NULL CHECK (octet_length(key) BETWEEN 1 AND 512),
+    ordinal bigint GENERATED ALWAYS AS IDENTITY,
+    revision bigint NOT NULL CHECK (revision >= 1),
+    sort_key bigint NOT NULL,
+    value jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (scope, key),
+    UNIQUE (ordinal)
+);
+CREATE INDEX flowra_runtime_records_scope_ordinal_idx
+    ON flowra_runtime_records (scope, ordinal);
+CREATE INDEX flowra_runtime_records_scope_sort_idx
+    ON flowra_runtime_records (scope, sort_key DESC, key ASC);
+"#;
+
+const V3_DOWN: &str = r#"
+DROP TABLE IF EXISTS flowra_runtime_records;
+"#;
+
+static MIGRATIONS: [Migration; 3] = [
     Migration {
         version: 1,
         name: "base_metadata",
@@ -181,6 +209,12 @@ static MIGRATIONS: [Migration; 2] = [
         name: "content_addressed_object_refs",
         up: V2_UP,
         down: V2_DOWN,
+    },
+    Migration {
+        version: 3,
+        name: "runtime_records",
+        up: V3_UP,
+        down: V3_DOWN,
     },
 ];
 
@@ -518,7 +552,11 @@ pub trait MetadataStore: Send + Sync {
 /// row locks and advisory locks live in PostgreSQL, so multiple processes
 /// and hosts can share one database.
 pub struct PgMetadataStore {
-    client: Client,
+    /// The store owns one connection. An async mutex gives `&self` runtime
+    /// record operations exclusive access to that connection for the whole
+    /// transaction (and is held across the database await points), so their
+    /// `Transaction` guards are cancellation-safe.
+    client: tokio::sync::Mutex<Client>,
     connection: tokio::task::JoinHandle<()>,
 }
 
@@ -567,7 +605,10 @@ impl PgMetadataStore {
                 (client, handle)
             }
         };
-        let store = Self { client, connection };
+        let store = Self {
+            client: tokio::sync::Mutex::new(client),
+            connection,
+        };
         // Validate format and applied migration checksums on connect.
         store.schema_state().await?;
         Ok(store)
@@ -578,7 +619,8 @@ impl PgMetadataStore {
     }
 
     async fn schema_state(&self) -> Result<SchemaState, StoreError> {
-        read_schema_state(&self.client).await
+        let client = self.client.lock().await;
+        read_schema_state(&*client).await
     }
 
     /// Current schema version (0 when the database has not been initialized).
@@ -601,15 +643,17 @@ impl PgMetadataStore {
     /// This is the single controlled migration entry point: the operation
     /// takes an advisory lock, verifies applied migration checksums, applies
     /// one migration per step and records each step atomically. Downgrading
-    /// to v0 drops Flowra's tables; downgrading from v2 to v1 drops only the
-    /// v2 object-reference table and preserves all v1 metadata.
+    /// to v0 drops Flowra's tables; downgrading from v3 to v2 drops only the
+    /// v3 runtime-record table, and downgrading from v2 to v1 drops only the
+    /// v2 object-reference table; both preserve the remaining metadata.
     pub async fn migrate_to(&mut self, target: i64) -> Result<i64, StoreError> {
         if !(0..=METADATA_LATEST_SCHEMA).contains(&target) {
             return Err(StoreError::UnsupportedVersion(format!(
                 "requested metadata schema v{target} is outside supported 0..={METADATA_LATEST_SCHEMA}"
             )));
         }
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         tx.execute("SELECT pg_advisory_xact_lock($1)", &[&MIGRATION_LOCK_KEY])
             .await
             .map_err(db_error)?;
@@ -685,7 +729,8 @@ impl PgMetadataStore {
         }
         validate_digest(&plan.digest)?;
         validate_json("plan document", &plan.document, MAX_DOCUMENT_BYTES)?;
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let inserted = tx
             .query_opt(
                 &format!(
@@ -750,8 +795,8 @@ impl PgMetadataStore {
                 "plan version must be >= 1".to_string(),
             ));
         }
-        let row = self
-            .client
+        let client = self.client.lock().await;
+        let row = client
             .query_opt(
                 &format!(
                     "SELECT {PLAN_COLUMNS} FROM flowra_plans WHERE plan_id = $1 AND version = $2"
@@ -765,8 +810,8 @@ impl PgMetadataStore {
 
     pub async fn latest_plan(&self, task_id: &str) -> Result<Option<PlanRecord>, StoreError> {
         validate_id("task_id", task_id)?;
-        let row = self
-            .client
+        let client = self.client.lock().await;
+        let row = client
             .query_opt(
                 &format!(
                     "SELECT {PLAN_COLUMNS} FROM flowra_plans WHERE task_id = $1 ORDER BY version DESC LIMIT 1"
@@ -798,7 +843,8 @@ impl PgMetadataStore {
         }
         validate_text("job state", &job.state, 128)?;
         validate_json("job payload", &job.payload, MAX_JSON_BYTES)?;
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let inserted = tx
             .query_opt(
                 &format!(
@@ -854,8 +900,8 @@ impl PgMetadataStore {
 
     pub async fn get_job(&self, job_id: &str) -> Result<Option<JobRecord>, StoreError> {
         validate_id("job_id", job_id)?;
-        let row = self
-            .client
+        let client = self.client.lock().await;
+        let row = client
             .query_opt(
                 &format!("SELECT {JOB_COLUMNS} FROM flowra_jobs WHERE job_id = $1"),
                 &[&job_id],
@@ -884,7 +930,8 @@ impl PgMetadataStore {
         }
         validate_text("job state", new_state, 128)?;
         validate_json("job payload", &new_payload, MAX_JSON_BYTES)?;
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let row = tx
             .query_opt(
                 &format!(
@@ -928,7 +975,8 @@ impl PgMetadataStore {
         validate_id("sync_id", &sync.sync_id)?;
         validate_text("sync state", &sync.state, 128)?;
         validate_json("sync payload", &sync.payload, MAX_JSON_BYTES)?;
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let inserted = tx
             .query_opt(
                 &format!(
@@ -970,8 +1018,8 @@ impl PgMetadataStore {
 
     pub async fn get_sync_task(&self, sync_id: &str) -> Result<Option<SyncTaskRecord>, StoreError> {
         validate_id("sync_id", sync_id)?;
-        let row = self
-            .client
+        let client = self.client.lock().await;
+        let row = client
             .query_opt(
                 &format!("SELECT {SYNC_COLUMNS} FROM flowra_sync_tasks WHERE sync_id = $1"),
                 &[&sync_id],
@@ -998,7 +1046,8 @@ impl PgMetadataStore {
         }
         validate_text("sync state", state, 128)?;
         validate_json("sync payload", &payload, MAX_JSON_BYTES)?;
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let row = tx
             .query_opt(
                 &format!(
@@ -1060,7 +1109,8 @@ impl PgMetadataStore {
         }
         validate_json("commit manifest", &input.manifest, MAX_JSON_BYTES)?;
         let manifest_digest = canonical_json_sha256_hex(&input.manifest)?;
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let lock_key = advisory_key("flowra-commit", &input.run_id);
         tx.execute("SELECT pg_advisory_xact_lock($1)", &[&lock_key])
             .await
@@ -1140,8 +1190,8 @@ impl PgMetadataStore {
     ) -> Result<Option<CommitDecisionRecord>, StoreError> {
         validate_id("run_id", run_id)?;
         validate_id("checkpoint_id", checkpoint_id)?;
-        let row = self
-            .client
+        let client = self.client.lock().await;
+        let row = client
             .query_opt(
                 &format!(
                     "SELECT {DECISION_COLUMNS} FROM flowra_commit_decisions \
@@ -1171,7 +1221,8 @@ impl PgMetadataStore {
         validate_id("idempotency scope", scope)?;
         validate_text("idempotency key", key, 512)?;
         validate_digest(request_digest)?;
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let inserted = tx
             .query_opt(
                 "INSERT INTO flowra_idempotency (scope, key, request_digest, state) \
@@ -1230,7 +1281,8 @@ impl PgMetadataStore {
         validate_text("idempotency key", key, 512)?;
         validate_digest(request_digest)?;
         validate_json("idempotency response", &response, MAX_JSON_BYTES)?;
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let row = tx
             .query_opt(
                 "SELECT request_digest, state, response FROM flowra_idempotency \
@@ -1288,7 +1340,8 @@ impl PgMetadataStore {
         validate_id("idempotency scope", scope)?;
         validate_text("idempotency key", key, 512)?;
         validate_digest(request_digest)?;
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let row = tx
             .query_opt(
                 "SELECT request_digest, state FROM flowra_idempotency \
@@ -1325,8 +1378,8 @@ impl PgMetadataStore {
     /// Append one immutable audit record, returning its monotonic sequence.
     pub async fn append_audit(&mut self, event: &AuditEvent) -> Result<i64, StoreError> {
         validate_audit(event)?;
-        let row = self
-            .client
+        let client = self.client.lock().await;
+        let row = client
             .query_one(
                 "INSERT INTO flowra_audit (actor, action, resource, outcome, correlation_id, details) \
                  VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING seq",
@@ -1360,8 +1413,8 @@ impl PgMetadataStore {
                 "audit page limit must be 1..={MAX_AUDIT_PAGE}"
             )));
         }
-        let rows = self
-            .client
+        let client = self.client.lock().await;
+        let rows = client
             .query(
                 &format!(
                     "SELECT {AUDIT_COLUMNS} FROM flowra_audit WHERE seq > $1 ORDER BY seq ASC LIMIT $2"
@@ -1390,7 +1443,8 @@ impl PgMetadataStore {
             ));
         }
         let kind = input.object_kind.as_str();
-        let tx = self.client.transaction().await.map_err(db_error)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
         let inserted = tx
             .query_opt(
                 &format!(
@@ -1446,8 +1500,8 @@ impl PgMetadataStore {
         self.require_schema(2).await?;
         validate_id("owner_kind", owner_kind)?;
         validate_id("owner_id", owner_id)?;
-        let rows = self
-            .client
+        let client = self.client.lock().await;
+        let rows = client
             .query(
                 &format!(
                     "SELECT {OBJECT_REF_COLUMNS} FROM flowra_object_refs \
@@ -1467,8 +1521,8 @@ impl PgMetadataStore {
     ) -> Result<Vec<ObjectRefRecord>, StoreError> {
         self.require_schema(2).await?;
         validate_digest(digest)?;
-        let rows = self
-            .client
+        let client = self.client.lock().await;
+        let rows = client
             .query(
                 &format!(
                     "SELECT {OBJECT_REF_COLUMNS} FROM flowra_object_refs \
@@ -1643,6 +1697,254 @@ impl MetadataStore for PgMetadataStore {
     ) -> Result<Vec<ObjectRefRecord>, StoreError> {
         PgMetadataStore::list_object_ref_owners(self, digest).await
     }
+}
+
+const RUNTIME_RECORD_UPSERT_SQL: &str = "INSERT INTO flowra_runtime_records \
+    (scope, key, revision, sort_key, value) VALUES ($1, $2, 1, $3, $4::jsonb) \
+    ON CONFLICT (scope, key) DO UPDATE SET \
+        revision = flowra_runtime_records.revision + 1, \
+        sort_key = EXCLUDED.sort_key, \
+        value = EXCLUDED.value, \
+        updated_at = now() \
+    RETURNING scope, key, revision, sort_key, value::text";
+
+const RUNTIME_RECORD_INSERT_MISSING_SQL: &str = "INSERT INTO flowra_runtime_records \
+    (scope, key, revision, sort_key, value) VALUES ($1, $2, 1, $3, $4::jsonb) \
+    ON CONFLICT (scope, key) DO NOTHING \
+    RETURNING scope, key, revision, sort_key, value::text";
+
+const RUNTIME_RECORD_UPDATE_REVISION_SQL: &str = "UPDATE flowra_runtime_records SET \
+        revision = revision + 1, sort_key = $4, value = $5::jsonb, updated_at = now() \
+    WHERE scope = $1 AND key = $2 AND revision = $3 \
+    RETURNING scope, key, revision, sort_key, value::text";
+
+/// Runtime document records stored in PostgreSQL (schema v3).
+///
+/// Every mutation runs in one database transaction. Optimistic concurrency
+/// is enforced by the primary-key upsert, the conditional `UPDATE` predicate
+/// and the conditional `DELETE` predicate; row locks live in PostgreSQL, so
+/// multiple connections and hosts can safely share the table.
+#[async_trait]
+impl RuntimeRecordsStore for PgMetadataStore {
+    async fn get_record(&self, scope: &str, key: &str) -> Result<Option<Record>, StoreError> {
+        self.require_schema(3).await?;
+        validate_record_scope(scope)?;
+        validate_record_key(key)?;
+        let client = self.client.lock().await;
+        let row = client
+            .query_opt(
+                "SELECT scope, key, revision, sort_key, value::text \
+                 FROM flowra_runtime_records WHERE scope = $1 AND key = $2",
+                &[&scope, &key],
+            )
+            .await
+            .map_err(db_error)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let record = runtime_record_from_row(&row)?;
+        validate_stored_record(&record, scope, Some(key), None)?;
+        Ok(Some(record))
+    }
+
+    async fn list_records(
+        &self,
+        scope: &str,
+        prefix: &str,
+        order: RecordOrder,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<Record>, StoreError> {
+        self.require_schema(3).await?;
+        let Some((limit, offset)) = record_list_window(scope, prefix, limit, offset)? else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            "SELECT scope, key, revision, sort_key, value::text \
+             FROM flowra_runtime_records \
+             WHERE scope = $1 AND starts_with(key, $2) \
+            ORDER BY {} LIMIT $3 OFFSET $4",
+            record_order_clause(order, "key")
+        );
+        let client = self.client.lock().await;
+        let rows = client
+            .query(&sql, &[&scope, &prefix, &limit, &offset])
+            .await
+            .map_err(db_error)?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let record = runtime_record_from_row(row)?;
+            validate_stored_record(&record, scope, None, Some(prefix))?;
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    async fn mutate_records(
+        &self,
+        mutations: &[RecordMutation],
+    ) -> Result<Vec<Option<Record>>, StoreError> {
+        self.require_schema(3).await?;
+        validate_record_mutations(mutations)?;
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(db_error)?;
+        let results = apply_runtime_record_mutations(&tx, mutations).await?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(results)
+    }
+}
+
+/// Apply runtime-record mutations through an already-open PostgreSQL
+/// transaction. An `Err` return is rolled back when the caller's
+/// `Transaction` guard is dropped.
+async fn apply_runtime_record_mutations<C: GenericClient>(
+    client: &C,
+    mutations: &[RecordMutation],
+) -> Result<Vec<Option<Record>>, StoreError> {
+    let mut results = Vec::with_capacity(mutations.len());
+    for mutation in mutations {
+        match mutation {
+            RecordMutation::Write(write) => {
+                let row = match write.expected {
+                    ExpectedRevision::Any => client
+                        .query_one(
+                            RUNTIME_RECORD_UPSERT_SQL,
+                            &[&write.scope, &write.key, &write.sort_key, &write.value],
+                        )
+                        .await
+                        .map_err(db_error)?,
+                    ExpectedRevision::Missing => client
+                        .query_opt(
+                            RUNTIME_RECORD_INSERT_MISSING_SQL,
+                            &[&write.scope, &write.key, &write.sort_key, &write.value],
+                        )
+                        .await
+                        .map_err(db_error)?
+                        .ok_or_else(|| {
+                            StoreError::Conflict(format!(
+                                "runtime record {}/{} already exists",
+                                write.scope, write.key
+                            ))
+                        })?,
+                    ExpectedRevision::Revision(expected) => {
+                        let Some(expected) = expected_revision_i64(expected) else {
+                            return Err(StoreError::Fenced(format!(
+                                "runtime record {}/{} cannot match expected revision {expected}",
+                                write.scope, write.key
+                            )));
+                        };
+                        client
+                            .query_opt(
+                                RUNTIME_RECORD_UPDATE_REVISION_SQL,
+                                &[
+                                    &write.scope,
+                                    &write.key,
+                                    &expected,
+                                    &write.sort_key,
+                                    &write.value,
+                                ],
+                            )
+                            .await
+                            .map_err(db_error)?
+                            .ok_or_else(|| {
+                                StoreError::Fenced(format!(
+                                    "runtime record {}/{} does not match expected revision {expected}",
+                                    write.scope, write.key
+                                ))
+                            })?
+                    }
+                };
+                let record = runtime_record_from_row(&row)?;
+                validate_stored_record(&record, &write.scope, Some(&write.key), None)?;
+                results.push(Some(record));
+            }
+            RecordMutation::Delete(delete) => {
+                match delete.expected {
+                    ExpectedRevision::Any => {
+                        client
+                            .execute(
+                                "DELETE FROM flowra_runtime_records WHERE scope = $1 AND key = $2",
+                                &[&delete.scope, &delete.key],
+                            )
+                            .await
+                            .map_err(db_error)?;
+                    }
+                    ExpectedRevision::Revision(expected) => {
+                        let Some(expected) = expected_revision_i64(expected) else {
+                            return Err(StoreError::Fenced(format!(
+                                "runtime record {}/{} cannot match expected revision {expected}",
+                                delete.scope, delete.key
+                            )));
+                        };
+                        let deleted = client
+                            .execute(
+                                "DELETE FROM flowra_runtime_records \
+                                 WHERE scope = $1 AND key = $2 AND revision = $3",
+                                &[&delete.scope, &delete.key, &expected],
+                            )
+                            .await
+                            .map_err(db_error)?;
+                        if deleted == 0 {
+                            return Err(StoreError::Fenced(format!(
+                                "runtime record {}/{} does not match expected revision {expected} \
+                                 for delete",
+                                delete.scope, delete.key
+                            )));
+                        }
+                    }
+                    ExpectedRevision::Missing => {
+                        return Err(StoreError::InvalidInput(
+                            "runtime record delete requires ExpectedRevision::Any or Revision, \
+                             not Missing"
+                                .to_string(),
+                        ));
+                    }
+                }
+                results.push(None);
+            }
+        }
+    }
+    Ok(results)
+}
+
+fn runtime_record_from_row(row: &Row) -> Result<Record, StoreError> {
+    let scope: String = row
+        .try_get(0)
+        .map_err(|_| StoreError::Corrupt("malformed runtime record scope".to_string()))?;
+    let key: String = row
+        .try_get(1)
+        .map_err(|_| StoreError::Corrupt("malformed runtime record key".to_string()))?;
+    let revision_raw: i64 = row
+        .try_get(2)
+        .map_err(|_| StoreError::Corrupt("malformed runtime record revision".to_string()))?;
+    let revision = u64::try_from(revision_raw).map_err(|_| {
+        StoreError::Corrupt(format!(
+            "runtime record {scope}/{key} has a negative revision"
+        ))
+    })?;
+    if revision == 0 {
+        return Err(StoreError::Corrupt(format!(
+            "runtime record {scope}/{key} has revision 0"
+        )));
+    }
+    let sort_key: i64 = row
+        .try_get(3)
+        .map_err(|_| StoreError::Corrupt("malformed runtime record sort_key".to_string()))?;
+    let value_text: String = row
+        .try_get(4)
+        .map_err(|_| StoreError::Corrupt("malformed runtime record value".to_string()))?;
+    let value: Value = serde_json::from_str(&value_text).map_err(|_| {
+        StoreError::Corrupt(format!(
+            "runtime record {scope}/{key} value is not valid JSON"
+        ))
+    })?;
+    Ok(Record {
+        scope,
+        key,
+        revision,
+        sort_key,
+        value,
+    })
 }
 
 fn validate_pg_config(config: &PgConfig) -> Result<(), StoreError> {
@@ -2096,8 +2398,10 @@ mod tests {
         assert_ne!(checksum, migration_checksum(1, "base", "UP2", "DOWN"));
         assert_ne!(checksum, migration_checksum(1, "base", "UP", "DOWN2"));
         let all: Vec<String> = MIGRATIONS.iter().map(Migration::checksum).collect();
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
         assert_ne!(all[0], all[1]);
+        assert_ne!(all[1], all[2]);
+        assert_ne!(all[0], all[2]);
     }
 
     #[test]

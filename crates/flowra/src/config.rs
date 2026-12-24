@@ -28,6 +28,11 @@ pub(crate) struct Config {
     pub control: Option<Settings>,
     #[serde(default, deserialize_with = "explicit_value")]
     pub management: Option<crate::management::Settings>,
+    /// Optional shared production storage (P02b). When present, management,
+    /// scheduling, plugin, checkpoint and object state are authoritative in
+    /// the configured shared PostgreSQL/MySQL and S3-compatible services.
+    #[serde(default, deserialize_with = "explicit_value")]
+    pub storage: Option<crate::storage::Settings>,
     #[serde(skip)]
     pub base: std::path::PathBuf,
 }
@@ -62,6 +67,7 @@ impl Config {
                 max_pending: None,
                 control: None,
                 management: None,
+                storage: None,
                 base: Default::default(),
             },
         };

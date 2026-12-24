@@ -12,7 +12,6 @@ use crate::console::{Command, Submit};
 use crate::dispatch::{PLUGIN, Placement, PlacementMode, Scheduling};
 use crate::plugin::RunPayload;
 use crate::runtime::{Runtime, unix_ms};
-use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -464,55 +463,23 @@ impl SyncRecord {
 // ---------------------------------------------------------------------------
 
 fn load_record(store: &Store, id: &str) -> Result<Option<SyncRecord>, &'static str> {
-    let text: Option<String> = store
-        .db
-        .query_row("SELECT record FROM sync_tasks WHERE id=?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map_err(|_| "sync_store_error")?;
-    text.map(|text| serde_json::from_str(&text).map_err(|_| "sync_store_corrupt"))
+    store
+        .sync_record(id)?
+        .map(|value| serde_json::from_value(value).map_err(|_| "sync_store_corrupt"))
         .transpose()
 }
 
 fn load_all(store: &Store) -> Result<Vec<SyncRecord>, &'static str> {
-    let mut statement = store
-        .db
-        .prepare("SELECT record FROM sync_tasks ORDER BY updated_at_ms DESC, id")
-        .map_err(|_| "sync_store_error")?;
-    let rows = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|_| "sync_store_error")?;
-    let mut records = Vec::new();
-    for row in rows {
-        let text = row.map_err(|_| "sync_store_error")?;
-        records.push(serde_json::from_str(&text).map_err(|_| "sync_store_corrupt")?);
-    }
-    Ok(records)
+    store
+        .sync_records()?
+        .into_iter()
+        .map(|value| serde_json::from_value(value).map_err(|_| "sync_store_corrupt"))
+        .collect()
 }
 
 fn store_record(store: &Store, record: &SyncRecord) -> Result<(), &'static str> {
-    let text = serde_json::to_string(record).map_err(|_| "sync_encode_error")?;
-    store
-        .db
-        .execute(
-            "INSERT INTO sync_tasks(id, revision, status, updated_at_ms, record)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET
-                revision=excluded.revision,
-                status=excluded.status,
-                updated_at_ms=excluded.updated_at_ms,
-                record=excluded.record",
-            rusqlite::params![
-                record.id,
-                record.revision as i64,
-                record.status.as_str(),
-                record.updated_at_ms as i64,
-                text
-            ],
-        )
-        .map_err(|_| "sync_store_error")?;
-    Ok(())
+    let value = serde_json::to_value(record).map_err(|_| "sync_encode_error")?;
+    store.save_sync_record(&value)
 }
 
 // ---------------------------------------------------------------------------
