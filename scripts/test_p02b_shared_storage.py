@@ -109,7 +109,8 @@ def start_postgres(docker: str, password: str) -> DockerService:
              "-e", "POSTGRES_PASSWORD", "-p", f"127.0.0.1:{service.port}:5432",
              "postgres:16-alpine"], env=env)
         wait_for(lambda: subprocess.run(
-            [docker, "exec", service.name, "pg_isready", "-U", "flowra", "-d", "postgres"],
+            [docker, "exec", service.name, "pg_isready", "-h", "127.0.0.1",
+             "-U", "flowra", "-d", "postgres"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0,
             60, "PostgreSQL readiness")
     except Exception:
@@ -491,7 +492,7 @@ def main() -> int:
         env_pg = dict(os.environ)
         env_pg["PGPASSWORD"] = pg_password
         scope_counts = run([docker, "exec", "-e", "PGPASSWORD", pg_a.name, "psql", "-U", "flowra",
-                            "-d", "postgres", "-tAc",
+                            "-h", "127.0.0.1", "-d", "postgres", "-tAc",
                             "SELECT scope || '=' || count(*) FROM flowra_runtime_records "
                             "GROUP BY scope ORDER BY scope"], env=env_pg).stdout.decode().strip()
         for scope in ["checkpoint.run", "checkpoint.blob", "dispatch.job", "management.draft",
@@ -507,11 +508,13 @@ def main() -> int:
         # Dump the primary at this recovery point and restore it into a second
         # PostgreSQL instance. This simulates switching the metadata primary.
         dump = run([docker, "exec", "-e", "PGPASSWORD", pg_a.name, "pg_dump", "-U", "flowra",
-                    "-d", "postgres", "--no-owner", "--no-privileges"], env=env_pg).stdout
+                    "-h", "127.0.0.1", "-d", "postgres", "--no-owner", "--no-privileges"],
+                   env=env_pg).stdout
         pg_b = start_postgres(docker, pg_password)
         services.append(pg_b)
         run([docker, "exec", "-i", "-e", "PGPASSWORD", pg_b.name, "psql", "-v",
-             "ON_ERROR_STOP=1", "-U", "flowra", "-d", "postgres"], input_data=dump, env=env_pg)
+             "ON_ERROR_STOP=1", "-U", "flowra", "-h", "127.0.0.1", "-d", "postgres"],
+            input_data=dump, env=env_pg)
         pg_a.remove()
         services.remove(pg_a)
 
@@ -610,8 +613,9 @@ def main() -> int:
         checks += 4
 
         # Unsupported newer schema must be rejected by startup, not guessed.
-        run([docker, "exec", "-e", "PGPASSWORD", pg_b.name, "psql", "-U", "flowra", "-d",
-             "postgres", "-c", "UPDATE flowra_store_meta SET schema_version=99 WHERE id=1"],
+        run([docker, "exec", "-e", "PGPASSWORD", pg_b.name, "psql", "-U", "flowra",
+             "-h", "127.0.0.1", "-d", "postgres", "-c",
+             "UPDATE flowra_store_meta SET schema_version=99 WHERE id=1"],
             env=env_pg)
         broken_dir = workspace / "broken-schema"
         shutil.copytree(standby, broken_dir)
