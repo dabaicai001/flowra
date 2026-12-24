@@ -8,12 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use flowra_mysql_source::binlog::get_position;
+use flowra_mysql_source::profile::ResolvedState;
 use flowra_mysql_source::{
-    Connector, Limits, RowChange, SnapshotHandle, build_mysql_pool, load_profile,
+    Connector, HANDLE_SCOPE, Limits, RowChange, SnapshotHandle, build_mysql_pool, load_profile,
 };
 use flowra_native_sdk::{
     API_VERSION as NATIVE_API, NativeRequest, NativeResponse, read_frame, write_frame,
 };
+use flowra_store::{PgMetadataStore, RecordOrder, RuntimeRecordsStore};
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Pool};
 use serde_json::{Map, Value as Json, json};
@@ -35,6 +37,40 @@ async fn fresh(conn: &mut Conn, sql: &str) {
     conn.query_drop(sql)
         .await
         .unwrap_or_else(|error| panic!("{sql}: {error}"));
+}
+
+async fn docker_status(args: &[&str]) -> std::process::Output {
+    tokio::process::Command::new("docker")
+        .args(args)
+        .output()
+        .await
+        .expect("run docker")
+}
+
+async fn docker_exec(container: &str, script: &str) -> std::process::Output {
+    docker_status(&["exec", container, "sh", "-c", script]).await
+}
+
+async fn handle_record_count(records: &PgMetadataStore) -> usize {
+    let mut count = 0_usize;
+    let mut offset = 0_u64;
+    loop {
+        let page = records
+            .list_records(
+                HANDLE_SCOPE,
+                "",
+                RecordOrder::OrdinalAscending,
+                1000,
+                offset,
+            )
+            .await
+            .unwrap();
+        if page.is_empty() {
+            return count;
+        }
+        count += page.len();
+        offset += page.len() as u64;
+    }
 }
 
 fn row_by_id(rows: Vec<Map<String, Json>>) -> BTreeMap<i64, Map<String, Json>> {
@@ -1167,4 +1203,451 @@ async fn live_07_sparse_unsigned_boundaries_and_exact_quotas() {
         .unwrap();
     assert_eq!(retry.handle.plan_digest, exact.handle.plan_digest);
     assert_eq!(source.snapshot_rows(&retry.handle).await.unwrap(), rows);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_08_source_outage_tamper_and_exact_resume() {
+    let connector = connector().await;
+    let profile = connector.profile().clone();
+    let container = require_env("FLOWRA_P04_MYSQL_CONTAINER");
+    let ResolvedState::Postgres(pg) = &profile.state else {
+        panic!("source fault test requires separate PostgreSQL metadata");
+    };
+    let records = PgMetadataStore::connect(pg).await.unwrap();
+    let pool = writer_pool(&connector);
+    let mut writer = pool.get_conn().await.unwrap();
+    fresh(&mut writer, "DROP TABLE IF EXISTS fault_items").await;
+    fresh(
+        &mut writer,
+        "CREATE TABLE fault_items(id INT NOT NULL PRIMARY KEY, v VARCHAR(64) NOT NULL) ENGINE=InnoDB",
+    )
+    .await;
+    let baseline = connector
+        .snapshot(
+            "fault_items",
+            "fault-live-1",
+            Some("start"),
+            &Limits::default(),
+        )
+        .await
+        .unwrap();
+    fresh(
+        &mut writer,
+        "INSERT INTO fault_items VALUES (1,'one'),(2,'two')",
+    )
+    .await;
+    let first = connector
+        .snapshot(
+            "fault_items",
+            "fault-live-1",
+            Some(&baseline.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first.handle.parent.as_deref(),
+        Some(baseline.handle.handle.as_str())
+    );
+    let first_changes = connector.change_rows(&first.handle).await.unwrap();
+    assert_eq!(first_changes.len(), 2);
+    assert_eq!(first_changes[0].after.as_ref().unwrap()["v"], "one");
+    assert_eq!(first_changes[1].after.as_ref().unwrap()["v"], "two");
+
+    fresh(&mut writer, "INSERT INTO fault_items VALUES (3,'three')").await;
+    fresh(&mut writer, "UPDATE fault_items SET v='TWO' WHERE id=2").await;
+    fresh(&mut writer, "DELETE FROM fault_items WHERE id=1").await;
+    drop(writer);
+    drop(pool);
+    let handles_before_outage = handle_record_count(&records).await;
+
+    // Source outage: the plugin must fail explicitly, preserve the durable
+    // parent handle and leave any later matching transaction unconsumed.
+    let stopped = docker_status(&["stop", "-t", "1", &container]).await;
+    assert!(
+        stopped.status.success(),
+        "stop mysql: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let error = connector
+        .snapshot(
+            "fault_items",
+            "fault-live-1",
+            Some(&first.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .expect_err("request against stopped source must fail");
+    assert_eq!(error.code, "mysql_error");
+    assert_eq!(
+        handle_record_count(&records).await,
+        handles_before_outage,
+        "failed request published a new handle"
+    );
+    assert_eq!(
+        connector
+            .store()
+            .get_handle(&first.handle.handle)
+            .await
+            .unwrap()
+            .position,
+        first.handle.position
+    );
+
+    let started = docker_status(&["start", &container]).await;
+    assert!(
+        started.status.success(),
+        "start mysql: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let retry_pool = build_mysql_pool(&profile, 2).unwrap();
+    let mut ready = false;
+    for _ in 0..120 {
+        if let Ok(mut conn) = retry_pool.get_conn().await
+            && conn.query_drop("SELECT 1").await.is_ok()
+        {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(ready, "mysql did not become ready after restart");
+    drop(retry_pool);
+    let retry = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match connector
+                .snapshot(
+                    "fault_items",
+                    "fault-live-1",
+                    Some(&first.handle.handle),
+                    &Limits::default(),
+                )
+                .await
+            {
+                Ok(result) => return result,
+                Err(error) if error.code == "mysql_error" => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(error) => panic!("unexpected retry error: {error:?}"),
+            }
+        }
+    })
+    .await
+    .expect("source connector did not recover after MySQL restart");
+    assert_eq!(
+        retry.handle.parent.as_deref(),
+        Some(first.handle.handle.as_str())
+    );
+    let pool = writer_pool(&connector);
+    let mut writer = pool.get_conn().await.unwrap();
+    let high_after_restart = get_position(&mut writer).await.unwrap();
+    assert_eq!(retry.handle.position, high_after_restart);
+    let retry_changes = connector.change_rows(&retry.handle).await.unwrap();
+    assert_eq!(retry_changes.len(), 3);
+    assert_eq!(retry_changes[0].after.as_ref().unwrap()["v"], "three");
+    assert_eq!(retry_changes[1].before.as_ref().unwrap()["v"], "two");
+    assert_eq!(retry_changes[1].after.as_ref().unwrap()["v"], "TWO");
+    assert_eq!(retry_changes[2].before.as_ref().unwrap()["v"], "one");
+    assert_eq!(retry_changes[2].after, None);
+
+    // Binlog tamper: rotate the transaction into a closed file and flip one
+    // payload bit. The event's CRC32 must reject it without advancing.
+    fresh(
+        &mut writer,
+        "INSERT INTO fault_items VALUES (4,'four'),(5,'five')",
+    )
+    .await;
+    let parent = retry.handle.clone();
+    fresh(&mut writer, "FLUSH BINARY LOGS").await;
+    let high_after_flush = get_position(&mut writer).await.unwrap();
+    assert_ne!(
+        high_after_flush.file, parent.position.file,
+        "parent binlog file must be rotated and closed"
+    );
+    let path = format!("/var/lib/mysql/{}", parent.position.file);
+    let header = docker_exec(
+        &container,
+        &format!("od -An -tu1 -j {} -N 19 {path}", parent.position.offset),
+    )
+    .await;
+    assert!(
+        header.status.success(),
+        "read binlog event header: {}",
+        String::from_utf8_lossy(&header.stderr)
+    );
+    let header_bytes: Vec<u8> = String::from_utf8(header.stdout)
+        .unwrap()
+        .split_whitespace()
+        .map(|value| value.parse().unwrap())
+        .collect();
+    assert_eq!(header_bytes.len(), 19);
+    let event_size = u32::from_le_bytes([
+        header_bytes[9],
+        header_bytes[10],
+        header_bytes[11],
+        header_bytes[12],
+    ]) as usize;
+    assert!(event_size > 23, "unexpected binlog event size {event_size}");
+    let tamper_offset = parent.position.offset as usize + 19 + (event_size - 23) / 2;
+    let original_output = docker_exec(
+        &container,
+        &format!("od -An -tu1 -j {tamper_offset} -N 1 {path}"),
+    )
+    .await;
+    assert!(
+        original_output.status.success(),
+        "read binlog payload byte: {}",
+        String::from_utf8_lossy(&original_output.stderr)
+    );
+    let original: u8 = String::from_utf8(original_output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let tampered = original ^ 0x01;
+    let handles_before_tamper = handle_record_count(&records).await;
+    let written = docker_exec(
+        &container,
+        &format!(
+            "printf '\\{:03o}' | dd of={path} bs=1 seek={tamper_offset} conv=notrunc status=none",
+            tampered
+        ),
+    )
+    .await;
+    assert!(
+        written.status.success(),
+        "tamper binlog: {}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    let error = connector
+        .snapshot(
+            "fault_items",
+            "fault-live-1",
+            Some(&parent.handle),
+            &Limits::default(),
+        )
+        .await
+        .expect_err("tampered binlog must be rejected");
+    assert_eq!(error.code, "binlog_checksum_failed");
+    assert_eq!(
+        handle_record_count(&records).await,
+        handles_before_tamper,
+        "tampered batch published a handle"
+    );
+    assert_eq!(
+        connector
+            .store()
+            .get_handle(&parent.handle)
+            .await
+            .unwrap()
+            .position,
+        parent.position
+    );
+
+    // Restoring the byte lets the same resident connector resume exactly once.
+    let restored = docker_exec(
+        &container,
+        &format!(
+            "printf '\\{:03o}' | dd of={path} bs=1 seek={tamper_offset} conv=notrunc status=none",
+            original
+        ),
+    )
+    .await;
+    assert!(
+        restored.status.success(),
+        "restore binlog: {}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let synced = docker_exec(&container, "sync").await;
+    assert!(synced.status.success());
+    let resumed = connector
+        .snapshot(
+            "fault_items",
+            "fault-live-1",
+            Some(&parent.handle),
+            &Limits::default(),
+        )
+        .await
+        .expect("retry after restoring binlog byte");
+    assert_eq!(
+        resumed.handle.parent.as_deref(),
+        Some(parent.handle.as_str())
+    );
+    assert_eq!(resumed.handle.position, high_after_flush);
+    let resumed_changes = connector.change_rows(&resumed.handle).await.unwrap();
+    assert_eq!(resumed_changes.len(), 2);
+    assert_eq!(resumed_changes[0].after.as_ref().unwrap()["v"], "four");
+    assert_eq!(resumed_changes[1].after.as_ref().unwrap()["v"], "five");
+
+    let fresh_handle = connector
+        .snapshot("fault_items", "fault-fresh", None, &Limits::default())
+        .await
+        .unwrap();
+    let rows = row_by_id(connector.snapshot_rows(&fresh_handle.handle).await.unwrap());
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[&2]["v"], "TWO");
+    assert_eq!(rows[&3]["v"], "three");
+    assert_eq!(rows[&4]["v"], "four");
+    assert_eq!(rows[&5]["v"], "five");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_09_compressed_binlog_is_rejected_and_parent_preserved() {
+    let source = connector().await;
+    let profile = source.profile().clone();
+    let ResolvedState::Postgres(pg) = &profile.state else {
+        panic!("compressed binlog test requires separate PostgreSQL metadata");
+    };
+    let records = PgMetadataStore::connect(pg).await.unwrap();
+    let pool = writer_pool(&source);
+    let mut writer = pool.get_conn().await.unwrap();
+    fresh(&mut writer, "DROP TABLE IF EXISTS compressed_items").await;
+    fresh(
+        &mut writer,
+        "CREATE TABLE compressed_items(id INT NOT NULL PRIMARY KEY, note VARCHAR(4096) NOT NULL) ENGINE=InnoDB",
+    )
+    .await;
+    let baseline = source
+        .snapshot(
+            "compressed_items",
+            "compressed-live",
+            Some("start"),
+            &Limits::default(),
+        )
+        .await
+        .unwrap();
+    fresh(
+        &mut writer,
+        "INSERT INTO compressed_items VALUES (1,'small')",
+    )
+    .await;
+    let first = source
+        .snapshot(
+            "compressed_items",
+            "compressed-live",
+            Some(&baseline.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(source.change_rows(&first.handle).await.unwrap().len(), 1);
+
+    // Only this writer session compresses, so the connector's preflight sees
+    // compression disabled and must reject the actual payload event mid-replay.
+    fresh(&mut writer, "SET SESSION binlog_transaction_compression=ON").await;
+    fresh(
+        &mut writer,
+        "INSERT INTO compressed_items VALUES (2, REPEAT('x', 4000))",
+    )
+    .await;
+    let handles_before = handle_record_count(&records).await;
+    let error = source
+        .snapshot(
+            "compressed_items",
+            "compressed-live",
+            Some(&first.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .expect_err("compressed binlog transaction payload must be rejected");
+    assert_eq!(error.code, "binlog_transaction_compression_unsupported");
+    assert_eq!(handle_record_count(&records).await, handles_before);
+    assert_eq!(
+        source
+            .store()
+            .get_handle(&first.handle.handle)
+            .await
+            .unwrap()
+            .position,
+        first.handle.position
+    );
+
+    // A new resident connector must also fail closed at preflight when the
+    // server default enables transaction compression.
+    fresh(
+        &mut writer,
+        "SET SESSION binlog_transaction_compression=OFF",
+    )
+    .await;
+    fresh(&mut writer, "SET GLOBAL binlog_transaction_compression=ON").await;
+    let strict = connector().await;
+    let rejected = strict
+        .snapshot(
+            "compressed_items",
+            "compressed-strict",
+            Some("start"),
+            &Limits::default(),
+        )
+        .await
+        .expect_err("new connector must reject compressed transaction configuration");
+    assert_eq!(rejected.code, "binlog_transaction_compression_unsupported");
+    fresh(&mut writer, "SET GLOBAL binlog_transaction_compression=OFF").await;
+    assert_eq!(handle_record_count(&records).await, handles_before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_10_encrypted_binlog_is_rejected_before_replay() {
+    let profile = load_profile("flowra-encrypted").unwrap();
+    let ResolvedState::Postgres(pg) = &profile.state else {
+        panic!("encrypted binlog test requires separate PostgreSQL metadata");
+    };
+    let records = PgMetadataStore::connect(pg).await.unwrap();
+    let source = Connector::open(profile.clone()).await.unwrap();
+    let pool = build_mysql_pool(&profile, 4).unwrap();
+    let mut writer = pool.get_conn().await.unwrap();
+    let encrypted: Option<u8> = writer
+        .query_first("SELECT @@binlog_encryption")
+        .await
+        .unwrap();
+    assert_eq!(encrypted, Some(1), "fixture server must encrypt binlogs");
+    fresh(&mut writer, "DROP TABLE IF EXISTS encrypted_items").await;
+    fresh(
+        &mut writer,
+        "CREATE TABLE encrypted_items(id INT NOT NULL PRIMARY KEY, v INT NOT NULL) ENGINE=InnoDB",
+    )
+    .await;
+    let baseline = source
+        .snapshot(
+            "encrypted_items",
+            "encrypted-live",
+            Some("start"),
+            &Limits::default(),
+        )
+        .await
+        .expect("empty encrypted range has nothing to replay");
+    assert_eq!(baseline.handle.kind, flowra_mysql_source::HandleKind::Cdc);
+    fresh(&mut writer, "INSERT INTO encrypted_items VALUES (1,10)").await;
+    let handles_before = handle_record_count(&records).await;
+    let error = source
+        .snapshot(
+            "encrypted_items",
+            "encrypted-live",
+            Some(&baseline.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .expect_err("encrypted binlog ranges must be rejected");
+    assert_eq!(error.code, "encrypted_log_unsupported");
+    assert_eq!(handle_record_count(&records).await, handles_before);
+    assert_eq!(
+        source
+            .store()
+            .get_handle(&baseline.handle.handle)
+            .await
+            .unwrap()
+            .position,
+        baseline.handle.position
+    );
+    let discover = source
+        .discover(
+            Some("encrypted_items"),
+            Some(&baseline.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .expect_err("resume discovery must not claim an encrypted range is readable");
+    assert_eq!(discover.code, "encrypted_log_unsupported");
 }
