@@ -6,8 +6,8 @@
   "base_commit": "7df6f97",
   "code_commit": "c10d70bc747fb07015a71ff462356838b1dd664e",
   "date": "2026-12-24",
-  "status": "local_verified_remote_ci_pending",
-  "conclusion": "Adapter-scope remediation completed and locally verified on Windows and WSL Linux with real disposable services. MySQL migration retry/reconnect and audit cursor gaps, HDFS CREATE body/transport security, and Flowra Blob replica identity, automatic repair, quota/GC and concurrency defects found after 263045b are fixed with regression tests. Remote CI for this branch has not run yet; runtimes are still not switched and production readiness is not claimed. Remaining production work stays with P03, P10, P11, P12 and P02b.",
+  "status": "local_and_remote_ci_verified",
+  "conclusion": "Adapter-scope remediation completed and verified locally on Windows and WSL Linux with real disposable services and by remote CI run 51488928055 on head 8d1e7e1 (all five jobs succeeded). MySQL migration retry/reconnect and audit cursor gaps, HDFS CREATE body/transport security, and Flowra Blob replica identity, automatic repair, quota/GC and concurrency defects found after 263045b are fixed with regression tests. Runtimes are still not switched and production readiness is not claimed. Remaining production work stays with P03, P10, P11, P12 and P02b.",
   "scope": [
     "MySQL 8: resumable interrupted migrations, contiguous history validation, commit-visible audit pagination, bounded pool/transaction timeouts, UTC session time zone, malformed-column errors instead of panics",
     "HDFS WebHDFS: send object bytes in DataNode CREATE, validate redirect target/scheme/path/operation, enforce HTTPS with SPNEGO or rotating delegation token, restrict simple auth to explicit loopback HTTP fixtures, optional Linux GSSAPI SPNEGO provider",
@@ -64,12 +64,25 @@
       "secured_hadoop": "1 passed: HTTPS NameNode accepts SPNEGO ticket, PUT/GET/idempotent PUT against real Hadoop 3.3.6"
     },
     "not_yet_verified": [
-      "remote CI on code commit c10d70bc747fb07015a71ff462356838b1dd664e",
       "production multi-host topology, certificate issuance/rotation/revocation and mTLS for Flowra Blob (P03)",
       "external secret manager integration and automated credential rotation for MySQL/Blob/HDFS (P03)",
       "NameNode HA/nameservice resolution, HDFS storage quota/namespace quota and orphan staging cleanup policy (P03/P10/P11)",
       "wiring Blob maintenance loop and durable retirement authority to runtime metadata/commit decisions (P10/P02b)",
       "backup/restore drills, RPO/RTO, performance baselines, >=72h soak and chaos testing (P10/P11/P12)"
+    ]
+  },
+  "remote_ci_record": {
+    "head_sha": "8d1e7e17196fccf1a2b179aecac8f5a0b0750a9e",
+    "code_commit": "c10d70bc747fb07015a71ff462356838b1dd664e",
+    "run_id": 51488928055,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51488928055",
+    "conclusion": "success",
+    "jobs": [
+      {"name": "check (windows-latest)", "conclusion": "success"},
+      {"name": "check (ubuntu-latest)", "conclusion": "success"},
+      {"name": "studio", "conclusion": "success"},
+      {"name": "storage", "conclusion": "success"},
+      {"name": "storage-backends", "conclusion": "success", "notes": "MySQL 6/6, HDFS 2/2, Flowra Blob 4/4 against disposable real services"}
     ]
   },
   "defects_fixed": {
