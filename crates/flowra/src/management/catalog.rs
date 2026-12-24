@@ -123,6 +123,13 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
         filters: &["status", "mode"],
         schema: sync_schema,
     },
+    ResourceSpec {
+        kind: "security",
+        title: "安全与部署状态",
+        description: "只读的安全配置摘要：显式部署模式、控制面 mTLS、管理 API TLS、加密密钥库与凭据来源；不返回到期材料、令牌、密码或证书私钥。离线签发/轮换/吊销与密钥库管理使用 flowra security 本地命令。",
+        filters: &[],
+        schema: security_schema,
+    },
 ];
 
 pub(crate) const OPERATIONS: &[OperationSpec] = &[
@@ -436,6 +443,16 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         input: sync_id_input_schema,
         output: sync_diagnostic_schema,
     },
+    OperationSpec {
+        id: "security.status",
+        title: "读取安全配置状态",
+        description: "只读返回当前进程的显式部署模式、监听地址策略、控制面 mTLS、管理 API TLS、加密密钥库与身份凭据来源摘要。不读取或返回任何秘密值；直接读取也需要同一管理 API 权限与审计。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: empty_object,
+        output: security_schema,
+    },
 ];
 
 pub(crate) fn operation(id: &str) -> Option<&'static OperationSpec> {
@@ -639,6 +656,22 @@ fn node_schema() -> Value {
             "seq":{"type":"integer","description":"最近确认的心跳序号。"},
             "resources":{"type":["object","null"],"additionalProperties":true,"description":"池、capabilities、exchangePeers、plugins、labels、slots、cpuMillis、memoryMiB。"},
             "execution":{"type":["object","null"],"additionalProperties":true,"description":"starts、pluginRuns、tasks、capacity、reserved、free；直传任务在 tasks[].exchange。Coordinator 节点快照可能没有 execution，应查询 Worker 自身的管理 API。"}
+        }
+    })
+}
+
+fn security_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["nodeId","deploymentMode","loopbackAllowed","controlMutualTls","managementTls","vaultConfigured","secretBackedIdentities"],
+        "properties":{
+            "nodeId":{"type":"string","description":"当前进程 node_id。"},
+            "deploymentMode":{"type":"string","enum":["development","production"],"description":"配置中显式声明的部署模式；未配置默认为 production。"},
+            "loopbackAllowed":{"type":"boolean","description":"仅显式 development 模式为 true。"},
+            "controlMutualTls":{"type":"boolean","description":"控制面是否以 CA + 节点证书双向校验启动。"},
+            "managementTls":{"type":"boolean","description":"管理 API 是否服务 TLS 1.3。"},
+            "vaultConfigured":{"type":"boolean","description":"是否配置了 AES-256-GCM 加密密钥库。"},
+            "secretBackedIdentities":{"type":"integer","minimum":0,"maximum":8,"description":"使用密钥库 tokenSecret 的管理身份数量；不返回身份令牌。"}
         }
     })
 }

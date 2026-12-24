@@ -4,6 +4,8 @@
 
 **生产整改进行中，F14 暂停。** [P01a](docs/p01.md) 交付受信 Rust 常驻插件宿主、Worker 独立授权、任务级 CPU/内存/Linux 磁盘隔离、进程树回收和有界多页读取，本地 Windows/WSL 与远端 CI 已验收（仅宿主侧）。[P02a](docs/p02.md) 交付 `flowra-store` 生产存储适配器：PostgreSQL/MySQL 8 版本化元数据（计划、作业、同步、提交决议、幂等、审计与迁移/回退）、S3 兼容内容寻址不可变对象存储（SigV4、条件写入、分段上传重试/中止、完整性校验与有界可重建本地缓存）、Flowra 内置轻量复制 Blob 存储与 HDFS(WebHDFS) 适配器，通过隔离 PostgreSQL 16、MySQL 8.0.46、RustFS/rclone、Apache Hadoop 3.3.6 与三节点 Blob 真实服务实测及[远端 CI（含 `storage`、`storage-backends` 作业）](https://github.com/dabaicai001/flowra/actions/runs/51309199514)验收（适配器范围）；尚未切换现有运行时（P02b 需 P03）。真实 Rust MySQL 连接器、跨主机切换和端到端恢复仍待交付；P01b 在 P06 后验收性能。尚无生产发行版。
 
+**P03 已交付并验收跨主机安全与凭证基础（本地隔离与[远端 CI run 51504253793](https://github.com/dabaicai001/flowra/actions/runs/51504253793)六作业全部通过）。** 新增显式 `development`/`production` 部署模式与地址校验（默认 production，回环仅显式开发模式），解除控制面、管理 API、Studio 与 Worker 直传的硬编码回环；控制面强制 mTLS 并绑定节点身份 SAN 与允许/吊销列表，管理 API 与 Studio 支持 TLS 1.3，节点证书可签发/轮换/吊销并支持新旧 CA/叶信任宽限。新增 `flowra-security`：文件后端节点 PKI、AES-256-GCM 加密密钥库（数据库密码、令牌、PEM 私钥封存/宽限轮换/导出到 0600 新文件）与 `flowra security` 离线命令。MySQL 8 元数据配置支持自定义 CA/服务器名校验并把明文限制在显式回环夹具，`reconnect` 在验证新连接池后替换旧池。管理 API 新增只读 `security` 资源与 `security.status`，AI 覆盖清单 65 条可读项/43 条动作映射（15 资源/31 操作）。本地 Windows 工作区测试与 WSL 三网络命名空间非回环场景（控制/管理/直传/Studio HTTPS/证书与令牌轮换、错误 CA/身份/过期/吊销拒绝）及真实 MySQL 8 TLS 凭证轮换通过；详见 [P03 实现、证据与边界](docs/p03.md)。这不是生产就绪声明，真实多机/故障/长稳与性能仍归 P09/P11/P12；下一任务为 P02b。
+
 **Flowra 是一个以浏览器为主要入口的分布式 Rust 实时计算与变更数据捕获（CDC）开源项目。** 我们希望用户能在页面上选表、连接算子、预览结果，随后持续观察每一条数据同步任务。开发者用代码扩展数据源和算子，平台根据插件描述生成配置表单。
 
 > **0.1 本地开发版 · F07 集成验收通过** 本机可通过双向 TLS 注册独立 Worker，按资源池、节点名单、标签、槽位、CPU、内存和优先级调度，并在两个 Worker 之间直传合成记录；插件 SDK、本地插件目录、WASM 沙箱和示例算子按固定版本运行。统一能力目录、回环管理 API 与非交互 `flowra` JSON CLI 已覆盖已交付功能；Studio 提供插件目录、动态表单、草稿保存/重开、受限只读预览、字段级错误定位、集群节点、草稿级运行设置、分配试算与调度队列。F07 在全新隔离环境用 1 个 Coordinator、2 个 Worker、Studio 与真实浏览器复核 AI 读写覆盖、权限、竞争、断连重连、优先级、四种分配算法和资源释放，并交付[部署手册](docs/deployment.md)、[排障手册](docs/troubleshooting.md)与[验收记录](docs/f07.md)；`ea88d15` 的 Windows、Ubuntu 与 Studio CI 均通过。**仍仅供本地开发验证**：CPU、内存为预留账本上限，多表 CDC、凭证管理、画布与更完整的任务中心仍在计划中；0.1 验收不授权发布。
@@ -155,7 +157,7 @@ flowra invoke checkpoints.recover --request-id f09-recover --json <<< '{"runId":
 在 Coordinator 与 Worker 运行时，另开终端启动本地 Studio（只监听回环地址；默认身份 `admin`，令牌只保留在服务端；这是本地开发服务，没有登录或远程访问）：
 
 ```sh
-cargo run --locked --bin flowra-studio -- --config run/cluster/coordinator.json --listen 127.0.0.1:9752
+cargo run --locked --bin flowra-studio -- --development --config run/cluster/coordinator.json --listen 127.0.0.1:9752
 ```
 
 Studio 前端采用 **Material You（Material 3）设计语言**：成对色彩角色与 tonal 表面、28px 大圆角卡片、pill 导航/按钮、填充式输入、Material 图标和 tonal 状态 chip；顶栏调色板按钮可在青瓷、鸢尾、琥珀三套浅色配色间切换并记住选择，规范见 [Studio 设计规范](docs/studio.md#material-you-设计语言studio-前端强制规范)。

@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use flowra_security::vault::{SecretVault, load_key_file};
 use flowra_store::{
     AuditEvent, CommitDecisionInput, CommitDecisionKind, IdempotencyBegin, METADATA_LATEST_SCHEMA,
     MetadataStore, MySqlConfig, MySqlMetadataStore, NewJob, NewPlan, NewSyncTask, ObjectKind,
@@ -115,6 +116,136 @@ async fn open_migrated(config: &MySqlConfig) -> MySqlMetadataStore {
         METADATA_LATEST_SCHEMA
     );
     store
+}
+
+#[tokio::test]
+#[ignore = "requires real MySQL 8 TLS plus FLOWRA_P03_MYSQL_*"]
+async fn mysql_tls_custom_ca_and_credential_rotation_rebuild_pool() {
+    let port: u16 = require_env("FLOWRA_P03_MYSQL_PORT")
+        .parse()
+        .expect("FLOWRA_P03_MYSQL_PORT");
+    let ca = require_env("FLOWRA_P03_MYSQL_CA");
+    let wrong_ca = require_env("FLOWRA_P03_MYSQL_WRONG_CA");
+    let server_name = require_env("FLOWRA_P03_MYSQL_SERVER_NAME");
+    let new_password = require_env("FLOWRA_P03_MYSQL_NEW_PASSWORD");
+    let root_password = require_env("FLOWRA_P03_MYSQL_ROOT_PASSWORD");
+    let vault_path = require_env("FLOWRA_P03_MYSQL_VAULT");
+    let vault_key_path = require_env("FLOWRA_P03_MYSQL_VAULT_KEY");
+    let vault_key = load_key_file(std::path::Path::new(&vault_key_path)).unwrap();
+    let mut vault = SecretVault::open(std::path::Path::new(&vault_path), &vault_key).unwrap();
+    let user = vault
+        .get("mysql-user")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let password = vault
+        .get("mysql-password")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Custom CA + explicit server name succeeds; the wrong CA/server name
+    // fail closed before any schema operation.
+    let base = MySqlConfig::new(
+        "127.0.0.1",
+        port,
+        user.clone(),
+        password.clone(),
+        "flowra_p03",
+    )
+    .with_tls_ca(&ca, &server_name);
+    let wrong_ca_config = MySqlConfig::new(
+        "127.0.0.1",
+        port,
+        user.clone(),
+        password.clone(),
+        "flowra_p03",
+    )
+    .with_tls_ca(&wrong_ca, &server_name);
+    assert!(MySqlMetadataStore::connect(&wrong_ca_config).await.is_err());
+    let mut wrong_name = base.clone();
+    wrong_name.server_name = Some("wrong-mysql.internal".into());
+    assert!(MySqlMetadataStore::connect(&wrong_name).await.is_err());
+
+    let mut store = open_migrated(&base).await;
+    let plan = NewPlan {
+        plan_id: "p03-rotation-plan".into(),
+        task_id: "p03-rotation-task".into(),
+        version: 1,
+        digest: sha256_hex(b"p03-rotation-plan"),
+        document: json!({"nodes": [], "edges": []}),
+    };
+    store.put_plan(plan.clone(), None).await.unwrap();
+
+    // Rotate the MySQL credential out of band (disposable container).
+    let ssl = mysql_async::SslOpts::default()
+        .with_root_certs(vec![std::path::PathBuf::from(&ca).into()])
+        .with_disable_built_in_roots(true)
+        .with_danger_tls_hostname_override(Some(server_name.clone()));
+    let admin_pool = Pool::new(
+        OptsBuilder::default()
+            .ip_or_hostname("127.0.0.1")
+            .tcp_port(port)
+            .user(Some("root"))
+            .pass(Some(root_password))
+            .prefer_socket(false)
+            .ssl_opts(Some(ssl)),
+    );
+    let mut admin = admin_pool.get_conn().await.unwrap();
+    admin
+        .query_drop(format!(
+            "ALTER USER '{}'@'%' IDENTIFIED BY '{}'",
+            user.replace('\'', "''"),
+            new_password.replace('\'', "''")
+        ))
+        .await
+        .unwrap();
+    drop(admin);
+
+    // Store the new credential in the encrypted vault and close the overlap.
+    vault
+        .rotate("mysql-password", new_password.as_bytes())
+        .unwrap();
+    let (current, previous) = vault.current_and_previous("mysql-password").unwrap();
+    assert_eq!(current.as_str().unwrap(), new_password);
+    assert_eq!(previous.unwrap().as_str().unwrap(), password);
+    vault.finalize("mysql-password").unwrap();
+
+    let rotated = MySqlConfig::new(
+        "127.0.0.1",
+        port,
+        user.clone(),
+        new_password.clone(),
+        "flowra_p03",
+    )
+    .with_tls_ca(&ca, &server_name);
+    // A failed rebuild leaves the existing store usable.
+    assert!(store.reconnect(&wrong_name).await.is_err());
+    assert_eq!(
+        store
+            .get_plan("p03-rotation-plan", 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .digest,
+        plan.digest
+    );
+    // Successful rebuild replaces the pool and preserves stored metadata.
+    store.reconnect(&rotated).await.unwrap();
+    assert_eq!(
+        store
+            .get_plan("p03-rotation-plan", 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .digest,
+        plan.digest
+    );
+    // Old credentials no longer establish a new connection.
+    assert!(MySqlMetadataStore::connect(&base).await.is_err());
+    drop(admin_pool);
 }
 
 fn sample_audit(action: &str) -> AuditEvent {

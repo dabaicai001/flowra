@@ -128,7 +128,7 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 | `POST /api/v1/syncs/{id}/calibrate` | 校准确认流程：`{"dryRun":true}` 取得范围与令牌；`{"requestId":"…","confirm":"<token>"}` 执行 | 经 `syncs.calibrate`；非 dryRun 请求体不带 `confirm` 不会跳过确认；到期/错误/已消费令牌由管理 API 拒绝 |
 | `GET /api/v1/studio` | 读取 Coordinator、身份、角色、默认策略、算法与优先级 | Coordinator 离线时返回 `service_unavailable`，静态页面仍可打开并显示重试入口 |
 
-**本地开发边界**：`flowra-studio` 仅接受回环监听地址，默认使用配置中的管理身份文件；浏览器不保存管理令牌，没有登录会话来区分多个浏览器用户，不能当生产服务或经由端口转发暴露。严格 CSP 与不信任文本只作文本节点渲染，是所有动态内容的默认处理规则。
+**本地开发与传输边界**：开发模式须显式传 `--development --listen 127.0.0.1:…`，只允许回环明文 HTTP 并使用配置中的开发令牌；非开发模式必须同时传 `--tls-cert` 与 `--tls-key` 监听具体非回环地址（可选 `--tls-ca` 要求浏览器客户端证书），经 TLS 1.3 提供页面与代理，代理按 `management.tls` 校验 Coordinator CA、服务器名和证书，支持加密 vault 令牌与宽限轮换。Studio 仍以进程配置的单一身份代理，浏览器不保存管理令牌，尚无登录会话和多用户 ACL；不能用开发模式跨主机暴露。严格 CSP 与不信任文本只作文本节点渲染，是所有动态内容的默认处理规则。
 
 ### 后续里程碑计划中的 API
 

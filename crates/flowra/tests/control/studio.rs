@@ -30,7 +30,13 @@ fn studio_as(dir: &Path, identity: &str) -> StudioProcess {
     let mut child = Command::new(STUDIO)
         .arg("--config")
         .arg(dir.join("coordinator.json"))
-        .args(["--listen", "127.0.0.1:0", "--identity", identity])
+        .args([
+            "--development",
+            "--listen",
+            "127.0.0.1:0",
+            "--identity",
+            identity,
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

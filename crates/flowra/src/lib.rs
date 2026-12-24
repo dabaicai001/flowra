@@ -12,6 +12,7 @@ mod plugin;
 mod queue;
 mod runtime;
 mod studio;
+mod transport;
 
 use config::Config;
 pub use config::Role;
@@ -78,6 +79,7 @@ fn config_summary(
     json!({
         "nodeId": config.node_id,
         "role": role,
+        "deploymentMode": config.mode.as_str(),
         "maxPending": config.max_pending,
         "controlConfigured": control_configured,
         "pluginsConfigured": plugins_configured,
@@ -91,6 +93,15 @@ fn config_summary(
             "checkpointDir": settings.checkpoint_dir,
             "discovery": settings.discovery_path(std::path::Path::new(""), &config.node_id),
         })),
+        "security": {
+            "nodeId": config.node_id,
+            "deploymentMode": config.mode.as_str(),
+            "loopbackAllowed": config.mode == flowra_security::Mode::Development,
+            "controlMutualTls": control_configured,
+            "managementTls": config.management.as_ref().is_some_and(|settings| settings.tls.is_some()),
+            "vaultConfigured": config.management.as_ref().is_some_and(|settings| settings.vault.is_some()),
+            "secretBackedIdentities": config.management.as_ref().map_or(0, |settings| settings.identities.values().filter(|identity| identity.token_secret.is_some()).count()),
+        },
     })
 }
 
@@ -109,6 +120,7 @@ fn start(role: Role) -> Result<(), String> {
                 settings,
                 &config.base,
                 config.max_pending,
+                config.mode,
             )
         })
         .transpose()?
@@ -147,6 +159,7 @@ fn start(role: Role) -> Result<(), String> {
             &config.base,
             &config.node_id,
             role,
+            config.mode,
         )?)
     } else {
         None

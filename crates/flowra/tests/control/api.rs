@@ -547,6 +547,7 @@ fn a_slow_or_missing_service_yields_a_bounded_unavailable_error() {
         json!({
             "role": "coordinator",
             "node_id": "slow-node",
+            "mode": "development",
             "management": {
                 "address": "127.0.0.1:0",
                 "identities": {"admin": {"role":"admin","tokenFile":"admin.token"}}

@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+use tokio_rustls::rustls::{ServerConnection, StreamOwned};
 
 const INDEX_HTML: &str = include_str!("../../../studio/index.html");
 const APP_CSS: &str = include_str!("../../../studio/app.css");
@@ -26,9 +27,12 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:9752";
 const DEFAULT_CONFIG: &str = "run/cluster/coordinator.json";
 const USAGE: &str =
     "flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
+  --development   Explicit development mode: loopback plaintext HTTP only
+  --tls-cert FILE --tls-key FILE   Serve HTTPS (required outside --development)
+  --tls-ca FILE                    Optional client-certificate CA for browser mTLS
   --config PATH   Coordinator config whose management section and token are used
   --identity NAME Management identity (default admin)
-  --listen ADDR   Loopback HTTP address (default 127.0.0.1:9752; port 0 picks one)
+  --listen ADDR   Listen address (default 127.0.0.1:9752; dev port 0 picks one)
   --timeout-ms N  Management API timeout for proxy requests (default 10000)
   --help          Show this help";
 
@@ -42,6 +46,13 @@ struct Studio {
 struct Options {
     studio: Studio,
     listen: SocketAddr,
+    tls: Option<StudioTls>,
+}
+
+struct StudioTls {
+    certificate: PathBuf,
+    key: PathBuf,
+    client_ca: Option<PathBuf>,
 }
 
 fn parse_options() -> Result<Option<Options>, String> {
@@ -53,6 +64,10 @@ fn parse_options() -> Result<Option<Options>, String> {
         .parse()
         .map_err(|_| "invalid default listen address".to_owned())?;
     let mut timeout_ms = 10_000u64;
+    let mut development = false;
+    let mut tls_certificate: Option<PathBuf> = None;
+    let mut tls_key: Option<PathBuf> = None;
+    let mut tls_ca: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let value = |args: &mut std::iter::Skip<std::env::Args>| {
@@ -65,6 +80,10 @@ fn parse_options() -> Result<Option<Options>, String> {
             }
             "--config" => config = PathBuf::from(value(&mut args)?),
             "--identity" => identity = value(&mut args)?,
+            "--development" => development = true,
+            "--tls-cert" => tls_certificate = Some(PathBuf::from(value(&mut args)?)),
+            "--tls-key" => tls_key = Some(PathBuf::from(value(&mut args)?)),
+            "--tls-ca" => tls_ca = Some(PathBuf::from(value(&mut args)?)),
             "--listen" => {
                 listen = value(&mut args)?
                     .parse()
@@ -80,11 +99,33 @@ fn parse_options() -> Result<Option<Options>, String> {
             _ => return Err(format!("unknown option {arg}")),
         }
     }
-    if !listen.ip().is_loopback() {
-        return Err("Studio --listen must be a loopback address".into());
-    }
     if identity.is_empty() || !crate::config::valid_id(&identity) {
         return Err("invalid Studio identity".into());
+    }
+    let tls = match (tls_certificate, tls_key) {
+        (Some(certificate), Some(key)) => Some(StudioTls {
+            certificate,
+            key,
+            client_ca: tls_ca,
+        }),
+        (None, None) if tls_ca.is_none() => None,
+        _ => return Err("Studio TLS requires both --tls-cert and --tls-key".into()),
+    };
+    if development {
+        if tls.is_some() {
+            return Err("--development cannot be combined with TLS options".into());
+        }
+        flowra_security::validate_listen(listen, flowra_security::Mode::Development, None)
+            .map_err(|_| "Studio --development requires a loopback --listen address".to_owned())?;
+    } else {
+        if tls.is_none() {
+            return Err(
+                "Studio requires TLS outside --development (--tls-cert and --tls-key)".into(),
+            );
+        }
+        flowra_security::validate_listen(listen, flowra_security::Mode::Production, None).map_err(
+            |_| "Studio production --listen must be a concrete non-loopback address".to_owned(),
+        )?;
     }
     Ok(Some(Options {
         studio: Studio {
@@ -93,6 +134,7 @@ fn parse_options() -> Result<Option<Options>, String> {
             timeout_ms,
         },
         listen,
+        tls,
     }))
 }
 
@@ -123,12 +165,16 @@ pub fn run() -> ExitCode {
         Err(_) => return ExitCode::FAILURE,
     };
     let studio = Arc::new(options.studio);
+    let tls = options.tls.map(Arc::new);
+    let scheme = if tls.is_some() { "https" } else { "http" };
     println!(
         "{}",
         json!({
             "event":"studio_started",
-            "address": format!("http://{address}"),
+            "address": format!("{scheme}://{address}"),
             "listen": address.to_string(),
+            "tls": tls.is_some(),
+            "development": tls.is_none(),
             "identity": studio.identity,
             "config": studio.config,
         })
@@ -140,10 +186,11 @@ pub fn run() -> ExitCode {
             continue;
         };
         let studio = studio.clone();
+        let tls = tls.clone();
         let _ = thread::Builder::new()
             .name("studio-http".into())
             .spawn(move || {
-                let _ = handle_connection(stream, &studio);
+                let _ = handle_connection(stream, &studio, tls.as_deref());
             });
     }
     ExitCode::SUCCESS
@@ -197,8 +244,8 @@ fn parse_query(query: &str) -> BTreeMap<String, String> {
     parsed
 }
 
-fn read_request(stream: &TcpStream) -> Result<Option<Request>, u16> {
-    let mut reader = BufReader::new(stream.try_clone().map_err(|_| 500u16)?);
+fn read_request(stream: &mut dyn Read) -> Result<Option<Request>, u16> {
+    let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
     let read = reader.read_line(&mut request_line).map_err(|_| 500u16)?;
     if read == 0 {
@@ -287,7 +334,7 @@ fn status_text(status: u16) -> &'static str {
 }
 
 fn respond(
-    stream: &mut TcpStream,
+    stream: &mut dyn Write,
     status: u16,
     content_type: &str,
     body: &[u8],
@@ -308,7 +355,7 @@ fn respond(
     stream.flush()
 }
 
-fn json_response(stream: &mut TcpStream, status: u16, value: &Value) -> std::io::Result<()> {
+fn json_response(stream: &mut dyn Write, status: u16, value: &Value) -> std::io::Result<()> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
     respond(
         stream,
@@ -320,16 +367,39 @@ fn json_response(stream: &mut TcpStream, status: u16, value: &Value) -> std::io:
     )
 }
 
-fn handle_connection(mut stream: TcpStream, studio: &Studio) -> std::io::Result<()> {
+fn handle_connection(
+    mut stream: TcpStream,
+    studio: &Studio,
+    tls: Option<&StudioTls>,
+) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_nodelay(true);
-    let request = match read_request(&stream) {
+    if let Some(tls) = tls {
+        let config =
+            crate::transport::server_config(&tls.certificate, &tls.key, tls.client_ca.as_deref())
+                .map_err(std::io::Error::other)?;
+        let connection = ServerConnection::new(Arc::new(config)).map_err(std::io::Error::other)?;
+        let mut encrypted = StreamOwned::new(connection, stream);
+        let result = handle_stream(&mut encrypted, studio);
+        encrypted.conn.send_close_notify();
+        let _ = encrypted.flush();
+        result
+    } else {
+        handle_stream(&mut stream, studio)
+    }
+}
+
+trait Connection: Read + Write {}
+impl<T: Read + Write> Connection for T {}
+
+fn handle_stream(stream: &mut dyn Connection, studio: &Studio) -> std::io::Result<()> {
+    let request = match read_request(stream) {
         Ok(Some(request)) => request,
         Ok(None) => return Ok(()),
         Err(status) => {
             return json_response(
-                &mut stream,
+                stream,
                 status,
                 &json!({
                     "ok": false,
@@ -339,19 +409,19 @@ fn handle_connection(mut stream: TcpStream, studio: &Studio) -> std::io::Result<
         }
     };
     if request.segments.first().map(String::as_str) != Some("api") {
-        return serve_static(&mut stream, &request);
+        return serve_static(stream, &request);
     }
     if request.segments.get(1).map(String::as_str) != Some("v1") {
         return json_response(
-            &mut stream,
+            stream,
             404,
             &json!({"ok": false, "error": {"code": "not_found", "kind": "failed", "retryable": false}}),
         );
     }
-    serve_api(&mut stream, studio, &request)
+    serve_api(stream, studio, &request)
 }
 
-fn serve_static(stream: &mut TcpStream, request: &Request) -> std::io::Result<()> {
+fn serve_static(stream: &mut dyn Connection, request: &Request) -> std::io::Result<()> {
     if request.method != "GET" {
         return respond(
             stream,
@@ -486,7 +556,11 @@ fn call_with(client: &Client, kind: &str, params: Value, request_id: &str) -> Va
     client.call(kind, params, request_id)
 }
 
-fn serve_api(stream: &mut TcpStream, studio: &Studio, request: &Request) -> std::io::Result<()> {
+fn serve_api(
+    stream: &mut dyn Connection,
+    studio: &Studio,
+    request: &Request,
+) -> std::io::Result<()> {
     let client = match client(studio) {
         Ok(client) => client,
         Err(error) => return json_response(stream, 503, &error),

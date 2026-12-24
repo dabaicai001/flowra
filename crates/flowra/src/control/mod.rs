@@ -28,9 +28,17 @@ type Result<T> = std::result::Result<T, &'static str>;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
     address: SocketAddr,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    advertise_address: Option<SocketAddr>,
     ca: PathBuf,
     certificate: PathBuf,
     key: PathBuf,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    revocations: Option<PathBuf>,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    server_name: Option<String>,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    server_id: Option<String>,
     #[serde(default)]
     workers: BTreeMap<String, PathBuf>,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
@@ -169,10 +177,40 @@ impl Control {
         mut settings: Settings,
         base: &Path,
         limit: Option<usize>,
+        mode: flowra_security::Mode,
     ) -> Result<Self> {
         let mut address = settings.address;
-        if !address.ip().is_loopback() {
-            return Err("control.address must be loopback");
+        match role {
+            Role::Coordinator => {
+                flowra_security::validate_listen(
+                    settings.address,
+                    mode,
+                    settings.advertise_address,
+                )
+                .map_err(|_| "invalid control.address")?;
+                if mode.is_production() && settings.revocations.is_none() {
+                    return Err("production control requires revocation state");
+                }
+                if settings.server_name.is_some() || settings.server_id.is_some() {
+                    return Err("server_name/server_id are worker-only");
+                }
+            }
+            Role::Worker => {
+                flowra_security::validate_connect(settings.address, mode)
+                    .map_err(|_| "invalid control.address")?;
+                if settings.advertise_address.is_some() {
+                    return Err("advertise_address is coordinator-only");
+                }
+                if mode.is_production() && settings.revocations.is_none() {
+                    return Err("production control requires revocation state");
+                }
+                if mode.is_production() && settings.server_name.is_none() {
+                    return Err("production worker requires control.server_name");
+                }
+                if mode.is_production() && settings.server_id.is_none() {
+                    return Err("production worker requires control.server_id");
+                }
+            }
         }
         let credentials = tls::Credentials::load(base, &settings)?;
         let runtime = Builder::new_multi_thread()
@@ -207,7 +245,7 @@ impl Control {
                 if settings.resources.is_some() || settings.exchange.is_some() {
                     return Err("resources are worker-only");
                 }
-                let (acceptor, pins) = credentials.server(base, &settings.workers)?;
+                let assets = credentials.server_assets(base, &settings.workers)?;
                 let listener = runtime
                     .block_on(tokio::net::TcpListener::bind(address))
                     .map_err(|_| "control bind failed")?;
@@ -226,8 +264,7 @@ impl Control {
                 }
                 runtime.spawn(server::serve(
                     listener,
-                    acceptor,
-                    pins,
+                    assets,
                     state.clone(),
                     dispatch.clone(),
                 ));
@@ -252,7 +289,7 @@ impl Control {
                         .resources
                         .as_mut()
                         .ok_or("exchange requires resources")?;
-                    let network = exchange::Network::new(config, node, base, &credentials)?;
+                    let network = exchange::Network::new(config, node, base, &credentials, mode)?;
                     resources.exchange_peers = network.peers();
                     Some(Arc::new(network))
                 } else {
@@ -281,9 +318,24 @@ impl Control {
                 if address.port() == 0 || !settings.workers.is_empty() {
                     return Err("worker needs a nonzero port and no worker allowlist");
                 }
+                let server_name = settings
+                    .server_name
+                    .clone()
+                    .unwrap_or_else(|| "localhost".to_owned());
+                crate::transport::server_name(&server_name)
+                    .map_err(|_| "invalid control.server_name")?;
+                let server_id = settings
+                    .server_id
+                    .clone()
+                    .unwrap_or_else(|| "coordinator".to_owned());
+                if !crate::config::valid_id(&server_id) {
+                    return Err("invalid control.server_id");
+                }
                 runtime.spawn(worker::connect(worker::WorkerConnection {
                     address,
-                    tls: credentials.client()?,
+                    tls: credentials,
+                    server_name,
+                    server_id,
                     id: node.to_owned(),
                     instance: identifier()?,
                     state: state.clone(),

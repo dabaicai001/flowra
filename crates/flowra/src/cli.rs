@@ -9,7 +9,9 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio_rustls::rustls::{ClientConnection, StreamOwned};
 
 const DEFAULT_CONFIG: &str = "run/cluster/coordinator.json";
 const DEFAULT_IDENTITY: &str = "admin";
@@ -47,6 +49,7 @@ Invocation:
   flowra runs status --run-id RUN_ID [--json]
   flowra runs cancel --run-id RUN_ID --request-id ID [--json]
   flowra --version
+  flowra security <command> [options]   Offline PKI and encrypted vault administration
 
 Exit codes: 0 success, 2 invalid input, 3 denied/confirmation required,
 4 temporarily unavailable, 1 other failure.
@@ -246,6 +249,8 @@ struct ClientConfig {
     role: Role,
     node_id: String,
     #[serde(default)]
+    mode: flowra_security::Mode,
+    #[serde(default)]
     management: Option<Settings>,
 }
 
@@ -255,6 +260,7 @@ struct Endpoint {
     token: String,
     address: SocketAddr,
     timeout_ms: u64,
+    tls: Option<(PathBuf, String)>,
 }
 
 /// Reusable management client used by the Studio HTTP proxy. A client stores
@@ -322,7 +328,7 @@ fn load_endpoint(globals: &Globals) -> Result<Endpoint, CliError> {
         ));
     };
     settings
-        .validate()
+        .validate(config.mode)
         .map_err(|_| CliError::invalid("invalid_config", "management settings are invalid"))?;
     let tokens = settings.load_tokens(&base).map_err(|error| {
         CliError::invalid(
@@ -372,13 +378,23 @@ fn load_endpoint(globals: &Globals) -> Result<Endpoint, CliError> {
                 Some(json!({"nodeId": config.node_id, "role": config.role})),
             )
         })?;
+    let tls = settings.tls.as_ref().map(|tls| {
+        (
+            base.join(&tls.ca),
+            settings.tls_server_name().unwrap_or("localhost").to_owned(),
+        )
+    });
     Ok(Endpoint {
         config,
         token: token.clone(),
         address,
         timeout_ms: globals.timeout_ms,
+        tls,
     })
 }
+
+trait Connection: Read + Write {}
+impl<T: Read + Write> Connection for T {}
 
 fn send(endpoint: &Endpoint, kind: &str, request_id: &str, params: Value) -> Value {
     let envelope = json!({
@@ -403,7 +419,7 @@ fn send(endpoint: &Endpoint, kind: &str, request_id: &str, params: Value) -> Val
     };
     bytes.push(b'\n');
     let timeout = Duration::from_millis(endpoint.timeout_ms);
-    let mut stream = match TcpStream::connect_timeout(&endpoint.address, timeout) {
+    let socket = match TcpStream::connect_timeout(&endpoint.address, timeout) {
         Ok(stream) => stream,
         Err(_) => {
             return local_error(
@@ -420,8 +436,29 @@ fn send(endpoint: &Endpoint, kind: &str, request_id: &str, params: Value) -> Val
             );
         }
     };
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
+    let _ = socket.set_read_timeout(Some(timeout));
+    let _ = socket.set_write_timeout(Some(timeout));
+    let mut stream: Box<dyn Connection> = if let Some((ca, server_name)) = &endpoint.tls {
+        let connection = match crate::transport::client_config(ca, None, None).and_then(|config| {
+            let name = crate::transport::server_name(server_name)?;
+            ClientConnection::new(Arc::new(config), name).map_err(|_| "invalid TLS client")
+        }) {
+            Ok(connection) => connection,
+            Err(_) => {
+                return local_error(
+                    Some(request_id),
+                    "tls_configuration_error",
+                    "failed",
+                    Some("management TLS configuration is invalid"),
+                    false,
+                    Some(json!({"nodeId": endpoint.config.node_id, "role": endpoint.config.role})),
+                );
+            }
+        };
+        Box::new(StreamOwned::new(connection, socket))
+    } else {
+        Box::new(socket)
+    };
     if stream
         .write_all(&bytes)
         .and_then(|_| stream.flush())
@@ -436,21 +473,8 @@ fn send(endpoint: &Endpoint, kind: &str, request_id: &str, params: Value) -> Val
             Some(json!({"nodeId": endpoint.config.node_id, "role": endpoint.config.role})),
         );
     }
-    let reader = match stream.try_clone() {
-        Ok(clone) => clone,
-        Err(_) => {
-            return local_error(
-                Some(request_id),
-                "transport_error",
-                "failed",
-                None,
-                true,
-                None,
-            );
-        }
-    };
     let mut response = Vec::new();
-    let mut limited = reader.take(MAX_RESPONSE_BYTES as u64 + 1);
+    let mut limited = stream.take(MAX_RESPONSE_BYTES as u64 + 1);
     match limited.read_to_end(&mut response) {
         Ok(0) => {
             return local_error(
@@ -1022,6 +1046,9 @@ pub(crate) fn run() -> ExitCode {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") && args.len() <= 2 {
         print!("{HELP}");
         return ExitCode::SUCCESS;
+    }
+    if args.first().map(String::as_str) == Some("security") {
+        return flowra_security::cli::run_from_args(args.into_iter().skip(1));
     }
     match run_inner(args) {
         Ok(value) => emit(&value),

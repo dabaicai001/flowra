@@ -1,11 +1,9 @@
-use rcgen::{
-    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-};
+use flowra_security::pki::{NodeRole, PkiStore};
 use serde_json::json;
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, DirBuilder};
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
 
 // Isolated fixtures only. Never overwrite an existing directory or store the CA key.
 pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -15,48 +13,78 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)?;
-    let mut ca = CertificateParams::default();
-    ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    ca.distinguished_name
-        .push(DnType::CommonName, "Flowra development CA");
-    let ca_key = KeyPair::generate()?;
-    fs::write(dir.join("ca.der"), ca.self_signed(&ca_key)?.der())?;
-    let issuer = Issuer::new(ca, ca_key);
-    fs::write(dir.join("admin.token"), token_hex()?)?;
-    fs::write(dir.join("viewer.token"), token_hex()?)?;
+    let mut pki = PkiStore::init(&dir.join("pki"), "Flowra development CA", 86_400)?;
+    let loopback = [IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    pki.issue_node(
+        "coordinator",
+        NodeRole::Coordinator,
+        &["localhost".to_owned()],
+        &loopback,
+        86_400,
+    )?;
+    pki.issue_node(
+        "worker-a",
+        NodeRole::Worker,
+        &["exchange.flowra.invalid".to_owned()],
+        &loopback,
+        86_400,
+    )?;
+    pki.issue_node(
+        "worker-b",
+        NodeRole::Worker,
+        &["exchange.flowra.invalid".to_owned()],
+        &loopback,
+        86_400,
+    )?;
+    fs::copy(dir.join("pki/ca.der"), dir.join("ca.der"))?;
+    for name in ["coordinator", "worker-a", "worker-b"] {
+        fs::copy(
+            dir.join("pki/nodes").join(format!("{name}.der")),
+            dir.join(format!("{name}.der")),
+        )?;
+        fs::copy(
+            dir.join("pki/nodes").join(format!("{name}.key")),
+            dir.join(format!("{name}.key")),
+        )?;
+        fs::copy(
+            dir.join("pki/nodes").join(format!("{name}.trust.pem")),
+            dir.join(format!("{name}.trust.pem")),
+        )?;
+    }
+    let mut admin = fs::OpenOptions::new();
+    admin.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        admin.mode(0o600);
+    }
+    admin
+        .open(dir.join("admin.token"))?
+        .write_all(token_hex()?.as_bytes())?;
+    let mut viewer = fs::OpenOptions::new();
+    viewer.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        viewer.mode(0o600);
+    }
+    viewer
+        .open(dir.join("viewer.token"))?
+        .write_all(token_hex()?.as_bytes())?;
 
     for name in ["coordinator", "worker-a", "worker-b"] {
         let server = name == "coordinator";
-        let san = if server {
-            "localhost"
-        } else {
-            "exchange.flowra.invalid"
-        };
-        let mut params = CertificateParams::new(vec![san.to_owned()])?;
-        params.distinguished_name.push(DnType::CommonName, name);
-        params.extended_key_usages.push(if server {
-            ExtendedKeyUsagePurpose::ServerAuth
-        } else {
-            ExtendedKeyUsagePurpose::ClientAuth
-        });
-        if !server && dispatch {
-            params
-                .extended_key_usages
-                .push(ExtendedKeyUsagePurpose::ServerAuth);
-        }
-        params.not_before = (SystemTime::now() - Duration::from_secs(60)).into();
-        params.not_after = (SystemTime::now() + Duration::from_secs(86400)).into();
-        let pair = KeyPair::generate()?;
-        let cert = params.signed_by(&pair, &issuer)?;
         let certificate = format!("{name}.der");
         let key = format!("{name}.key");
-        fs::write(dir.join(&certificate), cert.der())?;
-        File::create_new(dir.join(&key))?.write_all(&pair.serialize_der())?;
         let mut config = json!({
             "role": if server { "coordinator" } else { "worker" },
-            "node_id":name, "control":{
-                "address":format!("127.0.0.1:{port}"),
-                "ca":"ca.der", "certificate":certificate, "key":key
+            "node_id": name,
+            "mode": "development",
+            "control": {
+                "address": format!("127.0.0.1:{port}"),
+                "ca": "ca.der",
+                "certificate": certificate,
+                "key": key
             },
             "management": {
                 "address": "127.0.0.1:0",
@@ -69,8 +97,10 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
             }
         });
         if server {
-            config["control"]["workers"] =
-                json!({"worker-a":"worker-a.der","worker-b":"worker-b.der"});
+            config["control"]["workers"] = json!({
+                "worker-a": "worker-a.trust.pem",
+                "worker-b": "worker-b.trust.pem"
+            });
         }
         if dispatch {
             config["control"]["plugins"] = json!("plugins");
@@ -88,8 +118,9 @@ pub fn generate(dir: &Path, port: u16, dispatch: bool) -> Result<(), Box<dyn std
                     "worker-a"
                 };
                 config["control"]["exchange"] = json!({
-                    "peers": { (peer): format!("{peer}.der") },
-                    "batch_records": 128, "consume_delay_ms": 0
+                    "peers": { (peer): format!("{peer}.trust.pem") },
+                    "batch_records": 128,
+                    "consume_delay_ms": 0
                 });
                 config["control"]["resources"] = json!({
                     "slots": 2,

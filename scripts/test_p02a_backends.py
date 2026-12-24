@@ -278,7 +278,8 @@ def main() -> int:
             ok = run_suite_with_count(
                 [
                     "cargo", "test", "--locked", "-p", "flowra-store", "--test", "mysql_live", "--",
-                    "--ignored", "--test-threads=1",
+                    "--ignored", "--skip", "mysql_tls_custom_ca_and_credential_rotation_rebuild_pool",
+                    "--test-threads=1",
                 ],
                 6,
                 env,

@@ -1,12 +1,12 @@
 # Flowra 0.1 部署与运行手册
 
-[P01a 宿主](p01.md) 已通过本地与远端 CI 验收（仅宿主侧），使用 Worker 独立授权和内核隔离。此处的 0.1 生成配置未启用原生信任。P02b、P03、P11 和 P12 完成前不要将本手册用于生产。
+[P01a 宿主](p01.md) 已通过本地与远端 CI 验收（仅宿主侧），使用 Worker 独立授权和内核隔离；[P03](p03.md) 已交付跨主机 TLS/mTLS、节点 PKI、加密密钥库与 MySQL TLS/凭证基础（本地隔离验证）。此处的 `dev_cluster` 生成配置显式标记 `mode:"development"`，仅用于单机开发。P02b、P04–P12 完成前不要将本手册用于生产。
 
 [项目首页](../README.md) · [路线图](roadmap.md) · [开发排期](development-plan.md) · [排障手册](troubleshooting.md) · [F07 验收记录](f07.md)
 
-**适用范围：** Flowra 0.1 本地开发环境（F01–F07）。本手册描述能够从空目录构建、生成隔离开发配置、启动一个 Coordinator、多个独立 Worker、Studio 和管理 CLI 的步骤。**0.1 不是生产发行版**：只支持回环地址、单 Coordinator、本地 SQLite 与本地文件凭据，未实现高可用、远程访问、多用户登录或操作系统级资源隔离。目标部署架构见[系统架构](architecture.md)。
+**适用范围：** Flowra 0.1 本地开发环境（F01–F07）与 P03 的本机安全配置验证。本手册描述能够从空目录构建、生成隔离开发配置、启动一个 Coordinator、多个独立 Worker、Studio 和管理 CLI 的步骤；P03 跨主机形态所需的非回环配置、CA/证书签发/轮换/吊销、管理/Studio TLS、加密 vault 与 MySQL TLS 字段见 [P03 实现与验收](p03.md)。**当前仍不是生产发行版**：`dev_cluster` 只生成回环开发配置、单 Coordinator 与本地 SQLite；生产高可用、Rust 连接器与备份/长稳仍待交付。目标部署架构见[系统架构](architecture.md)。
 
-> **P00 生产就绪专项审查（2026-12-23）：当前仍只能在本地开发环境使用本手册，F14 已暂停，尚无生产部署手册。** F10–F13 的同步向导与 MySQL 连接器同样属于本地开发范围：Python 连接器、回环监听、本地 SQLite/文件暂存与单 Worker 同步不满足生产要求，正式生产路径必须按 P01–P12 整改为 Rust 插件/连接器、跨主机 TLS、共享持久存储、真实资源隔离和多主机故障恢复后再编写生产部署/升级/回滚/备份恢复手册（P11/P12）。差距与源码证据见 [P00 审查报告](p00.md)。
+> **P00 生产就绪专项审查（2026-12-23）：当前仍只能在本地开发环境使用本手册，F14 已暂停，尚无生产部署手册。** P03 已补齐跨主机传输与凭证配置基础，但 F10–F13 同步向导/MySQL 连接器仍是本地原型；Python 连接器、回环监听、本地 SQLite/文件暂存与单 Worker 同步不满足生产要求。正式生产路径必须按 P01–P12 继续完成 Rust 连接器、共享持久存储实际切换、真实资源隔离、多 Worker 分片、高可用、可观测性和多机故障恢复/备份演练后再编写生产部署/升级/回滚/备份恢复手册（P11/P12）。差距与源码证据见 [P00 审查报告](p00.md) 与 [P03 边界](p03.md#已知限制与交接)。
 
 ## 1. 已验证环境与前置条件
 
@@ -38,7 +38,7 @@ Worker A ⇄ Worker B：独立的有界数据通道（F04 合成记录直传）�
 | --- | --- | --- | --- |
 | `flowra-coordinator` | 唯一调度器；排队、分配、资源预留、幂等操作、目录与审计 | `control.address` 为 Worker 接入监听；`management.address` 为回环管理监听 | `control.job_store` → `jobs.sqlite`；`management.store` → `management.sqlite`；`control.plugins` → 共享插件目录 |
 | `flowra-worker` | 在不少于一个独立进程中执行 probe、exchange、插件作业 | 主动连接 `control.address`；`management.address` 读取自身状态 | 与 Coordinator 指向同一个 `control.plugins` 目录；不写 `jobs.sqlite` |
-| `flowra-studio` | 嵌入式 Studio 页面与同源 HTTP 代理；不执行插件、不直接改库 | 回环 `--listen`，默认 `127.0.0.1:9752` | 读取 Coordinator 配置中的 `management` 令牌与发现文件；草稿由管理 API 保存在 `management.sqlite` |
+| `flowra-studio` | 嵌入式 Studio 页面与同源 HTTP(S) 代理；不执行插件、不直接改库 | 开发显式 `--development` 回环，默认 `127.0.0.1:9752`；非开发须 `--listen` 非回环+TLS | 读取 Coordinator 配置中的 `management` TLS、令牌/vault 与发现文件；草稿由管理 API 保存在 `management.sqlite` |
 | `flowra` | 非交互 JSON CLI；能力发现、读取、`invoke`、校验/提交、运行状态与取消 | 依 `--config` 找对应进程的 `management` 发现文件 | 不保存业务数据；幂等、操作记录与审计由目标进程保存 |
 
 只有 Coordinator 可以被多个 Worker 与控制台访问；Studio 和 CLI 都依赖同一套管理 API 与权限模型。**没有 Worker 时作业只能等待，不会在 Coordinator 内执行。**
@@ -76,7 +76,7 @@ D:\flowra\target\debug\examples\dev_cluster.exe
 | 文件 | 用途 |
 | --- | --- |
 | `coordinator.json`、`worker-a.json`、`worker-b.json` | 三个进程的配置；`worker-a`/`worker-b` 的节点 ID、标签、槽位与直传对端各不相同 |
-| `ca.der`、`*.der`、`*.key` | 一天有效的开发 CA 与服务端/客户端证书；私钥明文只用于本地开发 |
+| `pki/`、`ca.der`、`*.der`、`*.key`、`*.trust.pem` | 一天有效的开发 CA、带节点身份 SAN 的证书/私钥与 trust bundle；兼容副本供旧开发配置使用。私钥 0600，只用于本地开发 |
 | `admin.token`、`viewer.token` | 32 字节随机的管理身份令牌（只写进对应进程可读的配置引用，不进入页面或日志） |
 | `plugins/` | 共享插件目录（启动时不存在则创建；安装后放入内容寻址产物） |
 | 运行时生成：`coordinator.management.json`、`worker-a.management.json`、`worker-b.management.json` | 各进程实际管理地址、角色与 PID；不含令牌 |
@@ -88,7 +88,7 @@ D:\flowra\target\debug\examples\dev_cluster.exe
 2. 将旧 `run/cluster` 移走（不要在有活动进程时删除）；在空闲端口上重新生成，或复制一套新目录后把三个配置的 `control.address` 统一改成同一空闲回环端口。
 3. 不同集群不要共用令牌、证书、节点 ID、数据库或插件目录。
 
-也可在仓库根直接运行 `cargo run --locked --example dev_cluster`，结果同样是仓库根的 `run/cluster`。`dev_cluster` 只用于本地开发；生产身份、证书签发和轮换尚未实现。
+也可在仓库根直接运行 `cargo run --locked --example dev_cluster`，结果同样是仓库根的 `run/cluster`。`dev_cluster` 只用于本地开发并显式写入 `mode:"development"`；跨主机 PKI、加密 vault、证书签发/轮换/吊销见 [P03](p03.md)，认证助手例如 `flowra security pki-issue/rotate/revoke`。
 
 ## 4. 启动、验证与停止
 
@@ -105,7 +105,7 @@ D:\flowra\target\debug\flowra-worker.exe --config run\cluster\worker-a.json --co
 D:\flowra\target\debug\flowra-worker.exe --config run\cluster\worker-b.json --console
 
 # 终端 4：Studio 页面与代理
-D:\flowra\target\debug\flowra-studio.exe --config run\cluster\coordinator.json --listen 127.0.0.1:9752
+D:\flowra\target\debug\flowra-studio.exe --development --config run\cluster\coordinator.json --listen 127.0.0.1:9752
 ```
 
 进程启动后标准输出先打印一行 `event:"started"` JSON 日志；Worker 随后在约 200 ms 内自动注册并通过心跳续租（租约 3 秒）。`--console` 只用于开发手测；不使用 `--console` 时进程不监听标准输入，适合后台运行。Studio 打印 `studio_started` 后浏览器打开 `http://127.0.0.1:9752`。**先启动协调端/Worker，再打开 Studio 或 CLI**：在线管理接口只在进程运行期间可用。
@@ -178,13 +178,13 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 
 | 字段 | 说明 |
 | --- | --- |
-| `address` | 必须为回环地址。Coordinator 可写 `127.0.0.1:9751` 或 `127.0.0.1:0` 让系统选端口；Worker 必须是 Coordinator 实际可达的非零回环端口 |
-| `ca`、`certificate`、`key` | 开发 CA 与节点证书/私钥文件，相对配置目录；Coordinator 的 `workers` 是允许的 Worker ID → 其客户端证书文件（1–32 个） |
-| `workers` | 仅 Coordinator；开发生成器为 `worker-a`、`worker-b` 各绑定一张证书。新增 Worker 必须同时配置证书与 ID 绑定，否则 TLS/注册会被拒绝 |
+| `address`、`advertise_address` | 顶层 `mode:"production"`（默认）要求 Coordinator 监听具体非回环地址与非零端口（通配监听须同时配 `advertise_address`），Worker 的 `address` 是 Coordinator 的非回环可达地址；`mode:"development"` 只允许回环端口。Worker 还需 `server_name` 与 `server_id` 校验 Coordinator 证书 DNS/IP SAN 与节点身份（Production 必填） |
+| `ca`、`certificate`、`key`、`revocations` | CA 信任包（单个 DER 或 PEM bundle，轮换宽限期可含新旧 CA）、节点叶/私钥文件；Production 还须配置 `revocations` 撤销序列号文件（`pki.json`）。私钥文件 0600，不进配置/镜像/日志/仓库；可用 `flowra security` vault 封存与受控导出 |
+| `workers` | 仅 Coordinator；映射 Worker ID → 该节点有效叶证书的 trust bundle（可含轮换中的新旧叶，1–32 个 ID）。TLS 握手校验 CA 链、节点身份 SAN、允许列表、过期与吊销；新增 Worker 必须先签发证书并同步 trust bundle |
 | `job_store` | 仅 Coordinator 可设；持久化作业与调度记录的文件名（如 `jobs.sqlite`）。省略则无持久作业调度 |
 | `plugins` | 共享插件目录；Coordinator 与每个 Worker 必须指向同一实际目录。Worker 使用插件还需 `resources.capabilities` 含 `"plugin"` |
 | `resources` | 仅 Worker；`slots` 1–8、`capabilities` 1–8 个唯一能力名（`probe`/`alpha`/`beta`/`exchange`/`plugin` 等）、`pool`（默认 `default`）、`labels` 最多 8 个键值对、`cpuMillis` 1–1000000、`memoryMiB` 1–1048576。**只用于调度预留账本，不设置 cgroup/Job Object 等 OS 限额** |
-| `exchange` | 可选，仅需要 F04 直传的 Worker；含 `peers`（对端 ID → 证书文件）、`batch_records`、`consume_delay_ms` 等。启用后 `exchangePeers` 由该配置派生，`capabilities` 必须同时具有 `exchange`；同一对角色两端需互列并持有可用于数据服务端的证书。详见 [F04 文档](f04.md) |
+| `exchange` | 可选，仅需要 F04 直传的 Worker；含 `peers`（对端 ID → trust bundle）、`batch_records`、`consume_delay_ms`。Production 须配置非回环 `listen` 与每个 peer 的 `peer_addresses`（Development 默认回环）；两端互列 `peers` 并持有可用于数据服务端的证书。直传仍只承载当前有界合成流/插件契约，不是生产多表 CDC 数据面；详见 [F04](f04.md) 与 [P03](p03.md) |
 
 `resources.plugins`、`resources.exchangePeers` 是运行派生字段，不能直接写在配置中。节点的资源、标签、能力和插件摘要会进入注册快照；`reload` 或重启后才会刷新。修改静态配置须重启对应进程，同时遵守证书、数据目录和版本兼容要求。
 
@@ -205,10 +205,11 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 }
 ```
 
-- `address` 必须是回环地址；写端口 `0` 时实际地址写入发现文件。
+- `address` 按顶层 `mode` 校验：开发模式只允许回环，Production 要求非回环具体地址；`advertise_address` 可指定通配监听对外公布的地址，发现文件带实际地址、`tls` 与 `serverName`。写端口 `0` 仅开发模式使用。
 - `store` 为本地 SQLite 文件（默认 `management.sqlite`），集中保存幂等请求、操作记录、审计事件、确认令牌、草稿与 F08 的计划版本；不要与 `job_store` 混用同一文件。F08 首次启动会把管理库 schema 从版本 1/2 迁移到版本 3（仅新增 `plans` 表）。F09 不改管理库 schema。
 - `checkpointDir` 可选，默认 `checkpoints`（相对配置文件所在目录解析；必须是非空、非 `:memory:`、最多 8 级路径的文件路径），仅供 Coordinator 使用：目录内为 F09 共享检查点库 `checkpoints.sqlite`（schema v1）与 `snapshots/<sha256>.json` 状态快照及临时上传文件。该目录是本地开发用共享存储模拟，不能放到不可靠或不受保护的共享盘；Worker 忽略它，所有检查点操作经 Coordinator 管理 API 完成。备份/恢复与回退须连同此目录一起处理，旧二进制不读取它。
-- `identities` 1–8 个、至少一个 `admin`；名称与 `node_id` 规则一致。`tokenFile` 是普通文件（拒绝符号链接），内容为 16–256 个 ASCII 图形字符，不含引号或反斜杠，文件不超过 4 KiB。令牌只用于**本地开发管理**，不能放进日志、截图或版本库。
+- `identities` 1–8 个、至少一个 `admin`；名称与 `node_id` 规则一致。开发模式可用 `tokenFile`（普通文件、拒绝符号链接、16–256 个 ASCII 图形字符、≤4 KiB）；`tokenSecret` 从加密 vault 读取，Production 要求 `tls`、`vault`、`vaultKeyFile`（或 `FLOWRA_VAULT_KEY_FILE`）且所有身份使用 `tokenSecret`，拒绝明文 tokenFile。vault 中令牌可用 `flowra security vault-rotate` 保留明确 previous 宽限窗口，`vault-finalize` 关闭；管理服务在新连接重载，旧令牌按窗口失效，不写配置/日志/审计。密钥库文件 0600，主密钥来自外部文件或密钥服务；格式见 [P03](p03.md)。
+- `tls { ca, certificate, key, serverName }`：Production 必填，提供 TLS 1.3 管理 API 与证书/服务器名校验；CLI/Studio 按配置验证。开发模式可省略以下发回环明文。
 - `discovery` 可选，相对文件名；默认 `<node_id>.management.json`。文件由进程以临时文件+重命名发布，包含实际 `address`、`nodeId`、`role`、`pid`、`startedAtMs`，不含令牌；CLI/Studio 依它连接管理 API。
 - `confirmationTtlMs` 默认 60000，范围 10–3,600,000；目前仅 `process.shutdown` 声明需要确认。
 - `viewer` 可以读资源/调用只读操作，但所有写操作都返回 `permission_denied`；0.1 没有对象级 ACL、用户账号、CSRF/登录会话或审计导出。Studio 以进程 `--identity` 代浏览器访问，不能暴露到不受信网络。
@@ -217,9 +218,10 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 
 ```text
 flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
+              [--development] [--tls-cert FILE --tls-key FILE [--tls-ca FILE]]
 ```
 
-`--config` 默认 `run/cluster/coordinator.json`（或 `FLOWRA_CONFIG`）；`--identity` 默认 `admin`（或 `FLOWRA_IDENTITY`），用 `viewer` 启动只读页面；`--listen` 默认 `127.0.0.1:9752`，非回环地址被拒绝；`--timeout-ms` 范围 1–600000。Studio 不执行插件，不持有业务数据面；配置里的 Coordinator 令牌仅用于代理调用，不会出现在 HTML/JS/日志中。
+`--config` 默认 `run/cluster/coordinator.json`（或 `FLOWRA_CONFIG`）；`--identity` 默认 `admin`（或 `FLOWRA_IDENTITY`），用 `viewer` 启动只读页面；`--listen` 默认 `127.0.0.1:9752`。开发模式必须显式传 `--development`，只能回环且不能与 TLS 参数同用；非开发模式必须给 `--tls-cert`/`--tls-key` 并监听非回环具体地址，可选 `--tls-ca` 要求浏览器客户端证书。`--timeout-ms` 范围 1–600000。Studio 不执行插件，不持有业务数据面；配置里的 Coordinator 令牌仅由 TLS 代理进程使用，不会出现在 HTML/JS/日志中。
 
 ### 5.4 CLI 全局选项与退出码
 
@@ -239,11 +241,11 @@ flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
 
 0.1 的持久状态就是本地文件，没有远程元数据库、迁移工具或自动备份。下面的操作仅适用于开发/验收环境：
 
-1. **停写**：正常停止 Studio、所有 Worker、Coordinator。不要在运行中复制 SQLite。
-2. **备份**：复制整个 `run/cluster` 目录（配置、证书/令牌、`plugins/`、`jobs.sqlite`、`management.sqlite`、F09 `checkpoints/` 检查点库与快照目录及发现文件）；备份包含明文令牌与开发私钥，按秘密妥善保管且不提交。
+1. **停写**：正常停止 Studio、所有 Worker、Coordinator。不要在运行中复制 SQLite 或 vault。
+2. **备份**：复制整个 `run/cluster` 目录（配置、`pki/` CA/叶/trust bundle/撤销状态、开发令牌、加密 vault 与外部主密钥、`plugins/`、`jobs.sqlite`、`management.sqlite`、F09 `checkpoints/` 与发现文件）；备份包含开发私钥/令牌，按秘密妥善保管且不提交。P03 生产形态下备份/轮换/吊销的密钥必须在离线管理员环境单独受控保存，主密钥不与 vault 同处明文分发；详见 [P03 回退与限制](p03.md#已知限制与交接)。
 3. **升级**：用同一版本、同一次构建的二进制替换 Coordinator 与全部 Worker；不要混用不同控制协议版本（F05 插件协议为 v5，[F10](f10.md) 携带插件列表时要求 v6，F04 数据通道要求对应证书用途与对端配置）。启动后检查健康、节点注册与插件摘要，再验证一个小作业。替换二进制前保留旧版本及原数据备份。
 4. **回退**：停止全部进程，切回旧二进制并使用与其匹配的备份数据。**不要假定旧版本能直接读新数据库**：管理库 schema、`jobs.sqlite` 的作业记录以及草稿/策略字段均可能在里程碑间变化；F05a/F06/F06a/F08/F09 的文档记录了不兼容情况。特别是 F08 把管理库升级到 schema 版本 3（新增 `plans` 表）后，F07 及更早二进制会以 `unsupported management store version` 拒绝启动；回退前必须恢复升级前的管理库备份，不要手工改版本号。F09 保持管理库 schema 3，但其 `management.checkpointDir` 是新增可选字段：F08 二进制会拒绝配置中显式写出的 `checkpointDir`，回退到 F08 前需停止 Coordinator 并从配置移除该字段（使用原配置备份即可）；`checkpoints/` 目录不被 F08 读取，若要保留 F09 检查点或之后再次前进，请与配置一起备份/保留该目录，不要手工改版本号或删除快照。最稳妥的方式是恢复升级前的完整 `run/cluster` 备份；若只是回退插件，停写后恢复 `plugins/` 与相应数据库备份并重启/`reload`。
-5. **重新生成证书**：开发证书一天有效。过期后停止集群，保留/备份数据，将旧凭据目录移走并重新生成同一拓扑的新 `run/cluster`；不要只替换单个节点的证书而让其他节点继续信任旧 CA。作业/管理库是否沿用取决于二进制版本兼容性，不能默认跨集群复用。
+5. **重新生成/轮换证书**：开发证书一天有效；P03 后使用 `flowra security pki-rotate-node` 保留旧/新叶 trust bundle 宽限，`pki-revoke` 撤销旧序列号并向所有节点同步 `pki.json`；`pki-rotate-ca` 把新 CA 加入 bundle，所有节点叶迁移后再 `pki-retire-previous-ca`，不能只替换单节点或只更新单机撤销表。证书过期或私钥泄漏立即停写、吊销并重新签发；不得以关闭 TLS、降级明文或回环恢复服务。作业/管理库是否沿用取决于二进制版本兼容性，不能默认跨集群复用。
 
 生产级升级、备份恢复和密钥轮换属于后续里程碑；详见 [F05a 回退说明](f05a.md#6-限制回退与下一步)、[F06 持久化说明](f06.md#持久化兼容与回退)、[F06a 回退](f06a.md#复现与回退)、[F08 边界与回退](f08.md#边界未验证项与交接) 与 [F09 边界与回退](f09.md#边界未验证项与交接)。
 

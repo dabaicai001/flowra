@@ -2,7 +2,7 @@ use super::catalog::{
     self, API_VERSION, DEFAULT_LIMIT, MAX_LIMIT, MAX_REQUEST_ID_LEN, OperationSpec, RESOURCES,
     operation, resource,
 };
-use super::settings::{CallerRole, Settings};
+use super::settings::{CallerRole, Settings, TokenMaterial};
 use super::store::{
     Confirmation, EventRecord, NewConfirmation, OperationRecord, RequestIndex, Store,
 };
@@ -25,13 +25,14 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tokio_rustls::rustls::{ServerConnection, StreamOwned};
 
 const MAX_FRAME_BYTES: usize = 512 * 1024;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
@@ -59,9 +60,10 @@ pub(crate) fn start(
     base: &Path,
     node_id: &str,
     role: Role,
+    mode: flowra_security::Mode,
 ) -> Result<Handle, String> {
-    settings.validate()?;
-    let tokens = settings.load_tokens(base)?;
+    settings.validate(mode)?;
+    token_entries(&settings, base)?;
     let store_path = base.join(&settings.store);
     let checkpoint_dir = (role == Role::Coordinator).then(|| base.join(&settings.checkpoint_dir));
     let store = Store::open_with_checkpoints(&store_path, checkpoint_dir.as_deref())
@@ -80,12 +82,15 @@ pub(crate) fn start(
     {
         fs::create_dir_all(parent).map_err(|_| "cannot create discovery directory".to_owned())?;
     }
+    let advertised = settings.advertise_address.unwrap_or(address);
     let discovery_value = json!({
-        "address": address.to_string(),
+        "address": advertised.to_string(),
         "nodeId": node_id,
         "role": role,
         "pid": std::process::id(),
         "startedAtMs": unix_ms(),
+        "tls": settings.tls.is_some(),
+        "serverName": settings.tls_server_name(),
     });
     let temporary = discovery.with_extension(format!("tmp-{}", std::process::id()));
     fs::write(&temporary, discovery_value.to_string())
@@ -95,17 +100,10 @@ pub(crate) fn start(
 
     let shutdown = Arc::new(AtomicBool::new(false));
     let stop = shutdown.clone();
-    let tokens: Vec<TokenEntry> = tokens
-        .into_iter()
-        .map(|(identity, (role, token))| TokenEntry {
-            identity,
-            role,
-            token,
-        })
-        .collect();
+    let base_path = base.to_owned();
     let thread = thread::Builder::new()
         .name("management".into())
-        .spawn(move || serve_loop(listener, runtime, store, settings, tokens, stop))
+        .spawn(move || serve_loop(listener, runtime, store, settings, base_path, stop))
         .map_err(|_| "cannot start management thread".to_owned())?;
     Ok(Handle {
         shutdown,
@@ -118,7 +116,7 @@ pub(crate) fn start(
 struct TokenEntry {
     identity: String,
     role: CallerRole,
-    token: String,
+    tokens: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -142,7 +140,11 @@ fn authenticate(tokens: &[TokenEntry], token: &str) -> Option<Caller> {
     let bytes = token.as_bytes();
     let mut found = None;
     for entry in tokens {
-        if constant_time_eq(entry.token.as_bytes(), bytes) {
+        if entry
+            .tokens
+            .iter()
+            .any(|candidate| constant_time_eq(candidate.as_bytes(), bytes))
+        {
             found = Some(Caller {
                 identity: entry.identity.clone(),
                 role: entry.role,
@@ -157,7 +159,7 @@ fn serve_loop(
     runtime: Arc<Runtime>,
     mut store: Store,
     settings: Settings,
-    tokens: Vec<TokenEntry>,
+    base: PathBuf,
     shutdown: Arc<AtomicBool>,
 ) {
     let mut last_sync_tick = Instant::now();
@@ -167,12 +169,40 @@ fn serve_loop(
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                let result =
-                    handle_connection(&mut stream, &runtime, &mut store, &settings, &tokens);
+                // Re-read atomic token/vault updates before authenticating
+                // this connection. A failed reload revokes access until the
+                // credential source is repaired.
+                let tokens = token_entries(&settings, &base).unwrap_or_default();
+                let result = if let Some(tls) = &settings.tls {
+                    match crate::transport::server_config(
+                        &base.join(&tls.certificate),
+                        &base.join(&tls.key),
+                        None,
+                    ) {
+                        Ok(config) => match ServerConnection::new(Arc::new(config)) {
+                            Ok(connection) => {
+                                let mut encrypted = StreamOwned::new(connection, stream);
+                                let result = handle_connection(
+                                    &mut encrypted,
+                                    &runtime,
+                                    &mut store,
+                                    &settings,
+                                    &tokens,
+                                );
+                                encrypted.conn.send_close_notify();
+                                let _ = encrypted.flush();
+                                result
+                            }
+                            Err(_) => Err(()),
+                        },
+                        Err(_) => Err(()),
+                    }
+                } else {
+                    handle_connection(&mut stream, &runtime, &mut store, &settings, &tokens)
+                };
                 if result.is_err() {
                     // Malformed or oversized frames are answered when possible.
                     // The connection is closed either way; the server stays up.
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -187,15 +217,41 @@ fn serve_loop(
     }
 }
 
+trait Connection: Read + Write {}
+impl<T: Read + Write> Connection for T {}
+
+fn entry(identity: String, material: TokenMaterial) -> TokenEntry {
+    let mut tokens = vec![material.current];
+    if let Some(previous) = material.previous {
+        tokens.push(previous);
+    }
+    TokenEntry {
+        identity,
+        role: material.role,
+        tokens,
+    }
+}
+
+fn token_entries(settings: &Settings, base: &Path) -> Result<Vec<TokenEntry>, String> {
+    Ok(settings
+        .load_token_materials(base)?
+        .into_iter()
+        .map(|(identity, material)| entry(identity, material))
+        .collect())
+}
+
 fn handle_connection(
-    stream: &mut TcpStream,
+    stream: &mut dyn Connection,
     runtime: &Runtime,
     store: &mut Store,
     settings: &Settings,
     tokens: &[TokenEntry],
 ) -> Result<(), ()> {
-    let mut reader = BufReader::new(stream.try_clone().map_err(|_| ())?);
-    let line = match read_bounded_line(&mut reader, MAX_FRAME_BYTES) {
+    let read = {
+        let mut reader = BufReader::new(&mut *stream);
+        read_bounded_line(&mut reader, MAX_FRAME_BYTES)
+    };
+    let line = match read {
         Ok(Some(line)) => line,
         Ok(None) => return Ok(()),
         Err(LineError::TooLong) => {
@@ -260,7 +316,7 @@ enum PostAction {
     Shutdown,
 }
 
-fn write_response(stream: &mut TcpStream, response: &Value) -> std::io::Result<()> {
+fn write_response(stream: &mut dyn Write, response: &Value) -> std::io::Result<()> {
     let mut bytes = serde_json::to_vec(response).map_err(std::io::Error::other)?;
     if bytes.len() > MAX_RESPONSE_BYTES {
         bytes = serde_json::to_vec(&error_response(
@@ -1016,6 +1072,14 @@ fn process_resource(runtime: &Runtime) -> Value {
     })
 }
 
+fn security_resource(runtime: &Runtime) -> Value {
+    runtime
+        .config_summary
+        .get("security")
+        .cloned()
+        .unwrap_or_else(|| json!({"nodeId": runtime.node_id}))
+}
+
 fn node_items(runtime: &Runtime) -> Vec<Value> {
     let health = runtime.health_snapshot();
     let mut items = Vec::new();
@@ -1190,6 +1254,22 @@ fn handle_resources_list(
                 }
             };
             let (items, next) = page_items(vec![process_resource(runtime)], offset, limit);
+            Ok((
+                "items".into(),
+                json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
+            ))
+        }
+        "security" => {
+            let offset = match parse_offset(params.cursor.as_deref()) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            let (items, next) = page_items(vec![security_resource(runtime)], offset, limit);
             Ok((
                 "items".into(),
                 json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
@@ -1604,6 +1684,13 @@ fn handle_resources_get(
             "process" => {
                 if params.id == runtime.node_id {
                     Ok(process_resource(runtime))
+                } else {
+                    Err(ApiError::failed("resource_not_found"))
+                }
+            }
+            "security" => {
+                if params.id == runtime.node_id {
+                    Ok(security_resource(runtime))
                 } else {
                     Err(ApiError::failed("resource_not_found"))
                 }
@@ -2915,6 +3002,10 @@ fn execute_read(
         "process.health" => {
             empty_input(input)?;
             Ok(runtime.health_snapshot())
+        }
+        "security.status" => {
+            empty_input(input)?;
+            Ok(security_resource(runtime))
         }
         "plans.validate" => {
             let (_, compiled) = compile_plan_request(runtime, store, input)?;

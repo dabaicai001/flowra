@@ -111,3 +111,22 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable
         run: python3 scripts/test_p02a_backends.py
+
+  security:
+    # P03 isolated security verification: three Linux network namespaces on a
+    # private bridge plus a disposable MySQL 8 container with a Flowra-issued
+    # server certificate. This is local/CI isolation, not P12 production proof.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y iproute2 iptables openssl
+      - run: cargo +stable build --locked --workspace --bins
+      - run: cargo +stable test --locked -p flowra-store --test mysql_live --no-run
+      - name: Three-host non-loopback security scenarios
+        run: sudo python3 scripts/test_p03_multihost.py
+      - name: MySQL 8 TLS custom CA and credential rotation
+        run: python3 scripts/test_p03_mysql_tls.py

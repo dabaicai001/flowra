@@ -6,6 +6,7 @@ members = [
     "crates/flowra-plugin-sdk",
     "crates/flowra-resource",
     "crates/flowra-blob",
+    "crates/flowra-security",
     "crates/flowra-store",
     "examples/plugins/normalize",
     "examples/plugins/normalize-v2",

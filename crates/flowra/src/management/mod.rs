@@ -21,8 +21,9 @@ pub(crate) fn start(
     base: &std::path::Path,
     node_id: &str,
     role: crate::Role,
+    mode: flowra_security::Mode,
 ) -> Result<Handle, String> {
-    server::start(runtime, settings, base, node_id, role)
+    server::start(runtime, settings, base, node_id, role, mode)
 }
 
 #[cfg(test)]
@@ -65,7 +66,7 @@ mod tests {
     fn validate_coverage(coverage: &Coverage) -> Result<(), String> {
         let expected: BTreeSet<&str> = [
             "F01", "F02", "F03", "F03a", "F03b", "F04", "F05", "F05a", "F06", "F06a", "F08", "F09",
-            "F10", "F11", "F12", "F13", "P01a",
+            "F10", "F11", "F12", "F13", "P01a", "P03",
         ]
         .into_iter()
         .collect();
@@ -251,10 +252,10 @@ mod tests {
         let coverage: Coverage =
             serde_json::from_str(include_str!("../../../../docs/ai-coverage.json")).unwrap();
         validate_coverage(&coverage).unwrap();
-        assert_eq!(RESOURCES.len(), 14);
-        assert_eq!(OPERATIONS.len(), 30);
-        assert!(coverage.readables.len() >= 63);
-        assert!(coverage.actions.len() >= 40);
+        assert_eq!(RESOURCES.len(), 15);
+        assert_eq!(OPERATIONS.len(), 31);
+        assert!(coverage.readables.len() >= 65);
+        assert!(coverage.actions.len() >= 43);
 
         let mut missing_readable = coverage.clone();
         missing_readable

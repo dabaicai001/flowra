@@ -1,91 +1,153 @@
 use super::Settings;
 use crate::config::valid_id;
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
+use crate::transport;
+use flowra_security::pki::NodeRole;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio_rustls::rustls::{
-    ClientConfig, RootCertStore, ServerConfig,
-    crypto::aws_lc_rs::default_provider,
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
-    server::WebPkiClientVerifier,
-    version::TLS13,
-};
+use tokio_rustls::rustls::pki_types::CertificateDer;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-pub type Pins = BTreeMap<String, CertificateDer<'static>>;
+pub type Pins = BTreeMap<String, Vec<CertificateDer<'static>>>;
 
-fn load(file: &Path) -> Result<Vec<u8>, &'static str> {
-    let mut data = Vec::new();
-    File::open(file)
-        .map_err(|_| "cannot open credential")?
-        .take(65537)
-        .read_to_end(&mut data)
-        .map_err(|_| "cannot read credential")?;
-    if !(1..=65536).contains(&data.len()) {
-        return Err("invalid credential size");
-    }
-    Ok(data)
-}
-
+/// Credential file references for one node. Handshakes re-read these files,
+/// so an atomic certificate/key/CA/revocation update is picked up by the
+/// next connection attempt without restarting the process.
+#[derive(Clone)]
 pub struct Credentials {
-    roots: RootCertStore,
-    chain: Vec<CertificateDer<'static>>,
-    key: PrivateKeyDer<'static>,
+    ca: PathBuf,
+    certificate: PathBuf,
+    key: PathBuf,
+    revocations: Option<PathBuf>,
 }
 
 impl Credentials {
     pub fn load(base: &Path, settings: &Settings) -> Result<Self, &'static str> {
-        let mut roots = RootCertStore::empty();
-        roots
-            .add(load(&base.join(&settings.ca))?.into())
-            .map_err(|_| "invalid CA")?;
-        let chain = vec![load(&base.join(&settings.certificate))?.into()];
-        let key = PrivatePkcs8KeyDer::from(load(&base.join(&settings.key))?).into();
-        Ok(Self { roots, chain, key })
+        let credentials = Self {
+            ca: base.join(&settings.ca),
+            certificate: base.join(&settings.certificate),
+            key: base.join(&settings.key),
+            revocations: settings.revocations.as_ref().map(|path| base.join(path)),
+        };
+        // Validate every configured file at startup, including revocation
+        // state, so a missing production credential fails before binding.
+        transport::root_store(&credentials.ca)?;
+        transport::load_certificates(&credentials.certificate)?;
+        transport::load_private_key(&credentials.key)?;
+        // Build a client config once to catch certificate/key mismatch at
+        // startup rather than silently looping on reconnects.
+        transport::client_config(
+            &credentials.ca,
+            Some(&credentials.certificate),
+            Some(&credentials.key),
+        )?;
+        transport::load_revocations(credentials.revocations.as_deref())?;
+        Ok(credentials)
     }
 
-    pub fn server(
+    pub fn server_assets(
         &self,
         base: &Path,
-        workers: &BTreeMap<String, std::path::PathBuf>,
-    ) -> Result<(TlsAcceptor, Pins), &'static str> {
+        workers: &BTreeMap<String, PathBuf>,
+    ) -> Result<ServerAssets, &'static str> {
         if !(1..=32).contains(&workers.len()) {
             return Err("expected 1..=32 worker certificates");
         }
-        let mut pins = Pins::new();
-        for (id, path) in workers {
-            let cert = CertificateDer::from(load(&base.join(path))?);
-            if !valid_id(id) || self.chain.contains(&cert) || pins.values().any(|c| c == &cert) {
-                return Err("invalid worker ID or reused certificate");
-            }
-            pins.insert(id.clone(), cert);
-        }
-        let provider = Arc::new(default_provider());
-        let verifier = WebPkiClientVerifier::builder_with_provider(
-            Arc::new(self.roots.clone()),
-            provider.clone(),
-        )
-        .build()
-        .map_err(|_| "invalid client trust store")?;
-        let mut server = ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&TLS13])
-            .map_err(|_| "TLS 1.3 unavailable")?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(self.chain.clone(), self.key.clone_key())
-            .map_err(|_| "invalid server certificate or key")?;
-        server.send_tls13_tickets = 0;
-        Ok((TlsAcceptor::from(Arc::new(server)), pins))
+        let assets = ServerAssets {
+            credentials: self.clone(),
+            workers: workers
+                .iter()
+                .map(|(id, path)| (id.clone(), base.join(path)))
+                .collect(),
+        };
+        // Validate IDs, bundles, duplicates and coordinator leaf reuse now.
+        assets.pins()?;
+        Ok(assets)
     }
 
     pub fn client(&self) -> Result<TlsConnector, &'static str> {
-        let client = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-            .with_protocol_versions(&[&TLS13])
-            .map_err(|_| "TLS 1.3 unavailable")?
-            .with_root_certificates(self.roots.clone())
-            .with_client_auth_cert(self.chain.clone(), self.key.clone_key())
-            .map_err(|_| "invalid worker certificate or key")?;
-        Ok(TlsConnector::from(Arc::new(client)))
+        let config = transport::client_config(&self.ca, Some(&self.certificate), Some(&self.key))?;
+        Ok(TlsConnector::from(Arc::new(config)))
+    }
+
+    pub fn revocations(&self) -> Result<BTreeSet<String>, &'static str> {
+        transport::load_revocations(self.revocations.as_deref())
+    }
+
+    pub fn verify_peer(
+        &self,
+        certificate_der: &[u8],
+        node_id: &str,
+        role: NodeRole,
+    ) -> Result<(), &'static str> {
+        let revoked = self.revocations()?;
+        transport::check_not_revoked(&revoked, certificate_der)?;
+        transport::check_node_identity(certificate_der, node_id, role)
+    }
+}
+
+#[derive(Clone)]
+pub struct ServerAssets {
+    credentials: Credentials,
+    workers: BTreeMap<String, PathBuf>,
+}
+
+impl ServerAssets {
+    /// Re-read the local server certificate/key and build a fresh acceptor.
+    pub fn acceptor(&self) -> Result<TlsAcceptor, &'static str> {
+        let config = transport::server_config(
+            &self.credentials.certificate,
+            &self.credentials.key,
+            Some(&self.credentials.ca),
+        )?;
+        Ok(TlsAcceptor::from(Arc::new(config)))
+    }
+
+    /// Re-read all peer trust bundles. A PEM bundle may contain the old and
+    /// new leaf certificates of one peer during a controlled rotation.
+    pub fn pins(&self) -> Result<Pins, &'static str> {
+        let own = transport::load_certificates(&self.credentials.certificate)?;
+        let mut pins = Pins::new();
+        let mut seen = BTreeSet::new();
+        for (id, path) in &self.workers {
+            if !valid_id(id) {
+                return Err("invalid worker ID");
+            }
+            let metadata =
+                std::fs::symlink_metadata(path).map_err(|_| "invalid worker trust bundle")?;
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.len() > 64 * 1024
+            {
+                return Err("invalid worker trust bundle");
+            }
+            // An empty bundle is the expected state after every certificate
+            // for a node has been revoked. It is still mapped so handshakes
+            // reach the explicit identity rejection instead of failing to
+            // start the listener.
+            let bundle = if metadata.len() == 0 {
+                Vec::new()
+            } else {
+                transport::load_certificates(path).map_err(|_| "invalid worker trust bundle")?
+            };
+            for cert in &bundle {
+                if own.contains(cert) || !seen.insert(cert.to_vec()) {
+                    return Err("reused worker certificate");
+                }
+            }
+            pins.insert(id.clone(), bundle);
+        }
+        Ok(pins)
+    }
+
+    pub fn verify_peer(&self, node_id: &str, certificate_der: &[u8]) -> Result<(), &'static str> {
+        let pins = self.pins()?;
+        let allowed = pins.get(node_id).ok_or("identity_mismatch")?;
+        let cert = CertificateDer::from(certificate_der.to_vec());
+        if !allowed.contains(&cert) {
+            return Err("identity_mismatch");
+        }
+        self.credentials
+            .verify_peer(certificate_der, node_id, NodeRole::Worker)
     }
 }

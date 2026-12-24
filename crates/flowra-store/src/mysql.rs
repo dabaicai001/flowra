@@ -13,6 +13,7 @@
 //!   transaction instead of relying on process-local locks.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -220,6 +221,11 @@ pub struct MySqlConfig {
     pub password: String,
     pub database: String,
     pub ssl_mode: MySqlSslMode,
+    /// Optional custom CA bundle (PEM/DER). When set, built-in roots are
+    /// disabled and `server_name` must be supplied explicitly.
+    pub root_ca: Option<PathBuf>,
+    /// Expected MySQL server certificate DNS name or IP literal.
+    pub server_name: Option<String>,
     pub connect_timeout_ms: u64,
 }
 
@@ -238,8 +244,20 @@ impl MySqlConfig {
             password: password.into(),
             database: database.into(),
             ssl_mode: MySqlSslMode::VerifyFull,
+            root_ca: None,
+            server_name: None,
             connect_timeout_ms: 10_000,
         }
+    }
+
+    pub fn with_tls_ca(
+        mut self,
+        root_ca: impl Into<PathBuf>,
+        server_name: impl Into<String>,
+    ) -> Self {
+        self.root_ca = Some(root_ca.into());
+        self.server_name = Some(server_name.into());
+        self
     }
 }
 
@@ -253,6 +271,8 @@ impl fmt::Debug for MySqlConfig {
             .field("password", &"<redacted>")
             .field("database", &self.database)
             .field("ssl_mode", &self.ssl_mode)
+            .field("root_ca", &self.root_ca)
+            .field("server_name", &self.server_name)
             .field("connect_timeout_ms", &self.connect_timeout_ms)
             .finish()
     }
@@ -274,34 +294,21 @@ impl fmt::Debug for MySqlMetadataStore {
 
 impl MySqlMetadataStore {
     pub async fn connect(config: &MySqlConfig) -> Result<Self, StoreError> {
-        validate_mysql_config(config)?;
-        let mut builder = mysql_async::OptsBuilder::default()
-            .ip_or_hostname(config.host.as_str())
-            .tcp_port(config.port)
-            .user(Some(config.user.as_str()))
-            .pass(Some(config.password.as_str()))
-            .db_name(Some(config.database.as_str()))
-            .prefer_socket(false)
-            .tcp_nodelay(true)
-            .setup(vec!["SET SESSION time_zone = '+00:00'"]);
-        builder = match config.ssl_mode {
-            MySqlSslMode::Disable => builder.ssl_opts(None),
-            MySqlSslMode::VerifyFull => builder.ssl_opts(Some(mysql_async::SslOpts::default())),
-        };
-        let pool = Pool::new(builder);
-        let mut conn = tokio::time::timeout(
-            Duration::from_millis(config.connect_timeout_ms),
-            pool.get_conn(),
-        )
-        .await
-        .map_err(|_| StoreError::Unavailable("MySQL connect timed out".to_string()))?
-        .map_err(connect_error)?;
-        read_state(&mut conn).await?;
-        drop(conn);
         Ok(Self {
-            pool,
+            pool: build_pool(config).await?,
             timeout: Duration::from_millis(config.connect_timeout_ms),
         })
+    }
+
+    /// Rebuild the connection pool for rotated database credentials or TLS
+    /// material without changing stored metadata. The new pool is validated
+    /// before the old pool is dropped; a failed rebuild leaves the existing
+    /// store untouched.
+    pub async fn reconnect(&mut self, config: &MySqlConfig) -> Result<(), StoreError> {
+        let pool = build_pool(config).await?;
+        self.pool = pool;
+        self.timeout = Duration::from_millis(config.connect_timeout_ms);
+        Ok(())
     }
 
     async fn conn(&self) -> Result<Conn, StoreError> {
@@ -317,6 +324,52 @@ impl MySqlMetadataStore {
             .map_err(|_| StoreError::Unavailable("MySQL transaction start timeout".into()))?
             .map_err(db_error)
     }
+}
+
+async fn build_pool(config: &MySqlConfig) -> Result<Pool, StoreError> {
+    // mysql_async/rustls has no process-global provider installed by
+    // default when both ring and aws-lc-rs features are unified in a
+    // workspace. Select Flowra's audited provider explicitly.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    validate_mysql_config(config)?;
+    let mut builder = mysql_async::OptsBuilder::default()
+        .ip_or_hostname(config.host.as_str())
+        .tcp_port(config.port)
+        .user(Some(config.user.as_str()))
+        .pass(Some(config.password.as_str()))
+        .db_name(Some(config.database.as_str()))
+        .prefer_socket(false)
+        .tcp_nodelay(true)
+        .setup(vec!["SET SESSION time_zone = '+00:00'"]);
+    builder = match config.ssl_mode {
+        MySqlSslMode::Disable => builder.ssl_opts(None),
+        MySqlSslMode::VerifyFull => {
+            let ssl = match (&config.root_ca, &config.server_name) {
+                (Some(ca), Some(server_name)) => mysql_async::SslOpts::default()
+                    .with_root_certs(vec![ca.clone().into()])
+                    .with_disable_built_in_roots(true)
+                    .with_danger_tls_hostname_override(Some(server_name.clone())),
+                (None, None) => mysql_async::SslOpts::default(),
+                _ => {
+                    return Err(StoreError::Config(
+                        "MySQL custom TLS requires both root_ca and server_name".into(),
+                    ));
+                }
+            };
+            builder.ssl_opts(Some(ssl))
+        }
+    };
+    let pool = Pool::new(builder);
+    let mut conn = tokio::time::timeout(
+        Duration::from_millis(config.connect_timeout_ms),
+        pool.get_conn(),
+    )
+    .await
+    .map_err(|_| StoreError::Unavailable("MySQL connect timed out".to_string()))?
+    .map_err(connect_error)?;
+    read_state(&mut conn).await?;
+    drop(conn);
+    Ok(pool)
 }
 
 #[async_trait]
@@ -1244,6 +1297,33 @@ fn validate_mysql_config(config: &MySqlConfig) -> Result<(), StoreError> {
             "MySQL port must be non-zero".to_string(),
         ));
     }
+    if config.ssl_mode == MySqlSslMode::Disable {
+        let loopback = config.host.eq_ignore_ascii_case("localhost")
+            || config
+                .host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if !loopback {
+            return Err(StoreError::Config(
+                "MySQL TLS Disable is limited to loopback test fixtures".into(),
+            ));
+        }
+    }
+    if config.root_ca.is_some() != config.server_name.is_some() {
+        return Err(StoreError::Config(
+            "MySQL custom TLS requires both root_ca and server_name".into(),
+        ));
+    }
+    if let Some(server_name) = &config.server_name
+        && (server_name.is_empty()
+            || server_name.len() > 253
+            || !server_name.is_ascii()
+            || server_name.bytes().any(|b| b.is_ascii_whitespace()))
+    {
+        return Err(StoreError::Config(
+            "MySQL TLS server_name is invalid".into(),
+        ));
+    }
     for (label, value) in [
         ("user", &config.user),
         ("password", &config.password),
@@ -1748,5 +1828,41 @@ mod tests {
             validate_mysql_config(&config),
             Err(StoreError::Config(_))
         ));
+    }
+
+    #[test]
+    fn mysql_tls_config_enforces_custom_ca_server_name_and_remote_tls() {
+        let config = MySqlConfig::new("mysql.internal", 3306, "flowra", "pw", "flowra")
+            .with_tls_ca("/etc/ssl/mysql-ca.pem", "mysql.internal");
+        assert!(validate_mysql_config(&config).is_ok());
+        let text = format!("{config:?}");
+        assert!(!text.contains("pw"));
+        assert!(text.contains("mysql.internal"));
+
+        let mut missing_name = config.clone();
+        missing_name.server_name = None;
+        assert!(matches!(
+            validate_mysql_config(&missing_name),
+            Err(StoreError::Config(_))
+        ));
+
+        let mut bad_name = config.clone();
+        bad_name.server_name = Some("bad name".into());
+        assert!(matches!(
+            validate_mysql_config(&bad_name),
+            Err(StoreError::Config(_))
+        ));
+
+        let mut remote_plaintext =
+            MySqlConfig::new("mysql.internal", 3306, "flowra", "pw", "flowra");
+        remote_plaintext.ssl_mode = MySqlSslMode::Disable;
+        assert!(matches!(
+            validate_mysql_config(&remote_plaintext),
+            Err(StoreError::Config(_))
+        ));
+
+        let mut local_fixture = MySqlConfig::new("127.0.0.1", 3306, "flowra", "pw", "flowra");
+        local_fixture.ssl_mode = MySqlSslMode::Disable;
+        assert!(validate_mysql_config(&local_fixture).is_ok());
     }
 }
