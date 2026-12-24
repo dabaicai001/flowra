@@ -1,0 +1,721 @@
+//! Native MySQL binlog streaming, transaction reassembly, position/GTID
+//! tracking, gap/expiry detection and bounded chunk upload.
+//!
+//! The connector keeps a strict byte-accounting rule: every event must start
+//! exactly where the previous event ended, in the requested file/range, with
+//! a valid CRC32 checksum. A gap, purged log, EOF or unknown statement event
+//! stops the batch explicitly. No partial transaction is ever exposed.
+
+use std::collections::HashMap;
+
+use flowra_plugin_sdk::PluginError;
+use flowra_store::ObjectKind;
+use futures_util::StreamExt;
+use mysql_async::binlog::BinlogChecksumAlg;
+use mysql_async::binlog::events::{EventData, RowsEventData};
+use mysql_async::prelude::*;
+use mysql_async::{Conn, Pool, Row, Row as MyRow};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+
+use crate::limits::Limits;
+use crate::profile::ResolvedProfile;
+use crate::schema::{TableSchema, describe};
+use crate::state::{ChangeStats, DdlEvent, HandleStore, ObjectRef, TransactionManifest};
+use crate::value::{encode_binlog_row, row_key};
+use crate::{bounded_message, err};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinlogPosition {
+    pub file: String,
+    pub offset: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gtid: Option<String>,
+}
+
+impl BinlogPosition {
+    pub fn plain(file: impl Into<String>, offset: u64) -> Self {
+        Self {
+            file: file.into(),
+            offset,
+            gtid: None,
+        }
+    }
+}
+
+/// One decoded row change. `before`/`after` are canonical column maps.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RowChange {
+    pub tx: u64,
+    pub seq: u64,
+    pub timestamp: u32,
+    pub primary_key: Json,
+    pub before: Option<serde_json::Map<String, Json>>,
+    pub after: Option<serde_json::Map<String, Json>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ChangeBatch {
+    pub chunks: Vec<ObjectRef>,
+    pub transactions: Vec<TransactionManifest>,
+    pub changes: u64,
+    pub bytes: u64,
+    pub ddl: Vec<DdlEvent>,
+    pub position: Option<BinlogPosition>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ChangeTransaction {
+    pub transactions: Vec<TransactionManifest>,
+}
+
+struct Range {
+    file: String,
+    start: u64,
+    end: u64,
+}
+
+#[derive(Default)]
+struct TxState {
+    gtid: Option<String>,
+    in_tx: bool,
+    pending_gtid: bool,
+    changes: u64,
+    bytes: u64,
+    seq: u64,
+    pending_chunks: Vec<ObjectRef>,
+}
+
+fn position_error(code: &str) -> PluginError {
+    err(code)
+}
+
+pub(crate) fn mysql_error(error: mysql_async::Error) -> PluginError {
+    let code = match &error {
+        mysql_async::Error::Server(server) if server.code == 1236 => "binlog_gap",
+        mysql_async::Error::Server(server) if server.code == 1094 => "binlog_gap",
+        mysql_async::Error::Server(server) if server.code == 1045 => "authentication_failed",
+        mysql_async::Error::Server(server) if matches!(server.code, 1044 | 1142 | 1227) => {
+            "permission_denied"
+        }
+        _ => "mysql_error",
+    };
+    PluginError::detail(code, None, bounded_message(error))
+}
+
+pub fn build_pool(profile: &ResolvedProfile, max_connections: usize) -> Result<Pool, PluginError> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let config = &profile.mysql;
+    let constraints = mysql_async::PoolConstraints::new(0, max_connections.max(2))
+        .ok_or_else(|| err("invalid_pool_constraints"))?;
+    let mut builder = mysql_async::OptsBuilder::default()
+        .ip_or_hostname(config.host.as_str())
+        .tcp_port(config.port)
+        .user(Some(config.user.as_str()))
+        .pass(Some(config.password.as_str()))
+        .db_name(Some(config.database.as_str()))
+        .prefer_socket(false)
+        .tcp_nodelay(true)
+        .setup(vec![
+            "SET SESSION time_zone = '+00:00'",
+            "SET SESSION lock_wait_timeout = 5",
+        ])
+        .pool_opts(mysql_async::PoolOpts::new().with_constraints(constraints));
+    if let Some(ca) = &config.root_ca {
+        let ssl = mysql_async::SslOpts::default()
+            .with_root_certs(vec![ca.clone().into()])
+            .with_disable_built_in_roots(true)
+            .with_danger_tls_hostname_override(config.server_name.clone());
+        builder = builder.ssl_opts(Some(ssl));
+    }
+    // `MySqlConfig` default is VerifyFull; mysql_async defaults to preferring
+    // TLS without verification when roots are not specified. Flowra requires
+    // an explicit CA and server name for VerifyFull, enforced by the profile.
+    if config.root_ca.is_none() && config.ssl_mode == flowra_store::MySqlSslMode::VerifyFull {
+        return Err(err("ca_cert_required"));
+    }
+    Ok(Pool::new(builder))
+}
+
+pub async fn get_position(conn: &mut Conn) -> Result<BinlogPosition, PluginError> {
+    let mut rows = conn
+        .query_iter("SHOW MASTER STATUS")
+        .await
+        .map_err(mysql_error)?;
+    let row = rows
+        .next()
+        .await
+        .map_err(mysql_error)?
+        .ok_or_else(|| position_error("binlog_unavailable"))?;
+    let file = row
+        .as_ref(0)
+        .and_then(|value| match value {
+            mysql_async::Value::Bytes(bytes) => String::from_utf8(bytes.clone()).ok(),
+            _ => None,
+        })
+        .ok_or_else(|| position_error("binlog_unavailable"))?;
+    let offset: u64 = row
+        .get(1)
+        .ok_or_else(|| position_error("binlog_unavailable"))?;
+    if offset < 4 {
+        return Err(position_error("binlog_unavailable"));
+    }
+    // Replicate filters would silently omit row events. Reject them.
+    for index in [2, 3] {
+        if let Some(value) = row.as_ref(index) {
+            match value {
+                mysql_async::Value::NULL => {}
+                mysql_async::Value::Bytes(bytes) if bytes.is_empty() => {}
+                _ => return Err(position_error("binlog_filtered")),
+            }
+        }
+    }
+    Ok(BinlogPosition::plain(file, offset))
+}
+
+pub async fn log_ranges(
+    conn: &mut Conn,
+    low: &BinlogPosition,
+    high: &BinlogPosition,
+    max_files: usize,
+) -> Result<Vec<(String, u64, u64)>, PluginError> {
+    if low.file == high.file && low.offset > high.offset {
+        return Err(position_error("binlog_gap"));
+    }
+    let mut rows = conn
+        .query_iter("SHOW BINARY LOGS")
+        .await
+        .map_err(mysql_error)?;
+    let mut files: Vec<(String, u64)> = Vec::new();
+    while let Some(row) = rows.next().await.map_err(mysql_error)? {
+        let name = match row.as_ref(0) {
+            Some(mysql_async::Value::Bytes(bytes)) => {
+                String::from_utf8(bytes.clone()).map_err(|_| err("invalid_binlog_catalog"))?
+            }
+            _ => return Err(position_error("binlog_gap")),
+        };
+        let size: u64 = row.get(1).ok_or_else(|| position_error("binlog_gap"))?;
+        if let Some(value) = row.as_ref(2)
+            && !matches!(value, mysql_async::Value::NULL)
+        {
+            let encrypted = match value {
+                mysql_async::Value::Bytes(bytes) => bytes.as_slice() == b"No",
+                _ => false,
+            };
+            if !encrypted {
+                return Err(position_error("encrypted_log_unsupported"));
+            }
+        }
+        files.push((name, size));
+    }
+    let mut ranges: Vec<(String, u64, u64)> = Vec::new();
+    let mut started = false;
+    for (name, size) in files {
+        if !started {
+            if name != low.file {
+                continue;
+            }
+            started = true;
+        } else if let Some(last) = ranges.last() {
+            let (prefix, number) = last
+                .0
+                .rsplit_once('.')
+                .ok_or_else(|| position_error("binlog_gap"))?;
+            let next = number
+                .parse::<u64>()
+                .ok()
+                .and_then(|value| value.checked_add(1))
+                .ok_or_else(|| position_error("binlog_gap"))?;
+            if name != format!("{prefix}.{next:06}") {
+                return Err(position_error("binlog_gap"));
+            }
+        }
+        let start = if ranges.is_empty() { low.offset } else { 4 };
+        let end = if name == high.file { high.offset } else { size };
+        if start < 4 || start > end || end > size {
+            return Err(position_error("binlog_gap"));
+        }
+        ranges.push((name.clone(), start, end));
+        if name == high.file {
+            return Ok(ranges);
+        }
+        if ranges.len() >= max_files {
+            return Err(position_error("binlog_limit_exceeded"));
+        }
+    }
+    Err(position_error("binlog_gap"))
+}
+
+fn checksum_valid(event: &mysql_async::binlog::events::Event) -> Result<(), PluginError> {
+    let Some(checksum) = event.checksum() else {
+        return Ok(());
+    };
+    let algorithm = event
+        .footer()
+        .get_checksum_alg()
+        .map_err(|_| err("binlog_checksum_failed"))?
+        .ok_or_else(|| err("binlog_checksum_failed"))?;
+    if algorithm != BinlogChecksumAlg::BINLOG_CHECKSUM_ALG_CRC32 {
+        return Err(err("binlog_checksum_failed"));
+    }
+    if checksum != event.calc_checksum(algorithm).to_le_bytes() {
+        return Err(err("binlog_checksum_failed"));
+    }
+    Ok(())
+}
+
+fn gtid_text(event: &mysql_async::binlog::events::GtidEvent) -> String {
+    let sid = hex::encode(event.sid());
+    let uuid = format!(
+        "{}-{}-{}-{}-{}",
+        &sid[0..8],
+        &sid[8..12],
+        &sid[12..16],
+        &sid[16..20],
+        &sid[20..32]
+    );
+    format!("{uuid}:{}", event.gno())
+}
+
+fn encoded_row(
+    row: mysql_async::binlog::row::BinlogRow,
+    schema: &TableSchema,
+) -> Result<serde_json::Map<String, Json>, PluginError> {
+    let row: MyRow = Row::try_from(row).map_err(|_| err("binlog_row_decode_failed"))?;
+    encode_binlog_row(&row, &schema.columns)
+}
+
+async fn flush_tx_buffer(
+    store: &HandleStore,
+    buffer: &mut Vec<u8>,
+    rows: &mut u64,
+    pending: &mut Vec<ObjectRef>,
+    limits: &Limits,
+    force: bool,
+) -> Result<(), PluginError> {
+    if buffer.is_empty() || (!force && buffer.len() < limits.batch_bytes) {
+        return Ok(());
+    }
+    let mut reference = store.put_object(ObjectKind::LogShard, buffer).await?;
+    reference.rows = *rows;
+    if pending.len() >= limits.max_manifest_objects {
+        return Err(err("manifest_object_limit_exceeded"));
+    }
+    pending.push(reference);
+    buffer.clear();
+    *rows = 0;
+    Ok(())
+}
+
+/// Replay committed transactions from `start` up to `end`, returning at most
+/// the configured batch target. The returned position is always a committed
+/// transaction boundary or `end`; no partial transaction is exposed.
+pub async fn replay(
+    store: &HandleStore,
+    _profile: &ResolvedProfile,
+    schema: &TableSchema,
+    limits: &Limits,
+    start: &BinlogPosition,
+    end: &BinlogPosition,
+    pool: &Pool,
+) -> Result<ChangeBatch, PluginError> {
+    let mut batch = ChangeBatch {
+        position: Some(start.clone()),
+        ..Default::default()
+    };
+    if start.file == end.file && start.offset == end.offset {
+        return Ok(batch);
+    }
+    let mut control = pool.get_conn().await.map_err(mysql_error)?;
+    let ranges = log_ranges(&mut control, start, end, limits.max_binlog_files).await?;
+    if ranges.is_empty() {
+        return Ok(batch);
+    }
+
+    let mut state = TxState::default();
+    let mut last_position = start.clone();
+    let mut committed_bytes: u64 = 0;
+    let mut committed_changes: u64 = 0;
+    let mut rows_buffer: Vec<u8> = Vec::new();
+    let mut buffered_rows: u64 = 0;
+    let mut seen_chunks: usize = 0;
+    let mut target_reached = false;
+
+    'ranges: for (file, range_start, range_end) in ranges {
+        let range = Range {
+            file: file.clone(),
+            start: range_start,
+            end: range_end,
+        };
+        if range.start == range.end {
+            last_position = BinlogPosition::plain(range.file, range.end);
+            continue;
+        }
+        let connection = pool.get_conn().await.map_err(mysql_error)?;
+        let request = mysql_async::BinlogStreamRequest::new(0)
+            .with_filename(range.file.as_bytes())
+            .with_pos(range.start);
+        let mut stream = connection
+            .get_binlog_stream(request)
+            .await
+            .map_err(|error| {
+                let mapped = mysql_error(error);
+                if mapped.code == "mysql_error" {
+                    position_error("binlog_gap")
+                } else {
+                    mapped
+                }
+            })?;
+        let mut expected = range.start;
+        let mut current_file = range.file.clone();
+        let mut tables: HashMap<u64, mysql_async::binlog::events::TableMapEvent<'static>> =
+            HashMap::new();
+
+        loop {
+            let Some(item) = stream.next().await else {
+                if expected != range.end {
+                    return Err(position_error("binlog_gap"));
+                }
+                break;
+            };
+            let event = item.map_err(|error| {
+                let mapped = mysql_error(error);
+                if mapped.code == "mysql_error" {
+                    position_error("binlog_gap")
+                } else {
+                    mapped
+                }
+            })?;
+            if let Some(max_event) =
+                (limits.max_binlog_event_bytes > 0).then_some(limits.max_binlog_event_bytes)
+                && event.header().event_size() as usize > max_event
+            {
+                return Err(err("binlog_event_too_large"));
+            }
+            let log_pos = u64::from(event.header().log_pos());
+            let event_size = u64::from(event.header().event_size());
+            if log_pos == 0 {
+                // Synthetic rotate/format events at the start of a dump carry
+                // no absolute position. They must not move the cursor.
+                let data = event
+                    .read_data()
+                    .map_err(|_| err("binlog_corrupt"))?
+                    .ok_or_else(|| err("unsupported_binlog_event"))?;
+                if !matches!(
+                    data,
+                    EventData::RotateEvent(_) | EventData::FormatDescriptionEvent(_)
+                ) {
+                    return Err(position_error("binlog_gap"));
+                }
+                continue;
+            }
+            if log_pos != expected.saturating_add(event_size) || log_pos > range.end {
+                return Err(position_error("binlog_gap"));
+            }
+            checksum_valid(&event)?;
+            expected = log_pos;
+
+            let data = event
+                .read_data()
+                .map_err(|_| err("binlog_corrupt"))?
+                .ok_or_else(|| err("unsupported_binlog_event"))?;
+            match data {
+                EventData::RotateEvent(rotate) => {
+                    // A real rotate ends the old file at `log_pos`. The next
+                    // range (if any) opens the new file at position 4.
+                    current_file = rotate.name().into_owned();
+                    let next = rotate.position();
+                    last_position = BinlogPosition::plain(current_file.clone(), log_pos);
+                    if log_pos == range.end {
+                        break;
+                    }
+                    if next < 4 {
+                        return Err(position_error("binlog_gap"));
+                    }
+                    expected = next;
+                }
+                EventData::FormatDescriptionEvent(_)
+                | EventData::PreviousGtidsEvent(_)
+                | EventData::HeartbeatEvent
+                | EventData::StopEvent => {}
+                EventData::GtidEvent(gtid) => {
+                    if state.in_tx || state.pending_gtid {
+                        return Err(err("invalid_transaction"));
+                    }
+                    state.pending_gtid = true;
+                    state.gtid = Some(gtid_text(&gtid));
+                }
+                EventData::AnonymousGtidEvent(_) => {
+                    if state.in_tx || state.pending_gtid {
+                        return Err(err("invalid_transaction"));
+                    }
+                    state.pending_gtid = true;
+                    state.gtid = None;
+                }
+                EventData::QueryEvent(query) => {
+                    let text = query.query();
+                    if text == "BEGIN" {
+                        if state.in_tx {
+                            return Err(err("invalid_transaction"));
+                        }
+                        state.in_tx = true;
+                        state.pending_gtid = false;
+                    } else if state.in_tx {
+                        return Err(err("unsupported_binlog_statement"));
+                    } else {
+                        // DDL/statement event outside a row transaction. Track
+                        // it by hashing the statement and re-reading schema.
+                        let position = BinlogPosition {
+                            file: current_file.clone(),
+                            offset: log_pos,
+                            gtid: state.gtid.clone(),
+                        };
+                        let probe = describe(&mut control, &schema.database, &schema.table, true)
+                            .await
+                            .map_err(|_| {
+                                PluginError::detail(
+                                    "schema_changed",
+                                    None,
+                                    format!(
+                                        "DDL at {}:{} changed the tracked table",
+                                        position.file, position.offset
+                                    ),
+                                )
+                            })?;
+                        let query_sha256 = flowra_store::sha256_hex(text.as_bytes());
+                        if probe.digest != schema.digest {
+                            return Err(PluginError::detail(
+                                "schema_changed",
+                                None,
+                                format!(
+                                    "DDL at {}:{} changed the tracked table schema",
+                                    position.file, position.offset
+                                ),
+                            ));
+                        }
+                        batch.ddl.push(DdlEvent {
+                            position: position.clone(),
+                            schema: query.schema().into_owned(),
+                            query_sha256,
+                            schema_after_digest: Some(probe.digest),
+                            affected_tracked_table: false,
+                        });
+                        state.pending_gtid = false;
+                        state.gtid = None;
+                    }
+                }
+                EventData::TableMapEvent(table) => {
+                    if !state.in_tx {
+                        return Err(err("invalid_transaction"));
+                    }
+                    let id = table.table_id();
+                    if table.database_name().as_ref() == schema.database
+                        && table.table_name().as_ref() == schema.table
+                    {
+                        let extractor = mysql_async::binlog::events::OptionalMetaExtractor::new(
+                            table.iter_optional_meta(),
+                        )
+                        .map_err(|_| err("full_metadata_required"))?;
+                        let names: Vec<String> = extractor
+                            .iter_column_name()
+                            .map(|name| {
+                                name.map(|name| name.name().into_owned())
+                                    .map_err(|_| err("full_metadata_required"))
+                            })
+                            .collect::<Result<_, _>>()?;
+                        if names.len() != schema.columns.len()
+                            || names
+                                .iter()
+                                .zip(&schema.columns)
+                                .any(|(actual, expected)| actual != &expected.name)
+                        {
+                            return Err(err("binlog_schema_mismatch"));
+                        }
+                    }
+                    tables.insert(id, table.into_owned());
+                }
+                EventData::RowsEvent(rows) => {
+                    if !state.in_tx {
+                        return Err(err("invalid_transaction"));
+                    }
+                    if matches!(rows, RowsEventData::PartialUpdateRowsEvent(_)) {
+                        return Err(err("unsupported_binlog_event"));
+                    }
+                    let owned = rows.into_owned();
+                    let table_id = owned.table_id();
+                    let table = tables
+                        .get(&table_id)
+                        .cloned()
+                        .ok_or_else(|| err("binlog_schema_mismatch"))?;
+                    if table.database_name().as_ref() != schema.database
+                        || table.table_name().as_ref() != schema.table
+                    {
+                        continue;
+                    }
+                    if owned.num_columns() as usize != schema.columns.len() {
+                        return Err(err("binlog_schema_mismatch"));
+                    }
+                    let is_update = matches!(
+                        owned,
+                        RowsEventData::UpdateRowsEvent(_) | RowsEventData::UpdateRowsEventV1(_)
+                    );
+                    let is_delete = matches!(
+                        owned,
+                        RowsEventData::DeleteRowsEvent(_) | RowsEventData::DeleteRowsEventV1(_)
+                    );
+                    let is_insert = matches!(
+                        owned,
+                        RowsEventData::WriteRowsEvent(_) | RowsEventData::WriteRowsEventV1(_)
+                    );
+                    let timestamp = event.header().timestamp();
+                    for pair in owned.rows(&table) {
+                        let (before_row, after_row) =
+                            pair.map_err(|_| err("binlog_row_decode_failed"))?;
+                        let before = before_row.map(|row| encoded_row(row, schema)).transpose()?;
+                        let after = after_row.map(|row| encoded_row(row, schema)).transpose()?;
+                        if is_insert && before.is_some()
+                            || is_delete && after.is_some()
+                            || is_update && (before.is_none() || after.is_none())
+                        {
+                            return Err(err("incomplete_row_image"));
+                        }
+                        let key_map = after
+                            .as_ref()
+                            .or(before.as_ref())
+                            .ok_or_else(|| err("incomplete_row_image"))?;
+                        let key = row_key(key_map, &schema.key)?;
+                        let tx_index = batch.transactions.len() as u64;
+                        let record = RowChange {
+                            tx: tx_index,
+                            seq: state.seq,
+                            timestamp,
+                            primary_key: key.to_json(),
+                            before,
+                            after,
+                        };
+                        let mut line =
+                            serde_json::to_vec(&record).map_err(|_| err("invalid_source_data"))?;
+                        if line.len() > limits.max_row_bytes {
+                            return Err(err("row_too_large"));
+                        }
+                        line.push(b'\n');
+                        state.changes = state.changes.saturating_add(1);
+                        state.bytes = state.bytes.saturating_add(line.len() as u64);
+                        state.seq = state.seq.saturating_add(1);
+                        if limits.max_transaction_changes > 0
+                            && state.changes > limits.max_transaction_changes
+                        {
+                            return Err(err("binlog_transaction_quota_exceeded"));
+                        }
+                        if limits.max_transaction_bytes > 0
+                            && state.bytes > limits.max_transaction_bytes
+                        {
+                            return Err(err("binlog_transaction_quota_exceeded"));
+                        }
+                        rows_buffer.extend_from_slice(&line);
+                        buffered_rows += 1;
+                        flush_tx_buffer(
+                            store,
+                            &mut rows_buffer,
+                            &mut buffered_rows,
+                            &mut state.pending_chunks,
+                            limits,
+                            false,
+                        )
+                        .await?;
+                    }
+                }
+                EventData::XidEvent(xid) => {
+                    if !state.in_tx {
+                        return Err(err("invalid_transaction"));
+                    }
+                    flush_tx_buffer(
+                        store,
+                        &mut rows_buffer,
+                        &mut buffered_rows,
+                        &mut state.pending_chunks,
+                        limits,
+                        true,
+                    )
+                    .await?;
+                    let commit = BinlogPosition {
+                        file: current_file.clone(),
+                        offset: log_pos,
+                        gtid: state.gtid.clone(),
+                    };
+                    if state.changes > 0 {
+                        let index = batch.transactions.len() as u64;
+                        for chunk in state.pending_chunks.drain(..) {
+                            seen_chunks += 1;
+                            if seen_chunks > limits.max_manifest_objects {
+                                return Err(err("manifest_object_limit_exceeded"));
+                            }
+                            batch.chunks.push(chunk);
+                        }
+                        batch.transactions.push(TransactionManifest {
+                            index,
+                            xid: xid.xid.to_string(),
+                            gtid: state.gtid.clone(),
+                            commit: commit.clone(),
+                            changes: state.changes,
+                            bytes: state.bytes,
+                        });
+                        batch.changes = batch.changes.saturating_add(state.changes);
+                        batch.bytes = batch.bytes.saturating_add(state.bytes);
+                        committed_changes = batch.changes;
+                        committed_bytes = batch.bytes;
+                    }
+                    last_position = commit;
+                    state = TxState::default();
+                    if committed_bytes >= limits.binlog_batch_bytes
+                        || limits.binlog_batch_changes > 0
+                            && committed_changes >= limits.binlog_batch_changes
+                    {
+                        target_reached = true;
+                        break 'ranges;
+                    }
+                    if log_pos == range.end {
+                        break;
+                    }
+                }
+                EventData::IntvarEvent(_)
+                | EventData::RandEvent(_)
+                | EventData::UserVarEvent(_)
+                | EventData::RowsQueryEvent(_)
+                | EventData::IgnorableEvent(_) => {}
+                EventData::TransactionPayloadEvent(_) => {
+                    return Err(err("binlog_transaction_compression_unsupported"));
+                }
+                _ => return Err(err("unsupported_binlog_event")),
+            }
+            if log_pos == range.end {
+                last_position = BinlogPosition {
+                    file: current_file.clone(),
+                    offset: log_pos,
+                    gtid: state.gtid.clone(),
+                };
+                break;
+            }
+        }
+        if expected != range.end && !target_reached {
+            return Err(position_error("binlog_gap"));
+        }
+        if !target_reached {
+            last_position = BinlogPosition::plain(range.file, range.end);
+        }
+    }
+
+    let _ = target_reached;
+    if state.in_tx || state.pending_gtid {
+        return Err(err("incomplete_transaction"));
+    }
+    batch.position = Some(last_position);
+    Ok(batch)
+}
+
+pub fn stats(batch: &ChangeBatch) -> ChangeStats {
+    ChangeStats {
+        transactions: batch.transactions.len() as u64,
+        changes: batch.changes,
+    }
+}

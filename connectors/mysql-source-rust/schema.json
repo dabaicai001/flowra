@@ -1,0 +1,23 @@
+{
+  "fields": [
+    {"key":"profile","label":"Worker 连接别名（凭证在加密 vault，勿填密码）","component":"text","required":true},
+    {"key":"table","label":"表名（留空发现表）","component":"text","default":""},
+    {"key":"cdc","label":"增量（留空仅快照，首次填 start，续读填上次成功句柄）","component":"text","default":""},
+    {"key":"follow_seconds","label":"追平后订阅秒数（P04 仅支持 0）","component":"number","default":0},
+    {"key":"shard_rows","label":"每片主键行数目标","component":"number","default":1000},
+    {"key":"max_shards","label":"最大分片数","component":"number","default":4096},
+    {"key":"parallelism","label":"并行读取/上传数（1 至 64）","component":"number","default":4},
+    {"key":"batch_bytes","label":"每个不可变对象目标字节","component":"number","default":4194304},
+    {"key":"snapshot_max_rows","label":"快照行配额（0 为不限）","component":"number","default":0},
+    {"key":"snapshot_max_bytes","label":"快照字节配额（0 为不限）","component":"number","default":0},
+    {"key":"binlog_batch_bytes","label":"增量批次目标字节","component":"number","default":33554432},
+    {"key":"binlog_batch_changes","label":"增量批次目标变更数（0 为不限）","component":"number","default":100000},
+    {"key":"max_row_bytes","label":"单行最大编码字节","component":"number","default":16777216},
+    {"key":"max_binlog_event_bytes","label":"单个 binlog 事件最大字节（0 为不限）","component":"number","default":0},
+    {"key":"min_binlog_retention_seconds","label":"预检要求的最小 binlog 保留秒数","component":"number","default":3600},
+    {"key":"max_binlog_files","label":"单批最多跨越 binlog 文件数","component":"number","default":1024},
+    {"key":"max_transaction_bytes","label":"单事务最大字节（0 为不限，流式分块）","component":"number","default":0},
+    {"key":"max_transaction_changes","label":"单事务最大变更数（0 为不限）","component":"number","default":0},
+    {"key":"max_manifest_objects","label":"单个句柄清单最大对象引用数","component":"number","default":8192}
+  ]
+}

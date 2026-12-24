@@ -12,6 +12,7 @@ use flowra_native_sdk::{
 use flowra_plugin_sdk::PluginError;
 use flowra_resource::{IsolationKind, ResourceError, ResourceGuard, ResourceLimits};
 use serde_json::Value;
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -146,6 +147,19 @@ impl NativeSession {
     /// the session to any caller. No plugin code receives user input until the
     /// isolation guard is active.
     pub async fn spawn(path: &Path, limits: NativeLimits) -> Result<Self, PluginError> {
+        Self::spawn_with_env(path, limits, &[]).await
+    }
+
+    /// Spawn with an explicit, host-selected environment allowlist. Values
+    /// are never inherited from the Worker; callers pass only non-secret
+    /// references already validated for this connector (for example a
+    /// Worker-private profile file path and vault file paths). Secrets stay
+    /// in the encrypted vault and are opened by the connector itself.
+    pub async fn spawn_with_env(
+        path: &Path,
+        limits: NativeLimits,
+        environment: &[(String, OsString)],
+    ) -> Result<Self, PluginError> {
         if limits.cpu_millis == 0 || limits.memory_mib == 0 || limits.timeout.is_zero() {
             return Err(PluginError::new("invalid_resource_limits"));
         }
@@ -162,6 +176,9 @@ impl NativeSession {
         #[cfg(windows)]
         if let Some(root) = std::env::var_os("SystemRoot") {
             command.env("SystemRoot", root);
+        }
+        for (name, value) in environment {
+            command.env(name, value);
         }
         let guard = ResourceGuard::prepare(command.as_std_mut(), limits.resource_limits())
             .map_err(resource_error)?;
