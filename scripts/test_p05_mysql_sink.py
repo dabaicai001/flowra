@@ -233,6 +233,16 @@ def with_services(scenario) -> None:
                 "FLOWRA_P05_WRONG_CA_PROFILE": "target_wrong_ca",
             }
         )
+        if os.environ.get("FLOWRA_P05_BENCH") == "1":
+            env.update(
+                {
+                    "FLOWRA_P05_BENCH_MYSQL_PORT": str(target_port),
+                    "FLOWRA_P05_BENCH_MYSQL_USER": app_user,
+                    "FLOWRA_P05_BENCH_MYSQL_PASSWORD": app_password,
+                    "FLOWRA_P05_BENCH_DATABASE": "flowra_p05",
+                    "FLOWRA_P05_BENCH_PROFILE_FILE": str(workspace / "bench_profiles.json"),
+                }
+            )
         scenario(env)
     finally:
         for service in reversed(services):
@@ -288,6 +298,79 @@ def live(env):
         sys.stderr.buffer.write(heavy.stderr)
         if heavy.returncode != 0 or b"P05_HEAVY {" not in heavy.stdout:
             raise RuntimeError("P05 sink heavy suite failed or missing report")
+    if env.get("FLOWRA_P05_BENCH") == "1":
+        rust = p04.run(
+            [
+                "cargo",
+                "test",
+                *(["--release"] if RELEASE else []),
+                "--locked",
+                "-p",
+                "flowra-mysql-sink",
+                "--test",
+                "bench",
+                "--",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ],
+            check=False,
+            timeout=3600,
+            env=env,
+            cwd=ROOT,
+        )
+        sys.stdout.buffer.write(rust.stdout)
+        sys.stderr.buffer.write(rust.stderr)
+        marker = b"P05_BENCH_RUST "
+        if rust.returncode != 0 or marker not in rust.stdout:
+            raise RuntimeError("P05 Rust benchmark failed or missing report")
+        rust_metrics = json.loads(rust.stdout.split(marker, 1)[1].splitlines()[0])
+
+        python = p04.run(
+            [sys.executable, "-B", str(ROOT / "scripts/bench_p05_python.py")],
+            check=False,
+            timeout=3600,
+            env=env,
+            cwd=ROOT,
+        )
+        sys.stdout.buffer.write(python.stdout)
+        sys.stderr.buffer.write(python.stderr)
+        py_marker = b"P05_BENCH_PYTHON "
+        if python.returncode != 0 or py_marker not in python.stdout:
+            raise RuntimeError("P05 Python baseline benchmark failed or missing report")
+        py_metrics = json.loads(python.stdout.split(py_marker, 1)[1].splitlines()[0])
+        report = {
+            "rust": rust_metrics,
+            "python_f13_baseline": py_metrics,
+            "ratios": {
+                "base_rows_throughput": rust_metrics["base_rows_per_second"]
+                / py_metrics["base_rows_per_second"],
+                "incremental_changes_throughput": rust_metrics[
+                    "incremental_changes_per_second"
+                ]
+                / py_metrics["incremental_changes_per_second"],
+                "combined_items_throughput": (
+                    (rust_metrics["base_rows"] + rust_metrics["incremental_changes_total"])
+                    / (
+                        rust_metrics["base_seconds"]
+                        + sum(rust_metrics["incremental_seconds"])
+                    )
+                )
+                / (
+                    (py_metrics["base_rows"] + py_metrics["incremental_changes_total"])
+                    / (
+                        py_metrics["base_seconds"]
+                        + sum(py_metrics["incremental_seconds"])
+                    )
+                ),
+            },
+        }
+        print("P05_BENCH " + json.dumps(report))
+        out = env.get("FLOWRA_P05_BENCH_OUT")
+        if out:
+            Path(out).write_text(json.dumps(report, indent=2) + "\n")
+        if report["ratios"]["combined_items_throughput"] < 5.0:
+            raise RuntimeError("P05 sink throughput is below 5x the F13 baseline")
     print(json.dumps({"ok": True, "scenario": "P05 sink live", "profile": PROFILE}))
 
 

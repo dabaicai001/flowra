@@ -165,7 +165,7 @@ async fn heavy_01_million_row_base_and_large_single_transaction_increment() {
         "P05_HEAVY {}",
         serde_json::json!({
             "rows": ROWS,
-            "source_setup_seconds": started.elapsed().as_secs_f64(),
+            "total_seconds": started.elapsed().as_secs_f64(),
             "base_apply_seconds": base_seconds,
             "incremental_apply_seconds": inc_seconds,
             "incremental_changes": 15000,

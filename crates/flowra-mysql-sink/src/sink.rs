@@ -1,5 +1,7 @@
 //! Target MySQL batch writer with a same-transaction idempotency ledger.
 
+use std::collections::BTreeMap;
+
 use flowra_mysql_source::{
     HandleStore, ObjectRef, RowChange, SnapshotHandle, build_mysql_pool, load_profile,
 };
@@ -248,27 +250,6 @@ fn key_decimal(row: &Map<String, Json>, key_name: &str) -> Result<String, Plugin
     }
 }
 
-fn upsert_sql(table_sql: &str, columns: &[SinkColumn], key_name: &str) -> String {
-    let names = columns
-        .iter()
-        .map(|column| format!("`{}`", column.name))
-        .collect::<Vec<_>>()
-        .join(",");
-    let marks = vec!["?"; columns.len()].join(",");
-    let mut updates = columns
-        .iter()
-        .filter(|column| column.name != key_name)
-        .map(|column| format!("`{0}`=VALUES(`{0}`)", column.name))
-        .collect::<Vec<_>>();
-    if updates.is_empty() {
-        updates.push(format!("`{key_name}`=`{key_name}`"));
-    }
-    format!(
-        "INSERT INTO {table_sql} ({names}) VALUES ({marks}) ON DUPLICATE KEY UPDATE {}",
-        updates.join(",")
-    )
-}
-
 fn source_fits_contract(source: &[SinkColumn], contract: &[SinkColumn]) -> bool {
     if source.len() > contract.len() {
         return false;
@@ -293,7 +274,7 @@ fn source_fits_contract(source: &[SinkColumn], contract: &[SinkColumn]) -> bool 
 }
 
 async fn insert_keys(conn: &mut Conn, keys: &[String]) -> Result<(), PluginError> {
-    for chunk in keys.chunks(500) {
+    for chunk in keys.chunks(5000) {
         let marks = vec!["(?)"; chunk.len()].join(",");
         let sql = format!("INSERT INTO `_flowra_sink_keys` (`pk`) VALUES {marks}");
         let values = chunk.iter().map(|key| bytes_param(key)).collect();
@@ -302,6 +283,16 @@ async fn insert_keys(conn: &mut Conn, keys: &[String]) -> Result<(), PluginError
             .map_err(mysql_error)?;
     }
     Ok(())
+}
+
+fn rough_json_bytes(value: &Json) -> usize {
+    match value {
+        Json::Null => 4,
+        Json::Bool(_) => 5,
+        Json::Number(_) => 24,
+        Json::String(text) => text.len() + 2,
+        Json::Array(_) | Json::Object(_) => 24,
+    }
 }
 
 async fn upsert_rows(
@@ -315,7 +306,7 @@ async fn upsert_rows(
         return Ok(());
     }
     let columns_per_row = columns.len().max(1);
-    let chunk_rows = 500u64.min((10_000 / columns_per_row as u64).max(1)) as usize;
+    let chunk_rows = 5000u64.min((60_000 / columns_per_row as u64).max(1)) as usize;
     let single_marks = format!("({})", vec!["?"; columns_per_row].join(","));
     let names = columns
         .iter()
@@ -330,25 +321,65 @@ async fn upsert_rows(
     if updates.is_empty() {
         updates.push(format!("`{key_name}`=`{key_name}`"));
     }
-    for chunk in rows.chunks(chunk_rows) {
-        let marks = vec![single_marks.as_str(); chunk.len()].join(",");
-        let sql = format!(
-            "INSERT INTO {table_sql} ({names}) VALUES {marks} ON DUPLICATE KEY UPDATE {}",
-            updates.join(",")
-        );
-        let mut values = Vec::with_capacity(chunk.len() * columns.len());
-        for row in chunk {
+    let mut start = 0;
+    while start < rows.len() {
+        let mut end = start;
+        let mut values = Vec::new();
+        let mut bytes = 0usize;
+        while end < rows.len() && end - start < chunk_rows {
+            let row = &rows[end];
+            let row_bytes = columns
+                .iter()
+                .map(|column| row.get(&column.name).map_or(8, rough_json_bytes))
+                .sum::<usize>();
+            if end > start && bytes + row_bytes > 8 * 1024 * 1024 {
+                break;
+            }
             for column in columns {
                 values.push(json_param(
                     row.get(&column.name)
                         .ok_or_else(|| batch_corrupt("row is missing a column"))?,
                 )?);
             }
+            bytes += row_bytes;
+            end += 1;
         }
+        let marks = vec![single_marks.as_str(); end - start].join(",");
+        let sql = format!(
+            "INSERT INTO {table_sql} ({names}) VALUES {marks} ON DUPLICATE KEY UPDATE {}",
+            updates.join(",")
+        );
+        conn.exec_drop(&sql, params(values))
+            .await
+            .map_err(mysql_error)?;
+        start = end;
+    }
+    Ok(())
+}
+
+async fn flush_final_rows(
+    conn: &mut Conn,
+    table_sql: &str,
+    columns: &[SinkColumn],
+    key_name: &str,
+    rows: &BTreeMap<String, Option<Map<String, Json>>>,
+) -> Result<(), PluginError> {
+    let key_sql = quote_identifier(key_name)?;
+    let deleted_keys: Vec<&String> = rows
+        .iter()
+        .filter(|(_, after)| after.is_none())
+        .map(|(key, _)| key)
+        .collect();
+    for chunk in deleted_keys.chunks(500) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!("DELETE FROM {table_sql} WHERE {key_sql} IN ({marks})");
+        let values = chunk.iter().map(|key| bytes_param(key)).collect();
         conn.exec_drop(&sql, params(values))
             .await
             .map_err(mysql_error)?;
     }
+    let upserts: Vec<Map<String, Json>> = rows.values().filter_map(|after| after.clone()).collect();
+    upsert_rows(conn, table_sql, columns, key_name, &upserts).await?;
     Ok(())
 }
 
@@ -951,15 +982,23 @@ impl MysqlSink {
         let mut baseline_rows = 0u64;
         let mut change_rows = 0u64;
         if parent.is_none() {
-            conn.query_drop("DROP TEMPORARY TABLE IF EXISTS `_flowra_sink_keys`")
+            let existing = conn
+                .query_first::<Row, _>(format!("SELECT EXISTS(SELECT 1 FROM {table_sql} LIMIT 1)"))
+                .await
+                .map_err(mysql_error)?
+                .ok_or_else(|| err("target_catalog_malformed"))?;
+            let reconcile = u64_col(&existing, 0)? != 0;
+            if reconcile {
+                conn.query_drop("DROP TEMPORARY TABLE IF EXISTS `_flowra_sink_keys`")
+                    .await
+                    .map_err(mysql_error)?;
+                conn.query_drop(
+                    "CREATE TEMPORARY TABLE `_flowra_sink_keys` \
+                     (`pk` DECIMAL(20,0) PRIMARY KEY) ENGINE=InnoDB",
+                )
                 .await
                 .map_err(mysql_error)?;
-            conn.query_drop(
-                "CREATE TEMPORARY TABLE `_flowra_sink_keys` \
-                 (`pk` DECIMAL(20,0) PRIMARY KEY) ENGINE=InnoDB",
-            )
-            .await
-            .map_err(mysql_error)?;
+            }
             for shard in &meta.handle.shards {
                 for reference in &shard.chunks {
                     let rows: Vec<Map<String, Json>> =
@@ -967,12 +1006,16 @@ impl MysqlSink {
                     for row in &rows {
                         validate_row(row, &meta.columns)?;
                     }
-                    let keys = rows
-                        .iter()
-                        .map(|row| key_decimal(row, key_name))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    insert_keys(conn, &keys).await?;
+                    if reconcile {
+                        let keys = rows
+                            .iter()
+                            .map(|row| key_decimal(row, key_name))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        insert_keys(conn, &keys).await?;
+                    }
+                    upsert_rows(conn, &table_sql, &meta.columns, key_name, &rows).await?;
                     baseline_rows += rows.len() as u64;
+                    written += rows.len() as u64;
                 }
             }
             if baseline_rows != meta.handle.row_count {
@@ -980,28 +1023,21 @@ impl MysqlSink {
                     "snapshot rows do not match the manifest row count",
                 )));
             }
-            let delete_extra = format!(
-                "DELETE t FROM {table_sql} AS t \
-                 LEFT JOIN `_flowra_sink_keys` AS k ON t.{key_sql} = k.`pk` \
-                 WHERE k.`pk` IS NULL"
-            );
-            deleted += query_affected(conn, &delete_extra).await?;
-            let mut upserted = 0u64;
-            for shard in &meta.handle.shards {
-                for reference in &shard.chunks {
-                    let rows: Vec<Map<String, Json>> =
-                        self.decode_object(ObjectKind::Snapshot, reference).await?;
-                    upsert_rows(conn, &table_sql, &meta.columns, key_name, &rows).await?;
-                    upserted += rows.len() as u64;
-                    written += rows.len() as u64;
-                }
-            }
-            if upserted != meta.handle.row_count {
-                return Err(TxFail::from(batch_corrupt(
-                    "snapshot rows changed while applying the batch",
-                )));
+            if reconcile {
+                let delete_extra = format!(
+                    "DELETE t FROM {table_sql} AS t \
+                     LEFT JOIN `_flowra_sink_keys` AS k ON t.{key_sql} = k.`pk` \
+                     WHERE k.`pk` IS NULL"
+                );
+                deleted += query_affected(conn, &delete_extra).await?;
+                conn.query_drop("DROP TEMPORARY TABLE IF EXISTS `_flowra_sink_keys`")
+                    .await
+                    .map_err(mysql_error)?;
             }
         }
+        let mut pending_tx: Option<usize> = None;
+        let mut pending_seen = 0_u64;
+        let mut pending_rows: BTreeMap<String, Option<Map<String, Json>>> = BTreeMap::new();
         for reference in &meta.handle.change_chunks {
             let changes: Vec<RowChange> =
                 self.decode_object(ObjectKind::LogShard, reference).await?;
@@ -1012,33 +1048,58 @@ impl MysqlSink {
                     key_name,
                     meta.handle.transactions.len(),
                 )?;
-                if let Some(before) = &change.before {
-                    let value = before
-                        .get(key_name)
-                        .ok_or_else(|| batch_corrupt("change is missing the primary key"))?;
-                    let key_value = json_param(value)?;
-                    let delete_sql = format!("DELETE FROM {table_sql} WHERE {key_sql} = ?");
-                    conn.exec_drop(&delete_sql, params(vec![key_value]))
-                        .await
-                        .map_err(mysql_error)?;
+                let tx = change.tx as usize;
+                match pending_tx {
+                    None => {
+                        pending_tx = Some(tx);
+                        pending_seen = 0;
+                        pending_rows.clear();
+                    }
+                    Some(current) if current != tx => {
+                        return Err(TxFail::from(batch_corrupt(
+                            "row changes are not grouped by transaction",
+                        )));
+                    }
+                    Some(_) => {}
+                }
+                let image = change
+                    .after
+                    .as_ref()
+                    .or(change.before.as_ref())
+                    .ok_or_else(|| batch_corrupt("row change has no row image"))?;
+                let key = key_decimal(image, key_name)?;
+                pending_rows.insert(key, change.after.clone());
+                if change.before.is_some() {
                     deleted += 1;
                 }
-                if let Some(after) = &change.after {
-                    let mut values = Vec::with_capacity(meta.columns.len());
-                    for column in &meta.columns {
-                        let value = after
-                            .get(&column.name)
-                            .ok_or_else(|| batch_corrupt("change row is missing a column"))?;
-                        values.push(json_param(value)?);
-                    }
-                    let sql = upsert_sql(&table_sql, &meta.columns, key_name);
-                    conn.exec_drop(&sql, params(values))
-                        .await
-                        .map_err(mysql_error)?;
+                if change.after.is_some() {
                     written += 1;
                 }
+                pending_seen += 1;
                 change_rows += 1;
+                let expected = meta
+                    .handle
+                    .transactions
+                    .get(tx)
+                    .map(|transaction| transaction.changes)
+                    .ok_or_else(|| batch_corrupt("row change references an unknown transaction"))?;
+                if pending_seen == expected {
+                    flush_final_rows(conn, &table_sql, &meta.columns, key_name, &pending_rows)
+                        .await?;
+                    pending_rows.clear();
+                    pending_seen = 0;
+                    pending_tx = None;
+                } else if pending_seen > expected {
+                    return Err(TxFail::from(batch_corrupt(
+                        "transaction contains more changes than its manifest",
+                    )));
+                }
             }
+        }
+        if pending_tx.is_some() {
+            return Err(TxFail::from(batch_corrupt(
+                "change batch ended in the middle of a transaction",
+            )));
         }
         if change_rows != meta.handle.changes {
             return Err(TxFail::from(batch_corrupt(

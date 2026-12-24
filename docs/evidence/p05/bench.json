@@ -1,0 +1,55 @@
+{
+  "rust": {
+    "base_rows": 20000,
+    "base_rows_per_second": 67716.4834353428,
+    "base_seconds": 0.295349064,
+    "cpu_ms_total": 230,
+    "incremental_changes_per_second": 26341.25404920721,
+    "incremental_changes_total": 10000,
+    "incremental_p50_ms": 38.103120999999994,
+    "incremental_p95_ms": 39.241433,
+    "incremental_p99_ms": 39.241433,
+    "incremental_seconds": [
+      0.038586568,
+      0.037963257,
+      0.036951001,
+      0.038103121,
+      0.038768542,
+      0.036144583,
+      0.036420435,
+      0.039088849,
+      0.039241433,
+      0.038364858
+    ],
+    "peak_rss_kib": 35540
+  },
+  "python_f13_baseline": {
+    "base_seconds": 0.4404842000000002,
+    "incremental_seconds": [
+      0.5033600409999934,
+      0.5117799880000007,
+      0.5108808499999924,
+      0.5194981960000007,
+      0.5138923620000071,
+      0.5295383890000096,
+      0.5208466459999954,
+      0.510544259999989,
+      0.5146897490000129,
+      0.5481709090000066
+    ],
+    "base_rows": 20000,
+    "incremental_changes_total": 10000,
+    "base_rows_per_second": 45404.5797783439,
+    "incremental_changes_per_second": 1929.3095613249914,
+    "incremental_p50_ms": 513.8923620000071,
+    "incremental_p95_ms": 548.1709090000066,
+    "incremental_p99_ms": 548.1709090000066,
+    "cpu_seconds": 1.8261618560000001,
+    "peak_rss_kib": 47264
+  },
+  "ratios": {
+    "base_rows_throughput": 1.491402051641512,
+    "incremental_changes_throughput": 13.653202460219415,
+    "combined_items_throughput": 8.331611802738175
+  }
+}
