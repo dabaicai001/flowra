@@ -1,0 +1,115 @@
+{
+  "task": "P02a-supplement",
+  "parent_task": "P02a",
+  "title": "MySQL 8 metadata backend, Flowra built-in replicated lightweight blob store and HDFS (WebHDFS) object adapter",
+  "branch": "codex/p02a-extra-backends",
+  "baseline": "a743203",
+  "date": "2026-12-23",
+  "status": "accepted_local_and_remote_ci",
+  "conclusion": "Supplemental P02a storage backends accepted for the adapter scope: local WSL Linux real-service verification passed against MySQL 8.0.46, Apache Hadoop 3.3.6 HDFS and three real flowra-blob-node processes, with workspace strict clippy and original PG+RustFS live regression passing; remote CI run 51309199514 passed Windows, Ubuntu, Studio, storage and storage-backends jobs on code commit 263045b. Existing Coordinator/Worker/sync runtimes are still not switched (P02b needs P03); no production readiness or release is claimed.",
+  "scope": [
+    "MetadataStore shared trait implemented by PgMetadataStore and new MySqlMetadataStore",
+    "MySQL 8 metadata adapter with binary/ascii identity columns, InnoDB transactions, row locks, unique constraints, run-fence table, reentrant DDL migrations, checksum/version rejection, audit atomicity and rollback semantics",
+    "flowra-blob crate: single-binary content-addressed immutable blob node with fsynced temp write, no-clobber hard-link publication, bearer-token auth, optional TLS identity, schema/version checks; BlobClusterStore quorum read/write replication client implementing ObjectStore",
+    "HdfsObjectStore WebHDFS adapter: staging CREATE + atomic no-overwrite RENAME publish, 307 redirect following, SHA-256 verified OPEN reads, GETFILESTATUS/MKDIRS/RENAME/DELETE, bounded retries and error mapping",
+    "live test harnesses and scripts/test_p02a_backends.py provisioning disposable MySQL and HDFS containers; blob live tests spawn three real node binaries; CI storage-backends job"
+  ],
+  "environment": {
+    "windows": {
+      "note": "Local Windows host commit pressure prevented running the supplemental cargo suite locally; remote CI check (windows-latest) passed for this commit, including format, strict clippy, workspace build and workspace tests. Original P02a local Windows checks are recorded in acceptance.json."
+    },
+    "wsl_linux": {
+      "distribution": "Ubuntu 26.04.1 LTS (Resolute Raccoon)",
+      "kernel": "6.18.58.1-microsoft-standard-WSL2",
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "python": "Python 3.14.4",
+      "docker_server": "29.1.3",
+      "transport": "Loopback disposable fixtures with explicit allow_insecure_http / SSL disabled for test only; production TLS/Kerberos/identity policy is P03."
+    },
+    "services": {
+      "mysql": {
+        "image": "mysql:8.0",
+        "digest": "mysql@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b",
+        "server_version": "8.0.46"
+      },
+      "hadoop": {
+        "image": "apache/hadoop:3.3.6",
+        "digest": "apache/hadoop@sha256:62a22627f35a1bbf29c721192c02fe311c93749cc43d51df01792b2ac40ff144",
+        "topology": "single disposable container running NameNode + DataNode, dfs.replication=1, WebHDFS enabled"
+      },
+      "flowra_blob": {
+        "implementation": "crates/flowra-blob flowra-blob-node binary, three real processes with independent data directories, quorum 2 of 3"
+      },
+      "postgres_rustfs_regression": {
+        "postgres": "postgres:16-alpine postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
+        "s3": "rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
+      }
+    }
+  },
+  "commands": {
+    "workspace_clippy_linux": "CARGO_TARGET_DIR=/root/flowra-target cargo clippy --locked --offline --workspace --all-targets -- -D warnings (WSL)",
+    "flowra_store_unit": "CARGO_TARGET_DIR=/root/flowra-target cargo test --locked --offline -p flowra-store --lib (WSL)",
+    "flowra_blob_unit": "CARGO_TARGET_DIR=/root/flowra-target cargo test --locked --offline -p flowra-blob --lib (WSL)",
+    "additional_live": "CARGO_TARGET_DIR=/root/flowra-target CARGO_NET_OFFLINE=true python3 scripts/test_p02a_backends.py (WSL)",
+    "original_pg_rustfs_regression": "CARGO_TARGET_DIR=/root/flowra-target CARGO_NET_OFFLINE=true python3 scripts/test_p02a_storage.py --s3-backend rustfs (WSL)"
+  },
+  "results": {
+    "local_wsl_linux": {
+      "flowra_store_unit_tests_passed": 22,
+      "flowra_blob_unit_tests_passed": 4,
+      "workspace_strict_clippy": "passed",
+      "additional_live": "PASSED: MySQL 5/5, HDFS 2/2, Flowra blob 2/2; script verifies exact passed counts",
+      "original_pg_rustfs_regression": "9 passed, 0 failed, 0 ignored (9.35s)",
+      "remote_ci_windows": "passed (check windows-latest includes fmt, strict clippy, build, workspace tests for new crates)"
+    },
+    "mysql_scenarios": [
+      "plans/jobs/sync/audit durable, immutable, idempotent and CAS-fenced with reopen persistence",
+      "commit decisions final/idempotent/fenced with canonical manifest digest and invalid-audit rollback atomicity",
+      "idempotency Acquired/Pending/Completed, digest/response conflicts, abandon pending only, reopen pending completion",
+      "migrations v0->v1->v2, v1 object-ref rejection, v2->v1 preserves base metadata, re-upgrade rebinds refs, v0 drops Flowra tables; tampered checksum, newer schema and newer format rejected",
+      "independent connections contend on plan creation, idempotency acquisition and conflicting commit decisions with exactly one winner per operation"
+    ],
+    "blob_scenarios": [
+      "three-node quorum put/get/head, duplicate AlreadyPresent, same bytes different kind, concurrent duplicate writes, one node down continues quorum reads/writes, node restart, one corrupt replica tolerated by quorum, below-quorum reads fail closed (Corrupt/Unavailable), failed below-quorum write not returned as data, retry publishes, full restart preserves committed objects",
+      "unauthenticated 401, schema=99 412, truncated client PUT creates no visible object, subsequent put succeeds; only one live node cannot satisfy write quorum"
+    ],
+    "hdfs_scenarios": [
+      "small and 4 MiB objects via real WebHDFS: create/duplicate/read/head, distinct kind address, concurrent duplicate writers one Created + one AlreadyPresent, orphan staging file not visible and does not block publish, raw external tamper at final path rejected as Corrupt and not overwritten, republish after removing tampered copy",
+      "fault proxy: transient OPEN 503 retried inside adapter, lost staging CREATE response leaves no final object and retry succeeds, lost RENAME response returns AlreadyPresent after verification"
+    ]
+  },
+  "not_verified": [
+    "existing Coordinator/Worker/sync runtime cutover to any of these backends (P02b after P03)",
+    "multi-host placement/network partitions/full-data HA for Flowra blob nodes and re-replication of lagging/corrupt replicas (P10/P11/P12)",
+    "production TLS, Kerberos/SPNEGO HDFS, delegation tokens, credential rotation, mTLS and least privilege for blob/HDFS/MySQL (P03)",
+    "PostgreSQL/MySQL/HDFS/blob backup-restore drills, RPO/RTO and lifecycle GC/quota enforcement (P10/P11/P12)",
+    "MySQL DDL is implicitly committed: a failed multi-table migration can leave empty/incomplete tables that a retry must complete; no online migration under production load",
+    "local Windows host cargo test of supplemental crates in this session (local Windows host memory pressure; remote Windows CI passed)",
+    "large-object streaming/backpressure and performance benchmarks (P04/P05/P12)"
+  ],
+  "known_limitations": [
+    "Flowra blob store currently has quorum replication and verified reads but no automatic anti-entropy repair/rereplication or lifecycle GC; a node that missed writes while down is not automatically backfilled.",
+    "Flowra blob store uses a shared bearer token in this phase and buffers object bytes up to max_object_bytes; optional TLS identity path compiles but was not part of the live loopback fixture.",
+    "HDFS adapter uses WebHDFS simple user.name auth; production Kerberos/HTTPS policy remains P03. head checks existence/length only; full digest verification is on get.",
+    "MySQL adapter live fixtures used plaintext loopback; production TLS/credential policy remains P03.",
+    "Blob store production deployment requires replica nodes on separate failure domains; three local directories on one host are only a test fixture."
+  ],
+  "remote_ci_record": {
+    "head_sha": "263045b678d39a547376ac4af492ed0cf48e6fa8",
+    "push": {
+      "run_id": 51309199514,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514",
+      "event": "push",
+      "conclusion": "success",
+      "jobs": [
+        {"name": "check (windows-latest)", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503656850"},
+        {"name": "check (ubuntu-latest)", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503657428"},
+        {"name": "studio", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503657321"},
+        {"name": "storage", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503657638"},
+        {"name": "storage-backends", "conclusion": "success", "url": "https://github.com/dabaicai001/flowra/actions/runs/51309199514/job/158503657259", "notes": "MySQL 5/5, HDFS 2/2, Flowra blob 2/2 against disposable real services"}
+      ]
+    }
+  },
+  "rollback": "Same as P02a: stop new submissions, keep old storage as read-only replica, no unaudited dual writes. MySQL explicit migrate_to downgrade with backup/checksum verification (v2->v1 drops only object refs, v1->v0 drops Flowra tables only after stop/backup). Flowra blob content-addressed objects are immutable; a failed or partial write never overwrites a verified object and can be abandoned; HDFS publishes only via staged atomic rename and removes staging on failure. Incompatible schema/format/checksum failures close the adapter rather than guessing. Never fall back to local SQLite/directories/Python/loopback plaintext as production paths. Supplemental backends are additive adapters; reverting this branch leaves the previously accepted PG/S3 P02a implementation intact.",
+  "next": "Supplemental P02a backends are accepted for the adapter/self-built-store scope. P03 may proceed independently; P02b remains blocked on P03 and must switch runtimes in a separate task. P02 parent and P12 stay incomplete; F14 paused, no release authorized."
+}
