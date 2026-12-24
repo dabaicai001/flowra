@@ -4,7 +4,7 @@
   "branch": "codex/p04-source-faults",
   "base_commit": "11b4b2d628ff72c01966ea075721c37a0a5c8d9d",
   "report": "../p04-faults.md",
-  "scope": "single-host WSL2 real-service functional fault checks; production multi-host and 72-hour gates remain open under P12",
+  "scope": "single-host WSL2 real-service functional fault checks plus a Coordinator pinned-artifact scheduling fix exposed by CI; production multi-host and 72-hour gates remain open under P12",
   "plugin_version": "1.0.1",
   "environment": {
     "os": "Ubuntu 26.04.1 LTS, Linux 6.18.58.1-microsoft-standard-WSL2 x86_64",
@@ -25,7 +25,8 @@
       "failed": 0,
       "ignored": 0,
       "filtered_out": 1,
-      "elapsed_seconds": 36.55
+      "elapsed_seconds": 36.55,
+      "note": "before the Coordinator scheduling fix; live connector scenarios unchanged"
     },
     "heavy_debug": {
       "passed": 10,
@@ -45,7 +46,8 @@
         "encoded_bytes": 82265630,
         "changes": 104000,
         "seconds": 9.427
-      }
+      },
+      "note": "before the Coordinator scheduling fix; live connector scenarios unchanged"
     }
   },
   "scenarios": {
@@ -93,12 +95,22 @@
   "windows_checks": {
     "format": "cargo fmt --all -- --check passed",
     "clippy": "cargo clippy --locked --workspace --all-targets -- -D warnings passed",
-    "tests": "cargo test --locked --workspace: 241 passed, 0 failed, 37 ignored; new real-service tests stay ignored without services"
+    "tests": "cargo test --locked --workspace after the scheduling fix: 242 passed, 0 failed, 37 ignored; new real-service tests stay ignored without services"
   },
   "not_verified": [
     "Single QEMU/WSL2 host loopback with disposable containers; no real multi-host network partition, packet loss, high RTT or cross-host source GTID failover.",
     "No object-storage cluster disaster recovery, GC/retention exhaustion, clock skew, backup/restore or production observability in this fault pass.",
     "At least 72 hours of integrated soak and chaos remains deferred until all project features are complete, then verified under P10/P11/P12.",
     "P04 local-development acceptance does not claim production readiness or authorize release; F14 remains paused."
-  ]
+  ],
+  "coordinator_fix": {
+    "trigger": "Windows CI run 51564152894 failed control::plugin::upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers after 13.5 s Pending/plugin_unavailable with generation 2",
+    "root_cause": "After the pinned artifact is removed, a reconnecting or reloading Worker recomputes advertised artifacts without the lost version; the scheduler only saw no Worker advertising the digest and kept the job Pending forever.",
+    "change": "PluginStore::pinned_artifact_error verifies catalog record/artifact bytes; Scheduler::fail_missing_pinned turns Pending/plugin_unavailable pinned jobs into persisted Failed with missing_artifact or artifact_digest_mismatch only when the catalog confirms loss or tamper; transient catalog errors leave the job queued; Dispatch invokes the check after scheduler operations.",
+    "regression_tests": [
+      "dispatch::scheduler::tests::pending_pinned_job_fails_explicitly_when_catalog_confirms_artifact_loss",
+      "control::plugin::upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers now reloads both Workers after artifact removal and again after restore"
+    ],
+    "scope_note": "Host scheduling fix only; connector protocol, handles and plugin artifact bytes are unchanged."
+  }
 }

@@ -273,7 +273,7 @@ impl Control {
                             limit.ok_or("missing job limit")?,
                         )?,
                     };
-                    let engine = Dispatch::new(state.clone(), scheduler);
+                    let engine = Dispatch::new(state.clone(), scheduler, plugins.clone());
                     runtime.spawn(engine.clone().maintain());
                     dispatch = Some(engine);
                 }

@@ -10,37 +10,78 @@
     "branch": "codex/p04-source-validation",
     "base": "f96e854",
     "report": "../p04-validation.md",
-    "risks": ["R11", "R13"],
+    "risks": [
+      "R11",
+      "R13"
+    ],
     "plugin_version": "1.0.1",
-    "windows": {"passed": 241, "failed": 0, "ignored": 33, "format": true, "clippy": true},
+    "windows": {
+      "passed": 241,
+      "failed": 0,
+      "ignored": 33,
+      "format": true,
+      "clippy": true
+    },
     "local_hot_read": {
-      "raw": ["bench-f13.json", "bench-before.json", "bench-seek.json", "bench-rust.json"],
-      "candidate_ratios_vs_f13": {"snapshot_steady": 8.39, "snapshot_saturation": 7.07, "cdc_steady": 6.99, "cdc_saturation": 8.05},
+      "raw": [
+        "bench-f13.json",
+        "bench-before.json",
+        "bench-seek.json",
+        "bench-rust.json"
+      ],
+      "candidate_ratios_vs_f13": {
+        "snapshot_steady": 8.39,
+        "snapshot_saturation": 7.07,
+        "cdc_steady": 6.99,
+        "cdc_saturation": 8.05
+      },
       "verified_handles_per_run": 50,
       "production_gate_closed": false
     },
     "release_live": {
-      "passed": 7, "failed": 0, "filtered": 0, "elapsed_seconds": 63.26,
-      "snapshot_rows": 1000001, "shards": 1001, "transaction_payload_bytes": 268435456,
+      "passed": 7,
+      "failed": 0,
+      "filtered": 0,
+      "elapsed_seconds": 63.26,
+      "snapshot_rows": 1000001,
+      "shards": 1001,
+      "transaction_payload_bytes": 268435456,
       "interrupt": "first shared object visible, concurrent delete/update/insert, SIGKILL, full restart and bytewise check",
       "rotation": {
-        "rejected_cap": 64, "files": 65, "transactions": 65, "changes": 104000,
-        "binlog_bytes": 71813580, "encoded_bytes": 82265630, "elapsed_seconds": 4.814407651,
-        "parent_preserved": true, "resume_delete_only": true
+        "rejected_cap": 64,
+        "files": 65,
+        "transactions": 65,
+        "changes": 104000,
+        "binlog_bytes": 71813580,
+        "encoded_bytes": 82265630,
+        "elapsed_seconds": 4.814407651,
+        "parent_preserved": true,
+        "resume_delete_only": true
       }
     }
   },
   "baseline_commit": "71e59d4e006616fef89d66410b0df39a6b5e8d5f",
   "code_commit": "cf4ace9",
   "local_acceptance": {
-    "evidence_reports": ["../p04-validation.md", "../p04-pressure.md", "../p04-faults.md"],
+    "evidence_reports": [
+      "../p04-validation.md",
+      "../p04-pressure.md",
+      "../p04-faults.md"
+    ],
     "plugin_version": "1.0.1",
     "candidate_plugin_sha256": "8a6f07d2fde86e37d4f3d4f50b43cf7288b9fe345bb67afb122f0aef87ceae21",
     "functional_and_scale": "real-service live suite covers TLS, native plugin, binlog transaction batches, DDL/gap, 128 MiB snapshot interruption, million-row snapshot, 256 MiB single transaction, 65 rotated files and sparse keys",
     "local_hot_read": "6.99x-8.39x F13 throughput across four groups with bounded RSS in evidence/p04/bench-*.json",
     "fresh_writes_and_backpressure": "600-second single-host fixed-rate run: 2,401 transactions, 4 disconnects, caught up in 6.742 s, pending PUT peak 131,423 bytes, plugin peak RSS 14,436 KiB in evidence/p04/pressure.json",
     "source_faults": "source stop/restart exact resume, binlog tamper CRC32 rejection and restore-retry, compressed transaction payload rejection and encrypted binlog rejection in evidence/p04/faults.json",
-    "deferred_production_gates": ["real multi-host reference topology performance/failover", "cross-host source GTID failover and storage cluster disaster recovery", "end-to-end Rust Coordinator/Worker sync P05/P06/P07/P01b", "GC/observability/backup P10/P11", "at least 72-hour integrated soak deferred until all project features complete, then P12", "production release authorization"]
+    "deferred_production_gates": [
+      "real multi-host reference topology performance/failover",
+      "cross-host source GTID failover and storage cluster disaster recovery",
+      "end-to-end Rust Coordinator/Worker sync P05/P06/P07/P01b",
+      "GC/observability/backup P10/P11",
+      "at least 72-hour integrated soak deferred until all project features complete, then P12",
+      "production release authorization"
+    ]
   },
   "scope": [
     "Rust native-v1 MySQL 8.0 source plugin with source-form discovery, bounded preview, snapshot and CDC operations",
@@ -104,8 +145,23 @@
       "status": "completed",
       "conclusion": "success",
       "jobs_passed": 8,
-      "p04_live_heavy": {"passed": 7, "failed": 0, "ignored": 0, "elapsed_seconds": 62.18},
-      "p04_pressure_smoke": {"passed": 1, "failed": 0, "ignored": 0, "seconds": 20, "timed_transactions": 81, "disconnects": 4, "caught_up_ms": 428, "peak_pending_put_bytes": 131423, "elapsed_seconds": 20.46}
+      "p04_live_heavy": {
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 62.18
+      },
+      "p04_pressure_smoke": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "seconds": 20,
+        "timed_transactions": 81,
+        "disconnects": 4,
+        "caught_up_ms": 428,
+        "peak_pending_put_bytes": 131423,
+        "elapsed_seconds": 20.46
+      }
     },
     "local_result": {
       "exit_ok": true,
@@ -144,6 +200,18 @@
       "compressed_payload_error": "binlog_transaction_compression_unsupported",
       "encrypted_log_error": "encrypted_log_unsupported",
       "failed_requests_publishing_handles": 0
+    },
+    "coordinator_scheduling_fix": {
+      "trigger_ci_run": 51564152894,
+      "failing_test": "control::plugin::upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers",
+      "root_cause": "pinned job stayed Pending/plugin_unavailable after artifact loss when a Worker reconnected and stopped advertising the old artifact",
+      "fix": "Coordinator fails Pending/plugin_unavailable pinned jobs with missing_artifact or artifact_digest_mismatch when the catalog confirms loss/tamper; transient catalog errors stay queued",
+      "windows_workspace_tests_after_fix": {
+        "passed": 242,
+        "failed": 0,
+        "ignored": 37
+      },
+      "connector_protocol_or_artifact_changed": false
     }
   },
   "not_verified_or_open_gates": [

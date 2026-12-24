@@ -846,6 +846,26 @@ impl PluginStore {
         Ok(artifacts)
     }
 
+    /// Report why a pinned artifact cannot be started on any Worker from this
+    /// catalog. Transient or policy errors stay distinguishable from lost or
+    /// tampered bytes so callers do not fail jobs on recoverable conditions.
+    pub fn pinned_artifact_error(&self, artifact: &PluginArtifact) -> Result<(), PluginError> {
+        let record = self
+            .get(&artifact.id, &artifact.version)?
+            .ok_or_else(|| PluginError::new("missing_artifact"))?;
+        if record.artifact != *artifact {
+            return Err(PluginError::new("artifact_mismatch"));
+        }
+        if !record.enabled {
+            return Err(PluginError::new("plugin_disabled"));
+        }
+        let format = ArtifactFormat::of(&record.manifest);
+        match self.read_verified_artifact(&artifact.digest, format)? {
+            Some(_) => Ok(()),
+            None => Err(PluginError::new("missing_artifact")),
+        }
+    }
+
     /// Resolve one request snapshot for scheduling. No plugin code is loaded.
     pub fn prepare(
         &self,
