@@ -111,6 +111,9 @@
       "dispatch::scheduler::tests::pending_pinned_job_fails_explicitly_when_catalog_confirms_artifact_loss",
       "control::plugin::upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers now reloads both Workers after artifact removal and again after restore"
     ],
-    "scope_note": "Host scheduling fix only; connector protocol, handles and plugin artifact bytes are unchanged."
+    "scope_note": "Host scheduling fix only; connector protocol, handles and plugin artifact bytes are unchanged.",
+    "fix_commit": "e083dc4b3ed58efb94e4f5b8c5eb45849ec8c736",
+    "first_failing_ci_run": 51564152894,
+    "green_ci_run": 51568007996
   }
 }

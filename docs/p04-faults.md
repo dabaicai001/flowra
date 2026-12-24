@@ -39,6 +39,7 @@
 - 复现条件：Coordinator 重启后 Worker 重连；删除被固定版本的产物后 Worker 再次重连或 reload，会重新计算可广告产物并排除缺失的旧版本；Coordinator 只依据 Worker 广播列表判定 `plugin_unavailable`，使作业无限排队。本地快速运行 12 次因时序窗口未触发重连而全部通过，CI 较慢的 Windows 调度下触发。
 - 修复：`PluginStore::pinned_artifact_error` 对齐 Worker 启动前的目录/摘要校验并区分可恢复目录错误；`Scheduler::fail_missing_pinned` 只对 `Pending / plugin_unavailable` 的固定作业，在目录确认 `missing_artifact` 或 `artifact_digest_mismatch` 时持久化转入 `Failed` 并写入错误，其他可恢复错误（如 `artifact_store_corrupt`）仍保持排队；`Dispatch` 在调度操作后执行该确认。新增调度单测 `pending_pinned_job_fails_explicitly_when_catalog_confirms_artifact_loss`；进程回归在删除产物后向两个 Worker 发送 `reload`，确认新会话不再广告旧版本，再断言 `old-missing` 以 `missing_artifact` 失败；恢复产物并再次 reload 后，`old-restored` 以原旧摘要成功完成。
 - 这属于宿主插件调度与恢复路径的真实缺陷修复，保护 P04 源插件及后续 P05 固定产物作业；不改变协议、句柄或插件制品。
+- 修复提交 `e083dc4` 的[远端 CI run 51568007996](https://github.com/dabaicai001/flowra/actions/runs/51568007996) 八项作业全部通过：Windows 作业通过；`p04` 作业重场景 **10 passed / 0 failed**（109.47 秒，含新增 `live_08`/`live_09`/`live_10`），20 秒冒烟 **1 passed**（20.81 秒）。首轮失败 run 保留用于追溯，不视为通过。
 
 ## 生产影响与未验证项
 

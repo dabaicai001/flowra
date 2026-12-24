@@ -212,6 +212,33 @@
         "ignored": 37
       },
       "connector_protocol_or_artifact_changed": false
+    },
+    "commit": "e083dc4b3ed58efb94e4f5b8c5eb45849ec8c736",
+    "remote_ci": {
+      "run": 51568007996,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51568007996",
+      "status": "completed",
+      "conclusion": "success",
+      "jobs_passed": 8,
+      "p04_live_heavy": {
+        "passed": 10,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 109.47
+      },
+      "p04_pressure_smoke": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 20.81
+      },
+      "windows_job": "passed",
+      "first_run_before_fix": {
+        "run": 51564152894,
+        "conclusion": "failure",
+        "failed_job": "check (windows-latest)",
+        "failed_test": "control::plugin::upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers"
+      }
     }
   },
   "not_verified_or_open_gates": [
