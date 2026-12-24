@@ -80,11 +80,21 @@
   "pressure_validation": {
     "branch": "codex/p04-source-backpressure",
     "base": "75036e16c0d2f40e7f03b971c33f65eb2bbea832",
+    "commit": "57602e9acea8abbb858710f374fb4eab6ad837d9",
     "report": "../p04-pressure.md",
     "evidence": "pressure.json",
     "raw_samples": "pressure-samples.csv",
     "plugin_version": "1.0.1",
     "scope": "single-host WSL2 600-second fixed-rate fresh-write, slow object-store reply and upload-disconnect retry check; not the production performance or soak gate",
+    "remote_ci": {
+      "run": 51556421897,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51556421897",
+      "status": "completed",
+      "conclusion": "success",
+      "jobs_passed": 8,
+      "p04_live_heavy": {"passed": 7, "failed": 0, "ignored": 0, "elapsed_seconds": 62.18},
+      "p04_pressure_smoke": {"passed": 1, "failed": 0, "ignored": 0, "seconds": 20, "timed_transactions": 81, "disconnects": 4, "caught_up_ms": 428, "peak_pending_put_bytes": 131423, "elapsed_seconds": 20.46}
+    },
     "local_result": {
       "exit_ok": true,
       "seconds": 600,
