@@ -1,0 +1,119 @@
+{
+  "task": "P04",
+  "validation": "source-outage-binlog-tamper-compressed-and-encrypted-rejection",
+  "branch": "codex/p04-source-faults",
+  "base_commit": "11b4b2d628ff72c01966ea075721c37a0a5c8d9d",
+  "report": "../p04-faults.md",
+  "scope": "single-host WSL2 real-service functional fault checks plus a Coordinator pinned-artifact scheduling fix exposed by CI; production multi-host and 72-hour gates remain open under P12",
+  "plugin_version": "1.0.1",
+  "environment": {
+    "os": "Ubuntu 26.04.1 LTS, Linux 6.18.58.1-microsoft-standard-WSL2 x86_64",
+    "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+    "build_profile": "debug test binaries",
+    "mysql": "8.0.46 mysql:8.0 sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b, custom-CA TLS, GTID, ROW/FULL/FULL, CRC32",
+    "encrypted_mysql": "8.0.46 second container with --binlog-encryption=ON --early-plugin-load=keyring_file.so",
+    "postgres": "16.16 postgres:16-alpine sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
+    "objects": "rustfs/rustfs:latest sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
+  },
+  "fixture_changes": [
+    "MySQL container no longer uses --rm so stop/start preserves its binlog; the script finally block still removes every disposable container with docker rm -f",
+    "Disposable fixture MySQL user receives SYSTEM_VARIABLES_ADMIN to toggle binlog_transaction_compression during testing; production profile grants and plugin code are unchanged"
+  ],
+  "local_runs": {
+    "standard_debug": {
+      "passed": 9,
+      "failed": 0,
+      "ignored": 0,
+      "filtered_out": 1,
+      "elapsed_seconds": 36.55,
+      "note": "before the Coordinator scheduling fix; live connector scenarios unchanged"
+    },
+    "heavy_debug": {
+      "passed": 10,
+      "failed": 0,
+      "ignored": 0,
+      "elapsed_seconds": 96.08,
+      "million_row_snapshot": {
+        "rows": 1000001,
+        "shards": 1001,
+        "seconds": 8.775
+      },
+      "transaction_256mib": {
+        "seconds": 26.266
+      },
+      "rotation_65_files": {
+        "binlog_bytes": 71813580,
+        "encoded_bytes": 82265630,
+        "changes": 104000,
+        "seconds": 9.427
+      },
+      "note": "before the Coordinator scheduling fix; live connector scenarios unchanged"
+    }
+  },
+  "scenarios": {
+    "live_08_source_outage_tamper_and_exact_resume": {
+      "source_outage": {
+        "error_code": "mysql_error",
+        "new_handles_published": 0,
+        "parent_position_preserved": true,
+        "retry_after_same_container_start": "same resident Connector retried original parent handle; exactly 3 pending changes replayed in order (insert id=3, update id=2, delete id=1) to the post-restart high position; final source rows matched",
+        "pending_changes": 3
+      },
+      "binlog_tamper": {
+        "freeze": "FLUSH BINARY LOGS closed parent file",
+        "mutation": "one payload bit flipped in the first event after the parent offset",
+        "error_code": "binlog_checksum_failed",
+        "new_handles_published": 0,
+        "parent_position_preserved": true,
+        "after_restore": "original byte restored and synced; same parent handle replayed exactly 2 inserted rows (id=4,5), reached the rotated high position, and final 4-row snapshot matched"
+      }
+    },
+    "live_09_compressed_binlog_is_rejected_and_parent_preserved": {
+      "payload_path": {
+        "writer_session_compression": "ON",
+        "transaction_rows": 1,
+        "row_text_bytes": 4000,
+        "connector_preflight_compression": "OFF",
+        "error_code": "binlog_transaction_compression_unsupported",
+        "new_handles_published": 0,
+        "parent_position_preserved": true
+      },
+      "preflight_path": {
+        "server_global_compression": "ON",
+        "new_resident_connector_start_request": "binlog_transaction_compression_unsupported",
+        "new_handles_published": 0
+      }
+    },
+    "live_10_encrypted_binlog_is_rejected_before_replay": {
+      "empty_range_baseline": "succeeded without replay",
+      "incremental_nonempty_range": "encrypted_log_unsupported",
+      "discover_with_cursor": "encrypted_log_unsupported",
+      "new_handles_published": 0,
+      "parent_position_preserved": true
+    }
+  },
+  "windows_checks": {
+    "format": "cargo fmt --all -- --check passed",
+    "clippy": "cargo clippy --locked --workspace --all-targets -- -D warnings passed",
+    "tests": "cargo test --locked --workspace after the scheduling fix: 242 passed, 0 failed, 37 ignored; new real-service tests stay ignored without services"
+  },
+  "not_verified": [
+    "Single QEMU/WSL2 host loopback with disposable containers; no real multi-host network partition, packet loss, high RTT or cross-host source GTID failover.",
+    "No object-storage cluster disaster recovery, GC/retention exhaustion, clock skew, backup/restore or production observability in this fault pass.",
+    "At least 72 hours of integrated soak and chaos remains deferred until all project features are complete, then verified under P10/P11/P12.",
+    "P04 local-development acceptance does not claim production readiness or authorize release; F14 remains paused."
+  ],
+  "coordinator_fix": {
+    "trigger": "Windows CI run 51564152894 failed control::plugin::upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers after 13.5 s Pending/plugin_unavailable with generation 2",
+    "root_cause": "After the pinned artifact is removed, a reconnecting or reloading Worker recomputes advertised artifacts without the lost version; the scheduler only saw no Worker advertising the digest and kept the job Pending forever.",
+    "change": "PluginStore::pinned_artifact_error verifies catalog record/artifact bytes; Scheduler::fail_missing_pinned turns Pending/plugin_unavailable pinned jobs into persisted Failed with missing_artifact or artifact_digest_mismatch only when the catalog confirms loss or tamper; transient catalog errors leave the job queued; Dispatch invokes the check after scheduler operations.",
+    "regression_tests": [
+      "dispatch::scheduler::tests::pending_pinned_job_fails_explicitly_when_catalog_confirms_artifact_loss",
+      "control::plugin::upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers now reloads both Workers after artifact removal and again after restore"
+    ],
+    "scope_note": "Host scheduling fix only; connector protocol, handles and plugin artifact bytes are unchanged.",
+    "fix_commit": "e083dc4b3ed58efb94e4f5b8c5eb45849ec8c736",
+    "first_failing_ci_run": 51564152894,
+    "green_ci_run": 51568007996
+  }
+}

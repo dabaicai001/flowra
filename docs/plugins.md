@@ -158,7 +158,7 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 - 目标端须为 `python-sink-v1` 进程目标且支持 `apply`、`test`、`rebase`。`test` 用于向导只读检查，输入可选 `{"table": "<表名>"}`；`apply` 用于普通基线/增量批次，输入 `{"batch":"<32位小写句柄>"}`；`rebase` 仅用于已确认的校准新基线。成功结果须含 `result.sink.handle/applied/alreadyApplied/seq/rows/written/deleted/transactions/schemaVersion/output.level`。
 - 同步任务固定为单 Worker、单单元，源与目标进程需在同一 Worker 上共享源暂存目录与 `sourceStage`；连接密码只在 Worker 私有别名文件中，不进入同步配置、任务、草稿或审计。同步向导对源表单屏蔽由协议管理的 `table`/`cdc`/`follow_seconds`，其他字段按目录动态渲染。
 
-## P04 Rust MySQL 8.0 源连接器（实现与真实服务功能验证通过，性能验收未完成）
+## P04 Rust MySQL 8.0 源连接器（本地开发范围验收通过，生产就绪未声明）
 
 [`flowra-mysql-source`](../crates/flowra-mysql-source) 是首个交付的正式 Rust 数据源连接器，权限固定为 `rust-source-v1`，插件清单 [`connectors/mysql-source-rust/plugin.toml`](../connectors/mysql-source-rust/plugin.toml) 为 `org.flowra.mysql.source@1.0.1`。它是常驻原生进程，经 `native-v1` 长度前缀 JSON 帧处理 `discover`、受限 `read`/`snapshot`；同一分配内复用 MySQL 连接池、共享对象存储与共享元数据客户端。宿主对 native source 的 `snapshot` 输入只接受 `{snapshotId}`，本连接器动态表单字段全部进入 `config`，不把插件 ID、数据库驱动或密码写死在 Coordinator/Studio/AI 通用内核中。
 
@@ -166,7 +166,7 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 - **TLS**：生产 profile 强制 `verify_full` 并同时给出 CA 与 server name；`disable` 与回环夹具只在显式 `development` profile 允许。MySQL 8.0 预检要求 ROW/FULL/FULL 元数据、CRC32、UTC、大小写敏感与足够 binlog 保留期及 SELECT/RELOAD/REPLICATION 权限。
 - **操作**：`snapshot` 在 `config.cdc` 为空时返回纯一致快照；`cdc="start"` 返回基线加 `(low,high]` 已提交变更的句柄；`config.cdc=<32hex 父句柄>` 返回从父提交位点继续的增量批次。成功结果含 `result.snapshot.handle/parent/schemaDigest/planDigest/position/transactions/changes/base`，句柄 32 位十六进制；有界原生响应仍须 ≤8 KiB，数据只在共享内容寻址对象中。`follow_seconds>0` 当前显式返回 `follow_not_supported`（持续追平归 P06/P10）。
 - **数据与状态**：快照行块写 `ObjectKind::Snapshot`，binlog 变更块写 `ObjectKind::LogShard`，句柄清单以规范化 JSON 校验和写入共享 `RuntimeRecordsStore` 的 `mysql-source.handles` scope。历史 Python 插件的本机 SQLite/文件暂存不进入此路径；旧 `python-source-v1` 仍仅作为 F10–F13 历史本地原型。
-- **失败语义**：`binlog_gap`、`binlog_checksum_failed`、`binlog_corrupt`、`schema_changed`、`snapshot_quota_exceeded`、`binlog_transaction_quota_exceeded`、`row_too_large`、`unsupported_binlog_statement`、`binlog_transaction_compression_unsupported` 均显式失败且不发布部分事务/句柄；父句柄保留。完整实现、实测与未验证项见 [P04](p04.md)、[规模和性能复验](p04-validation.md)、[持续新写与上传中断](p04-pressure.md)和[验收摘要](evidence/p04/acceptance.json)。
+- **失败语义**：`binlog_gap`、`binlog_checksum_failed`、`binlog_corrupt`、`schema_changed`、`snapshot_quota_exceeded`、`binlog_transaction_quota_exceeded`、`row_too_large`、`unsupported_binlog_statement`、`binlog_transaction_compression_unsupported` 均显式失败且不发布部分事务/句柄；父句柄保留。完整实现、实测与未验证项见 [P04](p04.md)、[规模和性能复验](p04-validation.md)、[持续新写与上传中断](p04-pressure.md)、[源端故障与异常载荷](p04-faults.md)和[验收摘要](evidence/p04/acceptance.json)。
 
 ## 6. 验收与交接
 

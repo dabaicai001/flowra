@@ -6,7 +6,7 @@ use super::{
 use crate::config::valid_id;
 use crate::console::{Command, Submit};
 use crate::control::{LEASE, identifier};
-use crate::plugin::{PluginError, PluginRun};
+use crate::plugin::{PluginArtifact, PluginError, PluginRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -845,6 +845,50 @@ impl Scheduler {
             true
         });
         Ok(orders)
+    }
+
+    /// A pinned job that can only wait because no online Worker advertises
+    /// its artifact must still fail explicitly when the catalog confirms the
+    /// bytes are gone or tampered. Recoverable catalog errors leave it queued.
+    pub fn fail_missing_pinned(
+        &mut self,
+        check: impl Fn(&PluginArtifact) -> Result<(), PluginError>,
+    ) -> Result<(), &'static str> {
+        let mut changed = Vec::new();
+        for job in &mut self.active {
+            if job.phase != Phase::Pending
+                || job
+                    .wait
+                    .as_ref()
+                    .is_none_or(|wait| wait.reason != "plugin_unavailable")
+            {
+                continue;
+            }
+            let Some(run) = &job.plugin else {
+                continue;
+            };
+            match check(&run.plugin) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "missing_artifact" | "artifact_digest_mismatch"
+                    ) =>
+                {
+                    job.error = Some(error);
+                    job.result = None;
+                    job.deadline = None;
+                    job.wait = None;
+                    job.phase = Phase::Failed;
+                    changed.push(job.clone());
+                }
+                Err(_) => {}
+            }
+        }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        self.store.save_many(&changed)
     }
 
     pub fn handle(&mut self, cmd: &Command, nodes: &Nodes) -> Result<Value, &'static str> {
@@ -1784,5 +1828,61 @@ mod tests {
             scheduler.handle(&Command::Submit(changed), &nodes).unwrap()["reason"],
             "job_conflict"
         );
+    }
+
+    #[test]
+    fn pending_pinned_job_fails_explicitly_when_catalog_confirms_artifact_loss() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("jobs.db");
+        let mut scheduler = Scheduler::open(&path, 8).unwrap();
+        let artifact = PluginArtifact {
+            id: "org.flowra.example.normalize".into(),
+            version: "0.1.0".into(),
+            digest: "a".repeat(64),
+        };
+        let run = PluginRun {
+            plugin: artifact.clone(),
+            operation: "transform".into(),
+            config: json!({"column": "name", "output": "clean"}),
+            input: json!({"records": [{"name": "Ada"}]}),
+        };
+        let mut request = submit("lost-pin", 1, "plugin");
+        request.plugin = Some(run.clone());
+        let nodes = nodes(&[("a", 2, 4000, 4096, "default", &["plugin"], &[])]);
+        let waiting = scheduler.handle(&Command::Submit(request), &nodes).unwrap();
+        assert_eq!(waiting["state"], "Pending");
+        assert_eq!(waiting["reason"], "plugin_unavailable");
+
+        // A transient shared-store failure must not terminate queued work.
+        scheduler
+            .fail_missing_pinned(|_| Err(PluginError::new("artifact_store_corrupt")))
+            .unwrap();
+        assert_eq!(scheduler.active[0].phase, Phase::Pending);
+        assert!(scheduler.active[0].error.is_none());
+
+        scheduler
+            .fail_missing_pinned(|seen| {
+                assert_eq!(seen, &artifact);
+                Err(PluginError::new("missing_artifact"))
+            })
+            .unwrap();
+        let failed = &scheduler.active[0];
+        assert_eq!(failed.phase, Phase::Failed);
+        assert_eq!(
+            failed.error.as_ref().expect("failure code").code,
+            "missing_artifact"
+        );
+        assert!(failed.result.is_none());
+        assert_eq!(failed.plugin.as_ref(), Some(&run));
+        let run_id = failed.run_id.clone();
+
+        // The terminal failure persists instead of being silently requeued.
+        drop(scheduler);
+        let reopened = Scheduler::open(&path, 8).unwrap();
+        assert!(reopened.active.is_empty());
+        let stored = reopened.find_run(&run_id, 1).unwrap().unwrap();
+        assert_eq!(stored["state"], "Failed");
+        assert_eq!(stored["error"]["code"], "missing_artifact");
+        assert_eq!(stored["plugin"]["digest"], artifact.digest);
     }
 }

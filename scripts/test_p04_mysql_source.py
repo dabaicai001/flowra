@@ -176,7 +176,14 @@ def start_rustfs(access: str, secret: str, bucket: str) -> tuple[Docker, int]:
     return service, port
 
 
-def start_mysql(name: str, tls: Path, root_password: str) -> tuple[Docker, int]:
+def start_mysql(
+    name: str,
+    tls: Path,
+    root_password: str,
+    *,
+    server_id: int = 1,
+    extra_args: list[str] | None = None,
+) -> tuple[Docker, int]:
     service = Docker(name)
     port = free_port()
     try:
@@ -185,7 +192,6 @@ def start_mysql(name: str, tls: Path, root_password: str) -> tuple[Docker, int]:
                 "docker",
                 "run",
                 "-d",
-                "--rm",
                 "--name",
                 name,
                 "-e",
@@ -197,7 +203,7 @@ def start_mysql(name: str, tls: Path, root_password: str) -> tuple[Docker, int]:
                 "-v",
                 f"{tls}:/etc/mysql/tls:ro",
                 "mysql:8.0",
-                "--server-id=1",
+                f"--server-id={server_id}",
                 "--log-bin=mysql-bin",
                 "--binlog-format=ROW",
                 "--binlog-row-image=FULL",
@@ -211,6 +217,7 @@ def start_mysql(name: str, tls: Path, root_password: str) -> tuple[Docker, int]:
                 "--ssl-ca=/etc/mysql/tls/ca.pem",
                 "--ssl-cert=/etc/mysql/tls/server-cert.pem",
                 "--ssl-key=/etc/mysql/tls/server-key.pem",
+                *(extra_args or []),
             ],
             env=dict(os.environ, MYSQL_ROOT_PASSWORD=root_password),
             timeout=120,
@@ -377,28 +384,41 @@ def with_services(scenario) -> None:
         services.append(postgres)
         mysql, mysql_port = start_mysql("flowra-p04-mysql-" + secrets.token_hex(4), tls, root_password)
         services.append(mysql)
+        encrypted_mysql, encrypted_port = start_mysql(
+            "flowra-p04-mysql-enc-" + secrets.token_hex(4),
+            tls,
+            root_password,
+            server_id=2,
+            extra_args=[
+                "--binlog-encryption=ON",
+                "--early-plugin-load=keyring_file.so",
+                "--keyring_file_data=/var/lib/mysql-keyring/keyring",
+            ],
+        )
+        services.append(encrypted_mysql)
 
         sql = (
             "CREATE DATABASE flowra_p04 CHARACTER SET utf8mb4;\n"
             f"CREATE USER '{app_user}'@'%' IDENTIFIED BY '{app_password}' REQUIRE SSL;\n"
             f"GRANT ALL PRIVILEGES ON flowra_p04.* TO '{app_user}'@'%';\n"
-            f"GRANT REPLICATION CLIENT, REPLICATION SLAVE, RELOAD, BINLOG_ADMIN ON *.* TO '{app_user}'@'%';\n"
+            f"GRANT REPLICATION CLIENT, REPLICATION SLAVE, RELOAD, BINLOG_ADMIN, SYSTEM_VARIABLES_ADMIN ON *.* TO '{app_user}'@'%';\n"
             "FLUSH PRIVILEGES;\n"
         ).encode()
-        run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                "-e",
-                "MYSQL_PWD",
-                mysql.name,
-                "mysql",
-                "-uroot",
-            ],
-            input_data=sql,
-            env=dict(os.environ, MYSQL_PWD=root_password),
-        )
+        for server in [mysql, encrypted_mysql]:
+            run(
+                [
+                    "docker",
+                    "exec",
+                    "-i",
+                    "-e",
+                    "MYSQL_PWD",
+                    server.name,
+                    "mysql",
+                    "-uroot",
+                ],
+                input_data=sql,
+                env=dict(os.environ, MYSQL_PWD=root_password),
+            )
 
         vault_key = workspace / "vault.key"
         vault = workspace / "vault.json"
@@ -426,12 +446,13 @@ def with_services(scenario) -> None:
             mode: str = "development",
             migrate: bool = True,
             host: str = "127.0.0.1",
+            port: int = mysql_port,
         ):
             return {
                 "mode": mode,
                 "mysql": {
                     "host": host,
-                    "port": mysql_port,
+                    "port": port,
                     "user_secret": "mysql-user",
                     "password_secret": "mysql-password",
                     "database": "flowra_p04",
@@ -469,6 +490,7 @@ def with_services(scenario) -> None:
         profiles = {
             "profiles": {
                 "flowra": profile(),
+                "flowra-encrypted": profile(port=encrypted_port),
                 "wrongca": profile(ca="wrong-ca.pem"),
                 "insecure-production": profile(
                     ssl_mode="disable",

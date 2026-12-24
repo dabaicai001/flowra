@@ -335,6 +335,23 @@ fn upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers() {
     assert_eq!(c.send("status old")["result"], old_done["result"]);
     assert_eq!(c.send("status old")["plugin"]["digest"], json!(v1_digest));
     wait_health(&mut c, |v| v["workers"].as_object().unwrap().len() == 2);
+    let before_loss = c.send("health");
+    let old_sessions = [
+        (
+            "worker-a",
+            before_loss["workers"]["worker-a"]["session"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        ),
+        (
+            "worker-b",
+            before_loss["workers"]["worker-b"]["session"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        ),
+    ];
 
     // A lost artifact fails the pinned run without crashing the Worker or
     // silently falling back to the newer version.
@@ -343,6 +360,30 @@ fn upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers() {
         .join(format!("{v1_digest}.wasm"));
     let backup = fs::read(&artifact).unwrap();
     fs::remove_file(&artifact).unwrap();
+    // Reconnect both Workers after the loss so neither advertises the stale
+    // version. The Coordinator must still fail the pinned job explicitly.
+    for worker in [&mut a, &mut b] {
+        let reloaded = worker.send("reload");
+        assert_eq!(reloaded["ok"], true, "{reloaded}");
+    }
+    wait_health(&mut c, |v| {
+        let workers = v["workers"].as_object().unwrap();
+        workers.len() == 2
+            && old_sessions.iter().all(|(id, old_session)| {
+                let worker = &v["workers"][id];
+                worker["session"].as_str() != Some(old_session.as_str())
+                    && worker["resources"]["plugins"]
+                        .as_array()
+                        .is_some_and(|plugins| {
+                            plugins
+                                .iter()
+                                .all(|plugin| plugin["digest"] != json!(v1_digest))
+                                && plugins
+                                    .iter()
+                                    .any(|plugin| plugin["digest"] == json!(v2_digest))
+                        })
+            })
+    });
     c.send(&submit_line(
         "old-missing",
         "org.flowra.example.normalize@0.1.0",
@@ -353,8 +394,9 @@ fn upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers() {
     assert_eq!(failed["plugin"]["digest"], json!(v1_digest));
     assert!(failed.get("result").is_none());
     for process in [&mut a, &mut b] {
-        let health = process.send("health");
-        assert_eq!(health["registered"], true);
+        let health = wait_health(process, |v| {
+            v["registered"] == true && v["lease"]["execution"]["free"]["slots"] == 2
+        });
         assert_eq!(health["lease"]["execution"]["free"]["slots"], 2);
     }
     c.send(&submit_line(
@@ -368,6 +410,22 @@ fn upgrade_keeps_old_pin_and_missing_artifact_fails_closed_then_recovers() {
     );
 
     fs::write(&artifact, backup).unwrap();
+    for worker in [&mut a, &mut b] {
+        let reloaded = worker.send("reload");
+        assert_eq!(reloaded["ok"], true, "{reloaded}");
+    }
+    wait_health(&mut c, |v| {
+        v["workers"].as_object().unwrap().len() == 2
+            && ["worker-a", "worker-b"].iter().all(|id| {
+                v["workers"][id]["resources"]["plugins"]
+                    .as_array()
+                    .is_some_and(|plugins| {
+                        plugins
+                            .iter()
+                            .any(|plugin| plugin["digest"] == json!(v1_digest))
+                    })
+            })
+    });
     c.send(&submit_line(
         "old-restored",
         "org.flowra.example.normalize@0.1.0",

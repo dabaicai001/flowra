@@ -1,6 +1,7 @@
 use super::{Result, Shared};
 use crate::console::{Command, Submit};
 use crate::dispatch::{Node, Nodes, Order, Receipt, Scheduler};
+use crate::plugin::{PluginError, PluginStore};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
@@ -9,13 +10,19 @@ use tokio::time::Instant;
 pub(crate) struct Dispatch {
     state: Shared,
     scheduler: Arc<Mutex<Option<Scheduler>>>,
+    plugins: Option<Arc<Mutex<PluginStore>>>,
 }
 
 impl Dispatch {
-    pub(super) fn new(state: Shared, scheduler: Scheduler) -> Self {
+    pub(super) fn new(
+        state: Shared,
+        scheduler: Scheduler,
+        plugins: Option<Arc<Mutex<PluginStore>>>,
+    ) -> Self {
         Self {
             state,
             scheduler: Arc::new(Mutex::new(Some(scheduler))),
+            plugins,
         }
     }
 
@@ -42,7 +49,21 @@ impl Dispatch {
                 })
                 .collect()
         };
-        let result = operation(scheduler, &nodes);
+        let mut result = operation(scheduler, &nodes);
+        if result.is_ok()
+            && let Some(plugins) = &self.plugins
+        {
+            let check =
+                |artifact: &crate::plugin::PluginArtifact| -> std::result::Result<(), PluginError> {
+                    let store = plugins
+                        .lock()
+                        .map_err(|_| PluginError::new("plugin_store_unavailable"))?;
+                    store.pinned_artifact_error(artifact)
+                };
+            if let Err(error) = scheduler.fail_missing_pinned(check) {
+                result = Err(error);
+            }
+        }
         if result.is_err() {
             // No commands may leave the coordinator after a failed commit.
             *guard = None;
