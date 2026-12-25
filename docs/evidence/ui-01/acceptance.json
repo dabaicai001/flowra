@@ -2,7 +2,7 @@
   "task": "UI-01",
   "title": "Studio 前端视觉重构（Linear / shadcn 风格）",
   "date": "2026-12-25",
-  "status": "local_dev_verified_remote_ci_pending",
+  "status": "local_dev_verified_remote_ci_stabilization_pushed",
   "base": "afda9d7",
   "branch": "codex/studio-linear-ui",
   "scope": {
@@ -113,10 +113,48 @@
       "raw": "contrast.json"
     }
   },
+  "remote_ci": {
+    "implementation_commit": "fa6fcbbe88a777bd6b4e8664dccddfeb1afb5c6b",
+    "pull_request_run": {
+      "id": 51735630447,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51735630447",
+      "result": "success",
+      "jobs": 10
+    },
+    "push_run": {
+      "id": 51735599282,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51735599282",
+      "attempt_1": {
+        "result": "failure",
+        "jobs_succeeded": 9,
+        "windows_test_result": "47 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out",
+        "failed": [
+          "control::scheduling::priority_runs_higher_first_and_never_preempts_a_running_job",
+          "control::studio::scheduling_snapshots_and_permissions",
+          "control::two_workers_renew_and_reconnect_after_coordinator_loss",
+          "control::studio::preview_runs_on_matching_worker_and_waits_for_recovery"
+        ]
+      },
+      "attempt_2": {
+        "result": "failure",
+        "windows_test_result": "49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out",
+        "failed": [
+          "control::scheduling::priority_runs_higher_first_and_never_preempts_a_running_job",
+          "control::studio::catalog_resources_and_drafts_keep_configuration"
+        ],
+        "timeouts": "missing process event: Timeout at crates/flowra/tests/processes.rs:84"
+      }
+    },
+    "stabilization": {
+      "cause": "Windows runner process startup contention in pre-existing multi-process integration tests; failures varied between attempts and the same commit passed the pull_request run",
+      "change": "Windows check job sets RUST_TEST_THREADS=1 explicitly and runs-on matrix job timeout-minutes increased from 15 to 25; assertions and 5s per-event timeout unchanged",
+      "ci_result": "see https://github.com/dabaicai001/flowra/pull/35/checks"
+    }
+  },
   "notes": [
     "First cargo test attempt ran concurrently with browser jobs and hit Windows pagefile exhaustion (failed to mmap rlib, os error 1455), yielding invalid metadata errors rather than a test failure. After browser jobs exited, the same workspace test with -j 2 passed 261/0/43.",
     "F07 and F13 full browser suites were not rerun for this UI-only change; their permission/write logic was not modified.",
-    "Only local development verification is complete; remote CI and production readiness are not claimed."
+    "Remote CI status for the stabilization commit is tracked in PR #35 checks; production readiness is not claimed."
   ],
   "screenshots": [
     "01-builder-catalog.png",
