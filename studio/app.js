@@ -31,6 +31,7 @@ const state = {
   versionPrompt: null,
   loadingDraft: false,
   syncs: [],
+  syncFilter: "all",
   syncsError: null,
   syncsLoading: false,
   sync: null,
@@ -83,70 +84,76 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-const ICON_PATHS = {
-  transform: "M4 5h12V2l5 5-5 5V9H4zm16 10H8v-3l-5 5 5 5v-3h12z",
-  table: "M3 3h18v18H3zm2 6v4h6V9zm8 0v4h6V9zm-8 6v4h6v-4zm8 0v4h6v-4z",
-  add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
-  refresh: "M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
-  save: "M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z",
-  play: "M8 5v14l11-7z",
-  check: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z",
-  delete: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
-  search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
-  dns: "M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z",
-  article: "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zM6 20V4h7v5h5v11H6zm2-3h8v2H8v-2zm0-4h8v2H8v-2z",
-  tune: "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z",
-  close: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
-  info: "M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z",
-  warning: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
-  sync: "M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z",
-  pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
-  replay: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
-  heal: "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z",
-  bug: "M20 8h-2.81c-.45-.78-1.07-1.45-1.82-1.96L17 4.41 15.59 3l-2.17 2.17C12.96 5.06 12.49 5 12 5s-.96.06-1.41.17L8.41 3 7 4.41l1.62 1.63C7.88 6.55 7.26 7.22 6.81 8H4v2h2.09c-.05.33-.09.66-.09 1v1H4v2h2v1c0 .34.04.67.09 1H4v2h2.81c1.04 1.79 2.97 3 5.19 3s4.15-1.21 5.19-3H20v-2h-2.09c.05-.33.09-.66.09-1v-1h2v-2h-2v-1c0-.34-.04-.67-.09-1H20V8zm-6 8h-4v-2h4v2zm0-4h-4v-2h4v2z",
-};
-
-function icon(name, size = 20) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "md-icon");
+function icon(name, size = 16) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "icon");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
-  svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("fill", "currentColor");
-  path.setAttribute("d", ICON_PATHS[name] || ICON_PATHS.info);
-  svg.appendChild(path);
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", "#i-" + name);
+  svg.appendChild(use);
   return svg;
 }
 
-const MATERIAL_THEMES = [
-  { id: "teal", label: "青瓷" },
-  { id: "iris", label: "鸢尾" },
-  { id: "amber", label: "琥珀" },
-];
+const themes = { indigo: "靛蓝", iris: "鸢尾", amber: "琥珀", teal: "青瓷" };
 
-function applyMaterialTheme(id, { persist = false } = {}) {
-  const theme = MATERIAL_THEMES.find((item) => item.id === id) || MATERIAL_THEMES[0];
-  document.documentElement.dataset.theme = theme.id;
-  const button = document.getElementById("theme-toggle");
-  if (button) {
-    const label = `Material You 配色：${theme.label}（点击切换）`;
-    button.setAttribute("aria-label", label);
-    button.title = label;
-  }
-  if (persist) {
-    try { localStorage.setItem("flowra-studio-theme", theme.id); } catch { /* storage may be unavailable */ }
-  }
+function preference(key) {
+  try { return localStorage.getItem("flowra-studio-" + key); } catch { return null; }
 }
 
-function cycleMaterialTheme() {
-  const current = document.documentElement.dataset.theme || "teal";
-  const index = MATERIAL_THEMES.findIndex((item) => item.id === current);
-  const next = MATERIAL_THEMES[(index + 1 + MATERIAL_THEMES.length) % MATERIAL_THEMES.length];
-  applyMaterialTheme(next.id, { persist: true });
-  setToast(`Material You 配色：${next.label}`, "ok");
+function remember(key, value) {
+  try { localStorage.setItem("flowra-studio-" + key, value); } catch { /* session only */ }
+}
+
+function initAppearance() {
+  const root = document.documentElement;
+  const palette = document.getElementById("theme-toggle");
+  const mode = document.getElementById("mode-toggle");
+  const panel = document.getElementById("panel-toggle");
+  const system = matchMedia("(prefers-color-scheme: dark)");
+  const saved = preference("mode");
+  let explicit = ["light", "dark"].includes(saved) ? saved : null;
+  function setTheme(id) {
+    const theme = Object.hasOwn(themes, id) ? id : "indigo";
+    root.dataset.theme = theme;
+    palette.title = "切换强调色（当前为" + themes[theme] + "）";
+    palette.setAttribute("aria-label", palette.title);
+  }
+  function setMode() {
+    root.dataset.mode = explicit || (system.matches ? "dark" : "light");
+    const dark = root.dataset.mode === "dark";
+    mode.replaceChildren(icon(dark ? "sun" : "moon"));
+    mode.title = dark ? "切换到浅色模式" : "切换到深色模式";
+    mode.setAttribute("aria-label", mode.title);
+  }
+  function setPanel(collapsed) {
+    root.classList.toggle("collapsed", collapsed);
+    panel.setAttribute("aria-expanded", String(!collapsed));
+    panel.title = collapsed ? "展开侧栏" : "折叠侧栏";
+    panel.setAttribute("aria-label", panel.title);
+  }
+  setTheme(preference("theme"));
+  setMode();
+  setPanel(preference("sidebar") === "collapsed");
+  system.addEventListener("change", setMode);
+  palette.onclick = () => {
+    const keys = Object.keys(themes);
+    setTheme(keys[(keys.indexOf(root.dataset.theme) + 1) % keys.length]);
+    remember("theme", root.dataset.theme);
+    setToast("强调色已切换为" + themes[root.dataset.theme], "ok");
+  };
+  mode.onclick = () => {
+    explicit = root.dataset.mode === "dark" ? "light" : "dark";
+    setMode();
+    remember("mode", explicit);
+  };
+  panel.onclick = () => {
+    setPanel(!root.classList.contains("collapsed"));
+    remember("sidebar", root.classList.contains("collapsed") ? "collapsed" : "expanded");
+  };
 }
 
 async function apiRequest(method, path, body) {
@@ -387,7 +394,8 @@ function updateSession() {
   const target = state.boot?.target;
   if (!target) return;
   sessionEl.append(h("span", { class: "pill", title: `${target.nodeId} · ${target.role} · 目录修订 ${state.catalogRevision}` },
-    h("span", { class: "dot" }), target.identity, canWrite() ? "" : " · 只读"));
+    h("span", { class: "avatar", "aria-hidden": "true", text: Array.from(target.identity)[0]?.toUpperCase() }),
+    h("span", { class: "identity", text: target.identity }), !canWrite() && h("span", { class: "badge warn", text: "只读" })));
 }
 
 function updateNav() {
@@ -396,7 +404,11 @@ function updateNav() {
       || (link.dataset.nav === "syncs" && state.route.view === "sync");
     if (link.dataset.nav === "builder") link.href = routeHash("builder", { draftId: state.draft?.id, nodeId: state.selectedNodeId });
     link.classList.toggle("active", active);
-    if (active) link.setAttribute("aria-current", "page");
+    if (active) {
+      link.setAttribute("aria-current", "page");
+      document.getElementById("nav-section").textContent = ["nodes", "queue"].includes(link.dataset.nav) ? "运行管理" : "工作空间";
+      document.getElementById("nav-page").textContent = link.textContent;
+    }
     else link.removeAttribute("aria-current");
   });
 }
@@ -568,8 +580,7 @@ function renderBuilder() {
   if (!state.draft) {
     const start = h("section", { class: "start", "data-testid": "no-draft" },
       h("div", { class: "page-head" }, h("h1", { text: "节点编辑器" }),
-        h("button", { class: "btn primary", onClick: newDraft, "data-testid": "new-draft" }, icon("add"), "新建草稿"),
-        document.getElementById("flow-art").content.cloneNode(true)));
+        h("button", { class: "btn primary", onClick: newDraft, "data-testid": "new-draft" }, icon("add"), "新建草稿")));
     if (state.drafts.length) {
       start.append(h("div", { class: "row between" }, h("h2", { text: "最近编辑" }),
         h("a", { class: "btn ghost", href: "#/drafts" }, "全部草稿")),
@@ -1988,14 +1999,18 @@ function scheduleSyncsPoll() {
     if (state.route.view !== "syncs") return;
     const beforeItems = state.syncs;
     const before = JSON.stringify(beforeItems);
+    const previousError = state.syncsError?.code;
     try {
       await refreshSyncs();
-      if (JSON.stringify(state.syncs) !== before) {
+      if (state.route.view !== "syncs") return;
+      if (previousError !== state.syncsError?.code) render();
+      else if (JSON.stringify(state.syncs) !== before) {
         if (canPatchSyncsList(beforeItems, state.syncs)) updateSyncsListDom(state.syncs);
         else render();
       }
-    } catch { /* offline state is shown by the next explicit refresh */ }
-    scheduleSyncsPoll();
+    } finally {
+      if (state.route.view === "syncs") scheduleSyncsPoll();
+    }
   }, 1600);
 }
 
@@ -2469,56 +2484,98 @@ async function createSyncDraft() {
   }
 }
 
+const syncFilters = {
+  all: ["全部", () => true],
+  pending: ["待确认", (task) => task.pendingOutput],
+  running: ["运行中", (task) => task.status === "running"],
+  paused: ["已暂停", (task) => task.status === "paused"],
+  failed: ["失败", (task) => task.status === "failed"],
+  draft: ["草稿", (task) => task.status === "draft"],
+  completed: ["已完成", (task) => task.status === "completed"],
+  pausing: ["正在暂停", (task) => task.status === "pausing"],
+};
+
+function applySyncFilter() {
+  const active = state.syncFilter;
+  for (const [key, [, matches]] of Object.entries(syncFilters)) {
+    const button = document.getElementById("filter-" + key);
+    const count = state.syncs.filter(matches).length;
+    button.hidden = !count && key !== active && !["all", "pending", "running", "paused"].includes(key);
+    button.setAttribute("aria-pressed", String(key === active));
+    const counter = button.querySelector("span");
+    if (counter.textContent !== String(count)) counter.textContent = String(count);
+  }
+  const visible = new Set(state.syncs.filter(syncFilters[active][1]).map((item) => item.id));
+  for (const row of viewEl.querySelectorAll(".sync-card")) {
+    row.hidden = !visible.has(row.dataset.syncId);
+  }
+  document.getElementById("sync-no-match").hidden = visible.size > 0;
+  const total = document.getElementById("sync-total");
+  const label = "共 " + visible.size + " 个任务";
+  if (total.textContent !== label) total.textContent = label;
+}
+
+function syncListRow(item) {
+  const key = "sync-card-" + item.id;
+  return h("article", { class: "sync-card", "data-testid": key, "data-sync-id": item.id },
+    h("div", { class: "sync-name" }, icon("database"),
+      h("div", {},
+        h("a", { href: routeHash("sync", { syncId: item.id }), "data-testid": "open-sync-" + item.id,
+          "aria-label": "打开同步 " + (item.name || item.id), text: item.name || item.id }),
+        h("div", { class: "small muted", "data-testid": key + "-source" }))),
+    h("div", { class: "sync-state" },
+      h("span", { "data-testid": key + "-status" }),
+      h("span", { class: "badge warn", "data-testid": key + "-pending", text: "目标提交待确认" })),
+    h("span", { class: "sync-worker mono", "data-testid": key + "-worker" }),
+    h("div", { class: "sync-lag", "data-testid": key + "-lag" },
+      h("span", { "data-testid": key + "-lag-badge" }),
+      h("span", { class: "badge warn", "data-testid": key + "-backlog" })),
+    h("details", { class: "sync-more" },
+      h("summary", { "data-testid": key + "-phase" }),
+      h("p", { class: "small muted", "data-testid": key + "-summary" }),
+      h("p", { class: "small muted", "data-testid": key + "-updated" })),
+    icon("next"));
+}
+
 function renderSyncs() {
-  const canEdit = canWrite();
   viewEl.appendChild(h("div", { class: "page-head" },
-    h("div", {},
-      h("h1", { text: "同步任务" }),
-      h("p", { class: "muted", text: "通过五步向导在本机单表建立基线并持续追平增量，查看进度、延迟、暂停恢复、校准与诊断。" })),
+    h("h1", { text: "同步任务" }),
     h("div", { class: "head-actions" },
-      h("button", { class: "btn", type: "button", "data-testid": "sync-refresh", onClick: async () => { await refreshSyncs(); render(); }, text: state.syncsLoading ? "刷新中…" : "刷新" }),
-      h("button", { class: "btn primary", type: "button", "data-testid": "sync-new", disabled: !canEdit, onClick: createSyncDraft }, icon("add", 18), "新建同步"))));
-  if (!canEdit) {
+      h("button", { class: "icon-button", type: "button", title: "刷新", "aria-label": "刷新同步任务",
+        "data-testid": "sync-refresh", onClick: async () => { await refreshSyncs(); render(); } }, icon("refresh")),
+      h("button", { class: "btn primary", type: "button", "data-testid": "sync-new", disabled: !canWrite(), onClick: createSyncDraft }, icon("add"), "新建同步"))));
+  if (!canWrite()) {
     viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-readonly" },
-      h("div", {}, "当前身份为只读：可以查看同步进度、延迟与诊断，不能新建、测试、启停或校准。")));
+      h("div", {}, "当前身份为只读，可以查看同步进度、延迟与诊断。")));
   }
   if (state.syncsError) {
     viewEl.appendChild(h("div", { class: "notice error", "data-testid": "syncs-error" },
-      h("div", {}, h("strong", { text: `${state.syncsError.code} ` }), state.syncsError.message || "读取同步任务失败。")));
+      h("div", {}, h("strong", { text: state.syncsError.code + " " }), state.syncsError.message || "读取同步任务失败。")));
+    if (!state.syncs.length) return;
   }
   if (!state.syncs.length) {
     viewEl.appendChild(h("div", { class: "card empty-state", "data-testid": "syncs-empty" },
-      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("sync", 32)),
+      h("div", { class: "empty-icon" }, icon("sync")),
       h("h2", { text: "还没有同步任务" }),
-      h("p", { text: "完成连接、选表、方式、映射和确认五步后，由指定 Worker 建立全量基线并按批追平增量。" }),
-      canEdit ? h("div", { class: "actions" },
-        h("button", { class: "btn primary", type: "button", "data-testid": "sync-new-empty", onClick: createSyncDraft }, icon("add", 18), "新建同步")) : null));
+      h("p", { text: "连接数据源和目标，选择数据表并配置同步方式。" }),
+      canWrite() && h("div", { class: "actions" },
+        h("button", { class: "btn primary", type: "button", "data-testid": "sync-new-empty", onClick: createSyncDraft }, icon("add"), "新建同步"))));
     return;
   }
-  const grid = h("div", { class: "sync-grid", "data-testid": "sync-list" });
-  for (const item of state.syncs) {
-    const lag = item.lag || {};
-    grid.appendChild(h("article", { class: "card sync-card", "data-testid": `sync-card-${item.id}` },
-      h("div", { class: "row between" },
-        h("div", { class: "row" }, icon("sync", 20), h("h3", { text: item.name || item.id })),
-        h("div", { class: "row" },
-          h("span", { class: `badge warn ${item.pendingOutput ? "" : "hidden"}`, "data-testid": `sync-card-${item.id}-pending`, text: "目标提交待确认" }),
-          h("span", { class: `badge ${syncStatusTone(item.status)}`, "data-testid": `sync-card-${item.id}-status`, text: syncStatusLabel(item.status) }))),
-      h("div", { class: "meta small muted" },
-        h("span", { text: syncModeLabel(item.mode) }),
-        h("span", { text: " · " }),
-        h("span", { class: "mono", text: item.table || "未选表" }),
-        h("span", { text: " · " }),
-        h("span", { class: "mono", text: item.workerId || "未选 Worker" })),
-      h("p", { class: "small", "data-testid": `sync-card-${item.id}-summary`, text: `阶段：${syncPhaseLabel(item.phase)} · 已应用目标序号 ${item.appliedSeq ?? 0} · 增量变更 ${item.incrementalChanges ?? 0}` }),
-      h("div", { class: "row", "data-testid": `sync-card-${item.id}-lag` },
-        h("span", { class: `badge ${syncLagTone(lag.state)}`, "data-testid": `sync-card-${item.id}-lag-badge`, text: `延迟：${syncLagLabel(lag.state)}` }),
-        h("span", { class: `badge warn ${lag.backlogChanges ? "" : "hidden"}`, "data-testid": `sync-card-${item.id}-backlog`, text: `待应用 ${lag.backlogChanges ?? 0} 条变更` })),
-      h("div", { class: "small muted", "data-testid": `sync-card-${item.id}-updated`, text: `更新于 ${formatTime(item.updatedAtMs)}` }),
-      h("div", { class: "card-actions" },
-        h("a", { class: "btn primary small", href: routeHash("sync", { syncId: item.id }), "data-testid": `open-sync-${item.id}`, text: "打开同步" }))));
-  }
-  viewEl.appendChild(grid);
+  const filters = h("div", { class: "sync-filters", role: "group", "aria-label": "筛选同步任务" },
+    Object.entries(syncFilters).map(([key, [label]]) =>
+      h("button", { type: "button", id: "filter-" + key, onClick: () => {
+        state.syncFilter = key;
+        applySyncFilter();
+      } }, label, h("span"))));
+  viewEl.append(filters,
+    h("section", { class: "sync-list", "aria-label": "同步任务列表", "data-testid": "sync-list" },
+      h("div", { class: "sync-columns", "aria-hidden": "true" },
+        ["任务名称", "状态", "执行节点", "延迟", "阶段与进度"].map((text) => h("span", { text }))),
+      state.syncs.map(syncListRow),
+      h("p", { class: "empty-state", id: "sync-no-match", text: "当前筛选下没有任务" })),
+    h("p", { id: "sync-total", class: "small muted", role: "status" }));
+  updateSyncsListDom(state.syncs);
 }
 
 function setSyncText(testid, value) {
@@ -2551,6 +2608,13 @@ function canPatchSyncsList(beforeItems, freshItems) {
 function updateSyncsListDom(items) {
   for (const item of items) {
     const lag = item.lag || {};
+    const key = "sync-card-" + item.id;
+    setSyncText("open-sync-" + item.id, item.name || item.id);
+    const link = document.querySelector(`[data-testid="open-sync-${item.id}"]`);
+    link.setAttribute("aria-label", "打开同步 " + (item.name || item.id));
+    setSyncText(key + "-source", (item.table || "未选表") + " · " + syncModeLabel(item.mode));
+    setSyncText(key + "-worker", item.workerId || "未选 Worker");
+    setSyncText(key + "-phase", syncPhaseLabel(item.phase));
     setSyncText(`sync-card-${item.id}-status`, syncStatusLabel(item.status));
     const statusBadge = document.querySelector(`[data-testid="sync-card-${item.id}-status"]`);
     if (statusBadge) {
@@ -2560,7 +2624,8 @@ function updateSyncsListDom(items) {
     const pendingBadge = document.querySelector(`[data-testid="sync-card-${item.id}-pending"]`);
     if (pendingBadge) pendingBadge.classList.toggle("hidden", !item.pendingOutput);
     setSyncText(`sync-card-${item.id}-summary`, syncListItemSummary(item));
-    setSyncBadge(`sync-card-${item.id}-lag-badge`, `延迟：${syncLagLabel(lag.state)}`, syncLagTone(lag.state));
+    const latency = lag.endToEndLagMs == null ? syncLagLabel(lag.state) : formatDuration(lag.endToEndLagMs);
+    setSyncBadge(key + "-lag-badge", latency, syncLagTone(lag.state));
     const backlog = document.querySelector(`[data-testid="sync-card-${item.id}-backlog"]`);
     if (backlog) {
       const count = lag.backlogChanges ?? 0;
@@ -2570,6 +2635,7 @@ function updateSyncsListDom(items) {
     }
     setSyncText(`sync-card-${item.id}-updated`, `更新于 ${formatTime(item.updatedAtMs)}`);
   }
+  applySyncFilter();
 }
 
 function syncStepper(record, current) {
@@ -3247,8 +3313,6 @@ window.addEventListener("hashchange", onRoute);
 window.addEventListener("beforeunload", (event) => {
   if (state.dirty) { event.preventDefault(); event.returnValue = ""; }
 });
-let savedTheme = "teal";
-try { savedTheme = localStorage.getItem("flowra-studio-theme") || "teal"; } catch { /* storage may be unavailable */ }
-applyMaterialTheme(savedTheme);
-document.getElementById("theme-toggle")?.addEventListener("click", cycleMaterialTheme);
+initAppearance();
+
 init();

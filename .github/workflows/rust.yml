@@ -11,7 +11,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,6 +26,11 @@ jobs:
           CARGO_TOOLCHAIN: stable
       - if: runner.os == 'Windows'
         run: cargo +stable test --locked --workspace
+        env:
+          # Windows runner process startup is slower than local development.
+          # Keep the existing 5s per-event assertions and serialize libtest so
+          # concurrent Coordinator/Worker clusters do not starve each other.
+          RUST_TEST_THREADS: "1"
       - name: Test in a delegated cgroup v2 subtree
         if: runner.os == 'Linux'
         shell: bash

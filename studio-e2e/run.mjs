@@ -408,17 +408,33 @@ async function main() {
     assert((await page.getByTestId("field-column").inputValue()) === "name", "reopening from drafts lost the saved column");
     assert((await page.getByTestId("version-select").inputValue()) === "0.2.0", "reopening from drafts lost the pinned version");
 
-    // Material You tonal palettes are switchable and persisted locally.
-    assert((await page.locator("html").getAttribute("data-theme")) === "teal", "default Material You palette missing");
+    // All three existing palette keys and the new default survive a full cycle.
+    const html = page.locator("html");
+    assert(await html.getAttribute("data-theme") === "indigo", "default indigo missing");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.locator('html[data-mode="dark"]').waitFor();
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.locator('html[data-mode="light"]').waitFor();
+    await page.locator("#mode-toggle").click();
+    await page.locator("#panel-toggle").press("Enter");
+    assert(await page.locator("[data-nav=builder]").getAttribute("aria-current") === "page", "missing current route");
+    await shot("16-dark-collapsed.png");
     await page.getByTestId("theme-toggle").click();
-    assert((await page.locator("html").getAttribute("data-theme")) === "iris", "Material You theme toggle did not advance");
+    assert(await html.getAttribute("data-theme") === "iris", "iris missing");
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("node-panel").waitFor({ state: "visible" });
-    assert((await page.locator("html").getAttribute("data-theme")) === "iris", "selected Material You palette was not persisted");
+    assert(await html.getAttribute("data-theme") === "iris", "selected palette was not persisted");
+    assert(await html.getAttribute("data-mode") === "dark", "dark mode was not persisted");
+    assert(await page.locator("#panel-toggle").getAttribute("aria-expanded") === "false", "sidebar was not persisted");
+    await page.locator("#panel-toggle").click();
+    await page.locator("#mode-toggle").click();
     await page.getByTestId("theme-toggle").click();
-    assert((await page.locator("html").getAttribute("data-theme")) === "amber", "third Material You palette missing");
+    assert(await html.getAttribute("data-theme") === "amber", "amber missing");
     await page.getByTestId("theme-toggle").click();
-    assert((await page.locator("html").getAttribute("data-theme")) === "teal", "Material You palette cycle did not return to teal");
+    assert(await html.getAttribute("data-theme") === "teal", "teal missing");
+    await page.getByTestId("theme-toggle").click();
+    assert(await html.getAttribute("data-theme") === "indigo", "palette cycle did not return to indigo");
+    await page.locator("#toast").waitFor({ state: "hidden" });
 
     await shot("08-editor.png");
     const field = (key) => page.getByTestId("policy-" + key);
@@ -526,8 +542,10 @@ async function main() {
     assert(await page.locator(".picker").evaluate((el) => !el.open || el.querySelector("summary").offsetHeight > 0), "mobile picker not usable");
     await page.setViewportSize({width:1024,height:768});
     await page.getByTestId("theme-toggle").click();
+    await page.locator("#toast").waitFor({ state: "hidden" });
     await shot("14-tablet-amber.png");
     await page.setViewportSize({width:1440,height:900});
+    await page.getByTestId("theme-toggle").click();
     await page.getByTestId("theme-toggle").click();
     await page.locator(".brand").click();
     await page.getByTestId("no-draft").waitFor();

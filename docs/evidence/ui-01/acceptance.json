@@ -1,0 +1,180 @@
+{
+  "task": "UI-01",
+  "title": "Studio 前端视觉重构（Linear / shadcn 风格）",
+  "date": "2026-12-25",
+  "status": "local_dev_verified_remote_ci_stabilization_pushed",
+  "base": "afda9d7",
+  "branch": "codex/studio-linear-ui",
+  "scope": {
+    "changed": [
+      "studio/app.css",
+      "studio/app.js",
+      "studio/index.html",
+      "studio-e2e/run.mjs",
+      "studio-e2e/p06.mjs",
+      "AGENTS.md",
+      "README.md",
+      "README.en.md",
+      "docs/studio.md",
+      "docs/troubleshooting.md",
+      "docs/f06.md",
+      "docs/ui-01.md",
+      "docs/evidence/ui-01/"
+    ],
+    "unchanged": [
+      "crates/",
+      "management HTTP API and routes",
+      "scheduling and resource placement",
+      "permission checks and write gating",
+      "sync/checkpoint/pending-output/retry/calibration logic",
+      "storage schema and protocol versions"
+    ]
+  },
+  "design": {
+    "direction": "Linear compact tool UI + shadcn/ui neutral tokens",
+    "default_theme": "indigo",
+    "accent_themes": ["indigo", "iris", "amber", "teal"],
+    "modes": ["light", "dark"],
+    "icons": "lucide-static@1.96.0 inline SVG symbol subset, ISC/MIT, bundled locally",
+    "external_runtime_requests": false,
+    "frontend_build_step": false
+  },
+  "environment": {
+    "os": "Windows 11 host + WSL2 Ubuntu delegated test service",
+    "node": "v24.22.0",
+    "npm": "11.19.1",
+    "playwright": "1.60.0",
+    "chromium": "Playwright 1.60.0 Chromium (Windows e2e); host Chrome (WSL P06 e2e)",
+    "cargo": "1.98.0",
+    "rustc": "1.98.0"
+  },
+  "checks": {
+    "cargo_fmt_check": "pass",
+    "cargo_clippy_strict": "pass",
+    "cargo_build_workspace_bins_examples": "pass",
+    "cargo_test_workspace": {
+      "result": "pass",
+      "suites": 48,
+      "passed": 261,
+      "failed": 0,
+      "ignored": 43,
+      "command": "cargo test --locked --workspace -j 2"
+    },
+    "wsl_release_build": "pass",
+    "studio_e2e_syntax_check": "pass",
+    "studio_e2e_browser_acceptance": {
+      "result": "pass",
+      "ok": true,
+      "flow": "F06a Studio browser acceptance",
+      "screenshots": 16,
+      "draftId": "draft-fc2b3f3f99b6ba8b43a77c74",
+      "previewJob": "preview-aa57b2e18a14c85178ea40389279d3ce",
+      "assertions": [
+        "default indigo theme and four-palette cycle",
+        "palette, dark mode and collapsed sidebar persist after reload",
+        "system color-scheme changes update data-mode",
+        "keyboard Enter toggles sidebar and aria-current follows route",
+        "toast hidden before clean evidence screenshots",
+        "existing validation, preview, drafts, queue, placement and reduced-motion flows remain green"
+      ]
+    },
+    "p06_wsl_real_service_browser": {
+      "result": "pass",
+      "exit_code": 0,
+      "browser": true,
+      "recovered": true,
+      "retried": true,
+      "checkpoints": 4,
+      "rows": 3,
+      "changes": 4,
+      "timeoutMs": 1500,
+      "timeoutCode": "sink_timeout",
+      "timeoutCheckpointId": 1,
+      "timeoutRetried": true,
+      "service_runtime_seconds": 89.447,
+      "service_memory_peak": "407.6M",
+      "assertions": [
+        "sync list pending filter keeps pending-output row and badge visible",
+        "running filter hides the pending row; aria-pressed tracks active filter",
+        "sync list phase summary keeps DOM focus across at least one 1.6s poll",
+        "pending detail retry button keeps DOM focus across multiple 0.7s polls",
+        "390px viewport has no horizontal overflow",
+        "original checkpoint decision retried through UI and target confirms it"
+      ]
+    },
+    "contrast_chromium_computed_styles": {
+      "result": "pass",
+      "modes": 2,
+      "themes": 4,
+      "pairs": 120,
+      "minimum_ratio": 4.94,
+      "minimum_pair": "light/indigo muted on fill",
+      "threshold": 4.5,
+      "raw": "contrast.json"
+    }
+  },
+  "remote_ci": {
+    "implementation_commit": "fa6fcbbe88a777bd6b4e8664dccddfeb1afb5c6b",
+    "pull_request_run": {
+      "id": 51735630447,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51735630447",
+      "result": "success",
+      "jobs": 10
+    },
+    "push_run": {
+      "id": 51735599282,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51735599282",
+      "attempt_1": {
+        "result": "failure",
+        "jobs_succeeded": 9,
+        "windows_test_result": "47 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out",
+        "failed": [
+          "control::scheduling::priority_runs_higher_first_and_never_preempts_a_running_job",
+          "control::studio::scheduling_snapshots_and_permissions",
+          "control::two_workers_renew_and_reconnect_after_coordinator_loss",
+          "control::studio::preview_runs_on_matching_worker_and_waits_for_recovery"
+        ]
+      },
+      "attempt_2": {
+        "result": "failure",
+        "windows_test_result": "49 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out",
+        "failed": [
+          "control::scheduling::priority_runs_higher_first_and_never_preempts_a_running_job",
+          "control::studio::catalog_resources_and_drafts_keep_configuration"
+        ],
+        "timeouts": "missing process event: Timeout at crates/flowra/tests/processes.rs:84"
+      }
+    },
+    "stabilization": {
+      "cause": "Windows runner process startup contention in pre-existing multi-process integration tests; failures varied between attempts and the same commit passed the pull_request run",
+      "change": "Windows check job sets RUST_TEST_THREADS=1 explicitly and runs-on matrix job timeout-minutes increased from 15 to 25; assertions and 5s per-event timeout unchanged",
+      "ci_result": "see https://github.com/dabaicai001/flowra/pull/35/checks"
+    }
+  },
+  "notes": [
+    "First cargo test attempt ran concurrently with browser jobs and hit Windows pagefile exhaustion (failed to mmap rlib, os error 1455), yielding invalid metadata errors rather than a test failure. After browser jobs exited, the same workspace test with -j 2 passed 261/0/43.",
+    "F07 and F13 full browser suites were not rerun for this UI-only change; their permission/write logic was not modified.",
+    "Remote CI status for the stabilization commit is tracked in PR #35 checks; production readiness is not claimed."
+  ],
+  "screenshots": [
+    "01-builder-catalog.png",
+    "02-error-localization.png",
+    "03-validated-waiting.png",
+    "04-preview-waiting.png",
+    "05-preview-completed.png",
+    "06-cluster-nodes.png",
+    "07-drafts.png",
+    "08-editor.png",
+    "09-settings.png",
+    "10-queue.png",
+    "11-placement.png",
+    "12-actual.png",
+    "13-mobile-iris.png",
+    "14-tablet-amber.png",
+    "15-recent.png",
+    "16-dark-collapsed.png",
+    "sync-tasks.png",
+    "sync-pending-output.png",
+    "sync-paused-dashboard.png"
+  ]
+}

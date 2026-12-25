@@ -165,7 +165,7 @@ flowra invoke checkpoints.recover --request-id f09-recover --json <<< '{"runId":
 cargo run --locked --bin flowra-studio -- --development --config run/cluster/coordinator.json --listen 127.0.0.1:9752
 ```
 
-Studio 前端采用 **Material You（Material 3）设计语言**：成对色彩角色与 tonal 表面、28px 大圆角卡片、pill 导航/按钮、填充式输入、Material 图标和 tonal 状态 chip；顶栏调色板按钮可在青瓷、鸢尾、琥珀三套浅色配色间切换并记住选择，规范见 [Studio 设计规范](docs/studio.md#material-you-设计语言studio-前端强制规范)。
+Studio 前端采用 **Linear / shadcn 风格设计语言**：中性灰白表面与靛蓝强调色、6–8px 圆角、可折叠侧栏、紧凑同步任务列表、随页面本地打包的 Lucide 线性图标，以及浅色/深色模式；顶栏调色板按钮可在靛蓝、鸢尾、琥珀、青瓷四套强调色间切换并记住选择，规范见 [Studio 设计规范](docs/studio.md#studio-design-system)。
 
 浏览器打开 `http://127.0.0.1:9752`。先按上文安装并启用示例插件（新装的插件版本需要在 Worker 控制台执行 `reload` 才进入执行快照）。在“编辑器”的插件目录点击插件旁的“＋”，表单会按插件 `form.fields` 自动生成；选择输入字段、保存草稿，刷新页面或在“草稿”页重新打开后配置与固定版本保持不变。示例输入可编辑，校验出错会在对应字段显示错误码与 JSON Pointer 路径；“运行预览”只接受已启用的数据源/转换算子，输入记录最多 100 条，经调度在匹配 Worker 上执行，不创建写入端、不修改目标。若 Worker 尚未注册该插件版本，页面会保持等待并给出恢复指引；在 Worker 的 `reload` 后同一预览作业自动完成，结果显示在预览表中。目录版本切换会先提示字段变化并要求确认，旧作业仍保持原版本。草稿写入使用 `expectedRevision` 防止覆盖并发修改。接口、边界、回滚与验证见 [F06 Studio 指南](docs/f06.md)；AI/脚本可用 `flowra invoke drafts.save`、`flowra invoke jobs.preview` 与 `flowra resources get draft` 读写同一份数据。
 
