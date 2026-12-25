@@ -91,23 +91,31 @@ impl Store {
                 Ok(jobs)
             }
             Backend::Shared(shared) => {
-                let records = shared
-                    .list_records(
-                        ACTIVE_SCOPE,
-                        "",
-                        RecordOrder::OrdinalAscending,
-                        (limit + 1) as u32,
-                        0,
-                    )
-                    .map_err(|_| "cannot read active jobs")?;
                 let mut jobs = Vec::new();
-                for record in records {
-                    let id = record.key.as_str();
-                    let job = decode_value(id, record.value)?;
-                    if job.phase.is_terminal() || jobs.len() == limit {
-                        return Err("invalid active job or capacity below stored jobs");
+                loop {
+                    // One extra row detects a capacity reduction even when
+                    // the saved queue fills an exact number of store pages.
+                    let page = (limit - jobs.len() + 1).min(flowra_store::MAX_RECORD_PAGE as usize);
+                    let records = shared
+                        .list_records(
+                            ACTIVE_SCOPE,
+                            "",
+                            RecordOrder::OrdinalAscending,
+                            page as u32,
+                            jobs.len() as u64,
+                        )
+                        .map_err(|_| "cannot read active jobs")?;
+                    let count = records.len();
+                    for record in records {
+                        let job = decode_value(&record.key, record.value)?;
+                        if job.phase.is_terminal() || jobs.len() == limit {
+                            return Err("invalid active job or capacity below stored jobs");
+                        }
+                        jobs.push(job);
                     }
-                    jobs.push(job);
+                    if count < page {
+                        break;
+                    }
                 }
                 Ok(jobs)
             }

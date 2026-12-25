@@ -624,6 +624,7 @@ fn preflight_json(info: &Preflight) -> Json {
     json!({
         "server": info.server_uuid,
         "version": info.version,
+        "rowImage": info.row_image,
         "rowMetadata": info.row_metadata,
         "checksum": info.checksum,
         "lowerCaseTableNames": info.lower_case_table_names,

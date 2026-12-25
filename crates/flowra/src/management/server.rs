@@ -816,6 +816,7 @@ fn checkpoint_failure(error: EngineError) -> ApiError {
         "stale_generation"
         | "generation_mismatch"
         | "run_conflict"
+        | "sync_checkpoint_managed"
         | "checkpoint_in_progress"
         | "outputs_pending"
         | "checkpoint_incomplete"

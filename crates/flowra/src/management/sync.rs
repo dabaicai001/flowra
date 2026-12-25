@@ -1,7 +1,7 @@
 //! F13 persistent sync tasks: five-step wizard state, batch orchestration,
 //! progress/lag, pause/resume, guarded calibration and diagnostics.
 //!
-//! The management thread owns the SQLite connection and drives sync tasks in
+//! The management thread owns the store and drives sync tasks in
 //! short ticks. All data movement still happens in scheduled Worker plugin
 //! jobs; this module only submits jobs, records their bounded results and
 //! decides the next control step.
@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod checkpoint;
 
 const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
 const MIN_POLL_INTERVAL_MS: u64 = 100;
@@ -328,6 +330,8 @@ struct CalibrationRecord {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SyncRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<checkpoint::Cursor>,
     generation: u64,
     snapshot_id: String,
     attempt: u64,
@@ -351,6 +355,7 @@ struct SyncRun {
 impl SyncRun {
     fn initial(sync_id: &str) -> Self {
         Self {
+            checkpoint: None,
             generation: 1,
             snapshot_id: format!("{sync_id}-g1"),
             attempt: 0,
@@ -387,6 +392,8 @@ struct HistoryEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SyncRecord {
+    #[serde(skip)]
+    storage_revision: std::cell::Cell<Option<u64>>,
     id: String,
     name: String,
     revision: u64,
@@ -412,6 +419,7 @@ struct SyncRecord {
 impl SyncRecord {
     fn new(id: &str, identity: &str, now_ms: u64) -> Self {
         let mut record = Self {
+            storage_revision: Default::default(),
             id: id.to_owned(),
             name: id.to_owned(),
             revision: 0,
@@ -462,24 +470,37 @@ impl SyncRecord {
 // Persistence
 // ---------------------------------------------------------------------------
 
+fn decode_record((value, revision): (Value, Option<u64>)) -> Result<SyncRecord, &'static str> {
+    let record: SyncRecord = serde_json::from_value(value).map_err(|_| "sync_store_corrupt")?;
+    record.storage_revision.set(revision);
+    Ok(record)
+}
+
 fn load_record(store: &Store, id: &str) -> Result<Option<SyncRecord>, &'static str> {
-    store
-        .sync_record(id)?
-        .map(|value| serde_json::from_value(value).map_err(|_| "sync_store_corrupt"))
-        .transpose()
+    store.sync_record(id)?.map(decode_record).transpose()
 }
 
 fn load_all(store: &Store) -> Result<Vec<SyncRecord>, &'static str> {
     store
         .sync_records()?
         .into_iter()
-        .map(|value| serde_json::from_value(value).map_err(|_| "sync_store_corrupt"))
+        .map(decode_record)
         .collect()
 }
 
 fn store_record(store: &Store, record: &SyncRecord) -> Result<(), &'static str> {
+    store_transition(store, record, None)
+}
+
+fn store_transition(
+    store: &Store,
+    record: &SyncRecord,
+    checkpoint: Option<flowra_store::RecordMutation>,
+) -> Result<(), &'static str> {
     let value = serde_json::to_value(record).map_err(|_| "sync_encode_error")?;
-    store.save_sync_record(&value)
+    let revision = store.save_sync_record(&value, record.storage_revision.get(), checkpoint)?;
+    record.storage_revision.set(revision);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1159,6 +1180,7 @@ fn progress_view(record: &SyncRecord) -> Value {
     let applied = &run.applied;
     json!({
         "phase": phase_of(record),
+        "checkpoint": run.checkpoint,
         "activeStep": run.active_step,
         "activeJobId": run.active_job_id,
         "generation": run.generation,
@@ -1422,6 +1444,13 @@ fn diagnostics_view(runtime: &Runtime, record: &SyncRecord) -> Value {
                 })
                 .unwrap_or_else(|| "尚未取得".into());
             let (message, actions) = match code {
+                _ if record.runtime.checkpoint.is_some() && record.runtime.pending.is_some() => (
+                    format!("已持久化提交决议，目标确认未完成（{code}）。保留原批次，禁止校准。"),
+                    json!([
+                        {"id":"inspect_job","title":"检查目标作业和共享批次","jobId":job_id},
+                        {"id":"resume","title":"修复后按原决议重试"}
+                    ]),
+                ),
                 "binlog_gap" => (
                     format!(
                         "源 binlog 日志已过期或缺失，受影响表 {table}；最后有效源位置 {position}。同步没有跳到最新位点，也没有继续写入。"
@@ -1870,9 +1899,9 @@ fn check_plugin(
         return Err(ApiError::invalid("plugin_disabled").path(path));
     }
     let valid = if source {
-        record.manifest.process_source()
+        record.manifest.process_source() || record.manifest.native_source()
     } else {
-        record.manifest.process_sink()
+        record.manifest.process_sink() || record.manifest.native_sink()
     };
     if !valid {
         return Err(ApiError::invalid("unsupported_sync_plugin").path(path));
@@ -1987,8 +2016,13 @@ pub(crate) fn test_connections(
         .target
         .clone()
         .ok_or_else(|| required_field("/target"))?;
-    check_plugin(runtime, &source, "/source/plugin", true)?;
-    check_plugin(runtime, &target, "/target/plugin", false)?;
+    let src = check_plugin(runtime, &source, "/source/plugin", true)?;
+    let dst = check_plugin(runtime, &target, "/target/plugin", false)?;
+    checkpoint::native_pair(
+        store,
+        src.manifest.native_source(),
+        dst.manifest.native_sink(),
+    )?;
     let source_payload = RunPayload {
         operation: Some("discover".into()),
         config: source_base_config(&record),
@@ -2238,6 +2272,11 @@ pub(crate) fn start(
         .ok_or_else(|| required_field("/target"))?;
     let source_record = check_plugin(runtime, &source, "/source/plugin", true)?;
     let target_record = check_plugin(runtime, &target, "/target/plugin", false)?;
+    let native = checkpoint::native_pair(
+        store,
+        source_record.manifest.native_source(),
+        target_record.manifest.native_sink(),
+    )?;
     if let Some(source) = record.source.as_mut() {
         source.plugin.digest = Some(source_record.artifact.digest.clone());
     }
@@ -2247,6 +2286,9 @@ pub(crate) fn start(
     let now = unix_ms();
     record.status = SyncStatus::Running;
     record.runtime = SyncRun::initial(&record.id);
+    if native {
+        record.runtime.checkpoint = Some(checkpoint::Cursor::new(&record));
+    }
     record.runtime.next_poll_at_ms = Some(now);
     record.updated_at_ms = now;
     record.history_push(
@@ -2313,8 +2355,13 @@ pub(crate) fn resume(
         .map_err(|_| store_error())?
         .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
     match record.status {
-        SyncStatus::Paused | SyncStatus::Pausing => {
+        SyncStatus::Failed if record.runtime.checkpoint.is_none() => {
+            return Err(ApiError::conflict("sync_failed")
+                .message("同步已失败；请按诊断修复后预览并确认校准。"));
+        }
+        SyncStatus::Paused | SyncStatus::Pausing | SyncStatus::Failed => {
             let now = unix_ms();
+            record.runtime.last_error = None;
             record.status = SyncStatus::Running;
             record.runtime.pause_requested = false;
             record.runtime.next_poll_at_ms = Some(now);
@@ -2327,10 +2374,6 @@ pub(crate) fn resume(
         SyncStatus::Completed => {
             return Err(ApiError::conflict("sync_completed").message("同步已完成，无需恢复。"));
         }
-        SyncStatus::Failed => {
-            return Err(ApiError::conflict("sync_failed")
-                .message("同步已失败；请按诊断修复后预览并确认校准。"));
-        }
         SyncStatus::Draft => {
             return Err(ApiError::invalid("sync_not_started").message("同步尚未启动。"));
         }
@@ -2342,6 +2385,11 @@ pub(crate) fn resume(
 }
 
 fn calibratable(record: &SyncRecord) -> Result<(), ApiError> {
+    if record.runtime.checkpoint.is_some() && record.runtime.pending.is_some() {
+        return Err(
+            ApiError::conflict("outputs_pending").message("必须先按原决议完成目标提交并确认。")
+        );
+    }
     match record.status {
         SyncStatus::Paused | SyncStatus::Failed => Ok(()),
         SyncStatus::Running => {
@@ -2446,7 +2494,9 @@ pub(crate) fn calibrate(
         }
         list
     };
+    let native = record.runtime.checkpoint.is_some();
     record.runtime = SyncRun {
+        checkpoint: None,
         generation: next_generation,
         snapshot_id: format!("{}-g{next_generation}", record.id),
         attempt: record.runtime.attempt,
@@ -2468,6 +2518,9 @@ pub(crate) fn calibrate(
             ..LagStats::default()
         },
     };
+    if native {
+        record.runtime.checkpoint = Some(checkpoint::Cursor::new(&record));
+    }
     record.status = SyncStatus::Running;
     record.updated_at_ms = now;
     record.history_push(
@@ -2597,6 +2650,9 @@ fn schedule_next(
         return Ok(());
     }
     if let Some(pending) = record.runtime.pending.clone() {
+        if record.runtime.checkpoint.is_some() {
+            checkpoint::verify_pending(store, record).map_err(ApiError::failed)?;
+        }
         let run = build_sink_submit(runtime, record, &pending)?;
         let step = match pending.kind {
             BatchKind::Base => ActiveStep::SinkBase,
@@ -2647,6 +2703,30 @@ fn submit_next(
     run: crate::plugin::PluginRun,
     now: u64,
 ) -> Result<(), ApiError> {
+    let endpoint = if step.is_source() {
+        &record.source
+    } else {
+        &record.target
+    };
+    if endpoint.as_ref().and_then(|e| e.plugin.digest.as_ref()) != Some(&run.plugin.digest) {
+        return Err(ApiError::conflict("artifact_mismatch"));
+    }
+    let endpoint = endpoint
+        .as_ref()
+        .ok_or_else(|| ApiError::failed("sync_endpoint_missing"))?;
+    let plugin = check_plugin(
+        runtime,
+        endpoint,
+        if step.is_source() {
+            "/source/plugin"
+        } else {
+            "/target/plugin"
+        },
+        step.is_source(),
+    )?;
+    if plugin.manifest.native_plugin() != record.runtime.checkpoint.is_some() {
+        return Err(ApiError::conflict("sync_checkpoint_mismatch"));
+    }
     record.runtime.attempt = record.runtime.attempt.saturating_add(1);
     let attempt = record.runtime.attempt;
     let job_id = job_id_for(record, attempt, step);
@@ -2946,6 +3026,7 @@ fn tick_running(
         return Ok(());
     }
     let mut dirty = false;
+    let mut checkpoint_write = None;
     if let Some(active_step) = record.runtime.active_step
         && let Some(job_id) = record.runtime.active_job_id.clone()
     {
@@ -2968,7 +3049,18 @@ fn tick_running(
                     let result = event.get("result").cloned().unwrap_or(Value::Null);
                     record.runtime.active_job_id = None;
                     record.runtime.active_step = None;
-                    let outcome = if active_step.is_source() {
+                    let outcome = if record.runtime.checkpoint.is_some() {
+                        checkpoint::complete(store, record, active_step, &result, now)
+                            .map(|commit| checkpoint_write = Some(commit.mutation))
+                            .map_err(|code| SyncError {
+                                code,
+                                path: None,
+                                message: Some("检查点验证失败，已停止推进。".into()),
+                                job_id: Some(job_id.clone()),
+                                step: Some(active_step.code().to_owned()),
+                                at_ms: now,
+                            })
+                    } else if active_step.is_source() {
                         match process_source_result(record, active_step, &result, now) {
                             Ok(()) => Ok(()),
                             Err(code) => Err(SyncError {
@@ -3026,7 +3118,7 @@ fn tick_running(
     }
     if dirty {
         record.updated_at_ms = now;
-        store_record(store, record).map_err(|_| store_error())?;
+        store_transition(store, record, checkpoint_write).map_err(|_| store_error())?;
     }
     if record.status == SyncStatus::Failed {
         return Ok(());
@@ -3110,6 +3202,181 @@ mod tests {
         record.target = Some(endpoint("writer"));
         record.table = Some("orders".into());
         record
+    }
+
+    fn native_record(store: &Store) -> SyncRecord {
+        let mut record = draft();
+        record.source.as_mut().unwrap().plugin.digest = Some("a".repeat(64));
+        record.target.as_mut().unwrap().plugin.digest = Some("b".repeat(64));
+        record.status = SyncStatus::Running;
+        record.runtime.checkpoint = Some(checkpoint::Cursor::new(&record));
+        store_record(store, &record).unwrap();
+        record
+    }
+
+    fn snapshot(n: u64) -> Value {
+        json!({"snapshot":{
+            "handle":format!("{n:032x}"),"parent":(n>1).then(||format!("{:032x}",n-1)),
+            "snapshotId":"orders-sync-g1","table":"orders","position":{"offset":n},
+            "base":{"rowCount":2},"changes":1,"transactions":1,
+        }})
+    }
+
+    fn receipt(n: u64) -> Value {
+        json!({"sink":{"table":"orders","seq":n,"applied":false,"alreadyApplied":true,
+            "handle":format!("{n:032x}"),"parent":(n>1).then(||format!("{:032x}",n-1))}})
+    }
+
+    #[test]
+    fn native_sync_requires_two_native_plugins_and_shared_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("local.sqlite")).unwrap();
+        assert!(checkpoint::native_pair(&store, true, true).is_err());
+        assert!(checkpoint::native_pair(&store, true, false).is_err());
+        assert!(checkpoint::native_pair(&store, false, true).is_err());
+        assert!(matches!(
+            checkpoint::native_pair(&store, false, false),
+            Ok(false)
+        ));
+    }
+
+    #[test]
+    fn sync_decision_and_ack_survive_lost_replies_and_reject_stale_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = crate::storage::test_support::memory_backend();
+        let open = || Store::open_shared(backend.clone(), Some(dir.path())).unwrap();
+        let mut store = open();
+        let mut record = native_record(&store);
+        let mut stale = record.clone();
+        let run = "sync-orders-sync-g1";
+        let decision = checkpoint::complete(
+            &store,
+            &mut record,
+            ActiveStep::SourceBase,
+            &snapshot(1),
+            101,
+        )
+        .unwrap();
+        assert!(checkpoint::verify_pending(&store, &record).is_err());
+        assert!(store.checkpoints().unwrap().run_detail(run).is_err());
+        // Simulate a competing write before the decision. Neither half may persist.
+        store_record(&store, &stale).unwrap();
+        assert!(store_transition(&store, &record, Some(decision.mutation)).is_err());
+        assert!(store.checkpoints().unwrap().run_detail(run).is_err());
+        let decision = checkpoint::complete(
+            &store,
+            &mut stale,
+            ActiveStep::SourceBase,
+            &snapshot(1),
+            102,
+        )
+        .unwrap();
+        store_transition(&store, &stale, Some(decision.mutation)).unwrap();
+        store = open();
+        let mut restored = load_record(&store, &record.id).unwrap().unwrap();
+        checkpoint::verify_pending(&store, &restored).unwrap();
+        restored.status = SyncStatus::Failed;
+        assert!(calibratable(&restored).is_err());
+        let cp = store.checkpoints_mut().unwrap();
+        assert_eq!(
+            cp.recover(run, 103).unwrap_err().code,
+            "sync_checkpoint_managed"
+        );
+        let detail = cp.checkpoint_detail(run, 1).unwrap();
+        let handle = detail["outputHandles"][0]["handleId"].as_str().unwrap();
+        assert_eq!(
+            cp.ack_output(run, 1, handle, "committed", 103)
+                .unwrap_err()
+                .code,
+            "sync_checkpoint_managed"
+        );
+        assert_eq!(detail["decision"], "commit");
+        let mut changed = restored.clone();
+        changed.target.as_mut().unwrap().plugin.digest = Some("c".repeat(64));
+        assert!(checkpoint::verify_pending(&store, &changed).is_err());
+        let mut wrong = receipt(1);
+        wrong["sink"]["handle"] = json!("wrong");
+        assert!(
+            checkpoint::complete(&store, &mut restored, ActiveStep::SinkBase, &wrong, 104).is_err()
+        );
+        assert_eq!(restored.runtime.applied.seq, 0);
+        let ack = checkpoint::complete(
+            &store,
+            &mut restored,
+            ActiveStep::SinkBase,
+            &receipt(1),
+            105,
+        )
+        .unwrap();
+        let duplicate =
+            checkpoint::complete(&store, &mut stale, ActiveStep::SinkBase, &receipt(1), 105)
+                .unwrap();
+        store_transition(&store, &restored, Some(ack.mutation)).unwrap();
+        assert!(store_transition(&store, &stale, Some(duplicate.mutation)).is_err());
+        let persisted = load_record(&open(), &record.id).unwrap().unwrap();
+        assert_eq!(persisted.runtime.applied.batches, 1);
+        assert!(persisted.runtime.pending.is_none());
+        assert_eq!(
+            store.checkpoints().unwrap().run_detail(run).unwrap()["pendingOutputHandles"],
+            0
+        );
+    }
+
+    #[test]
+    fn sync_rejects_bad_positions_and_bounds_acknowledged_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_shared(
+            crate::storage::test_support::memory_backend(),
+            Some(dir.path()),
+        )
+        .unwrap();
+        let mut record = native_record(&store);
+        for position in [Value::Null, json!({}), json!({"large":"x".repeat(2049)})] {
+            let mut bad = snapshot(1);
+            bad["snapshot"]["position"] = position;
+            assert!(
+                checkpoint::complete(&store, &mut record, ActiveStep::SourceBase, &bad, 1).is_err()
+            );
+            assert!(record.runtime.source_handle.is_none());
+        }
+        for n in 1..=24 {
+            let source = if n == 1 {
+                ActiveStep::SourceBase
+            } else {
+                ActiveStep::SourceIncremental
+            };
+            let sink = if n == 1 {
+                ActiveStep::SinkBase
+            } else {
+                ActiveStep::SinkIncremental
+            };
+            let commit =
+                checkpoint::complete(&store, &mut record, source, &snapshot(n), n * 2).unwrap();
+            store_transition(&store, &record, Some(commit.mutation)).unwrap();
+            checkpoint::verify_pending(&store, &record).unwrap();
+            let ack =
+                checkpoint::complete(&store, &mut record, sink, &receipt(n), n * 2 + 1).unwrap();
+            store_transition(&store, &record, Some(ack.mutation)).unwrap();
+        }
+        let cp = store.checkpoints().unwrap();
+        let run = "sync-orders-sync-g1";
+        assert_eq!(cp.run_detail(run).unwrap()["checkpointCount"], 8);
+        assert!(cp.checkpoint_detail(run, 16).is_err());
+        assert_eq!(
+            cp.checkpoint_detail(run, 24).unwrap()["outputHandles"][0]["state"],
+            "committed"
+        );
+        assert!(
+            checkpoint::complete(
+                &store,
+                &mut record,
+                ActiveStep::SourceIncremental,
+                &snapshot(26),
+                51
+            )
+            .is_err()
+        );
+        assert_eq!(record.runtime.applied.seq, 24);
     }
 
     fn with_checks(record: &mut SyncRecord, source_schema: Value, target_columns: Value) {

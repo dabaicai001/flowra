@@ -38,7 +38,7 @@ def load_fixture():
 p04 = load_fixture()
 
 
-def with_services(scenario) -> None:
+def with_services(scenario, *, expose_test_sql=False) -> None:
     if os.name == "nt":
         raise SystemExit("run this script in WSL/Linux where Docker is available")
     if p04.BIN != BIN:
@@ -243,7 +243,20 @@ def with_services(scenario) -> None:
                     "FLOWRA_P05_BENCH_PROFILE_FILE": str(workspace / "bench_profiles.json"),
                 }
             )
-        scenario(env)
+        if expose_test_sql:
+            def sql(side, statement):
+                server = {"source": source_mysql, "target": target_mysql}[side]
+                result = p04.run(
+                    ["docker", "exec", "-i", "-e", "MYSQL_PWD", server.name,
+                     "mysql", "-uroot", "-NB", "flowra_p05"],
+                    input_data=statement.encode(),
+                    env=dict(os.environ, MYSQL_PWD=root_password),
+                )
+                return result.stdout.decode().strip()
+
+            scenario(env, sql)
+        else:
+            scenario(env)
     finally:
         for service in reversed(services):
             service.remove()

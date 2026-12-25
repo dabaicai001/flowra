@@ -1372,11 +1372,15 @@ impl Store {
         Ok((items, has_more))
     }
 
-    pub fn sync_record(&self, id: &str) -> Result<Option<Value>, &'static str> {
+    pub fn shared_sync(&self) -> bool {
+        matches!(self.backend, Backend::Shared(_)) && self.checkpoints.is_some()
+    }
+
+    pub fn sync_record(&self, id: &str) -> Result<Option<(Value, Option<u64>)>, &'static str> {
         if let Backend::Shared(shared) = &self.backend {
             return shared
                 .get_record(SYNC, id)
-                .map(|record| record.map(|record| record.value))
+                .map(|record| record.map(|record| (record.value, Some(record.revision))))
                 .map_err(|_| "sync_store_error");
         }
         let db = self.local()?;
@@ -1386,18 +1390,22 @@ impl Store {
             })
             .optional()
             .map_err(|_| "sync_store_error")?;
-        text.map(|text| serde_json::from_str(&text).map_err(|_| "sync_store_corrupt"))
-            .transpose()
+        text.map(|text| {
+            serde_json::from_str(&text)
+                .map(|v| (v, None))
+                .map_err(|_| "sync_store_corrupt")
+        })
+        .transpose()
     }
 
-    pub fn sync_records(&self) -> Result<Vec<Value>, &'static str> {
+    pub fn sync_records(&self) -> Result<Vec<(Value, Option<u64>)>, &'static str> {
         if let Backend::Shared(shared) = &self.backend {
-            let mut values: Vec<Value> = list_all(shared, SYNC, "")
+            let mut values: Vec<_> = list_all(shared, SYNC, "")
                 .map_err(|_| "sync_store_error")?
                 .into_iter()
-                .map(|record| record.value)
+                .map(|record| (record.value, Some(record.revision)))
                 .collect();
-            values.sort_by(|left, right| {
+            values.sort_by(|(left, _), (right, _)| {
                 right["updatedAtMs"]
                     .as_i64()
                     .unwrap_or(0)
@@ -1421,24 +1429,38 @@ impl Store {
         let mut records = Vec::new();
         for row in rows {
             let text = row.map_err(|_| "sync_store_error")?;
-            records.push(serde_json::from_str(&text).map_err(|_| "sync_store_corrupt")?);
+            records.push((
+                serde_json::from_str(&text).map_err(|_| "sync_store_corrupt")?,
+                None,
+            ));
         }
         Ok(records)
     }
 
-    pub fn save_sync_record(&self, record: &Value) -> Result<(), &'static str> {
+    pub fn save_sync_record(
+        &self,
+        record: &Value,
+        revision: Option<u64>,
+        checkpoint: Option<RecordMutation>,
+    ) -> Result<Option<u64>, &'static str> {
         if let Backend::Shared(shared) = &self.backend {
             let id = record["id"].as_str().ok_or("sync_encode_error")?;
             let sort_key = record["updatedAtMs"].as_i64().unwrap_or(0);
+            let mut write = Self::record_write(SYNC, id, record.clone(), sort_key);
+            write.expected = revision.map_or(ExpectedRevision::Missing, ExpectedRevision::Revision);
+            let mut mutations = vec![RecordMutation::Write(write)];
+            mutations.extend(checkpoint);
             return shared
-                .mutate_records(&[RecordMutation::Write(Self::record_write(
-                    SYNC,
-                    id.to_owned(),
-                    record.clone(),
-                    sort_key,
-                ))])
-                .map(|_| ())
-                .map_err(|_| "sync_store_error");
+                .mutate_records(&mutations)
+                .map_err(|_| "sync_store_error")?
+                .into_iter()
+                .next()
+                .flatten()
+                .map(|record| Some(record.revision))
+                .ok_or("sync_store_error");
+        }
+        if checkpoint.is_some() {
+            return Err("shared_storage_required");
         }
         let db = self.local()?;
         let text = serde_json::to_string(record).map_err(|_| "sync_encode_error")?;
@@ -1459,7 +1481,7 @@ impl Store {
             ],
         )
         .map_err(|_| "sync_store_error")?;
-        Ok(())
+        Ok(None)
     }
 }
 
