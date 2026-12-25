@@ -180,6 +180,17 @@ def exercise(env, sql):
         sql("target", "CREATE TABLE ui_orders(id BIGINT PRIMARY KEY, label VARCHAR(50) NOT NULL) ENGINE=InnoDB")
         sql("source", "INSERT INTO ui_orders VALUES(1,'one'),(2,'two')")
         sql("target", "INSERT INTO ui_orders VALUES(9,'extra')")
+        for side in ("source", "target"):
+            sql(side, "CREATE TABLE snap_fault(id BIGINT PRIMARY KEY, payload VARCHAR(64) NOT NULL) ENGINE=InnoDB")
+            sql(side, "CREATE TABLE ddl_orders(id BIGINT PRIMARY KEY, label VARCHAR(40) NOT NULL) ENGINE=InnoDB")
+            sql(side, "CREATE TABLE soak_orders(id BIGINT PRIMARY KEY, label VARCHAR(64) NOT NULL) ENGINE=InnoDB")
+        sql("source", "SET SESSION cte_max_recursion_depth = 200000; "
+                      "INSERT INTO snap_fault(id, payload) WITH RECURSIVE seq(id) AS "
+                      "(SELECT 1 UNION ALL SELECT id + 1 FROM seq WHERE id < 120000) "
+                      "SELECT id, CONCAT('row-', id) FROM seq")
+        sql("source", "INSERT INTO ddl_orders VALUES(1,'one'),(2,'two'),(3,'three')")
+        sql("source", "INSERT INTO soak_orders VALUES(1,'one'),(2,'two'),(3,'three'),(4,'four'),"
+                      "(5,'five'),(50,'fifty')")
         first = start("coordinator")
         grants, plugins = [], {}
         for side in ("source", "sink"):
@@ -194,7 +205,7 @@ def exercise(env, sql):
                                permission=f"rust-{side}-v1", platform="linux-" + platform.machine()))
             cluster.ok_invoke(config, "plugins.install", {"path": str(package)})
         (root / "policy.json").write_text(json.dumps(grants))
-        start("worker-a")
+        worker = start("worker-a")
         cluster.wait_for(lambda: cluster.ok_call(config, ["resources", "list", "node"])["items"],
                          20, "Worker registration")
         invoke("save", workerId="worker-a", table="orders", pollIntervalMs=2000,
@@ -289,7 +300,7 @@ def exercise(env, sql):
         second.kill()
         second.wait(timeout=10)
         sql("target", "DROP TRIGGER lease_delay")
-        start("coordinator")
+        coordinator = start("coordinator")
         wait(lambda r: r["progress"]["incremental"]["changes"] >= 4)
         invoke("pause")
         paused = wait(lambda r: r["status"] == "paused")
@@ -307,12 +318,12 @@ def exercise(env, sql):
         # enforced by the Worker native host. A slow target trigger pushes the
         # base apply past 1.5s; the killed attempt must leave the pending
         # decision intact so resume retries exactly that batch.
-        endpoints = dict(
+        job_endpoints = dict(
             workerId="worker-a", pollIntervalMs=2000,
             source=dict(plugin=plugins["source"], config={"profile": "source"}),
             target=dict(plugin=plugins["sink"], config={"profile": "target"}))
         rejected = cluster.invoke(config, "syncs.save", dict(
-            endpoints, syncId="p06-timeout", table="timeout_orders",
+            job_endpoints, syncId="p06-timeout", table="timeout_orders",
             scheduling={"timeoutMs": 999}), expected=2)
         assert rejected["error"]["code"] == "invalid_timeout", rejected
         assert rejected["error"]["path"] == "/scheduling/timeoutMs", rejected
@@ -339,7 +350,7 @@ def exercise(env, sql):
             raise AssertionError(record["diagnostics"])
 
         saved = cluster.ok_invoke(config, "syncs.save", dict(
-            endpoints, syncId="p06-timeout", table="timeout_orders",
+            job_endpoints, syncId="p06-timeout", table="timeout_orders",
             scheduling={"timeoutMs": 1500}))
         assert saved["scheduling"]["timeoutMs"] == 1500, saved["scheduling"]
         t_invoke("test")
@@ -436,6 +447,265 @@ def exercise(env, sql):
             "WHERE sync_id = 'p06-timeout')",
         ) == timeout_ledger
 
+        # P06f: additional process/fault matrix, DDL interruption recovery and
+        # the user-approved 10-minute sustained sync gate (the >=72h gate is
+        # moved to F24 unified validation and is not claimed here).
+        def make_sync(sync_id):
+            def call(action, **params):
+                return cluster.ok_invoke(config, "syncs." + action, dict(syncId=sync_id, **params))
+
+            def fetch():
+                return read("sync", sync_id)
+
+            def wait_for(predicate, timeout=120):
+                deadline = time.time() + timeout
+                current = fetch()
+                while time.time() < deadline:
+                    current = fetch()
+                    if predicate(current):
+                        return current
+                    if current["status"] == "failed":
+                        raise AssertionError(current["progress"]["lastError"])
+                    time.sleep(0.15)
+                raise AssertionError(current["diagnostics"] if current else f"no sync {sync_id}")
+
+            return call, fetch, wait_for
+
+        def save_confirmed(call, fetch, wait_for, settings, **extra):
+            merged = dict(settings)
+            merged.update(extra)
+            call("save", **merged)
+            call("test")
+            wait_for(lambda r: all(r["checks"][side]["state"] != "pending"
+                                  for side in ("source", "target")))
+            return call("save", expectedRevision=fetch()["revision"], mapping={"confirmed": True})
+
+        # 1) Kill Coordinator while the source snapshot is blocked before any
+        # checkpoint decision exists; restart must redo the snapshot safely.
+        snap_call, snap_read, snap_wait = make_sync("p06-snap")
+        save_confirmed(snap_call, snap_read, snap_wait, job_endpoints,
+                       table="snap_fault", mode="snapshot_only", pollIntervalMs=1000)
+        locker = threading.Thread(
+            target=lambda: sql("source", "LOCK TABLES snap_fault WRITE; SELECT SLEEP(5); UNLOCK TABLES;"),
+            daemon=True,
+        )
+        locker.start()
+        time.sleep(0.6)
+        snap_call("start")
+        snap_active = snap_wait(lambda r: r["status"] == "running" and r["progress"]["generation"] == 1)
+        deadline = time.time() + 5
+        while time.time() < deadline and snap_active["progress"].get("activeStep") != "source_base":
+            snap_active = snap_read()
+            time.sleep(0.05)
+        assert snap_active["progress"].get("activeStep") == "source_base", snap_active["progress"]
+        assert snap_active["progress"]["applied"]["seq"] == 0, snap_active["progress"]
+        coordinator.kill()
+        coordinator.wait(timeout=10)
+        coordinator = start("coordinator")
+        locker.join(timeout=15)
+        snap_done = snap_wait(lambda r: r["status"] == "completed"
+                              and r["progress"]["applied"]["seq"] >= 1, timeout=120)
+        assert snap_done["progress"]["checkpoint"]["pendingOutput"] is False
+        snap_aggregate = "SELECT COUNT(*), COALESCE(SUM(id), 0) FROM snap_fault"
+        assert sql("target", snap_aggregate) == sql("source", snap_aggregate) == "120000\t7200060000"
+        assert sql(
+            "target",
+            "SELECT COUNT(*), MAX(seq) FROM _flowra_sink_batches "
+            "WHERE sink_id = CONCAT(DATABASE(), '.snap_fault')",
+        ) == "1\t1"
+
+        # 2) Source DDL during incremental sync fails safely before any target
+        # write. Adding the compatible target column and calibrating recovers
+        # through the normal persisted decision path.
+        ddl_call, ddl_read, ddl_wait = make_sync("p06-ddl")
+        ddl_settings = dict(job_endpoints)
+        ddl_settings["target"] = dict(
+            plugin=plugins["sink"],
+            config={"profile": "target", "schema_policy": "additive"},
+        )
+        save_confirmed(ddl_call, ddl_read, ddl_wait, ddl_settings,
+                       table="ddl_orders", mode="full_and_incremental", pollIntervalMs=500)
+        ddl_call("start")
+        ddl_wait(lambda r: r["progress"]["applied"]["seq"] >= 1
+                 and r["progress"]["base"]["state"] == "done")
+        sql("source", "ALTER TABLE ddl_orders ADD COLUMN extra VARCHAR(20) NULL DEFAULT NULL")
+        sql("source", "UPDATE ddl_orders SET extra = 'v' WHERE id = 1")
+        deadline = time.time() + 60
+        ddl_failed = None
+        while time.time() < deadline:
+            current = ddl_read()
+            if current["status"] == "failed":
+                ddl_failed = current
+                break
+            time.sleep(0.15)
+        assert ddl_failed is not None, ddl_read()["diagnostics"]
+        assert ddl_failed["progress"]["lastError"]["code"] == "schema_changed", ddl_failed["progress"]["lastError"]
+        extra_column = (
+            "SELECT COUNT(*) FROM information_schema.columns "
+            "WHERE table_schema = DATABASE() AND table_name = 'ddl_orders' "
+            "AND column_name = 'extra'"
+        )
+        assert sql("target", extra_column) == "0"
+        original_columns = "SELECT id,label FROM ddl_orders ORDER BY id"
+        assert sql("target", original_columns) == sql("source", original_columns)
+        sql("target", "ALTER TABLE ddl_orders ADD COLUMN extra VARCHAR(20) NULL DEFAULT NULL")
+        preview = cluster.cli(
+            config,
+            ["invoke", "syncs.calibrate", "--dry-run", "--request-id", "p06-ddl-preview-1"],
+            {"syncId": "p06-ddl"},
+        )
+        assert preview["ok"] is True, preview
+        token = preview["result"]["confirmation"]["token"]
+        assert token
+        confirmed = cluster.cli(
+            config,
+            ["invoke", "syncs.calibrate", "--confirm", token, "--request-id", "p06-ddl-calibrate-1"],
+            {"syncId": "p06-ddl"},
+        )
+        assert confirmed["ok"] is True, confirmed
+        ddl_calibrated = ddl_wait(
+            lambda r: r["progress"]["generation"] >= 2
+            and r["progress"]["applied"]["seq"] >= 2
+            and r["progress"]["base"]["state"] == "done",
+            timeout=120,
+        )
+        ddl_call("pause")
+        ddl_paused = ddl_wait(lambda r: r["status"] == "paused")
+        assert ddl_paused["progress"]["checkpoint"]["pendingOutput"] is False
+        extended_rows = "SELECT id,label,IFNULL(extra,'<null>') FROM ddl_orders ORDER BY id"
+        assert sql("target", extended_rows) == sql("source", extended_rows) == (
+            "1\tone\tv\n2\ttwo\t<null>\n3\tthree\t<null>")
+        assert ddl_calibrated["progress"]["generation"] == ddl_paused["progress"]["generation"]
+
+        # 3) User-approved 10-minute sustained sync + live faults. The 72-hour
+        # gate is deferred to F24 and is not represented as completed here.
+        soak_seconds = max(0, int(os.environ.get("FLOWRA_P06_SOAK_SECONDS", "600")))
+        soak_summary = {"enabled": soak_seconds > 0, "seconds": soak_seconds}
+        if soak_seconds > 0:
+            soak_call, soak_read, soak_wait = make_sync("p06-soak")
+            soak_settings = dict(job_endpoints)
+            soak_settings["target"] = dict(
+                plugin=plugins["sink"],
+                config={
+                    "profile": "target",
+                    "schema_policy": "block",
+                    "ledger_retention_batches": 32,
+                },
+            )
+            save_confirmed(soak_call, soak_read, soak_wait, soak_settings,
+                           table="soak_orders", mode="full_and_incremental", pollIntervalMs=1000)
+            soak_call("start")
+            soak_wait(lambda r: r["progress"]["applied"]["seq"] >= 1, timeout=60)
+            stop_writing = threading.Event()
+            writer_state = {"iterations": 0, "errors": []}
+
+            def writer():
+                n = 0
+                while not stop_writing.is_set():
+                    try:
+                        n += 1
+                        key = 1000 + n
+                        statement = (
+                            "START TRANSACTION; "
+                            f"INSERT INTO soak_orders VALUES({key}, 'v{n}'); "
+                            f"UPDATE soak_orders SET label = 'u{n}' WHERE id = {1 + (n % 5)}; "
+                            f"UPDATE soak_orders SET label = 'f{n}' WHERE id = 50; "
+                        )
+                        if n > 80:
+                            statement += f"DELETE FROM soak_orders WHERE id = {key - 80}; "
+                        statement += "COMMIT"
+                        sql("source", statement)
+                        writer_state["iterations"] = n
+                    except Exception as error:  # surfaced after the loop
+                        writer_state["errors"].append(str(error)[:200])
+                        time.sleep(0.1)
+                    time.sleep(0.25)
+
+            writer_thread = threading.Thread(target=writer, daemon=True)
+            writer_thread.start()
+            soak_started = time.monotonic()
+            kill_times = [max(5, soak_seconds // 6), max(10, (3 * soak_seconds) // 4)]
+            fault_time = max(10, soak_seconds // 2)
+            fault_done = False
+            fault_events = {"coordinatorKills": 0, "targetFaults": 0}
+            worker_peak_rss_kib = 0
+            while time.monotonic() - soak_started < soak_seconds:
+                elapsed = time.monotonic() - soak_started
+                try:
+                    status = Path(f"/proc/{worker.pid}/status").read_text()
+                    rss = int(next(line.split()[1] for line in status.splitlines()
+                                   if line.startswith("VmRSS:")))
+                    worker_peak_rss_kib = max(worker_peak_rss_kib, rss)
+                except (OSError, StopIteration, ValueError):
+                    pass
+                if kill_times and elapsed >= kill_times[0]:
+                    kill_times.pop(0)
+                    coordinator.kill()
+                    coordinator.wait(timeout=10)
+                    coordinator = start("coordinator")
+                    fault_events["coordinatorKills"] += 1
+                if not fault_done and elapsed >= fault_time:
+                    sql("target", "CREATE TRIGGER fail_soak BEFORE UPDATE ON soak_orders "
+                                  "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='soak fixture'")
+                    deadline = time.time() + 60
+                    soak_failed = None
+                    while time.time() < deadline:
+                        current = soak_read()
+                        if current["status"] == "failed" \
+                                and current["progress"]["checkpoint"]["pendingOutput"]:
+                            soak_failed = current
+                            break
+                        time.sleep(0.1)
+                    assert soak_failed is not None, soak_read()["diagnostics"]
+                    sql("target", "DROP TRIGGER fail_soak")
+                    soak_call("resume")
+                    fault_events["targetFaults"] += 1
+                    fault_done = True
+                time.sleep(0.5)
+            stop_writing.set()
+            writer_thread.join(timeout=30)
+            assert not writer_state["errors"], writer_state["errors"][:3]
+            iterations = writer_state["iterations"]
+            assert iterations >= max(10, soak_seconds // 2), iterations
+            expected_changes = 3 * min(iterations, 80) + 4 * max(iterations - 80, 0)
+            deadline = time.time() + 180
+            caught = None
+            while time.time() < deadline:
+                current = soak_read()
+                if current["progress"]["incremental"]["changes"] >= expected_changes:
+                    caught = current
+                    break
+                if current["status"] == "failed":
+                    raise AssertionError(current["progress"]["lastError"])
+                time.sleep(0.25)
+            assert caught is not None, (expected_changes, soak_read()["progress"])
+            soak_call("pause")
+            soak_paused = soak_wait(lambda r: r["status"] == "paused", timeout=60)
+            soak_rows = "SELECT id,label FROM soak_orders ORDER BY id"
+            assert sql("target", soak_rows) == sql("source", soak_rows)
+            ledger_batches, ledger_max = map(int, sql(
+                "target",
+                "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM _flowra_sink_batches "
+                "WHERE sink_id = CONCAT(DATABASE(), '.soak_orders')",
+            ).split("\t"))
+            applied_seq = soak_paused["progress"]["applied"]["seq"]
+            assert ledger_max == applied_seq and applied_seq > 30, (ledger_max, applied_seq)
+            assert ledger_batches <= 32, ledger_batches
+            assert worker_peak_rss_kib < 768 * 1024, worker_peak_rss_kib
+            soak_summary = {
+                "enabled": True,
+                "seconds": soak_seconds,
+                "iterations": iterations,
+                "expectedChanges": expected_changes,
+                "appliedChanges": caught["progress"]["incremental"]["changes"],
+                "coordinatorKills": fault_events["coordinatorKills"],
+                "targetFaults": fault_events["targetFaults"],
+                "ledgerBatches": ledger_batches,
+                "ledgerMaxSeq": ledger_max,
+                "appliedSeq": applied_seq,
+                "workerPeakRssKiB": worker_peak_rss_kib,
+            }
+
         browser = os.environ.get("FLOWRA_P06_BROWSER") == "yes"
         if browser:
             port = start_studio()
@@ -519,6 +789,8 @@ def exercise(env, sql):
                           "timeoutCheckpointId": blocked_timeout["checkpointId"], "timeoutRetried": True,
                           "staleAssignmentRejected": True, "leaseRecovered": True,
                           "targetFenceRejected": True, "fenceGenerationAdvanced": True,
+                          "snapshotKillRecovered": True, "ddlRecovered": True,
+                          "soak": soak_summary,
                           "browser": browser}))
     finally:
         for process in reversed(processes):
