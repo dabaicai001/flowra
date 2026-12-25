@@ -300,7 +300,7 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 ```
 
 4. **源 MySQL 与元数据存储必须分离**：若元数据与源共用同一 MySQL 实例/binlog 流，句柄写入自身会触发增量位点推进；P04 实测/推荐使用独立 PostgreSQL 16 或独立 MySQL 实例作为共享元数据。
-5. 原生连接器当前只支持 InnoDB 单表、单一非空整数主键与受支持标量列；增量模式拒绝生成列/外键，要求 MySQL 8.0、ROW/FULL/FULL 元数据、CRC32、未压缩/未加密 binlog；`follow_seconds` 只接受 `0`。Worker 单次分配 60 秒固定超时与大表连续追平仍归 P06/P08；`scripts/test_p04_mysql_source.py` 只能在 WSL/Linux 一次性 Docker 服务上运行，不能替代多主机生产验收。
+5. 原生连接器当前只支持 InnoDB 单表、单一非空整数主键与受支持标量列；增量模式拒绝生成列/外键，要求 MySQL 8.0、ROW/FULL/FULL 元数据、CRC32、未压缩/未加密 binlog；`follow_seconds` 只接受 `0`。Worker 单次分配时限在 P06b 起由任务 `timeoutMs` 配置（默认 60000，范围 1000–86400000）；跨批常驻会话、自动分段与大表连续追平仍归 P06/P08；`scripts/test_p04_mysql_source.py` 只能在 WSL/Linux 一次性 Docker 服务上运行，不能替代多主机生产验收。
 
 ### 5.5 Studio 进程选项
 

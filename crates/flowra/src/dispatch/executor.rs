@@ -89,6 +89,11 @@ impl Executor {
                             resources,
                         } if !crate::config::valid_id(capability) || !resources.valid()
                     )
+                    || matches!(
+                        &order.action,
+                        Action::StartPlugin { timeout_ms, .. }
+                            if !super::valid_plugin_timeout(*timeout_ms)
+                    )
             })
         {
             return Err("invalid_batch");
@@ -102,7 +107,9 @@ impl Executor {
                         resources,
                     } => self.reserve(&allocation, capability, resources),
                     Action::Start => self.start(&allocation),
-                    Action::StartPlugin { run } => self.run_plugin(&allocation, run),
+                    Action::StartPlugin { run, timeout_ms } => {
+                        self.run_plugin(&allocation, run, timeout_ms)
+                    }
                     Action::Listen { peer } => self.exchange(&allocation, peer, None),
                     Action::Send { peer, port } => self.exchange(&allocation, peer, Some(port)),
                     Action::Inspect => self
@@ -245,7 +252,7 @@ impl Executor {
 
     /// WASM returns immediately. A process source holds its reservation until
     /// Inspect observes completion, or dropping the slot cancels the child.
-    fn run_plugin(&mut self, id: &Allocation, run: PluginRun) -> Outcome {
+    fn run_plugin(&mut self, id: &Allocation, run: PluginRun, timeout_ms: u64) -> Outcome {
         let Some(slot) = self.slots.get(id) else {
             return Outcome::Failed;
         };
@@ -265,7 +272,7 @@ impl Executor {
         let limits = match NativeLimits::new(
             amount.cpu_millis,
             amount.memory_mib,
-            Duration::from_secs(60),
+            Duration::from_millis(timeout_ms),
         ) {
             Ok(limits) => limits,
             Err(error) => return self.finish_plugin(id, Err(error)),
@@ -499,6 +506,47 @@ mod tests {
         assert_eq!(
             worker.apply(vec![order(1, second)]).unwrap()[0].outcome,
             Outcome::Reserved
+        );
+    }
+
+    #[test]
+    fn plugin_start_rejects_unsupported_timeout_before_touching_slots() {
+        let mut worker = Executor::new(resources(1, 2000, 2048), None, None);
+        let run = PluginRun {
+            plugin: crate::plugin::PluginArtifact {
+                id: "org.flowra.example.normalize".into(),
+                version: "0.1.0".into(),
+                digest: "a".repeat(64),
+            },
+            operation: "transform".into(),
+            config: Value::Null,
+            input: Value::Null,
+        };
+        let order = |timeout_ms| Order {
+            allocation: Allocation {
+                run_id: "r".into(),
+                generation: 1,
+                unit: 0,
+            },
+            action: Action::StartPlugin {
+                run: run.clone(),
+                timeout_ms,
+            },
+        };
+        for timeout_ms in [0, 999, crate::dispatch::MAX_PLUGIN_TIMEOUT_MS + 1] {
+            assert_eq!(
+                worker.apply(vec![order(timeout_ms)]).unwrap_err(),
+                "invalid_batch"
+            );
+        }
+        assert_eq!(worker.health()["reserved"], json!(UnitResources::ZERO));
+        // A valid timeout alone is not authority to start without a reservation.
+        assert_eq!(
+            worker
+                .apply(vec![order(crate::dispatch::MIN_PLUGIN_TIMEOUT_MS)])
+                .unwrap()[0]
+                .outcome,
+            Outcome::Failed
         );
     }
 }

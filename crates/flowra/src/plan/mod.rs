@@ -465,6 +465,13 @@ fn validate_scheduling(scheduling: &Scheduling) -> Result<(), PlanError> {
             "scheduling algorithm id or version is not supported",
         ));
     }
+    if !crate::dispatch::valid_plugin_timeout(scheduling.timeout_ms) {
+        return Err(PlanError::new(
+            "invalid_timeout",
+            "/scheduling/timeoutMs",
+            "scheduling timeoutMs must be between 1000 and 86400000 milliseconds",
+        ));
+    }
     Ok(())
 }
 

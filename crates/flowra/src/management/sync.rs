@@ -1852,6 +1852,9 @@ pub(crate) fn save(
         if !scheduling.algorithm.valid() {
             return Err(invalid("unsupported_algorithm", "/scheduling/algorithm"));
         }
+        if !crate::dispatch::valid_plugin_timeout(scheduling.timeout_ms) {
+            return Err(invalid("invalid_timeout", "/scheduling/timeoutMs"));
+        }
         record.scheduling = scheduling;
     }
     record.scheduling.placement = effective_scheduling(&record).placement;
@@ -1978,6 +1981,7 @@ fn submit_run(
         per_unit: scheduling.per_unit,
         priority: scheduling.priority,
         algorithm: scheduling.algorithm.clone(),
+        timeout_ms: scheduling.timeout_ms,
         plugin: Some(run),
     };
     let response = runtime.execute(Command::Submit(submit))?;

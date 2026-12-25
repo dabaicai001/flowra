@@ -14,14 +14,30 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_UNITS: u8 = 8;
 pub const PROTOCOL: u16 = 3;
 pub const EXCHANGE_PROTOCOL: u16 = 4;
-pub const PLUGIN_PROTOCOL: u16 = 6;
+pub const PLUGIN_PROTOCOL: u16 = 7;
 pub const EXCHANGE: &str = "exchange";
 pub const PLUGIN: &str = crate::plugin::PLUGIN_CAPABILITY;
 pub const DEFAULT_POOL: &str = "default";
 pub const MAX_CPU_MILLIS: u32 = 1_000_000;
 pub const MAX_MEMORY_MIB: u64 = 1_048_576;
+/// Default execution limit for one plugin call (one allocation) in milliseconds.
+pub const DEFAULT_PLUGIN_TIMEOUT_MS: u64 = 60_000;
+pub const MIN_PLUGIN_TIMEOUT_MS: u64 = 1_000;
+pub const MAX_PLUGIN_TIMEOUT_MS: u64 = 86_400_000;
 const MAX_LABELS: usize = 8;
 const MAX_WORKERS: usize = 64;
+
+pub(crate) fn valid_plugin_timeout(timeout_ms: u64) -> bool {
+    (MIN_PLUGIN_TIMEOUT_MS..=MAX_PLUGIN_TIMEOUT_MS).contains(&timeout_ms)
+}
+
+fn default_plugin_timeout_ms() -> u64 {
+    DEFAULT_PLUGIN_TIMEOUT_MS
+}
+
+fn plugin_timeout_is_default(timeout_ms: &u64) -> bool {
+    *timeout_ms == DEFAULT_PLUGIN_TIMEOUT_MS
+}
 
 /// Declared capacity of one Worker. `cpu_millis` is in millicores and
 /// `memory_mib` is in MiB. Both are reservation amounts for quota accounting.
@@ -178,6 +194,13 @@ pub struct Scheduling {
     pub priority: Priority,
     #[serde(default)]
     pub algorithm: AlgorithmRef,
+    /// Wall-clock limit for one plugin call. Omitted while equal to the
+    /// default so digests written before this field existed stay valid.
+    #[serde(
+        default = "default_plugin_timeout_ms",
+        skip_serializing_if = "plugin_timeout_is_default"
+    )]
+    pub timeout_ms: u64,
 }
 
 fn default_scheduling_pool() -> String {
@@ -192,6 +215,7 @@ impl Default for Scheduling {
             per_unit: UnitResources::default(),
             priority: Priority::default(),
             algorithm: AlgorithmRef::default(),
+            timeout_ms: DEFAULT_PLUGIN_TIMEOUT_MS,
         }
     }
 }
@@ -265,6 +289,11 @@ pub enum Action {
     InspectPlugin,
     StartPlugin {
         run: PluginRun,
+        #[serde(
+            default = "default_plugin_timeout_ms",
+            skip_serializing_if = "plugin_timeout_is_default"
+        )]
+        timeout_ms: u64,
     },
     Cancel,
 }
@@ -330,6 +359,7 @@ pub fn matches_batch(orders: &[Order], receipts: &[Receipt]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn worker(slots: u8, cpu: u32, memory: u64) -> Resources {
         Resources {
@@ -451,7 +481,7 @@ mod tests {
             digest: "a".repeat(64),
         };
         node.plugins.push(plugin.clone());
-        assert_eq!(node.protocol(), 6);
+        assert_eq!(node.protocol(), PLUGIN_PROTOCOL);
         let allocation = Allocation {
             run_id: "run".into(),
             unit: 0,
@@ -475,7 +505,13 @@ mod tests {
             config: Value::Null,
             input: Value::Null,
         };
-        assert!(accepts(Action::StartPlugin { run }, Outcome::Running));
+        assert!(accepts(
+            Action::StartPlugin {
+                run,
+                timeout_ms: DEFAULT_PLUGIN_TIMEOUT_MS,
+            },
+            Outcome::Running,
+        ));
         let done = Outcome::Completed {
             result: Value::Null,
         };
@@ -496,5 +532,45 @@ mod tests {
         assert!(a.checked_sub(&b).is_none());
         assert!(b.fits(&a.checked_add(&b).unwrap()));
         assert!(!b.fits(&a));
+    }
+
+    #[test]
+    fn scheduling_timeout_defaults_without_changing_legacy_json() {
+        let legacy: Scheduling = serde_json::from_value(json!({
+            "pool": "default",
+            "placement": {"mode": "auto"},
+            "perUnit": {"slots": 1, "cpuMillis": 100, "memoryMiB": 64},
+            "priority": "normal",
+            "algorithm": {"id": "balanced", "version": "1"}
+        }))
+        .unwrap();
+        assert_eq!(legacy.timeout_ms, DEFAULT_PLUGIN_TIMEOUT_MS);
+        let encoded = serde_json::to_value(&legacy).unwrap();
+        assert!(
+            encoded.get("timeoutMs").is_none(),
+            "the default must be omitted so earlier digests stay valid"
+        );
+        let custom: Scheduling = serde_json::from_value(json!({
+            "pool": "default",
+            "timeoutMs": 120000
+        }))
+        .unwrap();
+        assert_eq!(custom.timeout_ms, 120_000);
+        assert_eq!(serde_json::to_value(&custom).unwrap()["timeoutMs"], 120_000);
+        for invalid in [
+            0,
+            MIN_PLUGIN_TIMEOUT_MS - 1,
+            MAX_PLUGIN_TIMEOUT_MS + 1,
+            u64::MAX,
+        ] {
+            assert!(!valid_plugin_timeout(invalid), "{invalid}");
+        }
+        for valid in [
+            MIN_PLUGIN_TIMEOUT_MS,
+            DEFAULT_PLUGIN_TIMEOUT_MS,
+            MAX_PLUGIN_TIMEOUT_MS,
+        ] {
+            assert!(valid_plugin_timeout(valid), "{valid}");
+        }
     }
 }

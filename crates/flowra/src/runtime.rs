@@ -302,6 +302,7 @@ impl Runtime {
             per_unit: request.per_unit,
             priority: request.priority,
             algorithm: request.algorithm,
+            timeout_ms: request.timeout_ms,
             plugin: Some(run),
         })
     }

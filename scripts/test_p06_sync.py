@@ -177,8 +177,72 @@ def exercise(env, sql):
         assert sql("target", rows) == sql("source", rows) == "1\tnew\n3\tadded\n4\tretry"
         assert sql("target", "SELECT COUNT(*),COUNT(DISTINCT handle),MAX(seq) FROM _flowra_sink_batches") == (
             "\t".join([str(head["checkpointId"])] * 3))
+
+        # P06b: per-call timeoutMs is validated and pinned in scheduling, then
+        # enforced by the Worker native host. A slow target trigger pushes the
+        # base apply past 1.5s; the killed attempt must leave the pending
+        # decision intact so resume retries exactly that batch.
+        endpoints = dict(
+            workerId="worker-a", pollIntervalMs=2000,
+            source=dict(plugin=plugins["source"], config={"profile": "source"}),
+            target=dict(plugin=plugins["sink"], config={"profile": "target"}))
+        rejected = cluster.invoke(config, "syncs.save", dict(
+            endpoints, syncId="p06-timeout", table="timeout_orders",
+            scheduling={"timeoutMs": 999}), expected=2)
+        assert rejected["error"]["code"] == "invalid_timeout", rejected
+        assert rejected["error"]["path"] == "/scheduling/timeoutMs", rejected
+
+        sql("source", "CREATE TABLE timeout_orders(id BIGINT PRIMARY KEY, label VARCHAR(50) NOT NULL) ENGINE=InnoDB")
+        sql("source", "INSERT INTO timeout_orders VALUES(1,'first')")
+        sql("target", "CREATE TABLE timeout_orders(id BIGINT PRIMARY KEY, label VARCHAR(50) NOT NULL) ENGINE=InnoDB")
+        timeout_task = {"syncId": "p06-timeout"}
+
+        def t_invoke(action, **params):
+            return cluster.ok_invoke(config, "syncs." + action, dict(timeout_task, **params))
+
+        def t_read():
+            return read("sync", timeout_task["syncId"])
+
+        def t_wait(predicate):
+            for _ in range(120):
+                record = t_read()
+                if predicate(record):
+                    return record
+                if record["status"] == "failed":
+                    raise AssertionError(record["progress"]["lastError"])
+                time.sleep(.25)
+            raise AssertionError(record["diagnostics"])
+
+        saved = cluster.ok_invoke(config, "syncs.save", dict(
+            endpoints, syncId="p06-timeout", table="timeout_orders",
+            scheduling={"timeoutMs": 1500}))
+        assert saved["scheduling"]["timeoutMs"] == 1500, saved["scheduling"]
+        t_invoke("test")
+        t_wait(lambda r: all(r["checks"][side]["state"] != "pending"
+                             for side in ("source", "target")))
+        t_invoke("save", expectedRevision=t_read()["revision"], mapping={"confirmed": True})
+        sql("target", "CREATE TRIGGER slow_timeout BEFORE INSERT ON timeout_orders "
+                      "FOR EACH ROW DO SLEEP(2)")
+        t_invoke("start")
+        timed_out = t_wait(lambda r: r["status"] == "failed")
+        assert timed_out["progress"]["lastError"]["code"] == "sink_timeout", timed_out["progress"]["lastError"]
+        blocked_timeout = timed_out["progress"]["checkpoint"]
+        assert blocked_timeout["pendingOutput"], blocked_timeout
+        assert sql("target", "SELECT COUNT(*) FROM timeout_orders") == "0"
+        sql("target", "DROP TRIGGER slow_timeout")
+        cluster.wait_for(lambda: sql("target", "SELECT COUNT(*) FROM information_schema.processlist "
+                                      "WHERE STATE='User sleep'") == "0", 20, "timed-out sink connection release")
+        t_invoke("resume")
+        t_wait(lambda r: r["progress"]["applied"]["seq"] >= 1)
+        t_invoke("pause")
+        timeout_paused = t_wait(lambda r: r["status"] == "paused")
+        assert not timeout_paused["progress"]["checkpoint"]["pendingOutput"]
+        assert sql("target", "SELECT id,label FROM timeout_orders") == "1\tfirst"
+
         print(json.dumps({"recovered": True, "retried": True, "checkpoints": head["checkpointId"], "rows": 3,
-                          "changes": paused["progress"]["incremental"]["changes"]}))
+                          "changes": paused["progress"]["incremental"]["changes"],
+                          "timeoutMs": 1500, "timeoutCode": "sink_timeout",
+                          "timeoutCheckpointId": blocked_timeout["checkpointId"], "timeoutRetried": True}))
     finally:
         for process in reversed(processes):
             if process.poll() is None:

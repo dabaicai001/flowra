@@ -2704,6 +2704,8 @@ struct RawJobSpec {
     priority: Option<Priority>,
     #[serde(default)]
     algorithm: Option<AlgorithmRef>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
 }
 
 const JOB_SPEC_KEYS: &[&str] = &[
@@ -2719,6 +2721,7 @@ const JOB_SPEC_KEYS: &[&str] = &[
     "perUnit",
     "priority",
     "algorithm",
+    "timeoutMs",
 ];
 
 fn submit_from_input(runtime: &Runtime, input: &Value) -> Result<Submit, ApiError> {
@@ -2771,6 +2774,9 @@ fn submit_from_input(runtime: &Runtime, input: &Value) -> Result<Submit, ApiErro
             per_unit: raw.per_unit.unwrap_or_default(),
             priority: raw.priority.unwrap_or_default(),
             algorithm: raw.algorithm.unwrap_or_default(),
+            timeout_ms: raw
+                .timeout_ms
+                .unwrap_or(crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS),
             plugin: Some(run),
         })
     } else {
@@ -2792,6 +2798,9 @@ fn submit_from_input(runtime: &Runtime, input: &Value) -> Result<Submit, ApiErro
             per_unit: raw.per_unit.unwrap_or_default(),
             priority: raw.priority.unwrap_or_default(),
             algorithm: raw.algorithm.unwrap_or_default(),
+            timeout_ms: raw
+                .timeout_ms
+                .unwrap_or(crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS),
             plugin: None,
         })
     }
@@ -2807,6 +2816,7 @@ fn normalized_submit(submit: &Submit) -> Value {
         "perUnit": submit.per_unit,
         "priority": submit.priority,
         "algorithm": submit.algorithm,
+        "timeoutMs": submit.timeout_ms,
         "plugin": submit.plugin.as_ref().map(|run| run.plugin.clone()),
         "operation": submit.plugin.as_ref().map(|run| run.operation.clone()),
     })
@@ -2892,6 +2902,9 @@ fn save_draft(store: &mut Store, caller: &Caller, input: &Value) -> Result<Value
             .is_some_and(|s| s["algorithm"].get("version").is_none())
     {
         return Err(ApiError::invalid("unsupported_algorithm").path("/scheduling/algorithm"));
+    }
+    if !crate::dispatch::valid_plugin_timeout(policy.timeout_ms) {
+        return Err(ApiError::invalid("invalid_timeout").path("/scheduling/timeoutMs"));
     }
     if params.nodes.len() > 32 {
         return Err(ApiError::invalid("too_many_nodes").path("/nodes"));

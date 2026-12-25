@@ -567,7 +567,8 @@ fn job_spec_schema() -> Value {
             "algorithm": {
                 "type":"object","additionalProperties":false,"required":["id","version"],
                 "properties":{"id":{"type":"string","enum":["balanced","spread","pack","round_robin"]},"version":{"type":"string","const":"1"}}
-            }
+            },
+            "timeoutMs": {"type":"integer","minimum":crate::dispatch::MIN_PLUGIN_TIMEOUT_MS,"maximum":crate::dispatch::MAX_PLUGIN_TIMEOUT_MS,"default":crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS,"description":"插件单次调用（一次分配）的执行时限，毫秒；随任务规格固定并下发到 Worker，仅作用于插件作业。默认 60000。"}
         }
     })
 }
@@ -579,7 +580,14 @@ fn queue_item_schema() -> Value {
 }
 
 fn scheduling_schema() -> Value {
-    let fields = ["pool", "placement", "perUnit", "priority", "algorithm"];
+    let fields = [
+        "pool",
+        "placement",
+        "perUnit",
+        "priority",
+        "algorithm",
+        "timeoutMs",
+    ];
     let mut spec = job_spec_schema();
     spec["properties"]
         .as_object_mut()
@@ -693,6 +701,7 @@ fn job_schema() -> Value {
             "perUnit":{"type":"object"},
             "priority":{"type":"string"},
             "effectivePriority":{"type":"string"},
+            "timeoutMs":{"type":"integer","description":"插件单次调用的墙钟执行时限，毫秒；缺省 60000。"},
             "enqueuedAtMs":{"type":"integer"},
             "waitedMs":{"type":"integer"},
             "algorithm":{"type":"object"},
@@ -1153,7 +1162,7 @@ fn sync_save_schema() -> Value {
             "table":{"type":"string","description":"单表名（ASCII 标识符）；空串清空选择。"},
             "mode":{"type":"string","enum":["snapshot_only","full_and_incremental"],"description":"默认 full_and_incremental：先建立全量基线再持续按批次追增量；snapshot_only 写完基线后完成。"},
             "mapping":{"type":"object","additionalProperties":false,"properties":{"confirmed":{"type":"boolean"}},"required":["confirmed"],"description":"确认字段映射；表或连接变化及重新测试会清除确认。"},
-            "scheduling":{"type":"object","description":"复用作业调度字段 pool/perUnit/priority/algorithm；placement 由 workerId 固定为 required。"},
+            "scheduling":{"type":"object","description":"复用作业调度字段 pool/perUnit/priority/algorithm/timeoutMs；placement 由 workerId 固定为 required。"},
             "pollIntervalMs":{"type":"integer","minimum":100,"maximum":60000,"description":"增量轮询间隔，默认 500ms。"}
         }),
         &["syncId"],
@@ -1189,7 +1198,7 @@ fn sync_schema() -> Value {
                     "plannedDdl":{"type":"array","items":{"type":"string"}}
                 }
             },
-            "scheduling":{"type":"object","description":"生效调度策略：pool/perUnit/priority/algorithm 与固定 required placement。"},
+            "scheduling":{"type":"object","description":"生效调度策略：pool/perUnit/priority/algorithm/timeoutMs 与固定 required placement。"},
             "pollIntervalMs":{"type":"integer"},
             "checks":{
                 "type":"object",

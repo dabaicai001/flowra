@@ -29,6 +29,7 @@ pub(crate) struct PluginSubmit {
     pub per_unit: UnitResources,
     pub priority: Priority,
     pub algorithm: AlgorithmRef,
+    pub timeout_ms: u64,
     pub plugin: PluginRef,
     pub payload: PathBuf,
 }
@@ -43,6 +44,7 @@ pub(crate) struct Submit {
     pub per_unit: UnitResources,
     pub priority: Priority,
     pub algorithm: AlgorithmRef,
+    pub timeout_ms: u64,
     pub plugin: Option<PluginRun>,
 }
 
@@ -140,6 +142,7 @@ fn parse_submit(id: &str, rest: &[&str]) -> Result<Command, &'static str> {
     let mut algorithm: Option<AlgorithmRef> = None;
     let mut plugin: Option<PluginRef> = None;
     let mut payload: Option<PathBuf> = None;
+    let mut timeout_ms: Option<u64> = None;
     for token in options {
         let (key, value) = token.split_once('=').ok_or("invalid_option")?;
         match key {
@@ -217,6 +220,16 @@ fn parse_submit(id: &str, rest: &[&str]) -> Result<Command, &'static str> {
                 }
                 payload = Some(PathBuf::from(value));
             }
+            "timeoutMs" => {
+                if timeout_ms.is_some() {
+                    return Err("invalid_option");
+                }
+                let parsed = value.parse::<u64>().map_err(|_| "invalid_timeout")?;
+                if !crate::dispatch::valid_plugin_timeout(parsed) {
+                    return Err("invalid_timeout");
+                }
+                timeout_ms = Some(parsed);
+            }
             _ => return Err("invalid_option"),
         }
     }
@@ -231,6 +244,7 @@ fn parse_submit(id: &str, rest: &[&str]) -> Result<Command, &'static str> {
     let per_unit = per_unit.unwrap_or_default();
     let priority = priority.unwrap_or_default();
     let algorithm = algorithm.unwrap_or_default();
+    let timeout_ms = timeout_ms.unwrap_or(crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS);
     let pool = pool.unwrap_or_else(|| DEFAULT_POOL.to_owned());
     if plugin.is_some() || payload.is_some() {
         let (Some(plugin), Some(payload)) = (plugin, payload) else {
@@ -251,6 +265,7 @@ fn parse_submit(id: &str, rest: &[&str]) -> Result<Command, &'static str> {
             per_unit,
             priority,
             algorithm,
+            timeout_ms,
             plugin,
             payload,
         }));
@@ -268,6 +283,7 @@ fn parse_submit(id: &str, rest: &[&str]) -> Result<Command, &'static str> {
         per_unit,
         priority,
         algorithm,
+        timeout_ms,
         plugin: None,
     }))
 }

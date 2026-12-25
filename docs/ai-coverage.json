@@ -19,7 +19,8 @@
     "F13",
     "P01a",
     "P03",
-    "P06a"
+    "P06a",
+    "P06b"
   ],
   "readables": [
     {
@@ -230,7 +231,8 @@
       "tasks": [
         "F03a",
         "F03b",
-        "F05"
+        "F05",
+        "P06b"
       ],
       "surface": "management:invoke jobs.validate",
       "resourceType": null,
@@ -280,7 +282,8 @@
     {
       "id": "job.plugin-pin",
       "tasks": [
-        "F05"
+        "F05",
+        "P06b"
       ],
       "surface": "management:resources.get job",
       "resourceType": "job",
@@ -288,7 +291,8 @@
         "plugin.id",
         "plugin.version",
         "plugin.digest",
-        "operation"
+        "operation",
+        "timeoutMs"
       ],
       "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
     },
@@ -700,7 +704,8 @@
     {
       "id": "draft.scheduling",
       "tasks": [
-        "F06a"
+        "F06a",
+        "P06b"
       ],
       "surface": "Studio · resources get draft",
       "operation": null,
@@ -711,13 +716,15 @@
         "scheduling.placement",
         "scheduling.priority",
         "scheduling.algorithm",
-        "scheduling.perUnit"
+        "scheduling.perUnit",
+        "scheduling.timeoutMs"
       ]
     },
     {
       "id": "studio.schedulingOptions",
       "tasks": [
-        "F06a"
+        "F06a",
+        "P06b"
       ],
       "surface": "Studio GET /api/v1/studio + nodes · capabilities + resources list node",
       "operation": null,
@@ -1319,7 +1326,8 @@
         "F03b",
         "F05",
         "F06",
-        "F06a"
+        "F06a",
+        "P06b"
       ],
       "surface": "invoke jobs.validate",
       "operation": "jobs.validate",
@@ -1383,7 +1391,8 @@
     {
       "id": "jobs.submit.plugin",
       "tasks": [
-        "F05"
+        "F05",
+        "P06b"
       ],
       "surface": "invoke jobs.submit with plugin/config/input; cli jobs submit",
       "operation": "jobs.submit",
@@ -1690,7 +1699,8 @@
       "id": "syncs.save",
       "tasks": [
         "F13",
-        "P06a"
+        "P06a",
+        "P06b"
       ],
       "surface": "flowra invoke syncs.save; POST /api/v1/syncs; Studio 向导保存",
       "operation": "syncs.save",
