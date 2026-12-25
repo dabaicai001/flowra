@@ -3,13 +3,13 @@
   "parent_task": "P06",
   "parent_accepted": false,
   "title": "Task-pinned plugin execution timeout and recovery after timed-out sync writes",
-  "status": "local_development_scope_accepted_remote_ci_pending",
+  "status": "local_development_scope_accepted_production_gates_pending",
   "accepted": true,
   "production_ready": false,
   "acceptance_scope": "Local development scope only: the per-call wall-clock limit of a trusted Rust plugin execution becomes task-pinned timeoutMs (1000-86400000 ms, default 60000) across Scheduling, job submission, the StartPlugin dispatch order and the Worker native host. A timeout fails the job with source_timeout/sink_timeout, releases its slot and keeps any pending checkpoint decision so syncs.resume retries the original batch. One designated Worker, single-table sync, shared metadata/object storage. Not a production-readiness claim and not acceptance of parent P06.",
   "branch": "codex/p06b-execution-timeout",
   "base_commit": "6180c2708a49135032220f60b284d5cbbef2a761",
-  "implementation_commit": null,
+  "implementation_commit": "14e844dcec47226a0fbc436b5161c4477db45030",
   "report": "../p06b.md",
   "delivered": [
     "Scheduling.timeoutMs added with default 60000 and bounds 1000..86400000; the default is omitted from serialized JSON so pre-existing plan digests and sync planDigest values stay valid, while any non-default value changes them.",
@@ -75,7 +75,52 @@
       "control::plugin::native_rust_source_and_sink_run_without_python_and_release_slots_after_crash (extended: timeoutMs=1000 -> source_timeout, timeoutMs=120000 completes, CLI timeoutMs=999 -> invalid_timeout)"
     ]
   },
-  "remote_ci": null,
+  "remote_ci": {
+    "run": 51715883552,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51715883552",
+    "event": "push",
+    "head": "14e844dcec47226a0fbc436b5161c4477db45030",
+    "status": "completed",
+    "conclusion": "success",
+    "attempt": 1,
+    "jobs_total": 10,
+    "jobs_passed": 10,
+    "jobs": [
+      "check (windows-latest)",
+      "check (ubuntu-latest)",
+      "studio",
+      "security",
+      "storage",
+      "storage-backends",
+      "p02b",
+      "p04",
+      "p05",
+      "p06"
+    ],
+    "windows_check": {
+      "passed": 259,
+      "failed": 0,
+      "ignored": 43,
+      "note": "Matches the local workspace run."
+    },
+    "p06_job": {
+      "runner": "ubuntu-24.04",
+      "command": "delegated scripts/test-delegated.sh p06 with release binaries",
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 3,
+        "rows": 3,
+        "changes": 4,
+        "timeoutMs": 1500,
+        "timeoutCode": "sink_timeout",
+        "timeoutCheckpointId": 1,
+        "timeoutRetried": true
+      },
+      "conclusion": "success",
+      "note": "Checkpoint count differs from the local run (3 vs 4) because empty polls may group batches differently; assertions use the actual id and match ledger and incremental counters. Functional recovery fixture only; no performance or soak claim."
+    }
+  },
   "requirements_mapping": {
     "R10": "The remaining fixed 60-second host timeout that blocked long source snapshots/sink batches is now a task-pinned, validated value carried to the Worker. A timed-out target write leaves the pending checkpoint decision intact and syncs.resume retries it; the original batch handle, manifest and plan digest are unchanged.",
     "P04 boundary": "docs/p04.md listed the fixed 60-second host timeout and requested configurable task timeouts under P06/P08; P06b supplies the per-call limit. Segmented snapshot execution and cross-batch resident sessions remain open."
