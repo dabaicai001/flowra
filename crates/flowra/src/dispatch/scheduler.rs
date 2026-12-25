@@ -1213,6 +1213,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shared_restart_pages_default_queue_and_detects_one_extra_job() {
+        let backend = crate::storage::test_support::memory_backend();
+        let mut scheduler = Scheduler::open_shared(backend.clone(), 1024).unwrap();
+        scheduler
+            .handle(&Command::Submit(submit("first", 1, "probe")), &Nodes::new())
+            .unwrap();
+        let jobs: Vec<_> = (1..=1000)
+            .map(|index| {
+                let mut job = scheduler.active[0].clone();
+                job.job_id = format!("job-{index}");
+                job.run_id = format!("run-{index}");
+                job
+            })
+            .collect();
+        for page in jobs.chunks(100) {
+            scheduler.store.save_many(page).unwrap();
+        }
+        let restored = Scheduler::open_shared(backend.clone(), 1024).unwrap();
+        assert_eq!(restored.active.len(), 1001);
+        assert_eq!(restored.active[0].job_id, "first");
+        assert_eq!(restored.active[1000].job_id, "job-1000");
+        assert!(matches!(
+            Scheduler::open_shared(backend, 1000),
+            Err("invalid active job or capacity below stored jobs")
+        ));
+    }
+
     fn submit_reason(nodes: &Nodes, configure: impl FnOnce(&mut Submit)) -> Value {
         let tmp = tempfile::tempdir().unwrap();
         let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 16).unwrap();

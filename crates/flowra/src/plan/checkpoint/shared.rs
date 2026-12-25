@@ -14,6 +14,8 @@ use flowra_store::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub(super) mod sync;
+
 const RUN_SCOPE: &str = "checkpoint.run";
 const BLOB_SCOPE: &str = "checkpoint.blob";
 
@@ -26,6 +28,8 @@ struct UploadRow {
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct RunState {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sync_managed: bool,
     run: RunRow,
     checkpoints: BTreeMap<u64, CheckpointRow>,
     reports: BTreeMap<String, ReportRow>,
@@ -87,6 +91,12 @@ impl SharedCheckpoint {
         revision: Option<i64>,
         state: &RunState,
     ) -> Result<(), EngineError> {
+        if state.sync_managed {
+            return Err(error(
+                "sync_checkpoint_managed",
+                "use syncs.resume to retry this output",
+            ));
+        }
         let value = serde_json::to_value(state).map_err(|err| {
             error(
                 "storage_error",
@@ -1052,7 +1062,21 @@ impl SharedCheckpoint {
             "preparing" => {}
             _ => return Err(storage_error("stored checkpoint state is invalid")),
         }
-        let (manifest, manifest_digest) = self.build_manifest(&state, &checkpoint)?;
+        self.commit_prepared(&mut state, &checkpoint, now_ms)?;
+        self.save_state(run_id, Some(revision), &state)?;
+        let mut detail = self.checkpoint_detail_from(&state, checkpoint_id)?;
+        detail["created"] = json!(true);
+        Ok((detail, true))
+    }
+
+    fn commit_prepared(
+        &self,
+        state: &mut RunState,
+        checkpoint: &CheckpointRow,
+        now_ms: u64,
+    ) -> Result<(), EngineError> {
+        let checkpoint_id = checkpoint.checkpoint_id;
+        let (manifest, manifest_digest) = self.build_manifest(state, checkpoint)?;
         let manifest_text = serde_json::to_string(&manifest)
             .map_err(|_| storage_error("cannot encode checkpoint manifest"))?;
         let updated = state
@@ -1077,10 +1101,7 @@ impl SharedCheckpoint {
             .max(checkpoint_id);
         state.run.last_committed_checkpoint = Some(last);
         state.run.updated_at_ms = now_ms;
-        self.save_state(run_id, Some(revision), &state)?;
-        let mut detail = self.checkpoint_detail_from(&state, checkpoint_id)?;
-        detail["created"] = json!(true);
-        Ok((detail, true))
+        Ok(())
     }
 
     pub(super) fn ack_output(

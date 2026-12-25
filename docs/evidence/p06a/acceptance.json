@@ -1,0 +1,154 @@
+{
+  "task": "P06a",
+  "parent_task": "P06",
+  "parent_accepted": false,
+  "title": "Single-input sync shared checkpoint decisions, output confirmation and recovery",
+  "status": "local_development_scope_accepted_production_gates_pending",
+  "accepted": true,
+  "production_ready": false,
+  "acceptance_scope": "Local development scope only: one input, no intermediate stateful operator, one designated Worker, Rust MySQL source 1.0.2 plus Rust MySQL sink 1.0.0 with shared metadata/object storage. Durable checkpoint decision precedes sink dispatch; output confirmation and sync progress commit atomically; a failed or unconfirmed output keeps the original manifest and retries the same batch. Not a production-readiness claim and not acceptance of parent P06.",
+  "branch": "codex/p06-checkpoint-sync",
+  "base_commit": "215a4108808f5369180d620a1a7f4d534965e217",
+  "implementation_commit": "d65c6ad8a2be8ab1abf6a1ca19e6678b6905a07f",
+  "report": "../p06.md",
+  "plugins": {
+    "source": {
+      "id": "org.flowra.mysql.source",
+      "version": "1.0.2",
+      "permission": "rust-source-v1",
+      "change": "discover preflight reports the validated rowImage value; 1.0.1 artifacts remain pinned by digest"
+    },
+    "target": {
+      "id": "org.flowra.mysql.sink",
+      "version": "1.0.0",
+      "permission": "rust-sink-v1"
+    }
+  },
+  "delivered": [
+    "Native source/sink pairs are required to use shared metadata and object storage; mixed native/historical runtimes return mixed_sync_runtime and missing shared storage returns shared_storage_required.",
+    "The management sync controller persists management.sync and checkpoint.run together with compare-and-swap; target dispatch and acknowledgement revalidate the stored manifest, position, batch, parent, generation and pinned plan.",
+    "Local F09 state is marked sync_managed: ordinary F09 recovery/acknowledgement refuses managed runs, and calibration while an output is pending returns outputs_pending.",
+    "storage.sync_checkpoint_history accepts 2..16 (default 8): each managed run retains its most recent checkpoints including any pending output, evicting older acknowledged history only in the same conditional write as the next decision.",
+    "The shared scheduler reloads active jobs page by page under the 1000-record page limit and probes one extra record to reject insufficient capacity (fixes default max_pending=1024 startup against shared storage).",
+    "P06a scripted real-service recovery fixture, Windows/workspace unit coverage, AI coverage manifest entries for P06a, and CI job p06."
+  ],
+  "local_runs": {
+    "windows_workspace": {
+      "command": "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace",
+      "cargo_build_jobs": 2,
+      "fmt": "passed",
+      "clippy_strict": "passed",
+      "passed": 256,
+      "failed": 0,
+      "ignored": 43,
+      "ignored_note": "Environment-gated real-service/opt-in tests plus one pre-existing ignored SDK doctest.",
+      "process_integration_tests_passed": 51,
+      "note": "A prior local attempt hit a transient Windows native-runtime fixture rebuild race (os error 5 removing flowra-native-source.exe); the native-runtime suite alone passed 10/10 and the full workspace rerun passed. Logs are local and not committed."
+    },
+    "wsl_release_real_services": {
+      "fixture": "scripts/test_p06_sync.py via scripts/test-delegated.sh p06 / FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1",
+      "environment": "WSL2 Ubuntu, Rust 1.100 release binaries, 1 Coordinator, 1 Worker, dedicated cgroup v2 subtree, two MySQL 8.0 TLS instances, PostgreSQL 16 metadata, RustFS objects, disposable synthetic data and credentials",
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 4,
+        "rows": 3,
+        "changes": 4
+      },
+      "scenarios": [
+        {
+          "injection": "Source keys 1,2 with target extra key 9; delay the target transaction with a trigger, SIGSTOP Coordinator, observe the first target ledger commit from a separate MySQL connection, then SIGKILL Coordinator and restart it.",
+          "expected": "No manual retry resumes to an acknowledged first checkpoint; target holds only 1,2; persisted source position handle equals the acknowledged output batch.",
+          "observed": "passed; target rows 1/old and 2/remove matched, first output state committed, manifest position handle equals output descriptor batch"
+        },
+        {
+          "injection": "Pause after one source transaction updates key 1, deletes key 2 and inserts key 3.",
+          "expected": "Three incremental changes acknowledged and the run pauses at a batch boundary.",
+          "observed": "passed"
+        },
+        {
+          "injection": "Target trigger rejects insertion of key 4. Inspect checkpoint, remove trigger and call syncs.resume.",
+          "expected": "Rejected write leaves no row 4, decision remains commit with output commit_pending; retry preserves manifestDigest, output becomes committed, source and target rows agree key by key; ledger count, distinct handles and max seq equal the checkpoint id.",
+          "observed": "passed; source and target both 1/new, 3/added, 4/retry; 4 checkpoints, 4 incremental changes, ledger count/distinct handles/max seq all 4"
+        }
+      ],
+      "note": "The total batch/checkpoint count can vary because empty polls may group differently; assertions check consistency of the actual id."
+    },
+    "unit_and_coverage": {
+      "new_or_extended_tests": [
+        "management::sync::tests::native_sync_requires_two_native_plugins_and_shared_storage",
+        "management::sync::tests::sync_decision_and_ack_survive_lost_replies_and_reject_stale_writes",
+        "management::sync::tests::sync_rejects_bad_positions_and_bounds_acknowledged_history",
+        "dispatch::scheduler::tests::shared_restart_pages_default_queue_and_detects_one_extra_job",
+        "storage::tests::sync_history_must_keep_a_restore_point_and_fit_a_single_record",
+        "management::tests::coverage_manifest_matches_catalog_both_ways_and_deletion_fails (extended with P06a task, checkpoint field and syncs.* actions)"
+      ],
+      "passed": true
+    }
+  },
+  "remote_ci": {
+    "run": 51705629406,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51705629406",
+    "event": "push",
+    "head": "d65c6ad8a2be8ab1abf6a1ca19e6678b6905a07f",
+    "status": "completed",
+    "conclusion": "success",
+    "attempt": 2,
+    "jobs_total": 10,
+    "jobs_passed": 10,
+    "jobs": [
+      "check (windows-latest)",
+      "check (ubuntu-latest)",
+      "studio",
+      "security",
+      "storage",
+      "storage-backends",
+      "p02b",
+      "p04",
+      "p05",
+      "p06"
+    ],
+    "p06_job": {
+      "runner": "ubuntu-24.04",
+      "command": "delegated scripts/test-delegated.sh p06 with release binaries",
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 3,
+        "rows": 3,
+        "changes": 4
+      },
+      "conclusion": "success",
+      "note": "Functional recovery fixture only; no performance or soak claim. Batch count differs from the local run because empty polls may group differently."
+    },
+    "windows_attempt_1": {
+      "conclusion": "failure",
+      "failed_tests": [
+        "control::scheduling::algorithms_use_stable_snapshots_and_reject_unknown_versions",
+        "control::scheduling::priority_runs_higher_first_and_never_preempts_a_running_job",
+        "control::studio::preview_runs_on_matching_worker_and_waits_for_recovery"
+      ],
+      "failure": "missing process event: Timeout at crates/flowra/tests/processes.rs:84 (5 second single-event wait); 48 other process tests passed",
+      "assessment": "Pre-existing intermittent Windows process-fixture timeout under parallel child-process load, same class as documented in docs/f09.md; not in P06a code or assertions. No test deleted, skipped or timeout relaxed.",
+      "resolution": "Reran the failed job on the same commit (attempt 2); Windows job passed with 256 passed / 0 failed / 43 ignored including 51/51 process tests."
+    }
+  },
+  "requirements_mapping": {
+    "R07": "Default shared-storage queue restart no longer exceeds the 1000-record page limit; paged reload with over-capacity probe covered by regression test.",
+    "R10": "Single-table managed runs bind checkpoint decisions to the target batch and acknowledge only matching receipts; pending outputs are retried, not calibrated away."
+  },
+  "not_verified_or_open_gates": [
+    "Parent P06 is not accepted: Worker-side generation isolation, allocation timeout and cross-batch session reuse remain open.",
+    "More process-fault points (mid-snapshot, before the barrier, DDL interruption), multi-input and stateful operator recovery, and multi-host/failover scenarios remain open.",
+    "Studio creation/retry UI is not adapted; P06a is exposed only through the management API/CLI and the scripted fixture.",
+    "No performance benchmark for this chain and no >=72-hour integrated soak; P05 numbers are not reused as P06a results.",
+    "Overall retention/GC for source handles, objects, jobs and target ledgers belongs to P10-P12; only bounded per-run checkpoint history is implemented here.",
+    "F14 remains paused; no production release authorization."
+  ],
+  "rollback": [
+    "Stop dispatch and isolate old processes; back up shared metadata, objects, target tables and target ledgers.",
+    "The first version has no older binary able to adopt managed sync decisions; keep the decision and stop writes, then repair with the same format and pinned plugin digests and verify the ledger before retry.",
+    "Do not let an old Coordinator adopt running new records, do not undo committed external writes and never fall back to the historical Python sink/source path.",
+    "Never use calibration to bypass a pending output; manual calibration remains explicit preview plus confirmation only when no managed output is pending."
+  ]
+}

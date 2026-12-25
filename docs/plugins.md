@@ -177,6 +177,10 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 - **结构门禁**：`block` 默认阻止任何目标结构差异；`additive` 仅允许有安全默认值的非主键新增列并递增 `schema_version`；删除/改类型或顺序/改主键/无安全默认新增列均 `schema_change_blocked`，持久化 blocked 审计并复用相同 change_id。`rebase` 只接受 parent 为空的校准基线，普通 `apply` 对旧基线仍拒绝。`ledger_retention_batches` 为 P10 预备基础裁剪。
 - **验证与边界**：真实一次性 TLS MySQL 源/目标 + PostgreSQL/RustFS 标准套件 4/4（原生帧常驻/8 KiB、幂等、并发、结构门禁/rebase、账本裁剪、错误 CA 拒绝），百万行基线 13.38 秒与单事务 15,000 变更 0.41 秒重场景通过；本机 release 混合负载对 F13 Python 基线 8.33×、增量 P99 39.24 ms（单看基线阶段 1.49×，已如实记录）。真实多主机故障切换、≥72 小时综合长稳、完整 GC/可观测性与提交后进程强杀注入归 P06/P10–P12。详见 [P05](p05.md) 与[验收摘要](evidence/p05/acceptance.json)。
 
+## P06a 单表同步契约（本地开发范围验收）
+
+源插件清单升至 1.0.2，discover 的 preflight.rowImage 返回已校验的源库行镜像设置。旧版 1.0.1 仍按原摘要运行，缺少该字段时增量向导拒绝启动。原生源和原生目标 1.0.0 通过共享存储配对，混用历史进程插件返回 mixed_sync_runtime。目标回执须匹配表、父句柄、批次和下一账本序号，applied 与 alreadyApplied 恰有一项为真。详见 [P06a](p06.md) 与[验收摘要](evidence/p06a/acceptance.json)；该验收仅覆盖单输入、单指定 Worker 的本地开发范围，不代表生产就绪。
+
 ## 6. 验收与交接
 
 F05 的逐项输入、故障、预期结果、测试名和本地输出摘要见 [F05 实现与验收](f05.md)。后续任务必须保持的边界：

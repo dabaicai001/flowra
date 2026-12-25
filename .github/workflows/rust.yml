@@ -149,6 +149,23 @@ jobs:
           FLOWRA_P05_HEAVY: "1"
         run: python3 scripts/test_p05_mysql_sink.py
 
+  p06:
+    # Single-host recovery only. The controller and Worker are real binaries,
+    # and only the disposable fixture orchestrator uses Python.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --release --locked -p flowra -p flowra-mysql-source -p flowra-mysql-sink --bins
+      - name: Native sync recovery after target commit and rejected target write
+        run: |
+          sudo systemd-run --pipe --wait --collect --uid="$(id -un)" \
+            -p Delegate=yes --working-directory="$PWD" --setenv="PATH=$PATH" \
+            --setenv="HOME=$HOME" bash scripts/test-delegated.sh p06
+
   storage-backends:
     # P02a supplemental adapters: MySQL 8 metadata, HDFS via WebHDFS and the
     # framework-built Flowra blob node (three real processes per live test).

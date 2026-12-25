@@ -67,7 +67,7 @@ mod tests {
     fn validate_coverage(coverage: &Coverage) -> Result<(), String> {
         let expected: BTreeSet<&str> = [
             "F01", "F02", "F03", "F03a", "F03b", "F04", "F05", "F05a", "F06", "F06a", "F08", "F09",
-            "F10", "F11", "F12", "F13", "P01a", "P03",
+            "F10", "F11", "F12", "F13", "P01a", "P03", "P06a",
         ]
         .into_iter()
         .collect();
@@ -82,7 +82,8 @@ mod tests {
             != expected
         {
             return Err(
-                "coverage scope must name exactly F01..F06a, F08 through F13 and P01a".into(),
+                "coverage scope must name exactly F01..F06a, F08 through F13, P01a, P03 and P06a"
+                    .into(),
             );
         }
         let mut readable_ids = BTreeSet::new();

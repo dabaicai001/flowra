@@ -297,6 +297,7 @@ pub async fn describe(
 
 #[derive(Clone, Debug)]
 pub struct Preflight {
+    pub row_image: String,
     pub server_uuid: String,
     pub version: String,
     pub row_metadata: String,
@@ -393,6 +394,7 @@ pub async fn preflight(
         }
     }
     Ok(Preflight {
+        row_image: image,
         server_uuid,
         version,
         row_metadata: metadata,

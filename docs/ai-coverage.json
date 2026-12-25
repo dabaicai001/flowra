@@ -18,7 +18,8 @@
     "F12",
     "F13",
     "P01a",
-    "P03"
+    "P03",
+    "P06a"
   ],
   "readables": [
     {
@@ -1144,12 +1145,14 @@
     {
       "id": "sync.progress",
       "tasks": [
-        "F13"
+        "F13",
+        "P06a"
       ],
       "surface": "management:resources.get sync; resources list sync; Studio 同步任务详情",
       "resourceType": "sync",
       "fields": [
         "progress.phase",
+        "progress.checkpoint",
         "progress.base",
         "progress.incremental",
         "progress.applied",
@@ -1686,7 +1689,8 @@
     {
       "id": "syncs.save",
       "tasks": [
-        "F13"
+        "F13",
+        "P06a"
       ],
       "surface": "flowra invoke syncs.save; POST /api/v1/syncs; Studio 向导保存",
       "operation": "syncs.save",
@@ -1698,7 +1702,8 @@
     {
       "id": "syncs.test",
       "tasks": [
-        "F13"
+        "F13",
+        "P06a"
       ],
       "surface": "flowra invoke syncs.test; POST /api/v1/syncs/{id}/test; Studio 测试连接",
       "operation": "syncs.test",
@@ -1710,7 +1715,8 @@
     {
       "id": "syncs.start",
       "tasks": [
-        "F13"
+        "F13",
+        "P06a"
       ],
       "surface": "flowra invoke syncs.start; POST /api/v1/syncs/{id}/start; Studio 启动",
       "operation": "syncs.start",
@@ -1722,7 +1728,8 @@
     {
       "id": "syncs.pause",
       "tasks": [
-        "F13"
+        "F13",
+        "P06a"
       ],
       "surface": "flowra invoke syncs.pause; POST /api/v1/syncs/{id}/pause; Studio 暂停",
       "operation": "syncs.pause",
@@ -1734,9 +1741,10 @@
     {
       "id": "syncs.resume",
       "tasks": [
-        "F13"
+        "F13",
+        "P06a"
       ],
-      "surface": "flowra invoke syncs.resume; POST /api/v1/syncs/{id}/resume; Studio 恢复",
+      "surface": "flowra invoke syncs.resume; POST /api/v1/syncs/{id}/resume; Studio 恢复暂停任务；P06a 原决议重试见 scripts/test_p06_sync.py",
       "operation": "syncs.resume",
       "resourceType": "sync",
       "mutating": true,
@@ -1746,7 +1754,8 @@
     {
       "id": "syncs.calibrate",
       "tasks": [
-        "F13"
+        "F13",
+        "P06a"
       ],
       "surface": "flowra invoke syncs.calibrate --dry-run/--confirm; POST /api/v1/syncs/{id}/calibrate; Studio 校准",
       "operation": "syncs.calibrate",
@@ -1758,7 +1767,8 @@
     {
       "id": "syncs.diagnose",
       "tasks": [
-        "F13"
+        "F13",
+        "P06a"
       ],
       "surface": "flowra invoke syncs.diagnose; POST /api/v1/syncs/{id}/diagnose; Studio 诊断",
       "operation": "syncs.diagnose",

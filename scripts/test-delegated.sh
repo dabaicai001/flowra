@@ -7,4 +7,8 @@ export FLOWRA_CGROUP_ROOT="/sys/fs/cgroup$relative"
 mkdir "$FLOWRA_CGROUP_ROOT/harness"
 echo "$$" > "$FLOWRA_CGROUP_ROOT/harness/cgroup.procs"
 echo "+cpu +memory +io" > "$FLOWRA_CGROUP_ROOT/cgroup.subtree_control"
+if [[ "${1:-}" == "p06" ]]; then
+    export FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1
+    exec python3 -B scripts/test_p06_sync.py
+fi
 cargo +stable test --locked --workspace

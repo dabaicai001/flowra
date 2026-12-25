@@ -95,10 +95,16 @@ pub(crate) struct Settings {
     pub cache_dir: Option<PathBuf>,
     #[serde(default = "default_cache_bytes")]
     pub cache_max_bytes: u64,
+    #[serde(default = "default_sync_history")]
+    pub sync_checkpoint_history: u64,
     /// Explicitly advance an older shared metadata schema to the version
     /// compiled into this runtime. Never downgrades a newer schema.
     #[serde(default)]
     pub migrate: bool,
+}
+
+fn default_sync_history() -> u64 {
+    8
 }
 
 fn default_timeout() -> u64 {
@@ -147,6 +153,9 @@ fn validate_secret_name(name: &str) -> Result<(), String> {
 impl Settings {
     pub fn validate(&self, base: &Path, mode: Mode) -> Result<(), String> {
         bounded_relative(&self.vault, "vault")?;
+        if !(2..=16).contains(&self.sync_checkpoint_history) {
+            return Err("storage.sync_checkpoint_history must be in 2..=16".into());
+        }
         if let Some(path) = &self.vault_key_file {
             bounded_relative(path, "vaultKeyFile")?;
         }
@@ -245,6 +254,7 @@ impl Settings {
 }
 
 pub(crate) struct SharedBackend {
+    pub sync_checkpoint_history: u64,
     runtime: tokio::runtime::Runtime,
     metadata: Arc<dyn RuntimeRecordsStore>,
     objects: Arc<dyn ObjectStore>,
@@ -496,6 +506,7 @@ impl SharedBackend {
             }
         };
         Ok(Self {
+            sync_checkpoint_history: settings.sync_checkpoint_history,
             runtime,
             metadata,
             objects,
@@ -513,6 +524,7 @@ impl SharedBackend {
             .build()
             .map_err(|_| "cannot start shared storage runtime".to_owned())?;
         Ok(Self {
+            sync_checkpoint_history: default_sync_history(),
             runtime,
             metadata,
             objects,
@@ -599,7 +611,21 @@ mod tests {
             vault_key_file: None,
             cache_dir: None,
             cache_max_bytes: DEFAULT_CACHE_BYTES,
+            sync_checkpoint_history: default_sync_history(),
             migrate: false,
+        }
+    }
+
+    #[test]
+    fn sync_history_must_keep_a_restore_point_and_fit_a_single_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = settings();
+        for count in [0, 1, 2, 8, 16, 17] {
+            value.sync_checkpoint_history = count;
+            assert_eq!(
+                value.validate(dir.path(), Mode::Development).is_ok(),
+                (2..=16).contains(&count)
+            );
         }
     }
 

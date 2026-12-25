@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod shared;
+pub(crate) use shared::sync::{SyncBatch, SyncCommit};
 
 pub const CHECKPOINT_FORMAT: &str = "flowra-checkpoint@1";
 pub const CHECKPOINT_STORE_FILE: &str = "checkpoints.sqlite";

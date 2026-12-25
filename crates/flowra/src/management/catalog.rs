@@ -396,7 +396,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "syncs.start",
         title: "启动同步",
-        description: "仅当五步向导全部完成且无阻塞时，固定源/目标插件版本与摘要并启动本机单表同步。固定到指定 Worker；全量批次经调度在 Worker 执行，随后按 pollIntervalMs 轮询增量。重复调用返回 sync_already_started，不会创建两个同步实例。",
+        description: "预检通过后固定插件版本和摘要，由指定 Worker 执行单表同步。Rust 源与目标必须配对且使用共享存储，先持久化检查点决议再派发目标批次。重复启动返回 sync_already_started。",
         mutating: true,
         confirmation_required: false,
         dry_run: false,
@@ -416,7 +416,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "syncs.resume",
         title: "恢复同步",
-        description: "把 paused/pausing 的同步恢复为 running，并从最后已提交源句柄继续；已完成或已失败的同步需另行处理或校准。",
+        description: "恢复已暂停或正在暂停的同步。Rust 同步失败后可在修复后恢复，有未确认决议时先按原批次重试，禁止越过待确认输出进行校准。",
         mutating: true,
         confirmation_required: false,
         dry_run: false,
@@ -1222,6 +1222,11 @@ fn sync_schema() -> Value {
                     "phase":{"type":"string","enum":["draft","snapshot","apply","reconcile","incremental","idle","paused","pausing","completed","failed"]},
                     "activeStep":{"type":["string","null"]},
                     "activeJobId":{"type":["string","null"]},
+                    "checkpoint":{"type":["object","null"],"description":"Rust 单表同步检查点。checkpointId 从 1 起，0 表示尚无决议。pendingOutput 为 true 时必须先完成目标确认。","properties":{
+                        "runId":{"type":"string"},"checkpointId":{"type":"integer","minimum":0},
+                        "planDigest":{"type":"string"},"manifestDigest":{"type":["string","null"]},
+                        "pendingOutput":{"type":"boolean"}
+                    }},
                     "generation":{"type":"integer"},
                     "base":{"type":"object"},
                     "incremental":{"type":"object"},
