@@ -4,6 +4,8 @@
 
 里程碑表示交付顺序。性能、可靠性和兼容性以可复现测试为依据。0.1 本地开发范围已通过集成验收（见下文及 [F07](f07.md)），尚无可用于生产的发行版；0.2 及以后仍是计划。**2026-12-23 的 [P00 生产就绪专项审查](p00.md) 确认：包括 F13 在内的全部已验收功能都只是本地开发范围，F14 已暂停；在 P01–P12 生产基础整改通过前，任何版本都不得描述为可上线生产。**
 
+> **2026-12-25 长稳门禁调整（用户决定）：** P06 与当前整改阶段的持续同步专项按 **10 分钟**真实服务持续写入+故障恢复验证；**≥72 小时**全产品综合长稳统一延期到 **F24** 验证并单独记录。下文个别历史任务记录中的“≥72 小时留待 P12”按此调整执行，任何任务不得把未执行的 72 小时写成已验证。
+
 ## 当前进展
 
 [P01a](p01.md) 已通过本地 Windows/WSL 与远端 CI 验收（仅宿主侧）：交付受信 Rust 常驻插件宿主、Worker 独立授权、CPU/内存/Linux 磁盘硬隔离、进程树清理、有界分页和宿主基准。[P02a](p02.md) 交付 `flowra-store` PostgreSQL/MySQL 8 版本化元数据、S3 兼容/Flowra 内置轻量复制 Blob/HDFS(WebHDFS) 内容寻址不可变对象适配器、迁移/回退与可重建缓存，并通过本地隔离真实服务（PostgreSQL 16、MySQL 8.0.46、RustFS/rclone、Apache Hadoop 3.3.6、三节点 Blob）验证及[远端 CI](https://github.com/dabaicai001/flowra/actions/runs/51309199514)验收（适配器范围，代码提交 `2aad608`/`263045b`）。[P03](p03.md) 已验收（本地隔离与[远端 CI run 51504253793](https://github.com/dabaicai001/flowra/actions/runs/51504253793) 六作业全部通过；安全/凭证基础范围）：显式 deployment mode 与地址校验、控制面 mTLS 与身份/吊销校验、管理 API/Studio TLS、`flowra-security` 节点 PKI 与 AES-256-GCM 加密密钥库（令牌/数据库密码/私钥封存与宽限轮换）、Worker 直传跨主机地址、MySQL 自定义 CA/服务器名及验证后重建连接池；WSL 三网络命名空间非回环 36 项检查与真实 MySQL TLS 凭证轮换通过，Windows 工作区测试与静态检查通过。现有运行时切换（P02b）已交付（见下）。[P02b](p02b.md) 已把管理、调度作业、插件目录/制品、检查点决议与快照切到显式共享存储（schema v3 原子 CAS 记录 + S3 不可变对象，vault 凭证，本地缓存可重建），并通过 WSL 真实 PostgreSQL 16/RustFS 的 1 Coordinator + 3 Worker 强制终止、清空本地缓存、主库 dump 恢复切换及新 Coordinator 核对（23 项检查）、Windows 235 项测试/格式/严格 Clippy 通过；[推送 CI run 51527252071](https://github.com/dabaicai001/flowra/actions/runs/51527252071) 七作业全部通过；P02 父项完成，下一项为 P04。P01b 待 P06 接入真实 Rust MySQL 链路后复验端到端性能。P12 收齐子项和 [R01–R20](p00.md) 证据前，不恢复 F14；上述结果均不构成生产就绪声明。
