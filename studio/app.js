@@ -1882,17 +1882,70 @@ function syncRequestId(prefix) {
   return `${prefix}-${randomHex(8)}`;
 }
 
-function syncPluginCandidates(side) {
-  const type = side === "source" ? "source" : "sink";
-  const permission = side === "source" ? "python-source-v1" : "python-sink-v1";
-  return (state.plugins || [])
-    .filter((plugin) => plugin.enabled && plugin.type === type && (plugin.permissions || []).includes(permission))
-    .sort((a, b) => `${a.id}@${a.version}`.localeCompare(`${b.id}@${b.version}`));
+const SYNC_RUNTIME_PERMISSIONS = {
+  source: { native: "rust-source-v1", legacy: "python-source-v1" },
+  target: { native: "rust-sink-v1", legacy: "python-sink-v1" },
+};
+
+function syncPluginFamily(side, plugin) {
+  const permissions = plugin?.permissions || [];
+  if (permissions.includes(SYNC_RUNTIME_PERMISSIONS[side]?.native)) return "native";
+  if (permissions.includes(SYNC_RUNTIME_PERMISSIONS[side]?.legacy)) return "legacy";
+  return null;
 }
 
-function defaultSyncPluginKey(type) {
-  const candidates = syncPluginCandidates(type);
+function syncRuntimeLabel(family) {
+  if (family === "native") return "Rust 原生";
+  if (family === "legacy") return "历史进程";
+  return "未知运行时";
+}
+
+function syncPluginCandidates(side, family = null) {
+  const type = side === "source" ? "source" : "sink";
+  return (state.plugins || [])
+    .filter((plugin) => plugin.enabled && plugin.type === type && syncPluginFamily(side, plugin)
+      && (!family || syncPluginFamily(side, plugin) === family))
+    .sort((a, b) => {
+      const left = syncPluginFamily(side, a) === "native" ? 0 : 1;
+      const right = syncPluginFamily(side, b) === "native" ? 0 : 1;
+      return left - right || `${a.id}@${a.version}`.localeCompare(`${b.id}@${b.version}`);
+    });
+}
+
+function syncPluginFamilyForRef(side, key) {
+  const ref = parsePluginKey(key);
+  if (!ref) return null;
+  const type = side === "source" ? "source" : "sink";
+  const plugin = (state.plugins || []).find((item) =>
+    item.type === type && item.id === ref.id && item.version === ref.version);
+  return plugin ? syncPluginFamily(side, plugin) : null;
+}
+
+function syncDefaultFamily() {
+  for (const family of ["native", "legacy"]) {
+    if (syncPluginCandidates("source", family).length && syncPluginCandidates("target", family).length) {
+      return family;
+    }
+  }
+  return null;
+}
+
+function defaultSyncPluginKey(side, family = null) {
+  const candidates = syncPluginCandidates(side, family || syncDefaultFamily());
   return candidates.length ? pluginRefKey(candidates[candidates.length - 1]) : "";
+}
+
+function syncErrorHint(code) {
+  if (code === "shared_storage_required") {
+    return "Coordinator 尚未启用显式共享元数据/对象存储；请按部署手册配置 storage.metadata 与 storage.objects（及凭证引用）并重启，再回到本页重试。";
+  }
+  if (code === "mixed_sync_runtime") {
+    return "来源与目标必须同为 Rust 原生插件或同为历史进程插件，不能混用。";
+  }
+  if (code === "outputs_pending") {
+    return "目标提交尚待确认；请按原决议重试原批次，完成确认前不能校准。";
+  }
+  return "";
 }
 
 function syncDisplayFields(side, detail) {
@@ -1964,6 +2017,7 @@ function scheduleSyncPoll() {
         const sameDashboard = state.sync
           && state.sync.id === fresh.id
           && state.sync.status === fresh.status
+          && Boolean(state.sync.progress?.checkpoint?.pendingOutput) === Boolean(fresh.progress?.checkpoint?.pendingOutput)
           && fresh.status !== "draft";
         state.sync = fresh;
         if (state.sync.status !== "draft" && state.syncForm) state.syncForm = null;
@@ -1989,8 +2043,12 @@ function scheduleSyncPoll() {
 
 async function initSyncForm(record) {
   const pluginDetails = [];
-  let sourceKey = record.source?.plugin ? pluginRefKey(record.source.plugin) : defaultSyncPluginKey("source");
-  let targetKey = record.target?.plugin ? pluginRefKey(record.target.plugin) : defaultSyncPluginKey("target");
+  const defaultFamily = syncDefaultFamily();
+  const sourceKey = record.source?.plugin ? pluginRefKey(record.source.plugin) : defaultSyncPluginKey("source", defaultFamily);
+  const sourceFamily = syncPluginFamilyForRef("source", sourceKey) || defaultFamily;
+  const targetKey = record.target?.plugin
+    ? pluginRefKey(record.target.plugin)
+    : (defaultSyncPluginKey("target", sourceFamily) || defaultSyncPluginKey("target"));
   for (const key of [sourceKey, targetKey]) {
     const ref = parsePluginKey(key);
     if (ref) {
@@ -2163,14 +2221,34 @@ async function switchSyncPlugin(side, key) {
   const ref = parsePluginKey(key);
   let detail = null;
   try { detail = ref ? await getPluginDetail(ref) : null; } catch { detail = null; }
+  if (side === "source") {
+    state.syncForm.sourceConfig = syncDefaultConfig("source", detail);
+    const family = syncPluginFamilyForRef("source", key);
+    if (family) {
+      const targetFamily = syncPluginFamilyForRef("target", state.syncForm.targetPlugin);
+      if (targetFamily !== family) {
+        const targetKey = defaultSyncPluginKey("target", family);
+        if (targetKey) {
+          state.syncForm.targetPlugin = targetKey;
+          const targetRef = parsePluginKey(targetKey);
+          let targetDetail = null;
+          try { targetDetail = targetRef ? await getPluginDetail(targetRef) : null; } catch { targetDetail = null; }
+          state.syncForm.targetConfig = syncDefaultConfig("target", targetDetail);
+        }
+      }
+    }
+  } else {
+    state.syncForm.targetConfig = syncDefaultConfig("target", detail);
+  }
   state.syncPluginLoading = false;
-  if (side === "source") state.syncForm.sourceConfig = syncDefaultConfig("source", detail);
-  else state.syncForm.targetConfig = syncDefaultConfig("target", detail);
   render();
 }
 
 function syncPluginSelect(side, currentKey) {
-  const candidates = syncPluginCandidates(side);
+  const partnerFamily = side === "target" && state.syncForm
+    ? syncPluginFamilyForRef("source", state.syncForm.sourcePlugin)
+    : null;
+  const candidates = syncPluginCandidates(side, partnerFamily);
   const select = h("select", {
     "data-testid": `sync-${side}-plugin`,
     onChange: (event) => { void switchSyncPlugin(side, event.target.value); },
@@ -2179,12 +2257,18 @@ function syncPluginSelect(side, currentKey) {
   for (const plugin of candidates) {
     const key = pluginRefKey(plugin);
     seen.add(key);
-    select.appendChild(h("option", { value: key, selected: key === currentKey, text: `${plugin.name || plugin.id} · ${key}` }));
+    select.appendChild(h("option", {
+      value: key, selected: key === currentKey,
+      text: `${plugin.name || plugin.id} · ${key} · ${syncRuntimeLabel(syncPluginFamily(side, plugin))}`,
+    }));
   }
   if (currentKey && !seen.has(currentKey)) {
     select.appendChild(h("option", { value: currentKey, selected: true, text: `${currentKey}（当前）` }));
   }
-  if (!select.options.length) select.appendChild(h("option", { value: "", text: "没有可用的已启用进程插件" }));
+  if (!select.options.length) {
+    const text = side === "source" ? "没有可用的已启用源插件" : "没有与来源运行时匹配的已启用目标插件";
+    select.appendChild(h("option", { value: "", text }));
+  }
   return select;
 }
 
@@ -2335,6 +2419,14 @@ async function syncDiagnose() {
 }
 
 async function openSyncCalibration() {
+  if (state.sync?.progress?.checkpoint?.pendingOutput) {
+    state.syncError = {
+      code: "outputs_pending",
+      message: "目标提交待确认；请先按原决议重试，待确认期间禁止校准。",
+    };
+    render();
+    return;
+  }
   await runSyncBusy(async () => {
     const response = await api.syncAction(state.sync.id, "calibrate", { dryRun: true });
     state.syncCalibration = {
@@ -2409,7 +2501,9 @@ function renderSyncs() {
     grid.appendChild(h("article", { class: "card sync-card", "data-testid": `sync-card-${item.id}` },
       h("div", { class: "row between" },
         h("div", { class: "row" }, icon("sync", 20), h("h3", { text: item.name || item.id })),
-        h("span", { class: `badge ${syncStatusTone(item.status)}`, "data-testid": `sync-card-${item.id}-status`, text: syncStatusLabel(item.status) })),
+        h("div", { class: "row" },
+          h("span", { class: `badge warn ${item.pendingOutput ? "" : "hidden"}`, "data-testid": `sync-card-${item.id}-pending`, text: "目标提交待确认" }),
+          h("span", { class: `badge ${syncStatusTone(item.status)}`, "data-testid": `sync-card-${item.id}-status`, text: syncStatusLabel(item.status) }))),
       h("div", { class: "meta small muted" },
         h("span", { text: syncModeLabel(item.mode) }),
         h("span", { text: " · " }),
@@ -2463,6 +2557,8 @@ function updateSyncsListDom(items) {
       const className = `badge ${syncStatusTone(item.status)}`;
       if (statusBadge.className !== className) statusBadge.className = className;
     }
+    const pendingBadge = document.querySelector(`[data-testid="sync-card-${item.id}-pending"]`);
+    if (pendingBadge) pendingBadge.classList.toggle("hidden", !item.pendingOutput);
     setSyncText(`sync-card-${item.id}-summary`, syncListItemSummary(item));
     setSyncBadge(`sync-card-${item.id}-lag-badge`, `延迟：${syncLagLabel(lag.state)}`, syncLagTone(lag.state));
     const backlog = document.querySelector(`[data-testid="sync-card-${item.id}-backlog"]`);
@@ -2534,6 +2630,9 @@ function renderSyncWizard(record) {
         actionLabel,
         loadFieldError.path ? h("div", { class: "small mono", text: loadFieldError.path }) : null,
         loadFieldError.message ? h("div", { class: "small", text: loadFieldError.message }) : null)));
+    const hint = syncErrorHint(loadFieldError.code);
+    if (hint) body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-error-hint" },
+      icon("info", 18), h("div", {}, h("strong", { text: "处理位置 · " }), hint)));
   }
 
   if (step === 1) {
@@ -2553,6 +2652,20 @@ function renderSyncWizard(record) {
           h("h3", {}, icon("play", 20), "目标"),
           h("div", { class: "field" }, h("label", {}, "目标插件版本"), syncPluginSelect("target", form.targetPlugin)),
           syncRenderPluginFields("target", targetDetail))));
+      const sourceFamily = syncPluginFamilyForRef("source", form.sourcePlugin);
+      const targetFamily = syncPluginFamilyForRef("target", form.targetPlugin);
+      if (sourceFamily === "native" || targetFamily === "native") {
+        body.appendChild(h("div", { class: "notice info", "data-testid": "sync-runtime-hint" },
+          icon("info", 18),
+          h("div", {}, h("strong", { text: "Rust 原生同步 · " }),
+            "两端固定为原生连接器，需要 Coordinator 启用显式共享元数据与对象存储。检查点决议先于目标写入持久化；目标提交待确认时只重试原批次，不能校准。")));
+      }
+      if (sourceFamily && targetFamily && sourceFamily !== targetFamily) {
+        body.appendChild(h("div", { class: "notice error", "data-testid": "sync-runtime-mismatch" },
+          icon("warning", 18),
+          h("div", {}, h("strong", { text: "mixed_sync_runtime · " }),
+            "来源与目标必须同为 Rust 原生插件或同为历史进程插件。")));
+      }
     } else {
       body.appendChild(h("div", { class: "notice info" }, h("span", { class: "spin" }), "正在加载插件表单…"));
     }
@@ -2732,8 +2845,9 @@ function renderSyncWizard(record) {
       h("dt", { text: "执行 Worker" }), h("dd", { class: "mono", text: form.workerId || "未选择" }),
       h("dt", { text: "来源插件" }), h("dd", { class: "mono", text: `${form.sourcePlugin} · ${JSON.stringify(form.sourceConfig)}` }),
       h("dt", { text: "目标插件" }), h("dd", { class: "mono", text: `${form.targetPlugin} · ${JSON.stringify(form.targetConfig)}` }),
+      h("dt", { text: "运行时" }), h("dd", { "data-testid": "sync-confirm-runtime", text: `${syncRuntimeLabel(syncPluginFamilyForRef("source", form.sourcePlugin))} / ${syncRuntimeLabel(syncPluginFamilyForRef("target", form.targetPlugin))}` }),
       h("dt", { text: "表与方式" }), h("dd", { text: `${form.table || "未选表"} · ${syncModeLabel(form.mode)}` }),
-      h("dt", { text: "调度" }), h("dd", { text: `仅限 ${form.workerId || "指定 Worker"} · 优先级 ${priorities[record.scheduling?.priority] || record.scheduling?.priority || "普通"} · 每批 1 个单元` }));
+      h("dt", { text: "调度" }), h("dd", { text: `仅限 ${form.workerId || "指定 Worker"} · 优先级 ${priorities[record.scheduling?.priority] || record.scheduling?.priority || "普通"} · 每批 1 个单元 · 单次插件时限 ${record.scheduling?.timeoutMs ?? 60000} ms` }));
     const targetPlugin = (state.plugins || []).find((plugin) => pluginRefKey(plugin) === form.targetPlugin);
     if (targetPlugin?.outputLevel) {
       summary.append(h("dt", { text: "输出等级声明" }), h("dd", {}, h("span", { class: "badge ok", text: targetPlugin.outputLevel })));
@@ -2808,7 +2922,8 @@ function syncDiagnosticLiveText(live) {
 }
 
 function syncDiagnosticIssuesNodes(record, diagnostics) {
-  const canCalibrate = record.status === "paused" || record.status === "failed";
+  const pendingOutput = Boolean(record.progress?.checkpoint?.pendingOutput);
+  const canCalibrate = (record.status === "paused" || record.status === "failed") && !pendingOutput;
   const nodes = [];
   for (const item of diagnostics.issues || []) {
     const tone = item.severity === "error" ? "error" : item.severity === "warning" ? "warn" : "info";
@@ -2820,12 +2935,18 @@ function syncDiagnosticIssuesNodes(record, diagnostics) {
         Array.isArray(item.actions) && item.actions.length
           ? h("ul", { class: "sync-actions" }, ...item.actions.map((action) => h("li", { text: action.title || action.id })))
           : null));
-    if (canWrite() && (item.code === "paused" || item.code === "binlog_gap" || item.code === "schema_change_blocked")) {
+    const actions = new Set((item.actions || []).map((action) => action.id));
+    const mayResume = actions.has("resume")
+      && (record.status === "paused" || (record.status === "failed" && pendingOutput));
+    const mayCalibrate = canCalibrate
+      && (item.code === "paused" || item.code === "binlog_gap" || item.code === "schema_change_blocked");
+    if (canWrite() && (mayResume || mayCalibrate)) {
       const quick = h("div", { class: "row" });
-      if (item.actions?.some((action) => action.id === "resume") && record.status === "paused") {
-        quick.appendChild(h("button", { class: "btn small primary", type: "button", "data-testid": "sync-issue-resume", disabled: state.syncBusy, onClick: syncResume }, icon("play", 14), "恢复同步"));
+      if (mayResume) {
+        quick.appendChild(h("button", { class: "btn small primary", type: "button", "data-testid": "sync-issue-resume", disabled: state.syncBusy, onClick: syncResume },
+          icon("play", 14), pendingOutput ? "按原决议重试" : "恢复同步"));
       }
-      if (canCalibrate) {
+      if (mayCalibrate) {
         quick.appendChild(h("button", { class: "btn small outlined", type: "button", "data-testid": "sync-issue-calibrate", disabled: state.syncBusy, onClick: openSyncCalibration }, icon("heal", 14), "查看校准范围"));
       }
       if (quick.childNodes.length) box.querySelector(".sync-issue").appendChild(quick);
@@ -2864,6 +2985,17 @@ function renderSyncHistoryInto(container, record) {
   container.dataset.syncSignature = signature;
 }
 
+function syncCheckpointLabel(checkpoint) {
+  if (!checkpoint) return "未启用";
+  if (checkpoint.pendingOutput) return "输出待确认";
+  return checkpoint.checkpointId ? "输出已确认" : "尚无决议";
+}
+
+function syncCheckpointIdText(checkpoint) {
+  if (!checkpoint) return "—";
+  return checkpoint.checkpointId ? `#${checkpoint.checkpointId}` : "#0（尚无决议）";
+}
+
 function updateSyncDashboardDom(record) {
   if (!document.querySelector('[data-testid="sync-progress"]')) return false;
   const progress = record.progress || {};
@@ -2872,11 +3004,18 @@ function updateSyncDashboardDom(record) {
   const applied = progress.applied || {};
   const source = progress.source || {};
   const lag = progress.lag || {};
+  const checkpoint = progress.checkpoint || null;
   const baseNote = base.state === "done" ? "精确测量值（基线提交后）" : base.state === "pending" ? "尚未开始" : base.state === "failed" ? "基线失败" : "读取/写入中（提交后给出精确值）";
   setSyncBadge("sync-status", syncStatusLabel(record.status), syncStatusTone(record.status));
   setSyncText("sync-summary-line", `${record.id} · ${syncModeLabel(record.mode)} · ${record.table || "未选表"} · Worker ${record.workerId || "—"} · 代次 ${progress.generation ?? "—"}`);
   setSyncBadge("sync-phase", syncPhaseLabel(progress.phase), "info");
   setSyncText("sync-active-job", `阶段：${syncPhaseLabel(progress.phase)}${progress.activeJobId ? ` · 子作业 ${progress.activeJobId}` : ""}`);
+  setSyncBadge("sync-checkpoint-pending", syncCheckpointLabel(checkpoint),
+    !checkpoint ? "muted" : checkpoint.pendingOutput ? "warn" : checkpoint.checkpointId ? "ok" : "info");
+  setSyncText("sync-checkpoint-run", checkpoint?.runId || "—");
+  setSyncText("sync-checkpoint-id", syncCheckpointIdText(checkpoint));
+  setSyncText("sync-checkpoint-manifest", checkpoint?.manifestDigest || "—");
+  setSyncText("sync-checkpoint-plan", checkpoint?.planDigest || "—");
   setSyncText("sync-base-rows", base.rowsRead === null || base.rowsRead === undefined ? "—" : String(base.rowsRead));
   setSyncText("sync-base-shards", base.shards === null || base.shards === undefined ? "—" : String(base.shards));
   setSyncText("sync-applied-seq", String(applied.seq ?? 0));
@@ -2925,7 +3064,9 @@ function renderSyncDashboard(record) {
   const applied = progress.applied || {};
   const source = progress.source || {};
   const lag = progress.lag || {};
-  const canCalibrate = record.status === "paused" || record.status === "failed";
+  const checkpoint = progress.checkpoint || null;
+  const pendingOutput = Boolean(checkpoint?.pendingOutput);
+  const canCalibrate = (record.status === "paused" || record.status === "failed") && !pendingOutput;
   const headerActions = h("div", { class: "head-actions" });
   if (!canWrite()) {
     headerActions.appendChild(h("span", { class: "badge muted", text: "只读" }));
@@ -2936,7 +3077,10 @@ function renderSyncDashboard(record) {
     headerActions.appendChild(h("button", { class: "btn", type: "button", "data-testid": "sync-pause-pending", disabled: true }, icon("pause", 18), "正在等待安全暂停点"));
   } else if (record.status === "paused") {
     headerActions.appendChild(h("button", { class: "btn primary", type: "button", "data-testid": "sync-resume", disabled: state.syncBusy, onClick: syncResume },
-      icon("play", 18), state.syncBusy ? "处理中…" : "恢复"));
+      icon("play", 18), state.syncBusy ? "处理中…" : (pendingOutput ? "按原决议重试" : "恢复")));
+  } else if (record.status === "failed" && pendingOutput) {
+    headerActions.appendChild(h("button", { class: "btn primary", type: "button", "data-testid": "sync-retry-pending", disabled: state.syncBusy, onClick: syncResume },
+      icon("replay", 18), state.syncBusy ? "正在重试原决议…" : "按原决议重试"));
   }
   if (canWrite() && canCalibrate) {
     headerActions.appendChild(h("button", { class: "btn outlined", type: "button", "data-testid": "sync-calibrate-open", disabled: state.syncBusy, onClick: openSyncCalibration },
@@ -2961,17 +3105,43 @@ function renderSyncDashboard(record) {
     errors.push({ code: last.code, path: last.path, message: last.message });
   }
   for (const error of errors) {
+    const hint = syncErrorHint(error.code);
     viewEl.appendChild(h("div", { class: "notice error sync-error", "data-testid": record.status === "failed" && error.code === record.progress?.lastError?.code ? "sync-last-error" : "sync-error" },
       icon("warning", 18),
       h("div", {}, h("strong", {}, h("span", { class: "mono", text: error.code || "request_failed" }), " "), error.message || "",
-        error.path ? h("div", { class: "small mono", text: error.path }) : null)));
+        error.path ? h("div", { class: "small mono", text: error.path }) : null,
+        hint ? h("div", { class: "small", "data-testid": "sync-error-hint", text: hint }) : null)));
   }
   if (record.status === "paused") {
     viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-paused-notice" },
       icon("pause", 18), h("div", {}, h("strong", { text: "已暂停 · " }), "已在批次边界停止轮询；恢复会从最后已提交的源句柄继续，不会跳过源变更。")));
   }
+  if (pendingOutput) {
+    viewEl.appendChild(h("div", { class: "notice warn", "data-testid": "sync-pending-output" },
+      icon("warning", 18),
+      h("div", {}, h("strong", { text: `目标提交待确认 · 检查点 ${syncCheckpointIdText(checkpoint)} ` }),
+        "原提交决议已持久化，但目标事务结果尚未确认。保留原批次句柄、目标表与目标账本；请核对共享批次、目标结构与权限，修复后按原决议重试同一批次，待确认期间禁止校准。")));
+  }
   if (state.syncCalibration) viewEl.appendChild(renderCalibrationPanel());
   const dashboard = h("div", { class: "sync-dashboard" });
+  const checkpointTone = !checkpoint ? "muted" : pendingOutput ? "warn" : checkpoint.checkpointId ? "ok" : "info";
+  const checkpointCard = h("section", { class: "card card-pad stack sync-checkpoint", "data-testid": "sync-checkpoint" });
+  checkpointCard.appendChild(h("div", { class: "row between" },
+    h("h2", {}, icon("check", 22), "检查点决议"),
+    h("span", { class: `badge ${checkpointTone}`, "data-testid": "sync-checkpoint-pending", text: syncCheckpointLabel(checkpoint) })));
+  if (checkpoint) {
+    checkpointCard.appendChild(h("dl", { class: "kv sync-checkpoint-kv" },
+      h("dt", { text: "运行 ID" }), h("dd", { class: "mono", "data-testid": "sync-checkpoint-run", text: checkpoint.runId || "—" }),
+      h("dt", { text: "检查点编号" }), h("dd", { class: "mono", "data-testid": "sync-checkpoint-id", text: syncCheckpointIdText(checkpoint) }),
+      h("dt", { text: "结果清单摘要" }), h("dd", { class: "mono small", "data-testid": "sync-checkpoint-manifest", text: checkpoint.manifestDigest || "—" }),
+      h("dt", { text: "计划摘要" }), h("dd", { class: "mono small", "data-testid": "sync-checkpoint-plan", text: checkpoint.planDigest || "—" })));
+    checkpointCard.appendChild(h("p", { class: "small muted", text: pendingOutput
+      ? "提交决议已持久化，目标确认尚未完成：保留原句柄、目标表与账本，只允许按原决议重试同一批次；待确认期间不能校准。"
+      : "共享检查点已持久化提交决议，目标确认后才推进到下一批次。" }));
+  } else {
+    checkpointCard.appendChild(h("p", { class: "small muted", text: "当前任务未启用共享检查点：仅 Rust 原生插件配对并启用共享存储时记录决议与输出确认。" }));
+  }
+  dashboard.appendChild(checkpointCard);
   const progressCard = h("section", { class: "card card-pad stack", "data-testid": "sync-progress" });
   progressCard.appendChild(h("div", { class: "row between" },
     h("h2", {}, icon("sync", 22), "进度与延迟"),

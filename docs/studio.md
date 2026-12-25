@@ -1,6 +1,6 @@
 # Studio 交互设计
 
-[P01a](p01.md) 的原生插件沿用目录与动态表单（已通过本地与远端 CI 验收，仅宿主侧）。编辑器只提供受限预览，F13 同步向导仍使用历史协议，接入目标由 P06 承担。P03、P06 共同验收逐用户认证、连接和预览权限、撤权与审计（R16）。
+[P01a](p01.md) 的原生插件沿用目录与动态表单（已通过本地与远端 CI 验收，仅宿主侧）。编辑器只提供受限预览；F13 同步向导使用历史进程协议，[P06c](p06c.md) 已在同一向导接入 Rust 原生插件配对、检查点与待确认重试（仅本地开发范围验收，不代表生产就绪）。P03、P06 共同验收逐用户认证、连接和预览权限、撤权与审计（R16）尚未完成。
 
 [首页](../README.md) · [插件契约](plugins.md) · [运行语义](streaming-cdc.md)
 
@@ -57,6 +57,7 @@ Material You 的动态配色以 **种子色派生的调色板**体现：`html[da
 - 顶部应用栏、导航栏、首页矢量图、调色板 icon button 和品牌语义：[studio/index.html](../studio/index.html)。
 - 回归：`npm --prefix studio-e2e run check`、`npm --prefix studio-e2e test`。浏览器验收断言默认 `data-theme=teal`，点击切换为 `iris` 后刷新页面仍保留，继续循环到 `amber` 再回到 `teal`；F06 的全部交互、错误定位、预览恢复与截图验收仍通过。
 - F13 同步页面：`studio/app.js` 的 `/* Sync */` 区块、`studio/app.css` 的 `Sync wizard, task dashboard and calibration` 区块；使用现有颜色角色/形状/tonal/反馈令牌，不新增色值。同步列表、五步向导（`sync-stepper`、`sync-endpoint-grid`、`sync-mode-card`、`sync-confirm-check`、动态字段错误）、任务详情（`sync-dashboard`、`sync-metric-grid`、`sync-lag-block`）及校准范围预览（`sync-calibration`）的截图与真实浏览器用例见 [F13](f13.md)。`studio-e2e/f13.mjs` 由 `scripts/test_mysql_sync.py` 在 `FLOWRA_F13_BROWSER=yes` 时调用。
+- P06c 原生同步页面：复用 `/* Sync */` 区块与既有 Material You 组件（`card`、`card-pad`、`notice warn/info/error`、`badge warn/ok/info/muted`、`btn primary`、`kv`），不新增 CSS 文件、颜色令牌或页面专属色值。`studio-e2e/p06.mjs` 由 `scripts/test_p06_sync.py` 在 `FLOWRA_P06_BROWSER=yes` 时调用：创建阶段走完五步向导并暂停，待确认阶段在 1440px 视口与 390×844 窄视口核对无横向溢出，截图见 [待确认输出](evidence/p06c/pending-output.png)、[已恢复仪表盘](evidence/p06c/recovered-dashboard.png) 与 [暂停仪表盘](evidence/p06c/paused-dashboard.png)。
 - 设计语言变更必须同时更新本节、[F06 证据](f06.md) 中的截图/验证说明和浏览器用例；不得只改 CSS 而不更新规范或回归截图。
 
 ## F10 本地源预览
@@ -71,7 +72,13 @@ Material You 的动态配色以 **种子色派生的调色板**体现：`html[da
 
 ## 新建同步
 
-**[P06a](p06.md) 已通过本地开发范围验收，但仅接入管理接口与 CLI。** 现有 Studio 创建入口仍仅筛选历史插件。P06 后续页面需按原生权限配对动态表单，显示检查点编号和待确认状态；目标提交不明时显示原决议重试并禁用校准，缺少共享存储时定位部署配置。
+**[P06c](p06c.md) 已把 Rust 原生同步接入 Studio 五步向导（本地开发范围验收，不代表生产就绪；P06 父项未验收）。**
+
+- 连接：插件候选按权限识别 Rust 原生（`rust-source-v1`/`rust-sink-v1`）与历史进程（`python-source-v1`/`python-sink-v1`）两族；默认优先选择能成对的原生源/目标，目标候选只列与来源同运行时的插件，切换来源时自动对齐目标并重置目标动态配置。选项显示运行时标签，历史任务保留已固定插件。原生表单继续完全由目录 `form.fields` 动态渲染，向导只隐藏由任务管理的源字段 `table`/`cdc`/`follow_seconds`；确认页显示运行时与单次插件时限。
+- 缺少共享存储：保存或测试返回 `shared_storage_required` 时，除错误码与路径外指出 `storage.metadata`/`storage.objects` 配置位置与重启提示；混用运行时显示 `mixed_sync_runtime` 说明。页面不探测、不修改 Coordinator 配置。
+- 列表与详情：列表摘要返回并显示 `pendingOutput` 徽标；详情新增“检查点决议”卡片，展示 `runId`、检查点编号（`#0` 尚无决议）、计划摘要、结果清单摘要和“输出待确认/输出已确认/尚无决议/未启用”徽标。轮询仅在状态与待确认标志不变时就地更新这些值。
+- 待确认输出：失败且 `pendingOutput=true` 时展示说明通知和“按原决议重试”主操作；隐藏头部与诊断快捷的校准入口，`openSyncCalibration` 也拒绝并提示 `outputs_pending`。重试沿用 `syncs.resume` 的相同决议、句柄、目标表与账本，目标确认后才恢复校准入口。
+- 只读身份可以读取相同的检查点信息，但不显示重试或校准操作；页面只通过 `flowra-studio` 代理调用管理接口，不执行插件、不写目标。
 
 | 步骤 | 用户操作 | 系统反馈与保护 |
 | --- | --- | --- |

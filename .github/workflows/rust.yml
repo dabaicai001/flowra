@@ -159,12 +159,20 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: studio-e2e/package-lock.json
+      - run: npm ci --prefix studio-e2e --no-audit --no-fund
+      - run: npm --prefix studio-e2e exec -- playwright install --with-deps chromium
       - run: cargo +stable build --release --locked -p flowra -p flowra-mysql-source -p flowra-mysql-sink --bins
-      - name: Native sync recovery after target commit and rejected target write
+      - name: Native sync recovery and Studio pending-checkpoint retry
         run: |
           sudo systemd-run --pipe --wait --collect --uid="$(id -un)" \
             -p Delegate=yes --working-directory="$PWD" --setenv="PATH=$PATH" \
-            --setenv="HOME=$HOME" bash scripts/test-delegated.sh p06
+            --setenv="HOME=$HOME" --setenv="FLOWRA_P06_BROWSER=yes" \
+            bash scripts/test-delegated.sh p06
 
   storage-backends:
     # P02a supplemental adapters: MySQL 8 metadata, HDFS via WebHDFS and the

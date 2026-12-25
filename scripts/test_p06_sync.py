@@ -9,11 +9,39 @@ import secrets
 import shutil
 import signal
 import subprocess
+import threading
 import time
 import tomllib
 
 import test_p02b_shared_storage as cluster
 from test_p05_mysql_sink import BIN, ROOT, p04, with_services
+
+
+def browser_command():
+    """Resolve Node/Playwright for the optional real-browser P06c check."""
+    script = ROOT / "studio-e2e" / "p06.mjs"
+    env = dict(os.environ)
+    node = shutil.which("node")
+    if node is None and Path("/mnt/c/nvm4w/nodejs/node.exe").exists():
+        # Local WSL fixture: use the Windows host's Node/Chrome while the real
+        # services and Studio run inside the delegated Linux environment.
+        node = "/mnt/c/nvm4w/nodejs/node.exe"
+        script = Path(subprocess.check_output(["wslpath", "-w", str(script)], text=True).strip())
+        env.setdefault("CHROME_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+        # WSL interop only forwards selected variables to Windows processes.
+        forwarded = [part for part in env.get("WSLENV", "").split(":") if part]
+        for key in ("FLOWRA_P06_SYNC_SCREENSHOT", "FLOWRA_P06_PENDING_SCREENSHOT",
+                    "FLOWRA_P06_RECOVERED_SCREENSHOT"):
+            if key in env and not any(part.split("/")[0] == key for part in forwarded):
+                forwarded.append(key + "/w")
+        if forwarded:
+            env["WSLENV"] = ":".join(forwarded)
+    if node is None:
+        raise RuntimeError(
+            "FLOWRA_P06_BROWSER=yes requires node, Playwright and Chromium "
+            "(npm ci --prefix studio-e2e; npx playwright install chromium)"
+        )
+    return [node, str(script)], env
 
 
 def exercise(env, sql):
@@ -74,6 +102,25 @@ def exercise(env, sql):
                 time.sleep(.1)
         raise RuntimeError(f"{name} unavailable")
 
+    def start_studio():
+        port = cluster.free_port()
+        log = root / f"studio-{len(processes)}.log"
+        with log.open("wb") as output:
+            process = subprocess.Popen(
+                [str(BIN / "flowra-studio"), "--development", "--config", str(paths["coordinator"]),
+                 "--listen", f"127.0.0.1:{port}"],
+                cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT)
+        processes.append(process)
+        for _ in range(200):
+            if process.poll() is not None:
+                raise RuntimeError(f"studio exited: {log.read_text()[-600:]}")
+            try:
+                with cluster.socket.create_connection(("127.0.0.1", port), timeout=.1):
+                    return port
+            except OSError:
+                time.sleep(.1)
+        raise RuntimeError("studio unavailable")
+
     config = paths["coordinator"]
     task = {"syncId": "p06-orders"}
 
@@ -98,6 +145,10 @@ def exercise(env, sql):
             sql(side, "CREATE TABLE orders(id BIGINT PRIMARY KEY, label VARCHAR(50) NOT NULL) ENGINE=InnoDB")
         sql("source", "INSERT INTO orders VALUES(1,'old'),(2,'remove')")
         sql("target", "INSERT INTO orders VALUES(9,'extra')")
+        sql("source", "CREATE TABLE ui_orders(id BIGINT PRIMARY KEY, label VARCHAR(50) NOT NULL) ENGINE=InnoDB")
+        sql("target", "CREATE TABLE ui_orders(id BIGINT PRIMARY KEY, label VARCHAR(50) NOT NULL) ENGINE=InnoDB")
+        sql("source", "INSERT INTO ui_orders VALUES(1,'one'),(2,'two')")
+        sql("target", "INSERT INTO ui_orders VALUES(9,'extra')")
         first = start("coordinator")
         grants, plugins = [], {}
         for side in ("source", "sink"):
@@ -239,10 +290,88 @@ def exercise(env, sql):
         assert not timeout_paused["progress"]["checkpoint"]["pendingOutput"]
         assert sql("target", "SELECT id,label FROM timeout_orders") == "1\tfirst"
 
+        browser = os.environ.get("FLOWRA_P06_BROWSER") == "yes"
+        if browser:
+            port = start_studio()
+            base_url = f"http://127.0.0.1:{port}"
+            command, node_env = browser_command()
+            subprocess.run([*command, base_url, "create"], cwd=root, env=node_env, check=True, timeout=240)
+            records = cluster.ok_call(config, ["resources", "list", "sync"])["items"]
+            created = [item for item in records if item.get("table") == "ui_orders"]
+            assert len(created) == 1, created
+            ui_id = created[0]["id"]
+            assert created[0].get("pendingOutput") is False, created[0]
+            ui = {"syncId": ui_id}
+
+            def ui_read():
+                return read("sync", ui_id)
+
+            def ui_wait(predicate):
+                for _ in range(160):
+                    record = ui_read()
+                    if predicate(record):
+                        return record
+                    time.sleep(.25)
+                raise AssertionError(record["diagnostics"])
+
+            paused_ui = ui_wait(lambda r: r["status"] == "paused" and r["progress"]["applied"]["seq"] >= 1
+                                and r["progress"]["checkpoint"]["checkpointId"] == r["progress"]["applied"]["seq"])
+            assert paused_ui["progress"]["checkpoint"]["pendingOutput"] is False
+            assert sql("target", "SELECT id,label FROM ui_orders ORDER BY id") == "1\tone\n2\ttwo"
+            # Reject an incremental write, then drop the trigger once the
+            # persisted pending decision is visible. The page reopens the
+            # failed task, observes the pending checkpoint without calibration,
+            # and retries the original decision until the target confirms it.
+            sql("target", "DELIMITER //\n"
+                          "CREATE TRIGGER fail_ui BEFORE INSERT ON ui_orders FOR EACH ROW\n"
+                          "BEGIN\n"
+                          "  IF NEW.id = 777 THEN\n"
+                          "    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'pending fixture';\n"
+                          "  END IF;\n"
+                          "END//\n"
+                          "DELIMITER ;\n")
+            sql("source", "INSERT INTO ui_orders VALUES(777,'retry')")
+            dropped = threading.Event()
+
+            def drop_trigger():
+                deadline = time.time() + 90
+                while time.time() < deadline:
+                    try:
+                        current = ui_read()
+                    except Exception:
+                        time.sleep(.25)
+                        continue
+                    if (current.get("status") == "failed"
+                            and current["progress"]["checkpoint"]["pendingOutput"]):
+                        sql("target", "DROP TRIGGER fail_ui")
+                        dropped.set()
+                        return
+                    time.sleep(.2)
+
+            thread = threading.Thread(target=drop_trigger, daemon=True)
+            thread.start()
+            subprocess.run([*command, base_url, "pending", ui_id], cwd=root, env=node_env, check=True, timeout=240)
+            thread.join(timeout=5)
+            assert dropped.is_set(), "pending browser phase did not observe a failed pending output"
+            final_ui = ui_wait(lambda r: r["status"] == "paused" and r["progress"]["applied"]["seq"] >= 2)
+            checkpoint = final_ui["progress"]["checkpoint"]
+            assert checkpoint["pendingOutput"] is False and checkpoint["checkpointId"] >= 2
+            ui_rows = "SELECT id,label FROM ui_orders ORDER BY id"
+            assert sql("target", ui_rows) == sql("source", ui_rows) == "1\tone\n2\ttwo\n777\tretry"
+            # The shared ledger holds batches of every sync task in this
+            # database; inspect the most recently written sink (this task).
+            ledger = sql("target",
+                         "SELECT s.seq, COUNT(b.seq), COUNT(DISTINCT b.handle), COALESCE(MAX(b.seq), 0) "
+                         "FROM _flowra_sink_state s LEFT JOIN _flowra_sink_batches b "
+                         "ON b.sink_id = s.sink_id GROUP BY s.sink_id, s.seq "
+                         "ORDER BY s.updated_at DESC LIMIT 1")
+            assert ledger == "\t".join([str(checkpoint["checkpointId"])] * 4), ledger
+
         print(json.dumps({"recovered": True, "retried": True, "checkpoints": head["checkpointId"], "rows": 3,
                           "changes": paused["progress"]["incremental"]["changes"],
                           "timeoutMs": 1500, "timeoutCode": "sink_timeout",
-                          "timeoutCheckpointId": blocked_timeout["checkpointId"], "timeoutRetried": True}))
+                          "timeoutCheckpointId": blocked_timeout["checkpointId"], "timeoutRetried": True,
+                          "browser": browser}))
     finally:
         for process in reversed(processes):
             if process.poll() is None:

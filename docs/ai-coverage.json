@@ -20,7 +20,8 @@
     "P01a",
     "P03",
     "P06a",
-    "P06b"
+    "P06b",
+    "P06c"
   ],
   "readables": [
     {
@@ -1122,9 +1123,10 @@
     {
       "id": "sync.wizard",
       "tasks": [
-        "F13"
+        "F13",
+        "P06c"
       ],
-      "surface": "management:resources.get sync; POST /api/v1/syncs; Studio 同步向导",
+      "surface": "management:resources.get sync; POST /api/v1/syncs; Studio 同步向导（P06c 原生 Rust 配对与共享存储错误定位见 scripts/test_p06_sync.py 真实浏览器）",
       "resourceType": "sync",
       "fields": [
         "id",
@@ -1153,7 +1155,8 @@
       "id": "sync.progress",
       "tasks": [
         "F13",
-        "P06a"
+        "P06a",
+        "P06c"
       ],
       "surface": "management:resources.get sync; resources list sync; Studio 同步任务详情",
       "resourceType": "sync",
@@ -1171,6 +1174,24 @@
         "history"
       ],
       "test": "scripts/test_mysql_sync.py"
+    },
+    {
+      "id": "sync.checkpoint",
+      "tasks": [
+        "P06c"
+      ],
+      "surface": "management:resources.get sync; resources list sync; Studio 检查点决议与待确认输出提示",
+      "resourceType": "sync",
+      "fields": [
+        "progress.checkpoint",
+        "progress.checkpoint.runId",
+        "progress.checkpoint.checkpointId",
+        "progress.checkpoint.planDigest",
+        "progress.checkpoint.manifestDigest",
+        "progress.checkpoint.pendingOutput"
+      ],
+      "test": "scripts/test_p06_sync.py",
+      "evidence": "sync list summary checkpointId/pendingOutput and Studio pending-output notice, retry action, disabled calibration"
     },
     {
       "id": "sync.lag",
@@ -1212,7 +1233,8 @@
     {
       "id": "sync.diagnostics-panel",
       "tasks": [
-        "F13"
+        "F13",
+        "P06c"
       ],
       "surface": "management:resources.get sync; Studio 诊断面板",
       "resourceType": "sync",
@@ -1700,7 +1722,8 @@
       "tasks": [
         "F13",
         "P06a",
-        "P06b"
+        "P06b",
+        "P06c"
       ],
       "surface": "flowra invoke syncs.save; POST /api/v1/syncs; Studio 向导保存",
       "operation": "syncs.save",
@@ -1713,7 +1736,8 @@
       "id": "syncs.test",
       "tasks": [
         "F13",
-        "P06a"
+        "P06a",
+        "P06c"
       ],
       "surface": "flowra invoke syncs.test; POST /api/v1/syncs/{id}/test; Studio 测试连接",
       "operation": "syncs.test",
@@ -1726,7 +1750,8 @@
       "id": "syncs.start",
       "tasks": [
         "F13",
-        "P06a"
+        "P06a",
+        "P06c"
       ],
       "surface": "flowra invoke syncs.start; POST /api/v1/syncs/{id}/start; Studio 启动",
       "operation": "syncs.start",
@@ -1739,7 +1764,8 @@
       "id": "syncs.pause",
       "tasks": [
         "F13",
-        "P06a"
+        "P06a",
+        "P06c"
       ],
       "surface": "flowra invoke syncs.pause; POST /api/v1/syncs/{id}/pause; Studio 暂停",
       "operation": "syncs.pause",
@@ -1752,33 +1778,36 @@
       "id": "syncs.resume",
       "tasks": [
         "F13",
-        "P06a"
+        "P06a",
+        "P06c"
       ],
-      "surface": "flowra invoke syncs.resume; POST /api/v1/syncs/{id}/resume; Studio 恢复暂停任务；P06a 原决议重试见 scripts/test_p06_sync.py",
+      "surface": "flowra invoke syncs.resume; POST /api/v1/syncs/{id}/resume; Studio 恢复暂停任务与失败后按原决议重试；P06a/P06c 真实服务与浏览器见 scripts/test_p06_sync.py",
       "operation": "syncs.resume",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py"
     },
     {
       "id": "syncs.calibrate",
       "tasks": [
         "F13",
-        "P06a"
+        "P06a",
+        "P06c"
       ],
-      "surface": "flowra invoke syncs.calibrate --dry-run/--confirm; POST /api/v1/syncs/{id}/calibrate; Studio 校准",
+      "surface": "flowra invoke syncs.calibrate --dry-run/--confirm; POST /api/v1/syncs/{id}/calibrate; Studio 校准；P06c 待确认输出时隐藏并拒绝校准",
       "operation": "syncs.calibrate",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": true,
-      "test": "scripts/test_mysql_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py"
     },
     {
       "id": "syncs.diagnose",
       "tasks": [
         "F13",
-        "P06a"
+        "P06a",
+        "P06c"
       ],
       "surface": "flowra invoke syncs.diagnose; POST /api/v1/syncs/{id}/diagnose; Studio 诊断",
       "operation": "syncs.diagnose",
