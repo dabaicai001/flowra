@@ -579,7 +579,9 @@ def exercise(env, sql):
 
         # 3) User-approved 10-minute sustained sync + live faults. The 72-hour
         # gate is deferred to F24 and is not represented as completed here.
-        soak_seconds = max(0, int(os.environ.get("FLOWRA_P06_SOAK_SECONDS", "600")))
+        # Default to the fast functional matrix; the accepted 10-minute gate
+        # is an explicit local/release-gate run (FLOWRA_P06_SOAK_SECONDS=600).
+        soak_seconds = max(0, int(os.environ.get("FLOWRA_P06_SOAK_SECONDS", "0")))
         soak_summary = {"enabled": soak_seconds > 0, "seconds": soak_seconds}
         if soak_seconds > 0:
             soak_call, soak_read, soak_wait = make_sync("p06-soak")

@@ -21,8 +21,8 @@
     "connectors/mysql-sink-rust/schema.json exposes ledger_retention_batches as an optional numeric form field (default 0) and plugin manifest/version becomes org.flowra.mysql.sink@1.0.2; Studio default and confirmation summary expect 1.0.2.",
     "scripts/test_p06_sync.py blocks a 120,000-row source snapshot with a real MySQL WRITE lock, SIGKILLs the Coordinator before any checkpoint decision, restarts and verifies exact target aggregate and one-batch ledger.",
     "scripts/test_p06_sync.py injects source DDL (ALTER TABLE ADD COLUMN extra) during incremental sync, verifies schema_changed failure writes nothing to target, then adds the compatible target column, previews calibration with a bound one-time token, confirms it, and verifies rebase recovery and row equality.",
-    "scripts/test_p06_sync.py runs a configurable sustained sync (CI and default 600 seconds; local smoke may set 0) with fixed-cadence source transactions, two Coordinator SIGKILL/restarts and one target trigger failure/pending-output retry, asserts exact applied change count, source/target row equality, ledger retention <=32 with max seq == applied seq, and bounded Worker peak RSS.",
-    "CI p06 job passes FLOWRA_P06_SOAK_SECONDS=600 so the 10-minute gate runs with Chromium regression.",
+    "scripts/test_p06_sync.py runs a configurable sustained sync (explicit FLOWRA_P06_SOAK_SECONDS=600 for the local/release-gate 10-minute run; default 0 for quick functional verification) with fixed-cadence source transactions, two Coordinator SIGKILL/restarts and one target trigger failure/pending-output retry, asserts exact applied change count, source/target row equality, ledger retention <=32 with max seq == applied seq, and bounded Worker peak RSS.",
+    "The p06 CI job ran the 10-minute soak during the original acceptance runs (example run 51754139025 and acceptance-record run 51756951165). Follow-up user decision removes the 10-minute soak from remote CI to keep CI fast: the workflow now passes FLOWRA_P06_SOAK_SECONDS=0 and the script default is 0; the 10-minute evidence remains the explicit local/release-gate run recorded above.",
     "Documentation separates P06 production-path closure from whole-product production readiness, records 10 minutes replacing 72 hours for current gate, moves >=72h to F24, and keeps P06 parent acceptance scoped to single-table sync."
   ],
   "local_runs": {
@@ -139,6 +139,7 @@
       },
       "browser_markers": ["P06 browser create OK", "P06 browser pending retry OK"]
     },
+    "subsequent_ci_policy": "After user request, remote CI p06 executes FLOWRA_P06_SOAK_SECONDS=0 (functional/recovery/DDL/browser matrix only); the 10-minute sustained sync is no longer part of remote CI and stays a local/release-gate explicit run.",
     "attempt_1": {
       "conclusion": "failure",
       "failed_job": "security",

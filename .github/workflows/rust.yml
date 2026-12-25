@@ -173,11 +173,13 @@ jobs:
       - run: npm --prefix studio-e2e exec -- playwright install --with-deps chromium
       - run: cargo +stable build --release --locked -p flowra -p flowra-mysql-source -p flowra-mysql-sink --bins
       - name: Native sync recovery and Studio pending-checkpoint retry
+        # Remote CI keeps the fast functional/browser matrix. The explicit
+        # 10-minute sustained sync is a local/release-gate acceptance run.
         run: |
             sudo systemd-run --pipe --wait --collect --uid="$(id -un)" \
               -p Delegate=yes --working-directory="$PWD" --setenv="PATH=$PATH" \
               --setenv="HOME=$HOME" --setenv="FLOWRA_P06_BROWSER=yes" \
-              --setenv="FLOWRA_P06_SOAK_SECONDS=600" \
+              --setenv="FLOWRA_P06_SOAK_SECONDS=0" \
               bash scripts/test-delegated.sh p06
 
   storage-backends:
