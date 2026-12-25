@@ -21,7 +21,8 @@
     "P03",
     "P06a",
     "P06b",
-    "P06c"
+    "P06c",
+    "P06d"
   ],
   "readables": [
     {
@@ -1214,7 +1215,8 @@
     {
       "id": "sync.diagnostics",
       "tasks": [
-        "F13"
+        "F13",
+        "P06d"
       ],
       "surface": "management:resources.get sync; flowra invoke syncs.diagnose; Studio 诊断面板",
       "operation": "syncs.diagnose",
@@ -1227,8 +1229,8 @@
         "lastValid",
         "recentHistory"
       ],
-      "test": "scripts/test_mysql_sync.py",
-      "evidence": "syncs.diagnose result.status/issues/live/lastValid/recentHistory"
+      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py",
+      "evidence": "syncs.diagnose result.status/issues/live/lastValid/recentHistory, P06d stale_assignment"
     },
     {
       "id": "sync.diagnostics-panel",
@@ -1779,9 +1781,10 @@
       "tasks": [
         "F13",
         "P06a",
-        "P06c"
+        "P06c",
+        "P06d"
       ],
-      "surface": "flowra invoke syncs.resume; POST /api/v1/syncs/{id}/resume; Studio 恢复暂停任务与失败后按原决议重试；P06a/P06c 真实服务与浏览器见 scripts/test_p06_sync.py",
+      "surface": "flowra invoke syncs.resume; POST /api/v1/syncs/{id}/resume; Studio 恢复暂停任务与失败后按原决议重试；P06d 旧代次拒写后重试见 scripts/test_p06_sync.py",
       "operation": "syncs.resume",
       "resourceType": "sync",
       "mutating": true,
@@ -1807,14 +1810,15 @@
       "tasks": [
         "F13",
         "P06a",
-        "P06c"
+        "P06c",
+        "P06d"
       ],
-      "surface": "flowra invoke syncs.diagnose; POST /api/v1/syncs/{id}/diagnose; Studio 诊断",
+      "surface": "flowra invoke syncs.diagnose; POST /api/v1/syncs/{id}/diagnose; Studio 诊断与 Worker 代次错误定位",
       "operation": "syncs.diagnose",
       "resourceType": "sync",
       "mutating": false,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py"
     },
     {
       "id": "plugin.native",

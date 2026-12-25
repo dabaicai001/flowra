@@ -109,6 +109,8 @@ pub(super) struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plugin: Option<PluginRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    sync_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<PluginError>,
@@ -133,6 +135,7 @@ impl Job {
             && self.algorithm == request.algorithm
             && self.timeout_ms == request.timeout_ms
             && self.plugin == request.plugin
+            && self.sync_id == request.sync_id
     }
 
     pub fn valid(&self) -> bool {
@@ -147,6 +150,10 @@ impl Job {
             && super::valid_plugin_timeout(self.timeout_ms)
             && (1..=MAX_UNITS).contains(&self.units)
             && self.generation > 0
+            && self
+                .sync_id
+                .as_deref()
+                .is_none_or(|id| valid_id(id) && self.plugin.is_some())
             && match (&self.plugin, self.capability.as_str()) {
                 (Some(run), PLUGIN) => {
                     self.units == 1
@@ -176,6 +183,25 @@ impl Job {
                 Phase::Running | Phase::Starting => self.assignments.len() == self.units as usize,
                 _ => true,
             }
+    }
+
+    pub(super) fn authorizes(&self, fence: &super::PluginFence, amount: UnitResources) -> bool {
+        self.run_id == fence.allocation.run_id
+            && self.generation == fence.allocation.generation
+            && matches!(self.phase, Phase::Starting | Phase::Running)
+            && self.sync_id == fence.sync_id
+            && self.plugin.as_ref() == Some(&fence.run)
+            && self.timeout_ms == fence.timeout_ms
+            && self.per_unit == amount
+            && self.assignments.iter().any(|binding| {
+                binding.worker == fence.worker
+                    && binding.session == fence.session
+                    && binding.unit == fence.allocation.unit
+                    && matches!(
+                        (self.phase, binding.stage),
+                        (Phase::Starting, Stage::Reserved) | (Phase::Running, Stage::Running)
+                    )
+            })
     }
 
     fn release(&mut self, phase: Phase) {
@@ -630,6 +656,8 @@ impl Job {
                         continue;
                     };
                     Action::StartPlugin {
+                        job_id: self.job_id.clone(),
+                        sync_id: self.sync_id.clone(),
                         run: run.clone(),
                         timeout_ms: self.timeout_ms,
                     }
@@ -939,6 +967,7 @@ impl Scheduler {
                     enqueued_at_ms: unix_ms().max(1),
                     cursor: None,
                     plugin: request.plugin.clone(),
+                    sync_id: request.sync_id.clone(),
                     result: None,
                     error: None,
                     phase: Phase::Pending,
@@ -1040,6 +1069,7 @@ impl Scheduler {
             enqueued_at_ms: now_ms,
             cursor: None,
             plugin: request.plugin.clone(),
+            sync_id: request.sync_id.clone(),
             result: None,
             error: None,
             phase: Phase::Pending,
@@ -1131,6 +1161,10 @@ fn validate_submit_request(request: &Submit) -> Result<(), &'static str> {
         || (request.capability == EXCHANGE && request.units != 2)
         || (request.capability == PLUGIN && (request.units != 1 || request.plugin.is_none()))
         || (request.capability != PLUGIN && request.plugin.is_some())
+        || request
+            .sync_id
+            .as_deref()
+            .is_some_and(|id| !valid_id(id) || request.plugin.is_none())
         || !valid_id(&request.capability)
         || !valid_id(&request.pool)
         || !request.placement.valid()
@@ -1224,7 +1258,110 @@ mod tests {
             algorithm: AlgorithmRef::default(),
             timeout_ms: crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS,
             plugin: None,
+            sync_id: None,
         }
+    }
+
+    #[test]
+    fn worker_checks_shared_assignment_before_native_call() {
+        let backend = crate::storage::test_support::memory_backend();
+        let mut scheduler = Scheduler::open_shared(backend.clone(), 8).unwrap();
+        let mut nodes = nodes(&[("a", 2, 4000, 4096, "default", &["plugin"], &[])]);
+        let artifact = PluginArtifact {
+            id: "org.example.source".into(),
+            version: "1.0.0".into(),
+            digest: "a".repeat(64),
+        };
+        nodes
+            .get_mut("a")
+            .unwrap()
+            .resources
+            .plugins
+            .push(artifact.clone());
+        let mut request = submit("discover", 1, "plugin");
+        request.plugin = Some(PluginRun {
+            plugin: artifact,
+            operation: "discover".into(),
+            config: json!({}),
+            input: json!({}),
+        });
+        scheduler
+            .handle(&Command::Submit(request.clone()), &nodes)
+            .unwrap();
+        let allocation = scheduler.poll(&nodes, "a", "session-a", &[]).unwrap()[0]
+            .allocation
+            .clone();
+        let receipt = |outcome| Receipt {
+            allocation: allocation.clone(),
+            outcome,
+        };
+        let start = scheduler
+            .poll(&nodes, "a", "session-a", &[receipt(Outcome::Reserved)])
+            .unwrap();
+        let Action::StartPlugin {
+            job_id,
+            sync_id,
+            run,
+            timeout_ms,
+        } = start[0].action.clone()
+        else {
+            panic!("missing plugin start")
+        };
+        let fence = crate::dispatch::PluginFence {
+            worker: "a".into(),
+            session: "session-a".into(),
+            allocation: allocation.clone(),
+            job_id,
+            sync_id,
+            run,
+            timeout_ms,
+            deadline: tokio::sync::watch::channel(Instant::now() + LEASE).1,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let form = crate::plugin::PluginForm { fields: vec![] };
+        let check = |f: &crate::dispatch::PluginFence| {
+            rt.block_on(f.verify(Some(&backend), request.per_unit, &form))
+        };
+        check(&fence).unwrap();
+        scheduler
+            .poll(&nodes, "a", "session-a", &[receipt(Outcome::Running)])
+            .unwrap();
+        check(&fence).unwrap();
+        for i in 0..8 {
+            let mut old = fence.clone();
+            match i {
+                0 => old.worker = "other".into(),
+                1 => old.session = "old".into(),
+                2 => old.allocation.generation += 1,
+                3 => old.allocation.unit += 1,
+                4 => old.allocation.run_id = "other".into(),
+                5 => old.run.config = json!({"other":true}),
+                6 => old.timeout_ms += 1,
+                _ => old.job_id = "missing".into(),
+            }
+            assert_eq!(check(&old).unwrap_err().code, "stale_assignment");
+        }
+        let mut quota = request.per_unit;
+        quota.memory_mib += 1;
+        assert_eq!(
+            rt.block_on(fence.verify(Some(&backend), quota, &form))
+                .unwrap_err()
+                .code,
+            "stale_assignment"
+        );
+        let mut managed = fence.clone();
+        managed.sync_id = Some("orders".into());
+        assert_eq!(
+            rt.block_on(managed.verify(None, quota, &form))
+                .unwrap_err()
+                .code,
+            "shared_storage_required"
+        );
+        // Reopening the Coordinator fences the old session before any new start.
+        let _reopened = Scheduler::open_shared(backend.clone(), 8).unwrap();
+        assert_eq!(check(&fence).unwrap_err().code, "stale_assignment");
     }
 
     #[test]

@@ -531,6 +531,15 @@ impl SharedBackend {
         })
     }
 
+    /// Cancellable reads for the Worker before it sends a native request.
+    pub(crate) async fn read_record(
+        &self,
+        scope: &str,
+        key: &str,
+    ) -> Result<Option<Record>, StoreError> {
+        self.metadata.get_record(scope, key).await
+    }
+
     pub fn get_record(&self, scope: &str, key: &str) -> Result<Option<Record>, String> {
         self.blocking(|runtime| runtime.block_on(self.metadata.get_record(scope, key)))
             .map_err(store_error)

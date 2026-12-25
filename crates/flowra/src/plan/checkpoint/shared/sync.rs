@@ -70,6 +70,11 @@ impl SyncBatch {
         let Some((state, rev)) = backend.load_state(&self.run_id)? else {
             return Ok(None);
         };
+        self.validate_run(&state)?;
+        Ok(Some((state, rev)))
+    }
+
+    fn validate_run(&self, state: &RunState) -> Result<(), EngineError> {
         ensure_generation(&state.run, self.generation)?;
         if !state.sync_managed
             || state.run.plan_digest != self.plan_digest
@@ -78,7 +83,7 @@ impl SyncBatch {
         {
             return Err(mismatch());
         }
-        Ok(Some((state, rev)))
+        Ok(())
     }
 
     fn mutation(&self, state: &RunState, rev: Option<i64>) -> Result<SyncCommit, EngineError> {
@@ -206,7 +211,7 @@ impl CheckpointCoordinator {
         };
         if let Some(previous) = state.run.last_committed_checkpoint {
             let (manifest, _) =
-                backend.checkpoint_manifest_from_state(&state, &batch.run_id, previous)?;
+                SharedCheckpoint::checkpoint_manifest_from_state(&state, &batch.run_id, previous)?;
             let previous_batch = manifest
                 .output_handles
                 .first()
@@ -234,11 +239,40 @@ impl CheckpointCoordinator {
         ack_at: Option<u64>,
     ) -> Result<Option<SyncCommit>, EngineError> {
         let backend = self.sync_backend()?;
-        let (mut state, rev) = batch.load(backend)?.ok_or_else(mismatch)?;
+        let (state, rev) = batch.load(backend)?.ok_or_else(mismatch)?;
+        batch.check_pending(state, rev, digest, ack_at)
+    }
+}
+
+impl SyncBatch {
+    /// The Worker uses the same validation without a local coordinator or an ACK.
+    pub(crate) async fn verify_output(
+        &self,
+        shared: &SharedBackend,
+        digest: &str,
+    ) -> Result<(), EngineError> {
+        let record = shared
+            .read_record(RUN_SCOPE, &self.run_id)
+            .await
+            .map_err(|_| storage_error("cannot read checkpoint runs"))?
+            .ok_or_else(mismatch)?;
+        let (state, rev) = SharedCheckpoint::decode_state(&record)?;
+        self.validate_run(&state)?;
+        self.check_pending(state, rev, digest, None).map(|_| ())
+    }
+
+    fn check_pending(
+        &self,
+        mut state: RunState,
+        rev: i64,
+        digest: &str,
+        ack_at: Option<u64>,
+    ) -> Result<Option<SyncCommit>, EngineError> {
+        let batch = self;
         let id = batch.checkpoint_id;
         let row = state.checkpoints.get(&id).ok_or_else(mismatch)?;
         let (manifest, stored_digest) =
-            backend.checkpoint_manifest_from_state(&state, &batch.run_id, id)?;
+            SharedCheckpoint::checkpoint_manifest_from_state(&state, &batch.run_id, id)?;
         let handle_id = handle_id_for(&batch.run_id, id, "sink");
         let handle = state.handles.get_mut(&handle_id).ok_or_else(mismatch)?;
         if state.run.last_committed_checkpoint != Some(id)

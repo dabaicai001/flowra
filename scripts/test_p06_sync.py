@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable local-only P06a fixture. Both connectors and all nodes are Rust."""
+"""Disposable local-only P06 fixture. Both connectors and all nodes are Rust."""
 import hashlib
 import json
 import os
@@ -189,7 +189,7 @@ def exercise(env, sql):
         first.kill()
         first.wait(timeout=10)
         sql("target", "DROP TRIGGER delay_once")
-        start("coordinator")
+        second = start("coordinator")
         run_id = "sync-p06-orders-g1"
         restored = wait(lambda r: r["progress"]["applied"]["seq"] >= 1)
         cp = read("checkpoint", run_id + "@1")
@@ -215,7 +215,50 @@ def exercise(env, sql):
         assert before["decision"] == "commit" and before["outputHandles"][0]["state"] == "commit_pending"
         assert sql("target", "SELECT COUNT(*) FROM orders WHERE id=4") == "0"
         sql("target", "DROP TRIGGER fail_write")
+
+        # P06d: advance only the durable assignment seen by the Worker. The
+        # Coordinator still sends generation 1 for this retry. No MySQL
+        # trigger remains to prevent an unfenced write.
+        ledger_before = sql("target", "SELECT COUNT(*) FROM _flowra_sink_batches")
+        sql("metadata", """
+            CREATE FUNCTION advance_assignment() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF NEW.scope = 'dispatch.job' AND NEW.value->>'sync_id' = 'p06-orders'
+                 AND NEW.value->'plugin'->>'operation' = 'apply'
+                 AND NEW.value->>'phase' IN ('Starting','Running') THEN
+                NEW.value := jsonb_set(NEW.value, '{generation}',
+                                      to_jsonb((NEW.value->>'generation')::bigint + 1));
+              END IF;
+              RETURN NEW;
+            END $$;
+            CREATE TRIGGER advance_assignment BEFORE UPDATE ON flowra_runtime_records
+            FOR EACH ROW EXECUTE FUNCTION advance_assignment();
+        """)
         invoke("resume")
+        fenced = wait(lambda r: r["status"] == "failed")
+        assert fenced["progress"]["lastError"]["code"] == "stale_assignment", fenced["progress"]
+        assert fenced["progress"]["checkpoint"] == blocked
+        diagnosis = invoke("diagnose")
+        assert any(issue["code"] == "stale_assignment" for issue in diagnosis["issues"]), diagnosis
+        assert read("checkpoint", key)["outputHandles"][0]["state"] == "commit_pending"
+        assert sql("target", "SELECT COUNT(*) FROM orders WHERE id=4") == "0"
+        assert sql("target", "SELECT COUNT(*) FROM _flowra_sink_batches") == ledger_before
+        sql("metadata", "DROP TRIGGER advance_assignment ON flowra_runtime_records; "
+                        "DROP FUNCTION advance_assignment();")
+        # Lose the control lease mid-transaction. The delay is longer than
+        # the 3s lease but shorter than the 60s plugin call limit.
+        sql("target", "CREATE TRIGGER lease_delay BEFORE INSERT ON orders FOR EACH ROW DO SLEEP(6)")
+        invoke("resume")
+        cluster.wait_for(lambda: sql("target", "SELECT COUNT(*) FROM information_schema.processlist "
+                                    "WHERE STATE='User sleep'") != "0", 25, "lease test transaction")
+        second.send_signal(signal.SIGSTOP)
+        time.sleep(7)
+        assert sql("target", "SELECT COUNT(*) FROM orders WHERE id=4") == "0"
+        assert sql("target", "SELECT COUNT(*) FROM _flowra_sink_batches") == ledger_before
+        second.kill()
+        second.wait(timeout=10)
+        sql("target", "DROP TRIGGER lease_delay")
+        start("coordinator")
         wait(lambda r: r["progress"]["incremental"]["changes"] >= 4)
         invoke("pause")
         paused = wait(lambda r: r["status"] == "paused")
@@ -371,7 +414,7 @@ def exercise(env, sql):
                           "changes": paused["progress"]["incremental"]["changes"],
                           "timeoutMs": 1500, "timeoutCode": "sink_timeout",
                           "timeoutCheckpointId": blocked_timeout["checkpointId"], "timeoutRetried": True,
-                          "browser": browser}))
+                          "staleAssignmentRejected": True, "leaseRecovered": True, "browser": browser}))
     finally:
         for process in reversed(processes):
             if process.poll() is None:

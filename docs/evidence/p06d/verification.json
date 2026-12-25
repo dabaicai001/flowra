@@ -1,0 +1,92 @@
+{
+  "task": "P06d",
+  "parent_task": "P06",
+  "base_commit": "29abd2c023f4206f5d40129fd8ebcb341e9bb709",
+  "branch": "codex/p06d-worker-fencing",
+  "report": "../../p06d.md",
+  "risks": [
+    "R07",
+    "R08"
+  ],
+  "accepted": false,
+  "parent_accepted": false,
+  "production_ready": false,
+  "plugin_control_protocol": 8,
+  "regression": {
+    "input": "reserve(3), cancel(3), reserve(2), reserve(4) for the same run and unit",
+    "before_third_outcome": "Reserved",
+    "after": [
+      "Reserved",
+      "Released",
+      "Rejected",
+      "Reserved"
+    ]
+  },
+  "local_runs": {
+    "windows_workspace": {
+      "rust": "1.98.0",
+      "cargo_build_jobs": 1,
+      "rust_test_threads": 1,
+      "fmt": "passed",
+      "clippy_strict": "passed",
+      "passed": 266,
+      "failed": 0,
+      "ignored": 43,
+      "processes_passed": 51,
+      "additional_check": "plugin_control_rejects_v5_through_v7_before_dispatch passed",
+      "first_attempt": "Concurrent compilation failed with Windows OS error 1455. Serial build and tests passed."
+    },
+    "wsl2": {
+      "topology": "1 Coordinator, 1 Worker, Studio, two MySQL 8.0 TLS instances, PostgreSQL 16, RustFS, delegated cgroup v2, Chromium",
+      "command": "FLOWRA_P06_BROWSER=yes bash scripts/test-delegated.sh p06",
+      "profile": "release",
+      "exit_code": 0,
+      "elapsed_seconds": 98.216,
+      "results": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 3,
+        "rows": 3,
+        "changes": 4,
+        "timeoutMs": 1500,
+        "timeoutCode": "sink_timeout",
+        "timeoutCheckpointId": 1,
+        "timeoutRetried": true,
+        "staleAssignmentRejected": true,
+        "leaseRecovered": true,
+        "browser": true
+      },
+      "stale_assignment": {
+        "diagnostic": "stale_assignment",
+        "pending_handle": "commit_pending",
+        "target_key_4_count": 0,
+        "ledger_delta": 0
+      },
+      "lease_expiry": {
+        "lease_seconds": 3,
+        "trigger_seconds": 6,
+        "coordinator_stopped_seconds": 7,
+        "target_key_4_count": 0,
+        "ledger_delta": 0
+      },
+      "recovered": {
+        "manifest_digest_unchanged": true,
+        "source_and_target_keys": [
+          1,
+          3,
+          4
+        ],
+        "ledger_rows": 3,
+        "distinct_handles": 3,
+        "max_seq": 3
+      }
+    }
+  },
+  "pending": [
+    "target-side transactional generation fencing",
+    "multi-host fault injection",
+    "performance regression measurements",
+    "72h soak"
+  ],
+  "rollback": "Drain before upgrade. Keep decisions and target ledger. After managed v8 jobs are stored, stop writes and repair forward."
+}

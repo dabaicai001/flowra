@@ -1,11 +1,13 @@
 mod algorithm;
 mod executor;
+mod fence;
 mod scheduler;
 mod store;
 
 use crate::plugin::{PluginArtifact, PluginError, PluginRun};
 pub use algorithm::{AlgorithmRef, Candidate, Priority};
 pub(crate) use executor::Executor;
+pub(crate) use fence::{PluginFence, lease_expired};
 pub(crate) use scheduler::Scheduler;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_UNITS: u8 = 8;
 pub const PROTOCOL: u16 = 3;
 pub const EXCHANGE_PROTOCOL: u16 = 4;
-pub const PLUGIN_PROTOCOL: u16 = 7;
+pub const PLUGIN_PROTOCOL: u16 = 8;
 pub const EXCHANGE: &str = "exchange";
 pub const PLUGIN: &str = crate::plugin::PLUGIN_CAPABILITY;
 pub const DEFAULT_POOL: &str = "default";
@@ -288,6 +290,9 @@ pub enum Action {
     Inspect,
     InspectPlugin,
     StartPlugin {
+        job_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync_id: Option<String>,
         run: PluginRun,
         #[serde(
             default = "default_plugin_timeout_ms",
@@ -507,6 +512,8 @@ mod tests {
         };
         assert!(accepts(
             Action::StartPlugin {
+                job_id: "job".into(),
+                sync_id: None,
                 run,
                 timeout_ms: DEFAULT_PLUGIN_TIMEOUT_MS,
             },
@@ -518,6 +525,21 @@ mod tests {
         assert!(accepts(Action::InspectPlugin, done.clone()));
         assert!(!accepts(Action::Inspect, done));
         assert!(!accepts(Action::InspectPlugin, Outcome::Connecting));
+    }
+
+    #[test]
+    fn plugin_order_requires_v8_job_identity() {
+        assert_eq!(PLUGIN_PROTOCOL, 8);
+        let legacy = serde_json::json!({"start_plugin":{"run":{
+            "plugin":{"id":"org.example.source","version":"1.0.0","digest":"a".repeat(64)},
+            "operation":"discover", "config":{}, "input":{}
+        }}});
+        assert!(serde_json::from_value::<Action>(legacy.clone()).is_err());
+        let mut managed = legacy;
+        managed["start_plugin"]["job_id"] = serde_json::json!("s-orders-1-2-sinkbase");
+        managed["start_plugin"]["sync_id"] = serde_json::json!("orders");
+        let order: Action = serde_json::from_value(managed.clone()).unwrap();
+        assert_eq!(serde_json::to_value(order).unwrap(), managed);
     }
 
     #[test]

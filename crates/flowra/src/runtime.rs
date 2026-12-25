@@ -304,6 +304,7 @@ impl Runtime {
             algorithm: request.algorithm,
             timeout_ms: request.timeout_ms,
             plugin: Some(run),
+            sync_id: None,
         })
     }
 

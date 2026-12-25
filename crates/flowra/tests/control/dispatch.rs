@@ -47,20 +47,22 @@ fn assert_same_record(mut actual: Value, expected: &Value) {
 }
 
 #[test]
-fn plugin_control_rejects_v5_before_dispatch() {
+fn plugin_control_rejects_v5_through_v7_before_dispatch() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("cluster");
     let coordinator = start_cluster(&dir, true);
-    let mut connection = peer(coordinator.address.as_ref().unwrap(), &dir, &dir);
-    let mut register = super::register("worker-a", 5);
-    register["resources"] = json!({
-        "slots":1, "cpuMillis":1000, "memoryMiB":1024, "capabilities":["plugin"],
-        "plugins":[{"id":"org.test.source","version":"1.0.0","digest":"a".repeat(64)}]
-    });
-    assert_eq!(
-        exchange(&mut connection, register),
-        json!({"type":"rejected","reason":"incompatible_version"})
-    );
+    for version in 5..=7 {
+        let mut connection = peer(coordinator.address.as_ref().unwrap(), &dir, &dir);
+        let mut register = super::register("worker-a", version);
+        register["resources"] = json!({
+            "slots":1, "cpuMillis":1000, "memoryMiB":1024, "capabilities":["plugin"],
+            "plugins":[{"id":"org.test.source","version":"1.0.0","digest":"a".repeat(64)}]
+        });
+        assert_eq!(
+            exchange(&mut connection, register),
+            json!({"type":"rejected","reason":"incompatible_version"})
+        );
+    }
     coordinator.stop("shutdown");
 }
 
