@@ -178,5 +178,22 @@
         "P06 browser pending retry OK"
       ]
     }
+  },
+  "acceptance_record_ci": {
+    "head": "d97f8e24058563030caf502d678c1a9f05ae7287",
+    "push_run": {
+      "run": 51729870741,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51729870741",
+      "attempt": 1,
+      "conclusion": "success",
+      "jobs_passed": 10
+    },
+    "pull_request_run": {
+      "run": 51729873872,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51729873872",
+      "attempt": 1,
+      "conclusion": "success",
+      "jobs_passed": 10
+    }
   }
 }
