@@ -452,6 +452,29 @@ async fn ensure_ledger(conn: &mut Conn) -> Result<(), PluginError> {
     Ok(())
 }
 
+// Ledger DDL is shared by every target table in a database. Concurrent first
+// applies from different Workers must not race CREATE TABLE IF NOT EXISTS on
+// the same data-dictionary entries; serialize only the short DDL check, not
+// the per-table apply transaction.
+async fn ensure_ledger_serialized(conn: &mut Conn, database: &str) -> Result<(), PluginError> {
+    let lock_name = format!(
+        "flowra_sink_ledger_{}",
+        &sha256_hex(database.as_bytes())[..40]
+    );
+    let locked: Option<i64> = conn
+        .exec_first("SELECT GET_LOCK(?, 5)", (lock_name.as_str(),))
+        .await
+        .map_err(mysql_error)?;
+    if locked != Some(1) {
+        return Err(err("lock_timeout"));
+    }
+    let result = ensure_ledger(conn).await;
+    let _ = conn
+        .exec_drop("SELECT RELEASE_LOCK(?)", (lock_name.as_str(),))
+        .await;
+    result
+}
+
 fn verify_fence_row(row: &Row, fence: &TargetFence) -> Result<(), PluginError> {
     let owner = text_col(row, 0)?;
     if owner != fence.sync_id {
@@ -892,10 +915,17 @@ impl MysqlSink {
         if initial.columns.is_empty() {
             return Err(TxFail::rollback(err("target_schema_unsupported")));
         }
-        ensure_ledger(conn).await?;
+        ensure_ledger_serialized(conn, database).await?;
         if let Some(fence) = &fence {
             claim_fence(conn, sink_id, fence).await?;
         }
+        // Different target tables share the per-database ledger tables.
+        // READ COMMITTED avoids REPEATABLE READ gap locks between unrelated
+        // sink_ids when both transactions initialize their ledger rows; the
+        // per-sink GET_LOCK still serializes one table's applies and rebases.
+        conn.query_drop("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .await
+            .map_err(mysql_error)?;
         conn.query_drop("START TRANSACTION")
             .await
             .map_err(mysql_error)?;

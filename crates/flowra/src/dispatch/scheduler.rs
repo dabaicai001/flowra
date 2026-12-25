@@ -1181,6 +1181,7 @@ fn validate_submit_request(request: &Submit) -> Result<(), &'static str> {
             _ => None,
         };
         if let Some(code) = required
+            && request.sync_id.is_none()
             && (request.placement.mode != PlacementMode::Required
                 || request.placement.worker_ids.len() != 1)
         {

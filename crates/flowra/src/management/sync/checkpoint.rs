@@ -10,7 +10,7 @@ pub(super) struct Cursor {
     checkpoint_id: u64,
     plan_digest: String,
     manifest_digest: Option<String>,
-    pending_output: bool,
+    pub(super) pending_output: bool,
 }
 
 impl Cursor {
@@ -108,7 +108,10 @@ pub(crate) async fn verify_sync_order(
     let plugin = &endpoint.as_ref().ok_or_else(stale)?.plugin;
     if record.id != id
         || !matches!(record.status, SyncStatus::Running | SyncStatus::Pausing)
-        || record.worker_id.as_deref() != Some(worker)
+        || record
+            .worker_id
+            .as_deref()
+            .is_some_and(|pinned| pinned != worker)
         || state.active_job_id.as_deref() != Some(job_id)
         || job_id_for(&record, state.attempt, step) != job_id
         || state.snapshot_id != format!("{id}-g{}", state.generation)

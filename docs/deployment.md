@@ -199,6 +199,10 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
     "store": "management.sqlite",
     "checkpointDir": "checkpoints",
     "confirmationTtlMs": 60000,
+    "apiWorkers": 8,
+    "apiQueue": 64,
+    "requestTimeoutMs": 5000,
+    "syncTickMs": 120,
     "identities": {
       "admin": { "role": "admin", "tokenFile": "admin.token" },
       "viewer": { "role": "viewer", "tokenFile": "viewer.token" }
@@ -214,6 +218,7 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 - `tls { ca, certificate, key, serverName }`：Production 必填，提供 TLS 1.3 管理 API 与证书/服务器名校验；CLI/Studio 按配置验证。开发模式可省略以下发回环明文。
 - `discovery` 可选，相对文件名；默认 `<node_id>.management.json`。文件由进程以临时文件+重命名发布，包含实际 `address`、`nodeId`、`role`、`pid`、`startedAtMs`，不含令牌；CLI/Studio 依它连接管理 API。
 - `confirmationTtlMs` 默认 60000，范围 10–3,600,000；目前仅 `process.shutdown` 声明需要确认。
+- P08 起管理 API 使用固定大小请求 worker 池（`apiWorkers` 默认 8、范围 1–64）和有界等待队列（`apiQueue` 默认 64、范围 1–4096）；每连接读写超时由 `requestTimeoutMs`（默认 5000、范围 100–60000）控制。队列满时返回 `server_busy`（TLS 连接直接关闭，禁止明文降级）；慢连接只占一个 worker。同步控制循环运行于独立 `sync-controller` 线程，间隔 `syncTickMs`（默认 120、范围 20–5000），各自持有 Store 连接、不共享 API 互斥锁；版本接口 `server.api` 暴露队列拒绝数、在途/峰值请求与控制器 tick 指标。
 - `viewer` 可以读资源/调用只读操作，但所有写操作都返回 `permission_denied`；0.1 没有对象级 ACL、用户账号、CSRF/登录会话或审计导出。Studio 以进程 `--identity` 代浏览器访问，不能暴露到不受信网络。
 
 ### 5.3 `storage`（P02b 共享存储切换）

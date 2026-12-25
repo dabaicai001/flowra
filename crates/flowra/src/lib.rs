@@ -166,6 +166,7 @@ fn start(role: Role) -> Result<(), String> {
         jobs,
         shutdown: tx.clone(),
         config_summary: summary,
+        sync_wake: Mutex::new(None),
     });
     let management = if let Some(settings) = config.management.clone() {
         Some(management::start(
@@ -198,7 +199,8 @@ fn start(role: Role) -> Result<(), String> {
     log(
         json!({"event":"started", "console":console, "max_pending":config.max_pending,
         "control_address":control.as_ref().map(|c| c.address),
-        "management_address":management.as_ref().map(|handle| handle.address)}),
+        "management_address":management.as_ref().map(|handle| handle.address),
+        "management_api":management.as_ref().map(|handle| handle.metrics.snapshot())}),
     )?;
     for command in rx {
         match command {

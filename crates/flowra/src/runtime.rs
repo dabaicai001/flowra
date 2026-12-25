@@ -19,6 +19,10 @@ pub(crate) struct Runtime {
     pub jobs: Arc<Mutex<Option<PendingJobs>>>,
     pub shutdown: mpsc::SyncSender<Command>,
     pub config_summary: Value,
+    /// Optional wake handle for the dedicated management sync controller.
+    /// API handlers only coalesce a non-blocking wake; they never run the
+    /// controller loop or submit managed sync jobs themselves.
+    pub sync_wake: Mutex<Option<mpsc::SyncSender<()>>>,
 }
 
 impl Runtime {
@@ -49,44 +53,63 @@ impl Runtime {
             .control
             .as_ref()
             .and_then(|control| control.dispatch.as_ref());
-        let is_health = command == Command::Health;
+        if let Some(dispatch) = dispatcher {
+            // Dispatch does not use the legacy queue mutex. Never hold that
+            // mutex while a scheduler command may wait on the shared
+            // metadata store or a Worker acknowledgement.
+            let response = match command {
+                Command::Stop(reason) => json!({"event":"stopped", "reason":reason}),
+                Command::ReadError => return Err("console read failed".into()),
+                Command::Invalid(reason) => json!({"event":"rejected", "reason":reason}),
+                Command::Health => {
+                    let mut response = dispatch.command(&Command::Health).map_err(str::to_owned)?;
+                    if let Some(connection) = &self.control {
+                        connection.health(self.role, &mut response);
+                    }
+                    return Ok(response);
+                }
+                other => dispatch.command(&other).map_err(str::to_owned)?,
+            };
+            return Ok(response);
+        }
         let mut jobs = self
             .jobs
             .lock()
             .map_err(|_| "job queue failed".to_owned())?;
-        let mut response = match (command, dispatcher, &mut *jobs) {
-            (Command::Stop(reason), _, _) => {
+        let mut response = match (command, &mut *jobs) {
+            (Command::Stop(reason), _) => {
                 json!({"event":"stopped", "reason":reason})
             }
-            (Command::ReadError, _, _) => return Err("console read failed".into()),
-            (Command::Invalid(reason), _, _) => json!({"event":"rejected", "reason":reason}),
-            (cmd, Some(dispatch), _) => dispatch.command(&cmd).map_err(str::to_owned)?,
-            (Command::Health, _, Some(queue)) => json!({"event":"health", "pending":queue.len()}),
-            (Command::Health, _, None) => json!({"event":"health", "registered":false}),
-            (Command::Submit(request), _, None) => {
+            (Command::ReadError, _) => return Err("console read failed".into()),
+            (Command::Invalid(reason), _) => json!({"event":"rejected", "reason":reason}),
+            (Command::Health, Some(queue)) => json!({"event":"health", "pending":queue.len()}),
+            (Command::Health, None) => json!({"event":"health", "registered":false}),
+            (Command::Submit(request), None) => {
                 json!({"event":"rejected", "reason":"coordinator_only", "job_id":request.id})
             }
-            (Command::Status(id) | Command::Cancel(id), _, None) => {
+            (Command::Status(id) | Command::Cancel(id), None) => {
                 json!({"event":"rejected", "reason":"coordinator_only", "job_id":id})
             }
-            (Command::PluginSubmit(_), _, _) => {
+            (Command::PluginSubmit(_), _) => {
                 json!({"event":"rejected", "reason":"invalid_command"})
             }
-            (Command::Submit(request), _, Some(queue)) => {
+            (Command::Submit(request), Some(queue)) => {
                 if is_legacy_submit(&request) {
                     queue.submit(&request.id, has_workers())
                 } else {
                     json!({"event":"rejected","reason":"dispatch_unavailable","job_id":request.id})
                 }
             }
-            (Command::Cancel(_), _, Some(_)) => {
+            (Command::Cancel(_), Some(_)) => {
                 json!({"event":"rejected","reason":"dispatch_unavailable"})
             }
-            (Command::Status(id), _, Some(queue)) => queue.status(&id, has_workers()),
+            (Command::Status(id), Some(queue)) => queue.status(&id, has_workers()),
             _ => json!({"event":"rejected","reason":"invalid_command"}),
         };
         drop(jobs);
-        if is_health && let Some(connection) = &self.control {
+        if response["event"] == "health"
+            && let Some(connection) = &self.control
+        {
             connection.health(self.role, &mut response);
         }
         Ok(response)
@@ -105,6 +128,33 @@ impl Runtime {
 
     pub fn request_shutdown(&self) -> bool {
         self.shutdown.try_send(Command::Stop("management")).is_ok()
+    }
+
+    pub(crate) fn install_sync_wake(&self, sender: mpsc::SyncSender<()>) -> bool {
+        self.sync_wake
+            .lock()
+            .map(|mut slot| {
+                *slot = Some(sender);
+                true
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn clear_sync_wake(&self) {
+        if let Ok(mut slot) = self.sync_wake.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Coalesce a controller wakeup without blocking on the controller or any
+    /// store lock. A bounded channel of capacity one only ever holds a single
+    /// pending wakeup, so bursts of API mutations cannot grow memory.
+    pub(crate) fn wake_sync_controller(&self) {
+        if let Ok(slot) = self.sync_wake.lock()
+            && let Some(sender) = slot.as_ref()
+        {
+            let _ = sender.try_send(());
+        }
     }
 
     pub fn has_dispatch(&self) -> bool {

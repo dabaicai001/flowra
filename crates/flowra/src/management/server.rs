@@ -2,6 +2,7 @@ use super::catalog::{
     self, API_VERSION, DEFAULT_LIMIT, MAX_LIMIT, MAX_REQUEST_ID_LEN, OperationSpec, RESOURCES,
     operation, resource,
 };
+use super::controller;
 use super::settings::{CallerRole, Settings, TokenMaterial};
 use super::store::{
     Confirmation, EventRecord, NewConfirmation, OperationRecord, RequestIndex, Store,
@@ -26,29 +27,112 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio_rustls::rustls::{ServerConnection, StreamOwned};
 
 const MAX_FRAME_BYTES: usize = 512 * 1024;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
+pub(crate) struct ServerMetrics {
+    workers: usize,
+    queue_capacity: usize,
+    rejected_busy: AtomicU64,
+    rejected_shutdown: AtomicU64,
+    connections: AtomicU64,
+    requests: AtomicU64,
+    in_flight: AtomicU64,
+    max_in_flight: AtomicU64,
+    pub(crate) controller: controller::ControllerMetrics,
+}
+
+impl ServerMetrics {
+    fn new(settings: &Settings) -> Self {
+        Self {
+            workers: settings.api_workers,
+            queue_capacity: settings.api_queue,
+            rejected_busy: AtomicU64::new(0),
+            rejected_shutdown: AtomicU64::new(0),
+            connections: AtomicU64::new(0),
+            requests: AtomicU64::new(0),
+            in_flight: AtomicU64::new(0),
+            max_in_flight: AtomicU64::new(0),
+            controller: controller::ControllerMetrics::default(),
+        }
+    }
+
+    fn connection_started(&self) {
+        self.connections.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn request_started(&self) {
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        let current = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut maximum = self.max_in_flight.load(Ordering::Relaxed);
+        while current > maximum {
+            match self.max_in_flight.compare_exchange_weak(
+                maximum,
+                current,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(observed) => maximum = observed,
+            }
+        }
+    }
+
+    fn request_finished(&self) {
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn snapshot(&self) -> Value {
+        json!({
+            "workers": self.workers,
+            "queueCapacity": self.queue_capacity,
+            "rejectedBusy": self.rejected_busy.load(Ordering::Relaxed),
+            "rejectedShutdown": self.rejected_shutdown.load(Ordering::Relaxed),
+            "connections": self.connections.load(Ordering::Relaxed),
+            "requests": self.requests.load(Ordering::Relaxed),
+            "inFlight": self.in_flight.load(Ordering::Relaxed),
+            "maxObservedInFlight": self.max_in_flight.load(Ordering::Relaxed),
+            "controller": self.controller.snapshot(),
+        })
+    }
+}
+
+struct Job {
+    stream: TcpStream,
+}
+
 pub(crate) struct Handle {
     shutdown: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    accept_thread: Option<JoinHandle<()>>,
+    controller: Option<controller::Controller>,
+    workers: Vec<JoinHandle<()>>,
+    runtime: Arc<Runtime>,
     discovery: PathBuf,
     pub address: SocketAddr,
+    pub metrics: Arc<ServerMetrics>,
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
+        self.runtime.clear_sync_wake();
+        if let Some(thread) = self.accept_thread.take() {
             let _ = thread.join();
+        }
+        if let Some(controller) = self.controller.take() {
+            drop(controller);
+        }
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
         }
         let _ = fs::remove_file(&self.discovery);
     }
@@ -65,15 +149,14 @@ pub(crate) fn start(
 ) -> Result<Handle, String> {
     settings.validate(mode)?;
     token_entries(&settings, base)?;
-    let store = if let Some(shared) = shared {
-        let checkpoint_cache = (role == Role::Coordinator).then(|| base.join("checkpoint-cache"));
-        Store::open_shared(shared, checkpoint_cache.as_deref()).map_err(str::to_owned)?
+    let mut worker_stores = Vec::with_capacity(settings.api_workers);
+    for _ in 0..settings.api_workers {
+        worker_stores.push(super::open_store(&settings, base, role, shared.clone())?);
+    }
+    let controller_store = if role == Role::Coordinator && runtime.has_dispatch() {
+        Some(super::open_store(&settings, base, role, shared.clone())?)
     } else {
-        let store_path = base.join(&settings.store);
-        let checkpoint_dir =
-            (role == Role::Coordinator).then(|| base.join(&settings.checkpoint_dir));
-        Store::open_with_checkpoints(&store_path, checkpoint_dir.as_deref())
-            .map_err(str::to_owned)?
+        None
     };
     let listener = TcpListener::bind(settings.address)
         .map_err(|e| format!("management bind failed: {}", e.kind()))?;
@@ -106,17 +189,84 @@ pub(crate) fn start(
         .map_err(|_| "cannot publish management discovery".to_owned())?;
 
     let shutdown = Arc::new(AtomicBool::new(false));
-    let stop = shutdown.clone();
-    let base_path = base.to_owned();
-    let thread = thread::Builder::new()
-        .name("management".into())
-        .spawn(move || serve_loop(listener, runtime, store, settings, base_path, stop))
-        .map_err(|_| "cannot start management thread".to_owned())?;
+    let metrics = Arc::new(ServerMetrics::new(&settings));
+    let (job_tx, job_rx) = mpsc::sync_channel::<Job>(settings.api_queue);
+    let job_rx = Arc::new(Mutex::new(job_rx));
+
+    let mut controller_handle = None;
+    if let Some(store) = controller_store {
+        let (wake_tx, wake_rx) = mpsc::sync_channel::<()>(1);
+        if !runtime.install_sync_wake(wake_tx) {
+            return Err("cannot install sync controller wakeup".to_owned());
+        }
+        match controller::Controller::spawn(
+            runtime.clone(),
+            store,
+            &settings,
+            wake_rx,
+            metrics.clone(),
+        ) {
+            Ok(handle) => controller_handle = Some(handle),
+            Err(reason) => {
+                runtime.clear_sync_wake();
+                return Err(reason);
+            }
+        }
+    }
+
+    let mut workers = Vec::with_capacity(settings.api_workers);
+    for (index, store) in worker_stores.into_iter().enumerate() {
+        let rx = job_rx.clone();
+        let worker_runtime = runtime.clone();
+        let worker_settings = settings.clone();
+        let worker_base = base.to_owned();
+        let stop = shutdown.clone();
+        let worker_metrics = metrics.clone();
+        match thread::Builder::new()
+            .name(format!("management-api-{index}"))
+            .spawn(move || {
+                api_worker(
+                    rx,
+                    worker_runtime,
+                    store,
+                    worker_settings,
+                    worker_base,
+                    stop,
+                    worker_metrics,
+                )
+            }) {
+            Ok(handle) => workers.push(handle),
+            Err(_) => {
+                shutdown.store(true, Ordering::Release);
+                runtime.clear_sync_wake();
+                if let Some(controller) = controller_handle.take() {
+                    drop(controller);
+                }
+                drop(job_tx);
+                for worker in workers {
+                    let _ = worker.join();
+                }
+                let _ = fs::remove_file(&discovery);
+                return Err("cannot start management API worker".to_owned());
+            }
+        }
+    }
+    let accept_stop = shutdown.clone();
+    let accept_metrics = metrics.clone();
+    let tls = settings.tls.is_some();
+    let accept_thread = thread::Builder::new()
+        .name("management-accept".into())
+        .spawn(move || accept_loop(listener, job_tx, accept_stop, tls, accept_metrics))
+        .map_err(|_| "cannot start management accept thread".to_owned())?;
     Ok(Handle {
         shutdown,
-        thread: Some(thread),
+        accept_thread: Some(accept_thread),
+        controller: controller_handle,
+        workers,
+        runtime,
         discovery,
         address,
+        metrics,
     })
 }
 
@@ -161,66 +311,141 @@ fn authenticate(tokens: &[TokenEntry], token: &str) -> Option<Caller> {
     found
 }
 
-fn serve_loop(
+fn accept_loop(
     listener: TcpListener,
-    runtime: Arc<Runtime>,
-    mut store: Store,
-    settings: Settings,
-    base: PathBuf,
-    shutdown: Arc<AtomicBool>,
+    sender: SyncSender<Job>,
+    stop: Arc<AtomicBool>,
+    tls: bool,
+    metrics: Arc<ServerMetrics>,
 ) {
-    let mut last_sync_tick = Instant::now();
-    while !shutdown.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((mut stream, _peer)) => {
+            Ok((stream, _peer)) => {
                 let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                // Re-read atomic token/vault updates before authenticating
-                // this connection. A failed reload revokes access until the
-                // credential source is repaired.
-                let tokens = token_entries(&settings, &base).unwrap_or_default();
-                let result = if let Some(tls) = &settings.tls {
-                    match crate::transport::server_config(
-                        &base.join(&tls.certificate),
-                        &base.join(&tls.key),
-                        None,
-                    ) {
-                        Ok(config) => match ServerConnection::new(Arc::new(config)) {
-                            Ok(connection) => {
-                                let mut encrypted = StreamOwned::new(connection, stream);
-                                let result = handle_connection(
-                                    &mut encrypted,
-                                    &runtime,
-                                    &mut store,
-                                    &settings,
-                                    &tokens,
-                                );
-                                encrypted.conn.send_close_notify();
-                                let _ = encrypted.flush();
-                                result
+                let _ = stream.set_nodelay(true);
+                match sender.try_send(Job { stream }) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(job)) => {
+                        metrics.rejected_busy.fetch_add(1, Ordering::Relaxed);
+                        // Plaintext development clients get an explicit,
+                        // bounded backpressure response. TLS clients see the
+                        // connection close rather than a plaintext downgrade.
+                        if !tls {
+                            let mut stream = job.stream;
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+                            let response = error_response(
+                                "busy",
+                                &ApiError::failed("server_busy")
+                                    .retryable(true)
+                                    .message("管理 API 并发已满，请稍后重试。"),
+                                None,
+                            );
+                            let _ = write_response(&mut stream, &response);
+                            let _ = stream.shutdown(Shutdown::Write);
+                            // Consume bytes already sent by the rejected client
+                            // before closing, otherwise the kernel can discard
+                            // the explicit backpressure response with an RST.
+                            let mut drain = [0u8; 8192];
+                            loop {
+                                match stream.read(&mut drain) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) => continue,
+                                }
                             }
-                            Err(_) => Err(()),
-                        },
-                        Err(_) => Err(()),
+                        }
                     }
-                } else {
-                    handle_connection(&mut stream, &runtime, &mut store, &settings, &tokens)
-                };
-                if result.is_err() {
-                    // Malformed or oversized frames are answered when possible.
-                    // The connection is closed either way; the server stays up.
+                    Err(TrySendError::Disconnected(_)) => break,
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if last_sync_tick.elapsed() >= Duration::from_millis(120) {
-                    sync_tasks::tick(&runtime, &mut store);
-                    last_sync_tick = Instant::now();
-                }
                 thread::sleep(Duration::from_millis(5));
             }
             Err(_) => thread::sleep(Duration::from_millis(20)),
         }
+    }
+}
+
+fn api_worker(
+    receiver: Arc<Mutex<mpsc::Receiver<Job>>>,
+    runtime: Arc<Runtime>,
+    mut store: Store,
+    settings: Settings,
+    base: PathBuf,
+    stop: Arc<AtomicBool>,
+    metrics: Arc<ServerMetrics>,
+) {
+    loop {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let job = {
+            let receiver = receiver.lock().unwrap_or_else(|e| e.into_inner());
+            match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(job) => Some(job),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        };
+        let Some(job) = job else {
+            continue;
+        };
+        if stop.load(Ordering::Acquire) {
+            metrics.rejected_shutdown.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        metrics.connection_started();
+        if let Err(()) = handle_stream(job.stream, &runtime, &mut store, &settings, &base, &metrics)
+        {
+            // Malformed, timed-out or oversized connections are closed while
+            // the worker stays available for the next bounded job.
+        }
+    }
+}
+
+fn handle_stream(
+    mut stream: TcpStream,
+    runtime: &Runtime,
+    store: &mut Store,
+    settings: &Settings,
+    base: &Path,
+    metrics: &ServerMetrics,
+) -> Result<(), ()> {
+    let timeout = Duration::from_millis(settings.request_timeout_ms);
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    // Re-read atomic token/vault updates before authenticating this
+    // connection. A failed reload revokes access until the credential source
+    // is repaired.
+    let tokens = token_entries(settings, base).unwrap_or_default();
+    if let Some(tls) = &settings.tls {
+        match crate::transport::server_config(
+            &base.join(&tls.certificate),
+            &base.join(&tls.key),
+            None,
+        ) {
+            Ok(config) => match ServerConnection::new(Arc::new(config)) {
+                Ok(connection) => {
+                    let mut encrypted = StreamOwned::new(connection, stream);
+                    let result = handle_connection(
+                        &mut encrypted,
+                        runtime,
+                        store,
+                        settings,
+                        &tokens,
+                        metrics,
+                    );
+                    encrypted.conn.send_close_notify();
+                    let _ = encrypted.flush();
+                    result
+                }
+                Err(_) => Err(()),
+            },
+            Err(_) => Err(()),
+        }
+    } else {
+        handle_connection(&mut stream, runtime, store, settings, &tokens, metrics)
     }
 }
 
@@ -253,6 +478,7 @@ fn handle_connection(
     store: &mut Store,
     settings: &Settings,
     tokens: &[TokenEntry],
+    metrics: &ServerMetrics,
 ) -> Result<(), ()> {
     let read = {
         let mut reader = BufReader::new(&mut *stream);
@@ -273,7 +499,9 @@ fn handle_connection(
     if line.is_empty() {
         return Ok(());
     }
-    let handled = handle_line(&line, runtime, store, settings, tokens);
+    metrics.request_started();
+    let handled = handle_line(&line, runtime, store, settings, tokens, metrics);
+    metrics.request_finished();
     // handle_line always returns a response and the post-action to perform
     // only after that response is flushed.
     let (response, post) = handled;
@@ -344,6 +572,7 @@ fn handle_line(
     store: &mut Store,
     settings: &Settings,
     tokens: &[TokenEntry],
+    metrics: &ServerMetrics,
 ) -> (Value, Option<PostAction>) {
     let parsed: Result<Envelope, _> = serde_json::from_slice(line);
     let envelope = match parsed {
@@ -407,7 +636,9 @@ fn handle_line(
         return (response, None);
     };
     let outcome = match envelope.kind.as_str() {
-        "capabilities" => handle_capabilities(runtime, &caller, &correlation, &envelope.params),
+        "capabilities" => {
+            handle_capabilities(runtime, &caller, &correlation, &envelope.params, metrics)
+        }
         "resources.list" => {
             handle_resources_list(runtime, store, &caller, &correlation, &envelope.params)
         }
@@ -549,6 +780,7 @@ fn simple_outcome(response: Value, audit: Audit) -> SimpleOutcome {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct ApiError {
     pub(super) code: String,
     pub(super) kind: &'static str,
@@ -921,6 +1153,7 @@ fn handle_capabilities(
     caller: &Caller,
     request_id: &str,
     params: &Value,
+    metrics: &ServerMetrics,
 ) -> SimpleOutcome {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1022,6 +1255,7 @@ fn handle_capabilities(
             "role": runtime.role,
             "implementation": "flowra",
             "version": env!("CARGO_PKG_VERSION"),
+            "api": metrics.snapshot(),
         },
         "caller": {"identity": caller.identity, "role": caller.role.as_str()},
         "resources": resources,

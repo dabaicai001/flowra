@@ -1,0 +1,66 @@
+{
+  "task": "P07",
+  "status": "partial implementation; parent not accepted",
+  "productionReady": false,
+  "branch": "codex/p07-p08-parallel-runtime",
+  "baseline": "b41961b",
+  "implemented": [
+    "multi-table sync group via syncs.save tables list with deterministic hidden child syncs and independent checkpoint runs/ledgers",
+    "group-aware syncs.test/start/pause/resume/get/list/diagnose; group calibrate rejected",
+    "dynamic worker placement preserving pool, placement allowlist/labels, priority, algorithm, perUnit for non-pinned children",
+    "scheduler reassignment on Worker loss with PluginFence assignment/generation and target transaction fence checks",
+    "sink ledger DDL serialization and READ COMMITTED apply transactions to remove concurrent table initialization deadlock",
+    "real two-Worker spread, required-worker constraint, and incremental Worker-kill failover verification"
+  ],
+  "workspaceTests": {
+    "passed": 270,
+    "failed": 0,
+    "ignored": 44,
+    "newUnitTests": [
+      "management::sync::tests::multi_table_group_saves_hidden_children_and_preserves_dynamic_placement",
+      "management::sync::tests::multi_table_group_tick_aggregates_pause_completion_and_failure"
+    ],
+    "sinkUnitTestsPassed": 10
+  },
+  "realFixture": {
+    "topology": "1 Coordinator, 2 Workers (worker-a zone=east, worker-b zone=west), PostgreSQL 16, RustFS, two MySQL 8.0 TLS instances, release binaries, WSL2 single host",
+    "p07Group": {
+      "tables": ["p07_orders", "p07_invoices"],
+      "baseRowsPerTable": 300,
+      "scheduling": "pool=default, algorithm=spread, placement=preferred [worker-a, worker-b]",
+      "baseWorkers": ["worker-a", "worker-b"],
+      "baseJobsObserved": 4,
+      "incrementalChangesPerTable": 3,
+      "incrementalOperationsPerTable": "insert id=1000, update id=1, delete id=2",
+      "killedWorker": "worker-a",
+      "failoverRecovered": true,
+      "groupStatusAfterPause": "paused",
+      "rowsByTableAfterPause": {"p07_orders": 300, "p07_invoices": 300, "p07_constrained": 20},
+      "finalRowsPerTable": {"p07_orders": 300, "p07_invoices": 300, "p07_constrained": 20},
+      "ledgerSeqEqualsAppliedSeq": true,
+      "pendingOutput": false
+    },
+    "constrainedGroup": {
+      "tables": ["p07_constrained"],
+      "mode": "snapshot_only",
+      "placement": "required [worker-b]",
+      "rows": 20,
+      "observedWorkersForSnapshotAndSinkJobs": ["worker-b"],
+      "sourceTargetEqual": true
+    },
+    "deadlockObservedAndFixed": {
+      "error": "MySQL 1213 Deadlock on concurrent sinkbase initialization of shared _flowra_sink_* tables",
+      "fix": "per-database GET_LOCK around ledger DDL check plus READ COMMITTED apply transaction"
+    }
+  },
+  "remainingNotAccepted": [
+    "primary-key range shards scheduled as independent cross-Worker jobs are not implemented",
+    "bounded direct Worker-to-Worker data transfer (records still traverse shared content-addressed object storage)",
+    "whole-database discovery / tables wildcard and new-table inclusion not implemented",
+    "Studio multi-table wizard/detail page not implemented",
+    "3+ host 4-Worker >=2.5x throughput/scaling and latency/saturation report not run",
+    "no >=72h soak (deferred to F24)",
+    "cross-table atomic commit is not provided; only independent per-table transactions"
+  ],
+  "rollback": "Pause all groups to Paused/Completed, preserve shared metadata/objects/_flowra_sink_* ledgers, do not roll back while groups are running; older binaries read children only as single-table syncs and do not understand parent group aggregation. No schema migration was introduced."
+}

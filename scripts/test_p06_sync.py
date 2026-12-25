@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 import tomllib
+from datetime import datetime
 
 import test_p02b_shared_storage as cluster
 from test_p05_mysql_sink import BIN, ROOT, p04, with_services
@@ -58,7 +59,10 @@ def exercise(env, sql):
     pki = root / "nodes-pki"
     p04.security(["pki-init", str(pki), "--name", "Flowra P06 fixture", "--validity-days", "2"])
     address = f"127.0.0.1:{cluster.free_port()}"
+    p07_enabled = os.environ.get("FLOWRA_P07_MULTI") == "yes"
     peer = {"coordinator": "worker-a", "worker-a": "coordinator"}
+    if p07_enabled:
+        peer["worker-b"] = "coordinator"
     endpoints = {}
     paths = {}
     for name, other in peer.items():
@@ -70,15 +74,22 @@ def exercise(env, sql):
                        certificate=f"nodes-pki/nodes/{name}.der", key=f"nodes-pki/nodes/{name}.key",
                        revocations="nodes-pki/pki.json", plugins=name + "-plugins")
         if role == "coordinator":
-            control.update(workers={other: f"nodes-pki/nodes/{other}.trust.pem"}, job_store="jobs.sqlite")
+            workers = {"worker-a": "nodes-pki/nodes/worker-a.trust.pem"}
+            if p07_enabled:
+                workers["worker-b"] = "nodes-pki/nodes/worker-b.trust.pem"
+            control.update(workers=workers, job_store="jobs.sqlite")
         else:
             control.update(server_name=other + ".internal", server_id=other,
                            native_policy="policy.json",
                            resources=dict(slots=2, capabilities=["plugin"], pool="default",
-                                          labels={}, cpuMillis=4000, memoryMiB=2048))
+                                          labels=({"zone": "east"} if name == "worker-a" else
+                                                  {"zone": "west"} if p07_enabled else {}),
+                                          cpuMillis=4000, memoryMiB=2048))
         management = dict(address=f"127.0.0.1:{endpoints[name]}", store=name + ".sqlite",
                           checkpointDir="checkpoints", discovery=name + ".management.json",
                           identities={"admin": {"role": "admin", "tokenFile": "admin.token"}})
+        if name == "coordinator" and os.environ.get("FLOWRA_P08_CONTROL") == "yes":
+            management.update(apiWorkers=4, apiQueue=2, requestTimeoutMs=1000, syncTickMs=50)
         config = dict(role=role, node_id=name, mode="development", control=control,
                       storage=dict(storage, cache_dir=name + "-cache"), management=management)
         paths[name] = root / (name + ".json")
@@ -191,6 +202,16 @@ def exercise(env, sql):
         sql("source", "INSERT INTO ddl_orders VALUES(1,'one'),(2,'two'),(3,'three')")
         sql("source", "INSERT INTO soak_orders VALUES(1,'one'),(2,'two'),(3,'three'),(4,'four'),"
                       "(5,'five'),(50,'fifty')")
+        if p07_enabled:
+            for table in ("p07_orders", "p07_invoices", "p07_constrained"):
+                for side in ("source", "target"):
+                    sql(side, f"CREATE TABLE {table}(id BIGINT PRIMARY KEY, label VARCHAR(40) NOT NULL) ENGINE=InnoDB")
+            for table, count in (("p07_orders", 300), ("p07_invoices", 300), ("p07_constrained", 20)):
+                sql("source",
+                    "SET SESSION cte_max_recursion_depth = 1000; "
+                    f"INSERT INTO {table}(id, label) WITH RECURSIVE seq(id) AS "
+                    f"(SELECT 1 UNION ALL SELECT id + 1 FROM seq WHERE id < {count}) "
+                    "SELECT id, CONCAT('base-', id) FROM seq")
         first = start("coordinator")
         grants, plugins = [], {}
         for side in ("source", "sink"):
@@ -206,7 +227,9 @@ def exercise(env, sql):
             cluster.ok_invoke(config, "plugins.install", {"path": str(package)})
         (root / "policy.json").write_text(json.dumps(grants))
         worker = start("worker-a")
-        cluster.wait_for(lambda: cluster.ok_call(config, ["resources", "list", "node"])["items"],
+        worker_b = start("worker-b") if p07_enabled else None
+        cluster.wait_for(lambda: len(cluster.ok_call(config, ["resources", "list", "node"])["items"])
+                         >= (2 if p07_enabled else 1),
                          20, "Worker registration")
         invoke("save", workerId="worker-a", table="orders", pollIntervalMs=2000,
                source=dict(plugin=plugins["source"], config={"profile": "source"}),
@@ -708,6 +731,353 @@ def exercise(env, sql):
                 "workerPeakRssKiB": worker_peak_rss_kib,
             }
 
+        # P08 R09: keep the management API saturated (incomplete slow sockets
+        # plus concurrent valid calls) while the real single-table sync moves
+        # rows, then kill and restart the Coordinator under that load. Compare
+        # the loaded end-to-end commit latency against the idle baseline.
+        p08_enabled = os.environ.get("FLOWRA_P08_CONTROL") == "yes"
+        p08_summary = {"enabled": p08_enabled}
+        if p08_enabled:
+            for side in ("source", "target"):
+                sql(side, "CREATE TABLE p08_orders(id BIGINT PRIMARY KEY, label VARCHAR(100) NOT NULL) ENGINE=InnoDB")
+            sql("source", "INSERT INTO p08_orders VALUES(1,'seed-a'),(2,'seed-b')")
+            sql("target", "CREATE TRIGGER p08_ts BEFORE INSERT ON p08_orders FOR EACH ROW "
+                          "SET NEW.label = CONCAT(NEW.label, '|', DATE_FORMAT(NOW(6), '%Y-%m-%d %H:%i:%s.%f'))")
+            p08_call, p08_read, p08_wait = make_sync("p08-orders")
+            save_confirmed(p08_call, p08_read, p08_wait, job_endpoints,
+                           table="p08_orders", mode="full_and_incremental", pollIntervalMs=100)
+            p08_call("start")
+            p08_wait(lambda r: r["progress"]["applied"]["seq"] >= 1
+                     and r["progress"]["base"]["state"] == "done", timeout=90)
+
+            def insert_and_wait(key, prefix):
+                sql("source", f"INSERT INTO p08_orders VALUES({key}, CONCAT('{prefix}', "
+                              "DATE_FORMAT(NOW(6), '%Y-%m-%d %H:%i:%s.%f')))")
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    observed = sql("target", f"SELECT label FROM p08_orders WHERE id = {key}")
+                    if observed:
+                        source_label, target_label = observed.split("|", 1)
+                        source_time = datetime.strptime(source_label[1:], "%Y-%m-%d %H:%M:%S.%f")
+                        target_time = datetime.strptime(target_label, "%Y-%m-%d %H:%M:%S.%f")
+                        return max(0.0, (target_time - source_time).total_seconds())
+                    time.sleep(0.01)
+                raise AssertionError(f"p08 row {key} did not commit")
+
+            idle_latencies = [insert_and_wait(10 + n, "B") for n in range(15)]
+            discovery = json.loads((root / "coordinator.management.json").read_text())
+            management_host, management_port = discovery["address"].rsplit(":", 1)
+            management_port = int(management_port)
+            admin_token = (root / "admin.token").read_text().strip()
+
+            def raw_management(request_id, *, timeout=3.0):
+                with cluster.socket.create_connection(
+                        (management_host, management_port), timeout=timeout) as connection:
+                    connection.settimeout(timeout)
+                    connection.sendall((json.dumps({
+                        "apiVersion": "v1", "requestId": request_id,
+                        "token": admin_token, "kind": "capabilities", "params": {},
+                    }) + "\n").encode())
+                    data = b""
+                    while not data.endswith(b"\n"):
+                        chunk = connection.recv(65536)
+                        if not chunk:
+                            break
+                        data += chunk
+                    return json.loads(data) if data else None
+
+            # Occupy three of four API workers with incomplete requests; the
+            # remaining worker must still answer a valid request promptly.
+            slow_sockets = []
+            for _ in range(3):
+                slow = cluster.socket.create_connection((management_host, management_port), timeout=3)
+                slow.sendall(b'{"apiVersion":"v1","requestId":"slow-partial"')
+                slow_sockets.append(slow)
+            time.sleep(0.15)
+            prompt_started = time.monotonic()
+            prompt = raw_management("p08-prompt")
+            assert prompt and prompt.get("ok") is True, prompt
+            assert time.monotonic() - prompt_started < 0.8, "slow socket blocked another request"
+
+            # Drive valid API traffic from a separate OS process so GIL
+            # contention in the load generator cannot bias the measurement.
+            load_code = "\n".join([
+                "import json,socket,sys,threading,time",
+                "host=sys.argv[1]; port=int(sys.argv[2]); token=sys.argv[3]",
+                "stop=threading.Event(); stats={'ok':0,'busy':0,'timeout':0,'errors':[]}; lock=threading.Lock()",
+                "def worker(index):",
+                "    seq=0",
+                "    while not stop.is_set():",
+                "        for _ in range(4):",
+                "            seq+=1",
+                "            try:",
+                "                with socket.create_connection((host,port),timeout=2.0) as s:",
+                "                    s.settimeout(2.0)",
+                "                    s.sendall((json.dumps({'apiVersion':'v1','requestId':f'p08-load-{index}-{seq}','token':token,'kind':'resources.list','params':{'resourceType':'sync'}})+'\\n').encode())",
+                "                    data=b''",
+                "                    while not data.endswith(b'\\n'):",
+                "                        chunk=s.recv(65536)",
+                "                        if not chunk: break",
+                "                        data+=chunk",
+                "                response=json.loads(data) if data else None",
+                "                with lock:",
+                "                    if response and response.get('ok') is True: stats['ok']+=1",
+                "                    elif response and response.get('error',{}).get('code')=='server_busy': stats['busy']+=1",
+                "                    else: stats['errors'].append(str(response)[:120])",
+                "            except Exception as error:",
+                "                with lock:",
+                "                    if 'timed out' in str(error): stats['timeout']+=1",
+                "                    else: stats['errors'].append(str(error)[:120])",
+                "        time.sleep(0.5)",
+                "threads=[threading.Thread(target=worker,args=(i,),daemon=True) for i in range(4)]",
+                "for t in threads: t.start()",
+                "sys.stdin.readline()",
+                "stop.set()",
+                "for t in threads: t.join(timeout=4)",
+                "print(json.dumps(stats),flush=True)",
+            ])
+            load_process = subprocess.Popen(
+                [shutil.which("python3") or "python3", "-c", load_code,
+                 management_host, str(management_port), admin_token],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(0.3)
+            try:
+                insert_and_wait(99, "W")
+                loaded_latencies = [insert_and_wait(100 + n, "L") for n in range(15)]
+            finally:
+                load_process.stdin.write("stop\n")
+                load_process.stdin.flush()
+                load_process.stdin.close()
+                load_output = load_process.stdout.read()
+                load_errors = load_process.stderr.read()
+                load_process.wait(timeout=15)
+            load_stats = json.loads(load_output) if load_output.strip() else {
+                "ok": 0, "busy": 0, "timeout": 0, "errors": [load_errors[:300]]}
+            for slow in slow_sockets:
+                slow.close()
+            assert not load_stats["errors"], load_stats["errors"][:3]
+            assert load_stats["ok"] > 0, load_stats
+            idle_mean = sum(idle_latencies) / len(idle_latencies)
+            loaded_mean = sum(loaded_latencies) / len(loaded_latencies)
+            idle_median = sorted(idle_latencies)[len(idle_latencies) // 2]
+            loaded_median = sorted(loaded_latencies)[len(loaded_latencies) // 2]
+            assert loaded_median <= idle_median * 1.10 + 0.02, (
+                idle_latencies, loaded_latencies, idle_median, loaded_median)
+
+            # Kill and restart the Coordinator while the sync is still
+            # streaming, then prove the next key commits exactly once and the
+            # checkpoint ledger agrees with the applied sequence.
+            coordinator.kill()
+            coordinator.wait(timeout=10)
+            coordinator = start("coordinator")
+            restart_latency = insert_and_wait(200, "R")
+            p08_paused = p08_wait(lambda r: r["progress"]["incremental"]["changes"] >= 32, timeout=60)
+            p08_call("pause")
+            p08_paused = p08_wait(lambda r: r["status"] == "paused", timeout=60)
+            source_rows = dict(line.split("\t", 1)
+                               for line in sql("source", "SELECT id,label FROM p08_orders").splitlines())
+            target_rows = dict(line.split("\t", 1)
+                               for line in sql("target", "SELECT id,label FROM p08_orders").splitlines())
+            assert source_rows.keys() == target_rows.keys(), (source_rows, target_rows)
+            for key, label in source_rows.items():
+                assert target_rows[key].split("|", 1)[0] == label, (key, label, target_rows[key])
+            expected_rows = 2 + 32
+            assert len(source_rows) == expected_rows, source_rows
+            applied_seq = p08_paused["progress"]["applied"]["seq"]
+            ledger = sql(
+                "target",
+                "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM _flowra_sink_state "
+                "WHERE sink_id = CONCAT(DATABASE(), '.p08_orders')",
+            )
+            state_count, state_seq = map(int, ledger.split("\t"))
+            assert state_count == 1 and state_seq == applied_seq, (ledger, applied_seq)
+            assert p08_paused["progress"]["checkpoint"]["pendingOutput"] is False
+            p08_summary = {
+                "enabled": True,
+                "idleLatencyMs": [round(value * 1000, 1) for value in idle_latencies],
+                "loadedLatencyMs": [round(value * 1000, 1) for value in loaded_latencies],
+                "idleMeanMs": round(idle_mean * 1000, 1),
+                "loadedMeanMs": round(loaded_mean * 1000, 1),
+                "idleMedianMs": round(idle_median * 1000, 1),
+                "loadedMedianMs": round(loaded_median * 1000, 1),
+                "restartLatencyMs": round(restart_latency * 1000, 1),
+                "apiOk": load_stats["ok"],
+                "apiBusy": load_stats["busy"],
+                "apiTimeouts": load_stats["timeout"],
+                "rows": expected_rows,
+                "appliedSeq": applied_seq,
+                "restartRecovered": True,
+            }
+
+        # P07: multi-table units dynamically placed across two Workers, a
+        # hard placement constraint, and a Worker kill during an incremental
+        # target transaction with reassignment to the surviving Worker.
+        p07_summary = {"enabled": p07_enabled}
+        if p07_enabled:
+            def save_group(sync_id, tables, scheduling, mode="full_and_incremental"):
+                saved = cluster.ok_invoke(config, "syncs.save", {
+                    "syncId": sync_id, "name": sync_id, "tables": tables, "mode": mode,
+                    "pollIntervalMs": 150,
+                    "source": dict(plugin=plugins["source"], config={"profile": "source"}),
+                    "target": dict(plugin=plugins["sink"], config={"profile": "target"}),
+                    "scheduling": scheduling,
+                    "mapping": {"confirmed": False},
+                })
+                assert saved["group"]["total"] == len(tables), saved
+                cluster.ok_invoke(config, "syncs.test", {"syncId": sync_id})
+                members = [member["id"] for member in saved["members"]]
+                deadline = time.time() + 60
+                while True:
+                    checked = [read("sync", member) for member in members]
+                    states = [
+                        (record["checks"]["source"], record["checks"]["target"])
+                        for record in checked
+                    ]
+                    if all(source and target and source["state"] != "pending"
+                           and target["state"] != "pending" for source, target in states):
+                        errors = [(member, side) for member, record in zip(members, checked)
+                                  for side in ("source", "target")
+                                  if record["checks"][side]["state"] != "ok"]
+                        assert not errors, errors
+                        break
+                    assert time.time() < deadline, [record["checks"] for record in checked]
+                    time.sleep(0.1)
+                current = read("sync", sync_id)
+                cluster.ok_invoke(config, "syncs.save", {
+                    "syncId": sync_id, "expectedRevision": current["revision"],
+                    "tables": tables, "mapping": {"confirmed": True},
+                })
+                started = cluster.ok_invoke(config, "syncs.start", {"syncId": sync_id})
+                assert started["status"] == "running", started["status"]
+                return members
+
+            def wait_group(sync_id, predicate, timeout=120):
+                deadline = time.time() + timeout
+                while True:
+                    current = read("sync", sync_id)
+                    if predicate(current):
+                        return current
+                    assert current["status"] != "failed", current["diagnostics"]
+                    assert time.time() < deadline, current["diagnostics"]
+                    time.sleep(0.15)
+
+            def member_job_workers(members):
+                observed = {}
+                for member in members:
+                    record = read("sync", member)
+                    for entry in record["history"]:
+                        job_id = entry.get("jobId")
+                        if not job_id or job_id in observed:
+                            continue
+                        job = cluster.ok_call(config, ["resources", "get", "job", job_id])
+                        job = job.get("resource", job)
+                        assignments = job.get("assignments") or []
+                        if assignments:
+                            observed[job_id] = assignments[0]["worker"]
+                return observed
+
+            spread_scheduling = {
+                "pool": "default", "algorithm": {"id": "spread", "version": "1"},
+                "priority": "normal",
+                "placement": {"mode": "preferred", "workerIds": ["worker-a", "worker-b"]},
+            }
+            main_members = save_group("p07-group", ["p07_orders", "p07_invoices"], spread_scheduling)
+            for member in main_members:
+                deadline = time.time() + 120
+                while True:
+                    record = read("sync", member)
+                    if record["progress"]["base"]["state"] == "done" \
+                            and record["progress"]["applied"]["seq"] >= 1:
+                        break
+                    assert record["status"] != "failed", record["progress"].get("lastError")
+                    assert time.time() < deadline, record["progress"]
+                    time.sleep(0.1)
+            base_jobs = {job: worker for job, worker in member_job_workers(main_members).items()
+                         if job.endswith("-srcbase") or job.endswith("-sinkbase")}
+            spread_workers = sorted(set(base_jobs.values()))
+            assert spread_workers == ["worker-a", "worker-b"], base_jobs
+
+            constrained_members = save_group("p07-constrained", ["p07_constrained"], {
+                "pool": "default", "placement": {"mode": "required", "workerIds": ["worker-b"]},
+            }, mode="snapshot_only")
+            wait_group("p07-constrained", lambda r: r["status"] == "completed", timeout=90)
+            constrained_jobs = {
+                job: worker for job, worker in member_job_workers(constrained_members).items()
+                if job.endswith("-srcbase") or job.endswith("-sinkbase")
+            }
+            constrained_workers = sorted(set(constrained_jobs.values()))
+            assert constrained_workers == ["worker-b"], constrained_jobs
+            assert sql("target", "SELECT COUNT(*) FROM p07_constrained") == "20"
+            assert sql("target", "SELECT id,label FROM p07_constrained ORDER BY id") == \
+                sql("source", "SELECT id,label FROM p07_constrained ORDER BY id")
+
+            sql("target", "CREATE TRIGGER p07_hold BEFORE UPDATE ON p07_orders "
+                          "FOR EACH ROW SET @p07_sleep = SLEEP(3)")
+            for table in ("p07_orders", "p07_invoices"):
+                sql("source",
+                    f"START TRANSACTION; INSERT INTO {table} VALUES(1000, 'inc'); "
+                    f"UPDATE {table} SET label='changed' WHERE id=1; "
+                    f"DELETE FROM {table} WHERE id=2; COMMIT")
+            held_id = None
+            deadline = time.time() + 40
+            while time.time() < deadline:
+                order = read("sync", main_members[0])
+                if order["progress"].get("activeStep") == "sink_incremental" \
+                        and sql("target", "SELECT COUNT(*) FROM information_schema.processlist "
+                                          "WHERE STATE='User sleep'") != "0":
+                    held_id = order["progress"]["activeJobId"]
+                    break
+                time.sleep(0.05)
+            assert held_id, read("sync", main_members[0])["progress"]
+            held_job = cluster.ok_call(config, ["resources", "get", "job", held_id])
+            held_job = held_job.get("resource", held_job)
+            killed_worker = held_job["assignments"][0]["worker"]
+            victim = worker if killed_worker == "worker-a" else worker_b
+            victim.kill()
+            victim.wait(timeout=10)
+            deadline = time.time() + 60
+            while True:
+                if sql("target", "SELECT COUNT(*) FROM p07_orders WHERE id=1000") == "1":
+                    break
+                assert time.time() < deadline, read("sync", main_members[0])["progress"]
+                time.sleep(0.15)
+            sql("target", "DROP TRIGGER p07_hold")
+            for member in main_members:
+                deadline = time.time() + 60
+                while True:
+                    record = read("sync", member)
+                    if record["progress"]["incremental"]["changes"] >= 3:
+                        break
+                    assert record["status"] != "failed", record["progress"].get("lastError")
+                    assert time.time() < deadline, record["progress"]
+                    time.sleep(0.15)
+            cluster.ok_invoke(config, "syncs.pause", {"syncId": "p07-group"})
+            paused_group = wait_group("p07-group", lambda r: r["status"] == "paused", timeout=60)
+            for member in main_members:
+                record = read("sync", member)
+                table = record["table"]
+                assert sql("target", f"SELECT id,label FROM {table} ORDER BY id") == \
+                    sql("source", f"SELECT id,label FROM {table} ORDER BY id")
+                ledger_seq = sql(
+                    "target",
+                    f"SELECT seq FROM _flowra_sink_state WHERE sink_id = CONCAT(DATABASE(), '.{table}')",
+                )
+                assert int(ledger_seq) == record["progress"]["applied"]["seq"], (table, ledger_seq)
+                assert record["progress"]["checkpoint"]["pendingOutput"] is False
+            p07_summary = {
+                "enabled": True,
+                "baseWorkers": spread_workers,
+                "baseJobs": len(base_jobs),
+                "constrainedWorkers": constrained_workers,
+                "killedWorker": killed_worker,
+                "failoverRecovered": True,
+                "rowsByTable": {
+                    table: len(sql("target", f"SELECT id FROM {table}").splitlines())
+                    for table in ("p07_orders", "p07_invoices", "p07_constrained")
+                },
+                "groupStatus": paused_group["status"],
+            }
+
         browser = os.environ.get("FLOWRA_P06_BROWSER") == "yes"
         if browser:
             port = start_studio()
@@ -785,15 +1155,21 @@ def exercise(env, sql):
                          "ORDER BY s.updated_at DESC LIMIT 1")
             assert ledger == "\t".join([str(checkpoint["checkpointId"])] * 4), ledger
 
-        print(json.dumps({"recovered": True, "retried": True, "checkpoints": head["checkpointId"], "rows": 3,
-                          "changes": paused["progress"]["incremental"]["changes"],
-                          "timeoutMs": 1500, "timeoutCode": "sink_timeout",
-                          "timeoutCheckpointId": blocked_timeout["checkpointId"], "timeoutRetried": True,
-                          "staleAssignmentRejected": True, "leaseRecovered": True,
-                          "targetFenceRejected": True, "fenceGenerationAdvanced": True,
-                          "snapshotKillRecovered": True, "ddlRecovered": True,
-                          "soak": soak_summary,
-                          "browser": browser}))
+        summary = {
+            "recovered": True, "retried": True, "checkpoints": head["checkpointId"], "rows": 3,
+            "changes": paused["progress"]["incremental"]["changes"],
+            "timeoutMs": 1500, "timeoutCode": "sink_timeout",
+            "timeoutCheckpointId": blocked_timeout["checkpointId"], "timeoutRetried": True,
+            "staleAssignmentRejected": True, "leaseRecovered": True,
+            "targetFenceRejected": True, "fenceGenerationAdvanced": True,
+            "snapshotKillRecovered": True, "ddlRecovered": True,
+            "soak": soak_summary, "p08": p08_summary, "p07": p07_summary,
+            "browser": browser,
+        }
+        summary_path = os.environ.get("FLOWRA_FIXTURE_SUMMARY")
+        if summary_path:
+            Path(summary_path).write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+        print(json.dumps(summary), flush=True)
     finally:
         for process in reversed(processes):
             if process.poll() is None:
