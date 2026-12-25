@@ -132,6 +132,23 @@ jobs:
           FLOWRA_P04_SKIP_BUILD: "1"
         run: python3 scripts/test_p04_mysql_source.py
 
+  p05:
+    # Single-host functional and scale checks for the Rust MySQL target
+    # connector with disposable source/target MySQL, PostgreSQL and RustFS.
+    # Throughput comparison is performed on a fixed local reference host.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Rust MySQL target connector, ledger and million-row batch
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          FLOWRA_P05_HEAVY: "1"
+        run: python3 scripts/test_p05_mysql_sink.py
+
   storage-backends:
     # P02a supplemental adapters: MySQL 8 metadata, HDFS via WebHDFS and the
     # framework-built Flowra blob node (three real processes per live test).
