@@ -87,7 +87,7 @@ pub(crate) async fn verify_sync_order(
     worker: &str,
     run: &crate::plugin::PluginRun,
     form: &crate::plugin::PluginForm,
-) -> Result<(), crate::plugin::PluginError> {
+) -> Result<Option<crate::dispatch::SyncFence>, crate::plugin::PluginError> {
     use crate::plugin::PluginError;
     let stale = || PluginError::new("stale_sync_assignment");
     let stored = shared
@@ -138,7 +138,7 @@ pub(crate) async fn verify_sync_order(
         {
             return Err(stale());
         }
-        return Ok(());
+        return Ok(None);
     }
     let pending = state.pending.as_ref().ok_or_else(stale)?;
     let (expected_step, operation) = match pending.kind {
@@ -157,7 +157,12 @@ pub(crate) async fn verify_sync_order(
         .map_err(|_| stale())?
         .verify_output(shared, cursor.manifest_digest.as_deref().ok_or_else(stale)?)
         .await
-        .map_err(|e| PluginError::new(e.code))
+        .map_err(|e| PluginError::new(e.code))?;
+    Ok(Some(crate::dispatch::SyncFence {
+        sync_id: record.id,
+        generation: state.generation,
+        attempt: state.attempt,
+    }))
 }
 
 fn pending(

@@ -2,7 +2,18 @@
 //! alone is never proof of ownership after a reconnect or reassignment.
 use super::{Allocation, PluginError, PluginRun, UnitResources, store};
 use crate::storage::SharedBackend;
+use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, time::Instant};
+
+/// Non-secret target fence context derived from the persisted managed sync
+/// record. Only the Worker native host injects it into the target process.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SyncFence {
+    pub sync_id: String,
+    pub generation: u64,
+    pub attempt: u64,
+}
 
 #[derive(Clone)]
 pub(crate) struct PluginFence {
@@ -22,15 +33,15 @@ impl PluginFence {
         shared: Option<&SharedBackend>,
         amount: UnitResources,
         form: &crate::plugin::PluginForm,
-    ) -> Result<(), PluginError> {
+    ) -> Result<Option<SyncFence>, PluginError> {
         let Some(shared) = shared else {
             return if self.sync_id.is_some() {
                 Err(PluginError::new("shared_storage_required"))
             } else {
-                Ok(())
+                Ok(None)
             };
         };
-        if let Some(id) = &self.sync_id {
+        let fence = if let Some(id) = &self.sync_id {
             crate::management::verify_sync_order(
                 shared,
                 id,
@@ -39,8 +50,10 @@ impl PluginFence {
                 &self.run,
                 form,
             )
-            .await?;
-        }
+            .await?
+        } else {
+            None
+        };
         // Read the assignment last, after any potentially slower manifest read.
         let record = shared
             .read_record(store::JOB_SCOPE, &self.job_id)
@@ -52,7 +65,7 @@ impl PluginFence {
         if !job.authorizes(self, amount) {
             return Err(PluginError::new("stale_assignment"));
         }
-        Ok(())
+        Ok(fence)
     }
 }
 

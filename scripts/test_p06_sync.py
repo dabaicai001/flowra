@@ -8,6 +8,7 @@ import platform
 import secrets
 import shutil
 import signal
+import struct
 import subprocess
 import threading
 import time
@@ -129,6 +130,36 @@ def exercise(env, sql):
 
     def read(kind="sync", key=task["syncId"]):
         return cluster.ok_call(config, ["resources", "get", kind, key])["resource"]
+
+    def native_sink(operation, batch, fence):
+        """Call the real target plugin with an explicit managed-sync fence."""
+        child_env = {
+            key: env[key]
+            for key in ("FLOWRA_NATIVE_PROFILES", "FLOWRA_VAULT", "FLOWRA_VAULT_KEY_FILE")
+        }
+        if fence is not None:
+            child_env["FLOWRA_NATIVE_SYNC_FENCE"] = json.dumps(fence, separators=(",", ":"))
+        frame = json.dumps({
+            "apiVersion": "native-v1",
+            "id": 1,
+            "operation": operation,
+            "config": {"profile": "target", "schema_policy": "block"},
+            "input": {"batch": batch},
+        }, separators=(",", ":")).encode()
+        done = subprocess.run(
+            [str(BIN / "flowra-mysql-sink")],
+            input=struct.pack(">I", len(frame)) + frame,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=child_env,
+            timeout=30,
+            check=True,
+        )
+        raw = done.stdout
+        assert len(raw) >= 4, done.stderr
+        length = struct.unpack(">I", raw[:4])[0]
+        assert 0 < length <= 4194304 and len(raw) == length + 4, len(raw)
+        return json.loads(raw[4:])
 
     def wait(predicate):
         for _ in range(120):
@@ -333,6 +364,78 @@ def exercise(env, sql):
         assert not timeout_paused["progress"]["checkpoint"]["pendingOutput"]
         assert sql("target", "SELECT id,label FROM timeout_orders") == "1\tfirst"
 
+        # P06e: target-side transactional fencing. The Worker derived this
+        # durable token from the persisted sync record and injected it into
+        # the native target process; an older or foreign token cannot claim
+        # or commit target writes even when the batch is otherwise valid.
+        fence_row = sql("target", "SELECT sync_id, generation, attempt FROM _flowra_sink_fences "
+                                  "WHERE sync_id = 'p06-timeout'")
+        fence_sync, fence_generation, fence_attempt = fence_row.split("\t")
+        assert fence_sync == "p06-timeout", fence_row
+        fence_generation, fence_attempt = int(fence_generation), int(fence_attempt)
+        assert fence_generation == timeout_paused["progress"]["generation"], fence_row
+        assert fence_attempt >= 2, fence_row
+        timeout_handle = timeout_paused["progress"]["applied"]["lastHandle"]
+        assert timeout_handle, timeout_paused["progress"]
+        timeout_rows = sql("target", "SELECT id,label FROM timeout_orders ORDER BY id")
+        timeout_ledger = sql(
+            "target",
+            "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM _flowra_sink_batches "
+            "WHERE sink_id = (SELECT sink_id FROM _flowra_sink_fences "
+            "WHERE sync_id = 'p06-timeout')",
+        )
+        stale_fence = {
+            "syncId": "p06-timeout",
+            "generation": fence_generation,
+            "attempt": fence_attempt - 1,
+        }
+        for operation in ("apply", "rebase"):
+            stale = native_sink(operation, timeout_handle, stale_fence)
+            assert stale.get("ok") is False, stale
+            assert stale["error"]["code"] == "stale_generation", (operation, stale)
+        foreign = native_sink("apply", timeout_handle, {
+            "syncId": "foreign-sync",
+            "generation": fence_generation + 1,
+            "attempt": 1,
+        })
+        assert foreign.get("ok") is False, foreign
+        assert foreign["error"]["code"] == "sink_fence_owner_mismatch", foreign
+        assert sql("target", "SELECT sync_id, generation, attempt FROM _flowra_sink_fences "
+                            "WHERE sync_id = 'p06-timeout'") == fence_row
+        assert sql("target", "SELECT id,label FROM timeout_orders ORDER BY id") == timeout_rows
+        assert sql(
+            "target",
+            "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM _flowra_sink_batches "
+            "WHERE sink_id = (SELECT sink_id FROM _flowra_sink_fences "
+            "WHERE sync_id = 'p06-timeout')",
+        ) == timeout_ledger
+        advanced_fence = {
+            "syncId": "p06-timeout",
+            "generation": fence_generation + 1,
+            "attempt": 1,
+        }
+        advanced = native_sink("apply", timeout_handle, advanced_fence)
+        assert advanced.get("ok") is True, advanced
+        assert advanced["result"]["sink"]["alreadyApplied"] is True, advanced
+        assert advanced["result"]["sink"]["applied"] is False, advanced
+        assert sql("target", "SELECT sync_id, generation, attempt FROM _flowra_sink_fences "
+                            "WHERE sync_id = 'p06-timeout'") == (
+            f"p06-timeout\t{fence_generation + 1}\t1")
+        old_after_advance = native_sink("apply", timeout_handle, {
+            "syncId": "p06-timeout",
+            "generation": fence_generation,
+            "attempt": fence_attempt,
+        })
+        assert old_after_advance.get("ok") is False, old_after_advance
+        assert old_after_advance["error"]["code"] == "stale_generation", old_after_advance
+        assert sql("target", "SELECT id,label FROM timeout_orders ORDER BY id") == timeout_rows
+        assert sql(
+            "target",
+            "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM _flowra_sink_batches "
+            "WHERE sink_id = (SELECT sink_id FROM _flowra_sink_fences "
+            "WHERE sync_id = 'p06-timeout')",
+        ) == timeout_ledger
+
         browser = os.environ.get("FLOWRA_P06_BROWSER") == "yes"
         if browser:
             port = start_studio()
@@ -414,7 +517,9 @@ def exercise(env, sql):
                           "changes": paused["progress"]["incremental"]["changes"],
                           "timeoutMs": 1500, "timeoutCode": "sink_timeout",
                           "timeoutCheckpointId": blocked_timeout["checkpointId"], "timeoutRetried": True,
-                          "staleAssignmentRejected": True, "leaseRecovered": True, "browser": browser}))
+                          "staleAssignmentRejected": True, "leaseRecovered": True,
+                          "targetFenceRejected": True, "fenceGenerationAdvanced": True,
+                          "browser": browser}))
     finally:
         for process in reversed(processes):
             if process.poll() is None:

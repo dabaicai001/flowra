@@ -10,7 +10,9 @@ mod model;
 mod schema;
 pub mod sink;
 
-pub use model::{SchemaPolicy, output, validate_batch_handle, validate_test_input};
+pub use model::{
+    SYNC_FENCE_ENV, SchemaPolicy, TargetFence, output, validate_batch_handle, validate_test_input,
+};
 pub use sink::MysqlSink;
 
 use flowra_plugin_sdk::PluginError;
@@ -20,6 +22,7 @@ pub const NATIVE_PERMISSION: &str = "rust-sink-v1";
 pub const STATE_TABLE: &str = "_flowra_sink_state";
 pub const BATCH_TABLE: &str = "_flowra_sink_batches";
 pub const SCHEMA_TABLE: &str = "_flowra_sink_schema";
+pub const FENCE_TABLE: &str = "_flowra_sink_fences";
 
 pub(crate) fn err(code: &str) -> PluginError {
     PluginError::new(code)

@@ -1,7 +1,7 @@
 //! Real-service P05 target connector verification. Run only through
 //! `scripts/test_p05_mysql_sink.py` in its disposable Linux fixture.
 
-use flowra_mysql_sink::{MysqlSink, SchemaPolicy, output};
+use flowra_mysql_sink::{MysqlSink, SchemaPolicy, TargetFence, output};
 use flowra_mysql_source::{Connector, Limits, build_mysql_pool, load_profile};
 use flowra_native_sdk::{API_VERSION, MAX_FRAME_BYTES, NativeRequest, NativeResponse};
 use mysql_async::prelude::*;
@@ -908,5 +908,220 @@ async fn live_04_ledger_retention_bounds_history_without_losing_head() {
             .await
             .unwrap()["sink"]["seq"],
         5
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p05_mysql_sink.py real services"]
+async fn live_05_target_transactional_generation_fence_orders_old_claims() {
+    let source = source().await;
+    let sink = sink().await;
+    let source_pool = writer_pool(&source);
+    let mut source_writer = source_pool.get_conn().await.unwrap();
+    let target_pool = build_mysql_pool(sink.profile(), 4).unwrap();
+    let mut target = target_pool.get_conn().await.unwrap();
+    for conn in [&mut source_writer, &mut target] {
+        fresh(conn, "DROP TABLE IF EXISTS fence_items").await;
+        fresh(
+            conn,
+            "CREATE TABLE fence_items(id INT NOT NULL PRIMARY KEY, \
+             note VARCHAR(32) NOT NULL) ENGINE=InnoDB",
+        )
+        .await;
+    }
+    fresh(
+        &mut source_writer,
+        "INSERT INTO fence_items VALUES(1,'one')",
+    )
+    .await;
+    let base = source
+        .snapshot("fence_items", "p05-fence-1", None, &Limits::default())
+        .await
+        .unwrap();
+    let fence = |attempt| TargetFence {
+        sync_id: "p05-fence".into(),
+        generation: 1,
+        attempt,
+    };
+    let applied = sink
+        .apply_with_fence(
+            &base.handle.handle,
+            SchemaPolicy::Block,
+            None,
+            Some(&fence(1)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(applied["sink"]["applied"], true);
+    assert_eq!(applied["sink"]["seq"], 1);
+    assert_eq!(
+        scalar_i64(
+            &mut target,
+            "SELECT attempt FROM _flowra_sink_fences \
+             WHERE sink_id='flowra_p05.fence_items' AND sync_id='p05-fence'"
+        )
+        .await,
+        1
+    );
+    // A newer attempt claims monotonically and can replay the same batch.
+    let replayed = sink
+        .apply_with_fence(
+            &base.handle.handle,
+            SchemaPolicy::Block,
+            None,
+            Some(&fence(2)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replayed["sink"]["alreadyApplied"], true);
+    assert_eq!(
+        sink.apply_with_fence(
+            &base.handle.handle,
+            SchemaPolicy::Block,
+            None,
+            Some(&fence(1)),
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "stale_generation"
+    );
+    // Another sync identity cannot take over an existing target fence.
+    let foreign = TargetFence {
+        sync_id: "other-sync".into(),
+        generation: 2,
+        attempt: 1,
+    };
+    let error = sink
+        .apply_with_fence(
+            &base.handle.handle,
+            SchemaPolicy::Block,
+            None,
+            Some(&foreign),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "sink_fence_owner_mismatch");
+    assert_eq!(
+        scalar_i64(
+            &mut target,
+            "SELECT attempt FROM _flowra_sink_fences \
+             WHERE sink_id='flowra_p05.fence_items' AND sync_id='p05-fence'"
+        )
+        .await,
+        2
+    );
+
+    fresh(
+        &mut source_writer,
+        "INSERT INTO fence_items VALUES(2,'two')",
+    )
+    .await;
+    let second = source
+        .snapshot(
+            "fence_items",
+            "p05-fence-1",
+            Some(&base.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .unwrap();
+    // Attempt 1 is already fenced by attempt 2 before the new batch arrives.
+    assert_eq!(
+        sink.apply_with_fence(
+            &second.handle.handle,
+            SchemaPolicy::Block,
+            None,
+            Some(&fence(1)),
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "stale_generation"
+    );
+    let applied = sink
+        .apply_with_fence(
+            &second.handle.handle,
+            SchemaPolicy::Block,
+            None,
+            Some(&fence(2)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(applied["sink"]["applied"], true);
+    assert_eq!(applied["sink"]["seq"], 2);
+
+    fresh(
+        &mut source_writer,
+        "INSERT INTO fence_items VALUES(3,'three')",
+    )
+    .await;
+    let third = source
+        .snapshot(
+            "fence_items",
+            "p05-fence-1",
+            Some(&second.handle.handle),
+            &Limits::default(),
+        )
+        .await
+        .unwrap();
+    // After attempt 2 claimed, attempt 1 cannot apply or rebase the next batch.
+    for rebase in [false, true] {
+        let error = if rebase {
+            sink.rebase_with_fence(&third.handle.handle, SchemaPolicy::Block, Some(&fence(1)))
+                .await
+                .unwrap_err()
+        } else {
+            sink.apply_with_fence(
+                &third.handle.handle,
+                SchemaPolicy::Block,
+                None,
+                Some(&fence(1)),
+            )
+            .await
+            .unwrap_err()
+        };
+        assert_eq!(error.code, "stale_generation");
+    }
+    assert_eq!(
+        scalar_i64(&mut target, "SELECT COUNT(*) FROM fence_items").await,
+        2
+    );
+    assert_eq!(
+        scalar_i64(
+            &mut target,
+            "SELECT COUNT(*) FROM _flowra_sink_batches \
+             WHERE sink_id='flowra_p05.fence_items'"
+        )
+        .await,
+        2
+    );
+    let applied = sink
+        .apply_with_fence(
+            &third.handle.handle,
+            SchemaPolicy::Block,
+            None,
+            Some(&fence(3)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(applied["sink"]["applied"], true);
+    assert_eq!(applied["sink"]["seq"], 3);
+    assert_eq!(
+        scalar_i64(&mut target, "SELECT COUNT(*) FROM fence_items").await,
+        3
+    );
+    // Replaying an already-applied handle with an old token is still fenced.
+    assert_eq!(
+        sink.apply_with_fence(
+            &third.handle.handle,
+            SchemaPolicy::Block,
+            None,
+            Some(&fence(2)),
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "stale_generation"
     );
 }
