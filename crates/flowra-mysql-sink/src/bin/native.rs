@@ -2,7 +2,9 @@
 //! One process instance keeps its target MySQL pool, shared metadata/object
 //! clients and vault-resolved profile alive across batches.
 
-use flowra_mysql_sink::{MysqlSink, SchemaPolicy, validate_batch_handle, validate_test_input};
+use flowra_mysql_sink::{
+    MysqlSink, SchemaPolicy, TargetFence, validate_batch_handle, validate_test_input,
+};
 use flowra_native_sdk::{NativePlugin, NativeRequest, PluginError, serve};
 use serde_json::Value;
 
@@ -81,14 +83,24 @@ async fn dispatch(
                 )
             })?,
     };
+    let fence = if matches!(operation, "apply" | "rebase") {
+        TargetFence::from_env()?
+    } else {
+        None
+    };
     let sink = sink(slot, current, profile).await?;
     match operation {
         "apply" => {
-            sink.apply_with_retention(batch.as_deref().unwrap_or_default(), policy, retention)
-                .await
+            sink.apply_with_fence(
+                batch.as_deref().unwrap_or_default(),
+                policy,
+                retention,
+                fence.as_ref(),
+            )
+            .await
         }
         "rebase" => {
-            sink.rebase(batch.as_deref().unwrap_or_default(), policy)
+            sink.rebase_with_fence(batch.as_deref().unwrap_or_default(), policy, fence.as_ref())
                 .await
         }
         "inspect" => {

@@ -266,7 +266,7 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 实现、限制与真实服务验证见 [P04](p04.md)。当前部署注意：
 
 1. 在 Worker 主机构建本平台二进制并制作原生包：`cargo build --locked -p flowra-mysql-source --bin flowra-mysql-source`，把目标目录中的 `flowra-mysql-source`（Windows 为 `.exe`）复制为 `connectors/mysql-source-rust/plugin.bin`，再按与其它插件相同的目录/tar 安装流程安装 `org.flowra.mysql.source@1.0.1`（`plugin.toml`、`schema.json`、`plugin.bin` 固定摘要；不要提交 `plugin.bin`）。 此版本为本轮开发候选。为新产物单独计算摘要并授权，已发布任务继续绑定原版本与摘要，禁止覆盖 1.0.0。
-2. Worker 控制配置仍需 `plugins` 目录与 `native_policy` 路径；策略文件条目包含完整 `artifact`（id/version/digest）、`permission: "rust-source-v1"` 与平台。Worker 进程（或服务管理器）还需提供三个绝对路径环境变量：`FLOWRA_NATIVE_PROFILES`（0600 非秘密 profile JSON）、`FLOWRA_VAULT`（P03 加密 vault）、`FLOWRA_VAULT_KEY_FILE`（0600 密钥文件）。宿主只把这三个路径传给原生插件子进程，不继承其它环境变量；口令/S3 密钥在 vault 中设置（`flowra security vault-set ...`），profile 只引用名称。
+2. Worker 控制配置仍需 `plugins` 目录与 `native_policy` 路径；策略文件条目包含完整 `artifact`（id/version/digest）、`permission: "rust-source-v1"` 与平台。Worker 进程（或服务管理器）还需提供三个绝对路径环境变量：`FLOWRA_NATIVE_PROFILES`（0600 非秘密 profile JSON）、`FLOWRA_VAULT`（P03 加密 vault）、`FLOWRA_VAULT_KEY_FILE`（0600 密钥文件）。宿主不继承其它环境变量；对经核验的托管同步目标步骤，宿主还会注入非秘密 `FLOWRA_NATIVE_SYNC_FENCE`（`syncId/generation/attempt` JSON）供目标插件执行事务内栅栏，见 [P06e](p06e.md)。口令/S3 密钥在 vault 中设置（`flowra security vault-set ...`），profile 只引用名称；不要把栅栏变量写入 Worker 配置或镜像。
 3. profile 示例（`mode` 默认 production；本地夹具用 `development`，生产必须 `verify_full` + `ca_cert` + `server_name`，S3 端点必须 HTTPS；`state` 支持独立 PostgreSQL/MySQL 元数据存储，`migrate` 仅在受控迁移时显式设为 true）：
 
 ```json

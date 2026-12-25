@@ -2,7 +2,7 @@
 
 ## 原生作业被 Worker 拒绝
 
-读取 `syncs.diagnose` 和子作业。遇到 `stale_assignment` 或 `stale_sync_assignment` 时核对运行 ID、分配代次、节点会话、同步尝试与检查点。遇到 `assignment_unavailable` 或 `invalid_assignment` 时检查共享元数据可用性与记录版本。失租或 `assignment_expired` 后确认旧进程已停止，核对目标账本。仅在修复后通过 Studio 或 `syncs.resume` 按原决议重试，核对相同清单摘要和目标可见行。禁止删除决议或用校准跳过待确认输出。详见 [P06d](p06d.md)。
+读取 `syncs.diagnose` 和子作业。遇到 `stale_assignment` 或 `stale_sync_assignment` 时核对运行 ID、分配代次、节点会话、同步尝试与检查点。遇到 `stale_generation` 时，目标 MySQL 的 `_flowra_sink_fences` 已推进到更新代次/尝试，旧进程的 `apply`/`rebase` 不会写入目标行或账本；`sink_fence_owner_mismatch` 表示另一同步 ID 试图接管同一目标表，应停写并核对目标账本、同步记录与栅栏所有者，不要删除栅栏表绕过。遇到 `assignment_unavailable` 或 `invalid_assignment` 时检查共享元数据可用性与记录版本。失租或 `assignment_expired` 后确认旧进程已停止，核对目标账本。仅在修复后通过 Studio 或 `syncs.resume` 按原决议重试，核对相同清单摘要和目标可见行。禁止删除决议、栅栏行或用校准跳过待确认输出。详见 [P06d](p06d.md)、[P06e](p06e.md)。
 
 [P01a 故障定位](p01.md)（已通过本地与远端 CI 验收，仅宿主侧）包括原生授权、配额与会话错误。先核对节点能力和策略，缺少硬隔离必须修复环境，不可关闭限制。
 

@@ -170,12 +170,16 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 
 ## P05 Rust MySQL 8.0 目标连接器（本地开发范围验收通过，生产就绪未声明）
 
-[`flowra-mysql-sink`](../crates/flowra-mysql-sink) 是正式 Rust 目标连接器，权限固定为 `rust-sink-v1`，插件清单 [`connectors/mysql-sink-rust/plugin.toml`](../connectors/mysql-sink-rust/plugin.toml) 为 `org.flowra.mysql.sink@1.0.0`，输出等级 `end_to_end_exactly_once`（scope `single_table_batch`）。常驻原生进程经 `native-v1` 帧处理 `apply`、`rebase`、`inspect`、`test`，复用目标 MySQL 连接池、共享元数据与对象存储客户端；动态表单字段为 `profile`、`schema_policy`、`ledger_retention_batches`，无 Python/本地源文件依赖。
+[`flowra-mysql-sink`](../crates/flowra-mysql-sink) 是正式 Rust 目标连接器，权限固定为 `rust-sink-v1`，P05 交付清单为 `org.flowra.mysql.sink@1.0.0`；[P06e](p06e.md) 将当前清单升为 `org.flowra.mysql.sink@1.0.1`，输出等级 `end_to_end_exactly_once`（scope `single_table_batch`）。常驻原生进程经 `native-v1` 帧处理 `apply`、`rebase`、`inspect`、`test`，复用目标 MySQL 连接池、共享元数据与对象存储客户端；动态表单字段为 `profile`、`schema_policy`、`ledger_retention_batches`，无 Python/本地源文件依赖。
 
 - **输入与共享消费**：`input.batch` 为 32 位小写十六进制源句柄；连接器经 `HandleStore` 与 S3 不可变对象流式读取 P04 Rust 源连接器写入的快照块/日志变更块，校验 protocol、schema、事务计数、对象大小/SHA-256/行数。基线批对账目标多余主键并从不可变源数据批量覆写；增量按源事务归并每键最终镜像后批量删除/upsert。
 - **同事务幂等账本**：目标库 `_flowra_sink_state`、`_flowra_sink_batches`、`_flowra_sink_schema` 与业务行在同一 InnoDB 事务提交；`GET_LOCK` 覆盖事务至 COMMIT/ROLLBACK 之后。重复提交当前/已提交句柄返回 `alreadyApplied=true` 且不重复写行；旧句柄 `stale_batch`，未知父链/缺基线 `batch_out_of_order`，摘要不符 `source_batch_corrupt`。
 - **结构门禁**：`block` 默认阻止任何目标结构差异；`additive` 仅允许有安全默认值的非主键新增列并递增 `schema_version`；删除/改类型或顺序/改主键/无安全默认新增列均 `schema_change_blocked`，持久化 blocked 审计并复用相同 change_id。`rebase` 只接受 parent 为空的校准基线，普通 `apply` 对旧基线仍拒绝。`ledger_retention_batches` 为 P10 预备基础裁剪。
 - **验证与边界**：真实一次性 TLS MySQL 源/目标 + PostgreSQL/RustFS 标准套件 4/4（原生帧常驻/8 KiB、幂等、并发、结构门禁/rebase、账本裁剪、错误 CA 拒绝），百万行基线 13.38 秒与单事务 15,000 变更 0.41 秒重场景通过；本机 release 混合负载对 F13 Python 基线 8.33×、增量 P99 39.24 ms（单看基线阶段 1.49×，已如实记录）。真实多主机故障切换、≥72 小时综合长稳、完整 GC/可观测性与提交后进程强杀注入归 P06/P10–P12。详见 [P05](p05.md) 与[验收摘要](evidence/p05/acceptance.json)。
+
+## P06e 目标事务栅栏（已通过本地开发范围验收，不代表生产就绪）
+
+P06e 已通过本地与远端 CI 的本地开发范围验收（P06 父项未验收）。 把 Worker 侧校验推进到目标 MySQL 事务内：托管同步目标步骤经共享记录核验后，Worker 原生宿主向目标插件子进程只注入非秘密环境变量 `FLOWRA_NATIVE_SYNC_FENCE`（JSON `{syncId,generation,attempt}`）；它不是任务配置、控制帧字段或凭证，`native-v1` 与插件控制协议 v8 均不改变。`apply`/`rebase` 先以 (generation, attempt) 字典序单调推进目标库 `_flowra_sink_fences(sink_id, sync_id, generation, attempt)`，再在同一个 InnoDB 事务中于读取账本和写业务行前 `SELECT ... FOR UPDATE` 复核令牌与所有者。低于当前栅栏的旧代次/旧尝试、或尝试接管同一目标的其它同步 ID 分别返回 `stale_generation`、`sink_fence_owner_mismatch`，且不写入目标行或账本；同一当前令牌的重放仍返回 `alreadyApplied`。新令牌的 claim 会等待已持有栅栏行锁的旧事务提交或回滚，旧令牌在 claim 之后无法再进入写入事务。`inspect`/`test` 保持只读，未携带该环境变量的普通直连插件调用维持原行为，不属于托管同步保证。固定旧产物 `1.0.0` 的已发布任务不会静默获得该栅栏，需安装 `1.0.1` 并新建任务；回退到 `1.0.0` 时 `_flowra_sink_fences` 留作惰性表，不删除账本或数据。详见 [P06e](p06e.md)。
 
 ## P06a 单表同步契约（本地开发范围验收）
 

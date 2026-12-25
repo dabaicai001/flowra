@@ -7,7 +7,7 @@ mod store;
 use crate::plugin::{PluginArtifact, PluginError, PluginRun};
 pub use algorithm::{AlgorithmRef, Candidate, Priority};
 pub(crate) use executor::Executor;
-pub(crate) use fence::{PluginFence, lease_expired};
+pub(crate) use fence::{PluginFence, SyncFence, lease_expired};
 pub(crate) use scheduler::Scheduler;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

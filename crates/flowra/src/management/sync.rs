@@ -1454,11 +1454,13 @@ fn diagnostics_view(runtime: &Runtime, record: &SyncRecord) -> Value {
                 ),
                 "stale_assignment"
                 | "stale_sync_assignment"
+                | "stale_generation"
+                | "sink_fence_owner_mismatch"
                 | "assignment_unavailable"
                 | "assignment_expired"
                 | "invalid_assignment" => (
                     format!(
-                        "Worker 无法确认当前分配（{code}）。请核对作业代次、节点会话和共享存储，确认旧执行已停止。"
+                        "Worker 无法确认当前分配或目标栅栏已推进到更新代次（{code}）。请核对作业代次、节点会话、目标账本和共享存储，确认旧执行已停止。"
                     ),
                     json!([
                         {"id":"inspect_job","title":"检查来源作业与节点会话","jobId":job_id},
@@ -3387,7 +3389,14 @@ mod tests {
         store_record(&store, &record).unwrap();
         assert_eq!(check(&run).unwrap_err().code, "sync_checkpoint_mismatch");
         store_transition(&store, &record, Some(decision.mutation)).unwrap();
-        check(&run).unwrap();
+        assert_eq!(
+            check(&run).unwrap(),
+            Some(crate::dispatch::SyncFence {
+                sync_id: "orders-sync".into(),
+                generation: record.runtime.generation,
+                attempt: record.runtime.attempt,
+            })
+        );
         run.config["profile"] = json!("other");
         assert_eq!(check(&run).unwrap_err().code, "stale_sync_assignment");
         run.config = target_config(&record);

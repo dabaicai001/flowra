@@ -12,12 +12,14 @@ use mysql_async::{Conn, Params, Pool, Row, Value};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json, json};
 
-use crate::model::{SchemaPolicy, is_ledger_table, output, quote_identifier, valid_identifier};
+use crate::model::{
+    SchemaPolicy, TargetFence, is_ledger_table, output, quote_identifier, valid_identifier,
+};
 use crate::schema::{
     SinkColumn, check_version, classify, digest_columns, encode_contract, introspect, mysql_error,
     parse_contract, parse_source_columns, table_exists,
 };
-use crate::{BATCH_TABLE, SCHEMA_TABLE, STATE_TABLE, at, err};
+use crate::{BATCH_TABLE, FENCE_TABLE, SCHEMA_TABLE, STATE_TABLE, at, err};
 
 pub struct MysqlSink {
     profile: flowra_mysql_source::ResolvedProfile,
@@ -86,6 +88,7 @@ struct ApplyOptions {
     policy: SchemaPolicy,
     rebaseline: bool,
     retention: Option<u64>,
+    fence: Option<TargetFence>,
 }
 
 impl TxFail {
@@ -434,7 +437,83 @@ async fn ensure_ledger(conn: &mut Conn) -> Result<(), PluginError> {
     ))
     .await
     .map_err(mysql_error)?;
+    conn.query_drop(format!(
+        "CREATE TABLE IF NOT EXISTS {FENCE_TABLE} ( \
+         sink_id VARCHAR(191) NOT NULL PRIMARY KEY, \
+         sync_id VARCHAR(64) NOT NULL, \
+         generation BIGINT UNSIGNED NOT NULL, \
+         attempt BIGINT UNSIGNED NOT NULL, \
+         updated_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) \
+             ON UPDATE CURRENT_TIMESTAMP(6) \
+         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+    ))
+    .await
+    .map_err(mysql_error)?;
     Ok(())
+}
+
+fn verify_fence_row(row: &Row, fence: &TargetFence) -> Result<(), PluginError> {
+    let owner = text_col(row, 0)?;
+    if owner != fence.sync_id {
+        return Err(err("sink_fence_owner_mismatch"));
+    }
+    let generation = u64_col(row, 1)?;
+    let attempt = u64_col(row, 2)?;
+    if generation != fence.generation || attempt != fence.attempt {
+        return Err(err("stale_generation"));
+    }
+    Ok(())
+}
+
+// Advance the durable target fence before opening the batch transaction. A
+// lower or foreign token never overwrites it; equality includes idempotent
+// retries of the same managed submission.
+async fn claim_fence(
+    conn: &mut Conn,
+    sink_id: &str,
+    fence: &TargetFence,
+) -> Result<(), PluginError> {
+    conn.exec_drop(
+        format!(
+            "INSERT IGNORE INTO {FENCE_TABLE} \
+             (sink_id, sync_id, generation, attempt) VALUES (?,?,?,?)"
+        ),
+        params(vec![
+            bytes_param(sink_id),
+            bytes_param(&fence.sync_id),
+            Value::UInt(fence.generation),
+            Value::UInt(fence.attempt),
+        ]),
+    )
+    .await
+    .map_err(mysql_error)?;
+    conn.exec_drop(
+        format!(
+            "UPDATE {FENCE_TABLE} SET generation = ?, attempt = ? \
+             WHERE sink_id = ? AND sync_id = ? \
+             AND (generation < ? OR (generation = ? AND attempt < ?))"
+        ),
+        params(vec![
+            Value::UInt(fence.generation),
+            Value::UInt(fence.attempt),
+            bytes_param(sink_id),
+            bytes_param(&fence.sync_id),
+            Value::UInt(fence.generation),
+            Value::UInt(fence.generation),
+            Value::UInt(fence.attempt),
+        ]),
+    )
+    .await
+    .map_err(mysql_error)?;
+    let row = conn
+        .exec_first::<Row, _, _>(
+            format!("SELECT sync_id, generation, attempt FROM {FENCE_TABLE} WHERE sink_id = ?"),
+            (sink_id,),
+        )
+        .await
+        .map_err(mysql_error)?
+        .ok_or_else(|| err("sink_fence_corrupt"))?;
+    verify_fence_row(&row, fence)
 }
 
 async fn load_state(conn: &mut Conn, sink_id: &str) -> Result<Option<LedgerState>, PluginError> {
@@ -688,12 +767,39 @@ impl MysqlSink {
         policy: SchemaPolicy,
         ledger_retention_batches: Option<u64>,
     ) -> Result<Json, PluginError> {
-        self.apply_inner(batch, policy, false, ledger_retention_batches)
+        self.apply_with_fence(batch, policy, ledger_retention_batches, None)
             .await
     }
 
+    pub async fn apply_with_fence(
+        &self,
+        batch: &str,
+        policy: SchemaPolicy,
+        ledger_retention_batches: Option<u64>,
+        fence: Option<&TargetFence>,
+    ) -> Result<Json, PluginError> {
+        self.apply_inner(
+            batch,
+            policy,
+            false,
+            ledger_retention_batches,
+            fence.cloned(),
+        )
+        .await
+    }
+
     pub async fn rebase(&self, batch: &str, policy: SchemaPolicy) -> Result<Json, PluginError> {
-        self.apply_inner(batch, policy, true, None).await
+        self.rebase_with_fence(batch, policy, None).await
+    }
+
+    pub async fn rebase_with_fence(
+        &self,
+        batch: &str,
+        policy: SchemaPolicy,
+        fence: Option<&TargetFence>,
+    ) -> Result<Json, PluginError> {
+        self.apply_inner(batch, policy, true, None, fence.cloned())
+            .await
     }
 
     async fn apply_inner(
@@ -702,6 +808,7 @@ impl MysqlSink {
         policy: SchemaPolicy,
         rebaseline: bool,
         ledger_retention_batches: Option<u64>,
+        fence: Option<TargetFence>,
     ) -> Result<Json, PluginError> {
         let meta = self.read_batch_handle(batch).await?;
         let mut conn = self.pool.get_conn().await.map_err(mysql_error)?;
@@ -730,6 +837,7 @@ impl MysqlSink {
                     policy,
                     rebaseline,
                     retention: ledger_retention_batches,
+                    fence,
                 },
             )
             .await;
@@ -775,6 +883,7 @@ impl MysqlSink {
             policy,
             rebaseline,
             retention: ledger_retention_batches,
+            fence,
         } = options;
         let table = &meta.handle.table;
         let quoted_table = quote_identifier(table)?;
@@ -784,9 +893,26 @@ impl MysqlSink {
             return Err(TxFail::rollback(err("target_schema_unsupported")));
         }
         ensure_ledger(conn).await?;
+        if let Some(fence) = &fence {
+            claim_fence(conn, sink_id, fence).await?;
+        }
         conn.query_drop("START TRANSACTION")
             .await
             .map_err(mysql_error)?;
+        if let Some(fence) = &fence {
+            let row = conn
+                .exec_first::<Row, _, _>(
+                    format!(
+                        "SELECT sync_id, generation, attempt FROM {FENCE_TABLE} \
+                         WHERE sink_id = ? FOR UPDATE"
+                    ),
+                    (sink_id,),
+                )
+                .await
+                .map_err(mysql_error)?
+                .ok_or_else(|| err("sink_fence_corrupt"))?;
+            verify_fence_row(&row, fence)?;
+        }
 
         let state = load_state(conn, sink_id).await?;
         let existing = load_batch_row(conn, sink_id, &meta.handle.handle).await?;

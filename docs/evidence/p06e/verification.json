@@ -1,0 +1,182 @@
+{
+  "task": "P06e",
+  "parent_task": "P06",
+  "title": "Target MySQL transactional generation fencing",
+  "base_commit": "c58d98b",
+  "implementation_commit": "c5a05f6320c08f9bcbe952d152392b7c5144a7bd",
+  "branch": "codex/p06e-target-fencing",
+  "report": "../../p06e.md",
+  "risks": ["R07", "R08"],
+  "accepted": true,
+  "acceptance_scope": "Local development scope only: managed single-table native sync in one WSL2 host with disposable loopback TLS MySQL/PostgreSQL/RustFS services and Chromium; not multi-host, performance, soak or production validation and not acceptance of parent P06.",
+  "parent_accepted": false,
+  "production_ready": false,
+  "target_plugin": {
+    "id": "org.flowra.mysql.sink",
+    "version": "1.0.1",
+    "previous_version": "1.0.0",
+    "permission": "rust-sink-v1"
+  },
+  "wire_protocol_changes": {
+    "plugin_control_protocol": 8,
+    "native_v1_changed": false,
+    "host_context_env": "FLOWRA_NATIVE_SYNC_FENCE",
+    "note": "Non-secret context derived by the Worker from the verified persisted sync record and injected via env_clear+explicit env into the managed target native process only."
+  },
+  "target_schema": {
+    "table": "_flowra_sink_fences",
+    "key": "sink_id",
+    "columns": ["sink_id", "sync_id", "generation", "attempt", "updated_at"],
+    "order": "lexicographic (generation, attempt)",
+    "operations": ["apply", "rebase"],
+    "read_only_operations_unchanged": ["inspect", "test"]
+  },
+  "error_codes": {
+    "stale_generation": "older generation/attempt than the durable target fence; transaction rolls back before target rows or ledger writes",
+    "sink_fence_owner_mismatch": "another syncId tried to claim a target already owned by an existing fence",
+    "invalid_sync_fence": "malformed or out-of-range host fence context"
+  },
+  "local_runs": {
+    "windows_workspace": {
+      "rust": "1.98.0",
+      "cargo_build_jobs": 1,
+      "rust_test_threads": 1,
+      "fmt": "passed",
+      "clippy_strict": "passed",
+      "cargo_test_workspace": "passed",
+      "passed": 267,
+      "failed": 0,
+      "ignored": 44,
+      "process_integration_tests_passed": 51,
+      "new_unit_tests": [
+        "flowra-mysql-sink::model::tests::target_fence_requires_a_valid_sync_identity_and_monotonic_pair",
+        "flowra::management::sync::tests::worker_rechecks_sync_attempt_generation_and_committed_manifest (now asserts returned target fence context)"
+      ],
+      "new_ignored_real_service_test": "flowra-mysql-sink::live_05_target_transactional_generation_fence_orders_old_claims"
+    },
+    "wsl_release_p06_fixture": {
+      "topology": "1 Coordinator, 1 Worker, Studio, dedicated cgroup v2, two MySQL 8.0.46 TLS instances, PostgreSQL 16, RustFS, Chromium",
+      "profile": "release",
+      "command": "FLOWRA_P06_BROWSER=no bash scripts/test-delegated.sh p06 (LF-normalized copy of launcher)",
+      "elapsed_seconds": 64.971,
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 3,
+        "rows": 3,
+        "changes": 4,
+        "timeoutMs": 1500,
+        "timeoutCode": "sink_timeout",
+        "timeoutCheckpointId": 1,
+        "timeoutRetried": true,
+        "staleAssignmentRejected": true,
+        "leaseRecovered": true,
+        "targetFenceRejected": true,
+        "fenceGenerationAdvanced": true,
+        "browser": false
+      },
+      "target_fence_probe": {
+        "host_injection_evidence": "The managed target sync created a _flowra_sink_fences row for p06-timeout with generation equal to the persisted sync generation.",
+        "stale_apply": "real flowra-mysql-sink native apply with previous attempt returned stale_generation; target rows, batch count and max seq unchanged",
+        "stale_rebase": "real flowra-mysql-sink native rebase with previous attempt returned stale_generation; target rows, batch count and max seq unchanged",
+        "foreign_owner": "a different syncId with higher generation/attempt returned sink_fence_owner_mismatch; owner/fence row unchanged",
+        "monotonic_advance": "higher generation token advanced _flowra_sink_fences to the new pair and idempotently replayed an already-applied handle with alreadyApplied=true/applied=false",
+        "old_after_advance": "the previous real token was rejected with stale_generation after the advance and made zero target or ledger writes"
+      }
+    },
+    "wsl_release_p06_browser": {
+      "command": "FLOWRA_P06_BROWSER=yes bash scripts/test-delegated.sh p06 with Chromium",
+      "elapsed_seconds": 95.883,
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 3,
+        "rows": 3,
+        "changes": 4,
+        "timeoutMs": 1500,
+        "timeoutCode": "sink_timeout",
+        "timeoutCheckpointId": 1,
+        "timeoutRetried": true,
+        "staleAssignmentRejected": true,
+        "leaseRecovered": true,
+        "targetFenceRejected": true,
+        "fenceGenerationAdvanced": true,
+        "browser": true
+      },
+      "browser_markers": ["P06 browser create OK", "P06 browser pending retry OK"],
+      "notes": "Studio now expects and displays the upgraded target plugin org.flowra.mysql.sink@1.0.1 in the native default selection, confirm summary and saved sync."
+    },
+    "wsl_release_p05_live_suite": {
+      "command": "FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1 python3 -B scripts/test_p05_mysql_sink.py",
+      "elapsed_seconds": 44.966,
+      "result": "5 passed; 0 failed; 0 ignored",
+      "tests": {
+        "live_01_apply_base_incremental_idempotency_and_order_checks": "ok",
+        "live_02_schema_gates_rebase_concurrent_retry_and_tls": "ok",
+        "live_03_native_sink_frames_are_resident_bounded_and_reject_bad_config": "ok",
+        "live_04_ledger_retention_bounds_history_without_losing_head": "ok",
+        "live_05_target_transactional_generation_fence_orders_old_claims": "ok"
+      },
+      "scenario_checks": [
+        "monotonic claim from attempt 1 to 2 while idempotently replaying the same applied handle",
+        "attempt 1 apply rejected with stale_generation while fence remains at attempt 2",
+        "foreign sync identity with higher generation rejected with sink_fence_owner_mismatch",
+        "incremental batch rejected under stale attempt 1 and applied successfully under current attempt 2",
+        "next incremental batch rejected under stale attempt 1 for both apply and rebase with target rows and ledger unchanged",
+        "application under attempt 3 advances fence and row count; replaying the applied handle under attempt 2 remains stale_generation"
+      ]
+    }
+  },
+  "remote_ci": {
+    "run": 51748097961,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51748097961",
+    "event": "push",
+    "head": "c5a05f6320c08f9bcbe952d152392b7c5144a7bd",
+    "status": "completed",
+    "conclusion": "success",
+    "attempt": 1,
+    "jobs_total": 10,
+    "jobs_passed": 10,
+    "jobs": [
+      "check (windows-latest)",
+      "check (ubuntu-latest)",
+      "studio",
+      "security",
+      "storage",
+      "storage-backends",
+      "p02b",
+      "p04",
+      "p05",
+      "p06"
+    ],
+    "note": "All ten jobs succeeded on the implementation commit, including real-service p05 (live_05 fence assertions), p06 (P06 fixture with browser) and Studio."
+  },
+  "failures_and_resolutions": [
+    {
+      "attempt": "p05 live_05 initial",
+      "failure": "CREATE TRIGGER through the application profile returned MySQL ERROR 1419 (binary logging requires SUPER or log_bin_trust_function_creators)",
+      "resolution": "Removed the unnecessary delay trigger from the deterministic live test and kept monotonic claim, stale apply/rebase rejection, idempotent replay and owner checks; no runtime assertion was deleted. Full five-test live suite reran green."
+    },
+    {
+      "attempt": "p06 browser initial",
+      "failure": "studio-e2e/p06.mjs had a second hard-coded expectation for sink@1.0.0 in the confirmation summary after the plugin bump",
+      "resolution": "Updated the remaining expectation to 1.0.1; real Chromium create and pending-retry phases reran green."
+    },
+    {
+      "attempt": "WSL delegated script",
+      "failure": "scripts/test-delegated.sh checked out with CRLF caused set -o pipefail invalid option",
+      "resolution": "Ran the launcher through an LF-normalized copy under target/p06e/delegated.sh as in the prior P06 validation; no repository script content changed for this fixture detail."
+    }
+  ],
+  "not_verified_or_open_gates": [
+    "The transactional fence is verified with sequential real-service probes and live P05 tests; a fault-injection matrix at every target transaction/commit/acknowledgement point and multi-host Coordinator/Worker failover remain P06/P09/P12 work.",
+    "Target fence does not bind a batch handle to a token; it orders submissions by (generation, attempt) and relies on existing ledger/manifest checks plus Worker order verification for batch identity.",
+    "No throughput/latency benchmark or >=72 hour soak was run for the two extra target round trips; no performance claim is made.",
+    "P06 parent remains unaccepted: cross-batch resident sessions, automatic snapshot segmentation, DDL interruption recovery, multi-input/stateful operator recovery and real multi-host operation remain open. F14 remains paused and no production release is authorized."
+  ],
+  "rollback": [
+    "Drain target jobs, back up shared records/objects and target tables with _flowra_sink_* ledgers, then switch Coordinator/Worker and target plugin to compatible binaries.",
+    "The additive _flowra_sink_fences table is ignored by 1.0.0 and can remain inert; never delete or shrink it to bypass an active decision.",
+    "Tasks pinned to 1.0.0 remain unfenced after rollback; install 1.0.1 and create a new task to obtain the fence."
+  ]
+}
