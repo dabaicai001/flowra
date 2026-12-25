@@ -2778,6 +2778,7 @@ fn submit_from_input(runtime: &Runtime, input: &Value) -> Result<Submit, ApiErro
                 .timeout_ms
                 .unwrap_or(crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS),
             plugin: Some(run),
+            sync_id: None,
         })
     } else {
         for (field, present) in [
@@ -2802,6 +2803,7 @@ fn submit_from_input(runtime: &Runtime, input: &Value) -> Result<Submit, ApiErro
                 .timeout_ms
                 .unwrap_or(crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS),
             plugin: None,
+            sync_id: None,
         })
     }
 }

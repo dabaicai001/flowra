@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-const JOB_SCOPE: &str = "dispatch.job";
+pub(super) const JOB_SCOPE: &str = "dispatch.job";
 const ACTIVE_SCOPE: &str = "dispatch.active";
 const RUN_SCOPE: &str = "dispatch.run";
 
@@ -284,7 +284,7 @@ fn decode(id: &str, record: &str) -> Result<Job, &'static str> {
     Ok(job)
 }
 
-fn decode_value(id: &str, record: Value) -> Result<Job, &'static str> {
+pub(super) fn decode_value(id: &str, record: Value) -> Result<Job, &'static str> {
     let job: Job = serde_json::from_value(record).map_err(|_| "invalid job record")?;
     if job.job_id != id || !job.valid() {
         return Err("invalid job record");

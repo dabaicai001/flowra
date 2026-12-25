@@ -78,6 +78,88 @@ fn batch(record: &SyncRecord) -> Result<SyncBatch, String> {
     })
 }
 
+/// Validate the current attempt independently of the control connection.
+/// A pausing task may still drain its previously decided output.
+pub(crate) async fn verify_sync_order(
+    shared: &crate::storage::SharedBackend,
+    id: &str,
+    job_id: &str,
+    worker: &str,
+    run: &crate::plugin::PluginRun,
+    form: &crate::plugin::PluginForm,
+) -> Result<(), crate::plugin::PluginError> {
+    use crate::plugin::PluginError;
+    let stale = || PluginError::new("stale_sync_assignment");
+    let stored = shared
+        .read_record(crate::management::store::SYNC, id)
+        .await
+        .map_err(|_| PluginError::new("assignment_unavailable"))?
+        .ok_or_else(stale)?;
+    let record = decode_record((stored.value, Some(stored.revision))).map_err(|_| stale())?;
+    let state = &record.runtime;
+    let step = state.active_step.ok_or_else(stale)?;
+    let cursor = state.checkpoint.as_ref().ok_or_else(stale)?;
+    let expected = Cursor::new(&record);
+    let endpoint = if step.is_source() {
+        &record.source
+    } else {
+        &record.target
+    };
+    let plugin = &endpoint.as_ref().ok_or_else(stale)?.plugin;
+    if record.id != id
+        || !matches!(record.status, SyncStatus::Running | SyncStatus::Pausing)
+        || record.worker_id.as_deref() != Some(worker)
+        || state.active_job_id.as_deref() != Some(job_id)
+        || job_id_for(&record, state.attempt, step) != job_id
+        || state.snapshot_id != format!("{id}-g{}", state.generation)
+        || cursor.run_id != expected.run_id
+        || cursor.plan_digest != expected.plan_digest
+        || plugin.id != run.plugin.id
+        || plugin.version != run.plugin.version
+        || plugin.digest.as_ref() != Some(&run.plugin.digest)
+    {
+        return Err(stale());
+    }
+    let config = match step {
+        ActiveStep::SourceBase => source_base_config(&record, false),
+        ActiveStep::SourceIncremental => {
+            source_incremental_config(&record, state.source_handle.as_deref().ok_or_else(stale)?)
+        }
+        _ => target_config(&record),
+    };
+    if form.validate(&config).map_err(|_| stale())? != run.config {
+        return Err(stale());
+    }
+    if step.is_source() {
+        if state.pending.is_some()
+            || cursor.pending_output
+            || run.operation != "snapshot"
+            || run.input != json!({"snapshotId": state.snapshot_id})
+        {
+            return Err(stale());
+        }
+        return Ok(());
+    }
+    let pending = state.pending.as_ref().ok_or_else(stale)?;
+    let (expected_step, operation) = match pending.kind {
+        BatchKind::Base => (ActiveStep::SinkBase, "apply"),
+        BatchKind::Incremental => (ActiveStep::SinkIncremental, "apply"),
+        BatchKind::Rebase => (ActiveStep::SinkRebase, "rebase"),
+    };
+    if step != expected_step
+        || !cursor.pending_output
+        || run.operation != operation
+        || run.input != json!({"batch": pending.handle})
+    {
+        return Err(stale());
+    }
+    batch(&record)
+        .map_err(|_| stale())?
+        .verify_output(shared, cursor.manifest_digest.as_deref().ok_or_else(stale)?)
+        .await
+        .map_err(|e| PluginError::new(e.code))
+}
+
 fn pending(
     store: &Store,
     record: &SyncRecord,

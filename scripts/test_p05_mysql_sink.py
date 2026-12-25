@@ -245,6 +245,13 @@ def with_services(scenario, *, expose_test_sql=False) -> None:
             )
         if expose_test_sql:
             def sql(side, statement):
+                if side == "metadata":
+                    result = p04.run(
+                        ["docker", "exec", "-i", postgres.name, "psql", "-XAt",
+                         "-v", "ON_ERROR_STOP=1", "-U", "flowra", "-d", "postgres"],
+                        input_data=statement.encode(),
+                    )
+                    return result.stdout.decode().strip()
                 server = {"source": source_mysql, "target": target_mysql}[side]
                 result = p04.run(
                     ["docker", "exec", "-i", "-e", "MYSQL_PWD", server.name,

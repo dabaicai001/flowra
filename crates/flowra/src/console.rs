@@ -46,6 +46,7 @@ pub(crate) struct Submit {
     pub algorithm: AlgorithmRef,
     pub timeout_ms: u64,
     pub plugin: Option<PluginRun>,
+    pub sync_id: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -285,6 +286,7 @@ fn parse_submit(id: &str, rest: &[&str]) -> Result<Command, &'static str> {
         algorithm,
         timeout_ms,
         plugin: None,
+        sync_id: None,
     }))
 }
 

@@ -232,15 +232,19 @@ async fn run(
 
 pub(super) fn start(
     bytes: Vec<u8>,
-    kind: PluginKind,
+    record: PluginRecord,
     request: Request,
     mut limits: NativeLimits,
     grant: Grant,
+    assignment: Option<(crate::dispatch::PluginFence, crate::dispatch::UnitResources)>,
+    shared: Option<std::sync::Arc<crate::storage::SharedBackend>>,
 ) -> Result<Execution, PluginError> {
+    let kind = record.kind();
     limits.disk = grant.disk_limit();
     let (tx, rx) = oneshot::channel();
     let task = tokio::spawn(async move {
-        let outcome = async {
+        let lease = assignment.as_ref().map(|(f, _)| f.deadline.clone());
+        let execute = async {
             let dir = tokio::task::spawn_blocking(move || executable(bytes))
                 .await
                 .map_err(|_| PluginError::new("native_staging_failed"))??;
@@ -255,19 +259,41 @@ pub(super) fn start(
             .into_iter()
             .filter_map(|name| std::env::var_os(name).map(|value| (name.to_owned(), value)))
             .collect();
+            if let Some((fence, amount)) = &assignment {
+                tokio::time::timeout(
+                    limits.timeout,
+                    fence.verify(shared.as_deref(), *amount, &record.form),
+                )
+                .await
+                .map_err(|_| PluginError::new("assignment_unavailable"))??;
+            }
             let mut session = NativeSession::spawn_with_env(
                 &dir.0.path().join("connector.exe"),
                 limits,
                 &environment,
             )
             .await?;
+            if assignment
+                .as_ref()
+                .is_some_and(|(fence, _)| tokio::time::Instant::now() >= *fence.deadline.borrow())
+            {
+                return Err(PluginError::new("assignment_expired"));
+            }
             let result = tokio::time::timeout(limits.timeout, run(&mut session, kind, request))
                 .await
                 .unwrap_or_else(|_| Err(PluginError::new("native_timeout")));
             session.shutdown().await;
             result
-        }
-        .await;
+        };
+        let outcome = if let Some(deadline) = lease {
+            tokio::select! {
+                biased;
+                _ = crate::dispatch::lease_expired(deadline) => Err(PluginError::new("assignment_expired")),
+                result = execute => result,
+            }
+        } else {
+            execute.await
+        };
         let reply = outcome.map_err(|error| mapped(error, kind));
         let reply = if serde_json::to_vec(&reply)
             .is_ok_and(|bytes| bytes.len() <= super::process::MAX_REPLY)

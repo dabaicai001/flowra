@@ -216,7 +216,7 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
             } if ack == session && n == seq => {
                 let worker = executor.as_mut().ok_or("unexpected_batch")?;
                 worker.renew(expires);
-                results = worker.apply(orders)?;
+                results = worker.apply_for(id, &session, orders)?;
                 let mut status = state.lock().unwrap();
                 let online = status.online.get_mut(id).ok_or("expired")?;
                 online.execution = Some(worker.health());

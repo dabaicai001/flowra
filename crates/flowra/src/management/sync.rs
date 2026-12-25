@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod checkpoint;
+pub(crate) use checkpoint::verify_sync_order;
 
 const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
 const MIN_POLL_INTERVAL_MS: u64 = 100;
@@ -1451,6 +1452,19 @@ fn diagnostics_view(runtime: &Runtime, record: &SyncRecord) -> Value {
                         {"id":"resume","title":"修复后按原决议重试"}
                     ]),
                 ),
+                "stale_assignment"
+                | "stale_sync_assignment"
+                | "assignment_unavailable"
+                | "assignment_expired"
+                | "invalid_assignment" => (
+                    format!(
+                        "Worker 无法确认当前分配（{code}）。请核对作业代次、节点会话和共享存储，确认旧执行已停止。"
+                    ),
+                    json!([
+                        {"id":"inspect_job","title":"检查来源作业与节点会话","jobId":job_id},
+                        {"id":"resume","title":"修复后重试"}
+                    ]),
+                ),
                 "binlog_gap" => (
                     format!(
                         "源 binlog 日志已过期或缺失，受影响表 {table}；最后有效源位置 {position}。同步没有跳到最新位点，也没有继续写入。"
@@ -1992,6 +2006,13 @@ fn submit_run(
         algorithm: scheduling.algorithm.clone(),
         timeout_ms: scheduling.timeout_ms,
         plugin: Some(run),
+        // Discovery jobs have no managed checkpoint or active step.
+        sync_id: record
+            .runtime
+            .checkpoint
+            .as_ref()
+            .filter(|_| record.runtime.active_job_id.as_deref() == Some(submit_id))
+            .map(|_| record.id.clone()),
     };
     let response = runtime.execute(Command::Submit(submit))?;
     if response["event"] == "job" {
@@ -3316,6 +3337,78 @@ mod tests {
         let applied = summary_value(&runtime, &record);
         assert_eq!(applied["checkpointId"], 1);
         assert_eq!(applied["pendingOutput"], false);
+    }
+
+    #[test]
+    fn worker_rechecks_sync_attempt_generation_and_committed_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = crate::storage::test_support::memory_backend();
+        let store = Store::open_shared(backend.clone(), Some(dir.path())).unwrap();
+        let mut record = native_record(&store);
+        let decision = checkpoint::complete(
+            &store,
+            &mut record,
+            ActiveStep::SourceBase,
+            &snapshot(1),
+            101,
+        )
+        .unwrap();
+        record.runtime.attempt = 2;
+        record.runtime.active_step = Some(ActiveStep::SinkBase);
+        let job_id = job_id_for(&record, 2, ActiveStep::SinkBase);
+        record.runtime.active_job_id = Some(job_id.clone());
+        let mut run = crate::plugin::PluginRun {
+            plugin: crate::plugin::PluginArtifact {
+                id: "org.example.connector".into(),
+                version: "1.0.0".into(),
+                digest: "b".repeat(64),
+            },
+            operation: "apply".into(),
+            config: target_config(&record),
+            input: json!({"batch":format!("{:032x}",1)}),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let form = serde_json::from_value(json!({"fields":[
+            {"key":"profile","label":"Profile","component":"text","required":true}
+        ]}))
+        .unwrap();
+        let check = |run: &crate::plugin::PluginRun| {
+            rt.block_on(verify_sync_order(
+                &backend,
+                "orders-sync",
+                &job_id,
+                "worker-a",
+                run,
+                &form,
+            ))
+        };
+        store_record(&store, &record).unwrap();
+        assert_eq!(check(&run).unwrap_err().code, "sync_checkpoint_mismatch");
+        store_transition(&store, &record, Some(decision.mutation)).unwrap();
+        check(&run).unwrap();
+        run.config["profile"] = json!("other");
+        assert_eq!(check(&run).unwrap_err().code, "stale_sync_assignment");
+        run.config = target_config(&record);
+        run.input["batch"] = json!(format!("{:032x}", 2));
+        assert_eq!(check(&run).unwrap_err().code, "stale_sync_assignment");
+        run.input["batch"] = json!(format!("{:032x}", 1));
+        record.runtime.attempt += 1;
+        store_record(&store, &record).unwrap();
+        assert_eq!(check(&run).unwrap_err().code, "stale_sync_assignment");
+        record.runtime.attempt -= 1;
+        record.runtime.generation += 1;
+        store_record(&store, &record).unwrap();
+        assert_eq!(check(&run).unwrap_err().code, "stale_sync_assignment");
+        record.runtime.generation -= 1;
+        record.status = SyncStatus::Pausing;
+        store_record(&store, &record).unwrap();
+        check(&run).unwrap();
+        let ack = checkpoint::complete(&store, &mut record, ActiveStep::SinkBase, &receipt(1), 102)
+            .unwrap();
+        store_transition(&store, &record, Some(ack.mutation)).unwrap();
+        assert_eq!(check(&run).unwrap_err().code, "stale_sync_assignment");
     }
 
     #[test]

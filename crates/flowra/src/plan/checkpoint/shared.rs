@@ -1191,7 +1191,6 @@ impl SharedCheckpoint {
     }
 
     fn checkpoint_manifest_from_state(
-        &self,
         state: &RunState,
         run_id: &str,
         checkpoint_id: u64,
@@ -1281,7 +1280,7 @@ impl SharedCheckpoint {
         let restore = match restore_target {
             Some(checkpoint_id) => {
                 let (manifest, manifest_digest) =
-                    self.checkpoint_manifest_from_state(&state, run_id, checkpoint_id)?;
+                    Self::checkpoint_manifest_from_state(&state, run_id, checkpoint_id)?;
                 for snapshot in &manifest.snapshots {
                     let blob = self.get_blob_meta(&snapshot.digest)?.ok_or_else(|| {
                         error("snapshot_missing", "committed snapshot metadata is missing")

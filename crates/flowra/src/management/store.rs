@@ -22,7 +22,7 @@ enum Backend {
 
 const DRAFT: &str = "management.draft";
 const PLAN: &str = "management.plan";
-const SYNC: &str = "management.sync";
+pub(super) const SYNC: &str = "management.sync";
 const REQUEST: &str = "management.request";
 const OPERATION: &str = "management.operation";
 const EVENT: &str = "management.event";

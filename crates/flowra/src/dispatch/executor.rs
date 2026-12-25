@@ -2,10 +2,10 @@ use super::{
     Action, Allocation, MAX_UNITS, Order, Outcome, PLUGIN, Receipt, Resources, UnitResources,
 };
 use crate::control::exchange::{Channel, Network};
-use crate::plugin::{Execution, PluginError, PluginRun, PluginStore};
+use crate::plugin::{Execution, PluginError, PluginStore};
 use flowra_native_runtime::NativeLimits;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -39,7 +39,7 @@ pub struct Executor {
     network: Option<Arc<Network>>,
     resources: Resources,
     slots: BTreeMap<Allocation, Slot>,
-    released: BTreeSet<Allocation>,
+    released: BTreeMap<(String, u8), u64>,
     deadline: watch::Sender<Instant>,
     starts: u64,
     plugins: Option<Arc<Mutex<PluginStore>>>,
@@ -60,7 +60,7 @@ impl Executor {
             network,
             resources,
             slots: BTreeMap::new(),
-            released: BTreeSet::new(),
+            released: BTreeMap::new(),
             deadline: watch::channel(Instant::now()).0,
             starts: 0,
             plugins,
@@ -72,7 +72,26 @@ impl Executor {
         self.deadline.send_replace(expires);
     }
 
-    pub fn apply(&mut self, orders: Vec<Order>) -> Result<Vec<Receipt>, &'static str> {
+    fn release(&mut self, id: &Allocation) {
+        self.slots.remove(id);
+        let generation = self
+            .released
+            .entry((id.run_id.clone(), id.unit))
+            .or_default();
+        *generation = (*generation).max(id.generation);
+    }
+
+    #[cfg(test)]
+    fn apply(&mut self, orders: Vec<Order>) -> Result<Vec<Receipt>, &'static str> {
+        self.apply_for("worker", "session", orders)
+    }
+
+    pub fn apply_for(
+        &mut self,
+        worker: &str,
+        session: &str,
+        orders: Vec<Order>,
+    ) -> Result<Vec<Receipt>, &'static str> {
         // Rotate the session rather than forget a terminal allocation.
         if self.released.len() >= MAX_RELEASED {
             return Err("session_history_full");
@@ -91,8 +110,10 @@ impl Executor {
                     )
                     || matches!(
                         &order.action,
-                        Action::StartPlugin { timeout_ms, .. }
-                            if !super::valid_plugin_timeout(*timeout_ms)
+                        Action::StartPlugin { job_id, sync_id, timeout_ms, .. }
+                            if !crate::config::valid_id(job_id)
+                            || sync_id.as_deref().is_some_and(|id| !crate::config::valid_id(id))
+                            || !super::valid_plugin_timeout(*timeout_ms)
                     )
             })
         {
@@ -107,9 +128,21 @@ impl Executor {
                         resources,
                     } => self.reserve(&allocation, capability, resources),
                     Action::Start => self.start(&allocation),
-                    Action::StartPlugin { run, timeout_ms } => {
-                        self.run_plugin(&allocation, run, timeout_ms)
-                    }
+                    Action::StartPlugin {
+                        job_id,
+                        sync_id,
+                        run,
+                        timeout_ms,
+                    } => self.run_plugin(super::PluginFence {
+                        worker: worker.into(),
+                        session: session.into(),
+                        allocation: allocation.clone(),
+                        job_id,
+                        sync_id,
+                        run,
+                        timeout_ms,
+                        deadline: self.deadline.subscribe(),
+                    }),
                     Action::Listen { peer } => self.exchange(&allocation, peer, None),
                     Action::Send { peer, port } => self.exchange(&allocation, peer, Some(port)),
                     Action::Inspect => self
@@ -119,8 +152,7 @@ impl Executor {
                         .map_or(Outcome::Failed, Channel::inspect),
                     Action::InspectPlugin => self.inspect_plugin(&allocation),
                     Action::Cancel => {
-                        self.slots.remove(&allocation);
-                        self.released.insert(allocation.clone());
+                        self.release(&allocation);
                         Outcome::Released
                     }
                 };
@@ -153,7 +185,10 @@ impl Executor {
                 Outcome::Rejected
             };
         }
-        if self.released.contains(id)
+        if self
+            .released
+            .get(&(id.run_id.clone(), id.unit))
+            .is_some_and(|generation| *generation >= id.generation)
             || self.slots.len() >= self.resources.slots as usize
             || !self.resources.capabilities.contains(&capability)
             || self
@@ -252,7 +287,9 @@ impl Executor {
 
     /// WASM returns immediately. A process source holds its reservation until
     /// Inspect observes completion, or dropping the slot cancels the child.
-    fn run_plugin(&mut self, id: &Allocation, run: PluginRun, timeout_ms: u64) -> Outcome {
+    fn run_plugin(&mut self, fence: super::PluginFence) -> Outcome {
+        let id = &fence.allocation;
+        let run = &fence.run;
         let Some(slot) = self.slots.get(id) else {
             return Outcome::Failed;
         };
@@ -272,7 +309,7 @@ impl Executor {
         let limits = match NativeLimits::new(
             amount.cpu_millis,
             amount.memory_mib,
-            Duration::from_millis(timeout_ms),
+            Duration::from_millis(fence.timeout_ms),
         ) {
             Ok(limits) => limits,
             Err(error) => return self.finish_plugin(id, Err(error)),
@@ -280,7 +317,7 @@ impl Executor {
         self.starts += 1;
         self.plugin_runs += 1;
         let result = match plugins.lock() {
-            Ok(store) => store.start_with_limits(&run, limits),
+            Ok(store) => store.start_assigned(run, limits, Some((fence.clone(), amount))),
             Err(_) => Err(PluginError::new("runtime_unavailable")),
         };
         match result {
@@ -298,8 +335,7 @@ impl Executor {
     fn finish_plugin(&mut self, id: &Allocation, result: Result<Value, PluginError>) -> Outcome {
         // A terminal result cannot be acknowledged twice: replaying the start
         // order sees no slot and returns Failed.
-        self.slots.remove(id);
-        self.released.insert(id.clone());
+        self.release(id);
         match result {
             Ok(result) => match serde_json::to_vec(&result) {
                 Ok(bytes) if bytes.len() <= flowra_plugin_sdk::MAX_RESPONSE_BYTES => {
@@ -347,6 +383,7 @@ impl Executor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::PluginRun;
     use std::collections::BTreeMap;
 
     fn resources(slots: u8, cpu_millis: u32, memory_mib: u64) -> Resources {
@@ -436,6 +473,35 @@ mod tests {
         assert_eq!(replay[0].outcome, Outcome::Rejected);
         assert_eq!(replay[1].outcome, Outcome::Failed);
         assert_eq!(worker.starts, 2);
+    }
+
+    #[test]
+    fn unseen_older_generation_cannot_reserve_after_newer_release() {
+        let mut worker = Executor::new(resources(1, 2000, 2048), None, None);
+        let order = |generation, action| Order {
+            allocation: Allocation {
+                run_id: "run".into(),
+                unit: 0,
+                generation,
+            },
+            action,
+        };
+        let reserve = Action::Reserve {
+            capability: "probe".into(),
+            resources: UnitResources::default(),
+        };
+        let replies = worker
+            .apply(vec![
+                order(3, reserve.clone()),
+                order(3, Action::Cancel),
+                order(2, reserve.clone()),
+                order(4, reserve),
+            ])
+            .unwrap();
+        assert_eq!(replies[0].outcome, Outcome::Reserved);
+        assert_eq!(replies[1].outcome, Outcome::Released);
+        assert_eq!(replies[2].outcome, Outcome::Rejected);
+        assert_eq!(replies[3].outcome, Outcome::Reserved);
     }
 
     #[test]
@@ -529,6 +595,8 @@ mod tests {
                 unit: 0,
             },
             action: Action::StartPlugin {
+                job_id: "job".into(),
+                sync_id: None,
                 run: run.clone(),
                 timeout_ms,
             },

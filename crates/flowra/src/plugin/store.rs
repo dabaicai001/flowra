@@ -923,10 +923,20 @@ impl PluginStore {
     }
 
     /// Execute one run with the job's actual OS resource quotas.
+    #[cfg(test)]
     pub fn start_with_limits(
         &self,
         run: &PluginRun,
         limits: NativeLimits,
+    ) -> Result<Execution, PluginError> {
+        self.start_assigned(run, limits, None)
+    }
+
+    pub(crate) fn start_assigned(
+        &self,
+        run: &PluginRun,
+        limits: NativeLimits,
+        assignment: Option<(crate::dispatch::PluginFence, crate::dispatch::UnitResources)>,
     ) -> Result<Execution, PluginError> {
         let record = self
             .get(&run.plugin.id, &run.plugin.version)?
@@ -959,6 +969,13 @@ impl PluginStore {
             config,
             input: run.input.clone(),
         };
+        if assignment
+            .as_ref()
+            .is_some_and(|(f, _)| f.sync_id.is_some())
+            && format != ArtifactFormat::Native
+        {
+            return Err(PluginError::new("sync_checkpoint_mismatch"));
+        }
         if format == ArtifactFormat::LegacyPython {
             if self.production {
                 return Err(PluginError::new("legacy_python_disabled"));
@@ -972,7 +989,18 @@ impl PluginStore {
         if format == ArtifactFormat::Native {
             super::native::validate_read(&request.operation, &request.input)?;
             let grant = self.native_grant(&record)?;
-            return super::native::start(bytes, record.kind(), request, limits, grant);
+            if self.production && (assignment.is_none() || self.shared.is_none()) {
+                return Err(PluginError::new("shared_storage_required"));
+            }
+            return super::native::start(
+                bytes,
+                record,
+                request,
+                limits,
+                grant,
+                assignment,
+                self.shared.clone(),
+            );
         }
         let result = runtime::invoke(&bytes, &record.manifest.permissions, &request)?;
         runtime::validate_result(record.kind(), &run.operation, &result)?;
