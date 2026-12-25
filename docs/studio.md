@@ -8,57 +8,51 @@ Studio 是计划中的默认操作入口。用户完成首次同步时无需终�
 
 [F06](f06.md) 已交付本地节点编辑、插件目录、草稿、受限数据预览和集群节点列表。[F06a](f06a.md) 新增运行设置、只读分配试算和调度队列。[F07](f07.md) 已在真实 Chromium 中复核页面流程、页面与 AI 的双向一致性、只读身份和断连恢复；组件部署与界面故障定位见[部署手册](deployment.md)和[排障手册](troubleshooting.md)。[F13](f13.md) 已交付本机单表同步的五步向导、进度与延迟、暂停恢复、校准范围预览与诊断；凭证管理、画布、多表任务中心与更完整的停止/删除流程仍在规划中。
 
-## Material You 设计语言（Studio 前端强制规范）
+<a id="studio-design-system"></a>
 
-Studio 前端采用 **Material You（Material 3）设计语言**。现有实现是 [studio/app.css](../studio/app.css) 中一套原生 CSS 设计令牌与组件，配合 [studio/index.html](../studio/index.html) 和 [studio/app.js](../studio/app.js) 的内联 Material 图标；不是官方 Material Components Web 依赖，也不使用外部 CDN 字体或图标。后续向导、画布和任务中心等 Studio 页面必须沿用下列令牌与组件规则，不再引入另一套视觉语言或按页面写死颜色。
+## Studio 设计语言（Linear / shadcn 风格，前端强制规范）
 
-### 颜色角色与配色
+Studio 前端（UI-01，2026-12-25）按用户确认的第一种方案改用 **Linear 的紧凑工具界面 + shadcn/ui 的中性色令牌**。实现位于 [studio/app.css](../studio/app.css)（原生 CSS 变量与响应式规则）、[studio/index.html](../studio/index.html)（应用壳与内嵌图标库）和 [studio/app.js](../studio/app.js)（图标、外观初始化与页面交互）。不引入 React、Tailwind 或第二套组件库；图标是随页面打包的 `lucide-static@1.96.0` SVG symbol 子集（ISC/MIT 许可保留在页面中），无 CDN、外网请求或运行时下载。编辑器、草稿、节点、调度队列、F13 同步向导与 P06c 原生同步页面共用这一套令牌和组件。
 
-页面只使用 **角色令牌**，不直接使用十六进制颜色；组件通过 `var(--md-sys-color-*)` 取色，以保证浅色/深色、状态和对比度调整集中在一处。
+### 颜色、主题与对比度
 
-| 角色组 | 令牌 | 用途 |
-| --- | --- | --- |
-| 主色 | `primary`、`on-primary`、`primary-container`、`on-primary-container` | 主操作（保存、运行预览、添加节点）、品牌图形、焦点、选中态和强调图标 |
-| 次色 | `secondary`、`on-secondary`、`secondary-container`、`on-secondary-container` | 导航选中指示器、默认 tonal 按钮、节点胶囊选中态、主题图标悬停 |
-| 第三色 | `tertiary`、`on-tertiary`、`tertiary-container`、`on-tertiary-container` | 信息提示、节点身份图标、类型 chip 和辅助视觉层次 |
-| 错误 | `error`、`on-error`、`error-container`、`on-error-container` | 校验错误、字段边框/提示、拒绝与危险操作文案 |
-| 表面与容器 | `surface`、`surface-container-lowest/low/container/high/highest`、`on-surface`、`on-surface-variant`、`outline`、`outline-variant` | 页面底色、目录/内容卡片、输入填充、表头、预览面板、分隔线和次级文本；用 tonal elevation 替代厚阴影/重边框 |
-| 反色与状态 | `inverse-surface`、`inverse-on-surface`、`inverse-primary`、`scrim`，以及扩展的 `success`/`warning` 及各自 container | Snackbar、原始 JSON 代码块；成功/等待状态用语义容器色 |
+- 语义令牌集中在 `:root`：`--page` 主表面、`--subtle` 侧栏与次级表面、`--fill` 控件/标签底色、`--hover` 深悬停底色、`--border`/`--outline` 分隔线与控件边框、`--text`/`--muted` 文本、`--link` 链接与焦点、`--primary`/`--white` 主按钮、`--code-bg`/`--code-text` 代码块，以及 `--error`、`--success`、`--warning`、`--info` 与其 `-bg` 浅底。`--tint` 为 `--primary` 与 `--page` 的 10% 混色，用于选中态、图标底和强调徽标。禁止组件内新增写死颜色；新增语义状态必须成对定义前景/背景并测试对比度。
+- 默认强调色为 `indigo`（靛蓝：`--primary #5658ce`、`--link #494bb9`）。`html[data-theme]` 还接受 `iris`（鸢尾）、`amber`（琥珀）、`teal`（青瓷）三套历史强调色；非默认主题只替换 `--primary`/`--link`（深色下另有对应的 `--link`），其余中性色与状态色共用。顶栏调色板按钮循环切换并写入 `localStorage["flowra-studio-theme"]`，缺失或非法值回退 `indigo`，原有 Material You 偏好键值继续可读。
+- `html[data-mode="light"|"dark"]` 控制明暗模式，`color-scheme` 同步；未保存显式偏好时跟随系统 `prefers-color-scheme`。顶栏月亮/太阳按钮切换显式偏好并写入 `localStorage["flowra-studio-mode"]`，刷新后保留。深色模式拥有完整中性色、状态色与链接色，主按钮仍使用 `--primary` 与白色文字。
+- 可访问性：全局 `:focus-visible` 为 2px `--link` 外轮廓 + 2px offset；整行同步链接用 inset 轮廓以避免被相邻内容遮挡。当前 2 种模式 × 4 套强调色的实测最低对比度为 4.94:1（`--muted` 于 `--fill` 浅色靛蓝）；正文、次要文本、链接、主按钮和状态徽标全部 ≥ 4.5:1。错误字段同时使用错误底色、内描边、标签颜色、错误文案和 `aria-invalid`，不只靠颜色。
 
-Material You 的动态配色以 **种子色派生的调色板**体现：`html[data-theme]` 当前提供 `teal`（青瓷，默认）、`iris`（鸢尾，紫色基线）和 `amber`（琥珀）三套角色齐全的浅色方案。顶栏调色板图标按钮在浏览器本地切换配色并以 `localStorage` 的 `flowra-studio-theme` 记住选择（失败时自动回到默认 `teal`，不阻塞页面），对应 `data-theme` 和 `aria-label` 随主题更新。后续若接入更多种子色或壁纸取色，应生成完整色调角色并对所有角色做对比度测试，而不是只换主色。
-
-当前仅实现浅色方案；深色方案、系统 `prefers-color-scheme` 自动切换、壁纸/用户主色动态采样的 HCT 生成器和官方动态取色服务未交付，不能声明“完整动态取色”。状态色是 Material 角色之外的扩展语义令牌，保持与 error 区分；信息、警告、成功和普通文本必须成对使用容器色与 `on-*` 前景色。
-
-### 形状、层级与字体
+### 形状、层级、字体与动效
 
 | 类别 | 规范（`app.css` 令牌） |
 | --- | --- |
-| 形状 | `--md-shape-xs` 4px、`sm` 8px、`md` 12px、`lg` 16px、`xl` 28px、`full` 999px。大卡片/空状态/面板 28px；内容卡片 20–24px；输入框 12px（多行 JSON 16px）；Chip 8px；按钮、搜索条、导航胶囊为 full pill；品牌标记和空状态图标使用 Material You 的表达性不对称圆角（如 `16 16 16 6`） |
-| 表面层级 | 外框使用 `surface-container-low`，工作区使用 `surface`，最近草稿和首页图形底板使用 `secondary-container`，目录和设置使用 `surface-container`；主体编辑面板/插件卡 `surface-container-lowest`；输入框与表头 `surface-container-high/highest`；预览容器 `surface-container-low`；成功/错误/提示分别用对应 tonal container；卡片默认无重边框、无厚阴影，浮层 Snackbar 使用 `elevation-3` |
-| 字体 | 字体栈 `Roboto → Noto Sans SC → PingFang SC → Microsoft YaHei → Segoe UI → system-ui`；代码/JSON 用 `Roboto Mono → Cascadia Code → Consolas`。页面标题 32px、页面副标题 14px、面板标题 22–25px、卡片标题 17–19px、正文 14px、辅助文本 12px、控件标签 13px；通用字重 400/500，关键状态可用 600，避免大面积粗黑 |
-| 重点与可访问性 | 焦点统一使用 3px `primary` `:focus-visible` 外轮廓；错误字段同时使用 `error-container` 填充、2px `error` 内边框、`error` 标签/错误文本和可读错误路径，不能只靠颜色；正常/悬停/按下/禁用/`aria-busy` 状态均保留 |
+| 圆角 | `--radius: 6px` 用于按钮、输入框、选中导航、徽标和图标按钮；`--panel-radius: 8px` 用于卡片、面板、通知与代码块；`--tag-radius: 4px` 用于标签计数与行内代码。 |
+| 表面与层级 | 页面 `--page` 纯白/深灰；侧栏、设置面板、次级块使用 `--subtle`；目录与卡片为 1px `--border` + 8px 圆角，不再使用大色块或 28px 大圆角；卡片悬停仅加 `--shadow`（`0 2px 8px`）与 `--outline`；浮层 toast 使用 `--floating` 阴影和 1px 边框。 |
+| 字体 | 无外链字体；基础字体栈 `-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`，等宽 `"Cascadia Code", Consolas, monospace`。正文 14px/1.55；页面标题 `h1` 22px/600，面板标题 `h2` 16px/600，区块 `h3` 14px/600；辅助文本 12px；数字使用 `tabular-nums`。 |
+| 动效 | 统一缓动 `--ease: cubic-bezier(.2, 0, .2, 1)`；控件颜色、焦点与边框过渡 150–200ms；页面与展开内容 160ms `enter` 上移淡入，预览结果 160ms `reveal`；设置折叠箭头 280ms；轮询仅在字段值变化时原地更新，不重播整页动画、不丢焦点。`prefers-reduced-motion: reduce` 下关闭所有动画、过渡与平滑滚动。 |
 
 ### 组件规范
 
-- **导航与布局**。顶栏只保留双叶品牌、调色板和当前身份，目录修订与服务信息按需查看。宽屏使用 92px 导航栏，图标下方是文字，选中胶囊使用 secondary-container。760px 及以下改用带安全区的底部导航。选中项标注 `aria-current=page`。首页只放新建、最近三份草稿和可搜索的插件目录，品牌返回首页。
-- **编辑器**。宽屏并排放置插件、配置与预览，1240px 及以下将已有节点的目录收起，980px 及以下预览移到配置下方。运行设置收起时仍可核对策略。主界面不放开发编号、实现原理、安装命令或大段规则。插件权限在添加前展示，字段键、摘要、会话和作业 ID 放进可键盘展开的详情，错误只在相关操作附近说明恢复方式。
-- **按钮**：默认 `.btn` 是 **tonal**（secondary-container）；`.btn.primary` 是 **filled**（primary/on-primary）；`.btn.outlined`、`.btn.ghost` 是 outlined/text 变体，危险操作使用 error-container 或 error 文本；全部为 pill 形状，高 40px（small 32px），带 Material 图标与文字间距、悬停 tonal 变化、按下轻微弹性缩放、禁用降低不透明度，支持键盘焦点。编辑器中运行预览为 filled，保存和试算为 tonal，校验为 text。
-- **Chip 与状态**：`.badge` 是 8px 圆角的 tonal status chip，`accent` 用 primary-container、`ok` 用 success-container、`warn` 用 warning-container、`danger` 用 error-container、`info` 用 tertiary-container；可带 Material 图标。节点胶囊是 filter chip 形态，激活态用 secondary-container。
-- **搜索与输入**：目录搜索是 pill filled search bar（`surface-container-highest` + 搜索图标 + 聚焦 2px primary 内描边）；草稿名称/表单字段用 filled text field 形状（无边框底色，聚焦出现 primary 内描边，错误出现 error-container 底色/error 内描边）；数字、选择、多行 JSON 使用相同的形状和状态词汇；Secret 引用字段禁用并说明凭证库未启用。
-- **卡片与空状态**：插件卡、草稿卡、节点卡、预览结果和表单面板使用大圆角 tonal 容器；空状态包含 72px 的 container 色不对称圆角图标（照片/插件、添加、节点、草稿等分别使用语义图标），标题 22px/500，说明最多 560px 居中，并提供首选 tonal/filled 动作和次选 text 动作。
-- **反馈与错误**：通知/提示用 tonal `.notice`（info=tertiary、warn=warning、error=error、ok=success）；校验摘要是 20px 圆角 tonal block，同时显示错误码 chip、JSON Pointer 和消息；Snackbar 使用反色 surface，3px 左边色条区分成功/错误；预览等待、完成、失败均在预览面板内以 tonal 状态块呈现，不能只靠颜色。
-- **表格与代码**：结果表用 `surface-container-lowest` 背景、16px 圆角外框、`surface-container-high` 表头和细分隔线；原始 JSON `<pre>` 用 inverse-surface/inverse-on-surface、16px 圆角；长内容有界滚动/折叠。
-- **动效**。导航指示器用 360ms 弹性过渡，页面和设置内容用 280ms 淡入上移，结果表用 300ms 缩放淡入，按压带状态层反馈。首页图形进入时旋转、连线流动一次。配色切换用角色色过渡。轮询状态不变时保持焦点，避免反复播放动画。使用 `--md-motion-standard` 和 `--md-motion-spring`，系统 `prefers-reduced-motion: reduce` 关闭元素和伪元素的过渡与动画。
+- **应用壳与导航**。左侧 `208px` 固定侧栏（宽屏），品牌矢量标记 + "Flowra Studio"，分组“工作空间 / 运行管理”（节点和队列归运行管理），每项为 Lucide 线框图标 + 文字；当前项 `aria-current="page"`，使用 `--tint` 底 + `--link` 半粗体。顶栏 56px：左侧面板按钮折叠侧栏至 `66px` 图标栏（用 `localStorage["flowra-studio-sidebar"]` 记忆，桌面端），随后是“分组 › 当前页”面包屑；右侧为 `32px` 强调色/明暗模式图标按钮，均有 `aria-label` 与 `title`。侧栏底部会话区显示首字母头像、身份，只读身份追加警告徽标。`1240px` 及以下侧栏收窄至 `174px` 并折叠编辑器目录；`980px` 及以下编辑器与调度、同步面板改单列；`760px` 及以下侧栏变顶部品牌条，导航固定在底部安全区上方（图标 + 文字），隐藏分组标题和折叠按钮，同时保留顶部工具栏。
+- **按钮与输入**。`.btn` 默认 34px 高（小号 28px）、13px/500、1px `--border`、白底；`.btn.primary` 为靛蓝实心白字主操作（保存、新建、运行预览、重试等），`.btn.tonal` 为 `--tint` 底链接色，`.btn.outlined`、`.btn.ghost`、`.btn.danger` 用于次级与危险动作；`.icon-button` 32px 透明图标按钮。`.field` 输入、选择、多行文本为 1px 描边、6px 圆角、36px 最小高度，焦点显示 `--link` 边框与 `--tint` 外圈；错误显示 `--error-bg` 填充 + 2px 内描边 + 字段文案 + `aria-invalid`；禁用控件降低对比度并保留可读标签。
+- **卡片、图标与插件目录**。插件卡、草稿卡、节点卡、通知与表格均为白底 1px 边框 8px 圆角（仅悬停轻微阴影）；目录搜索框是 32px 高描边输入，带搜索图标和刷新图标按钮；插件项用 `36px` `--tint` 方形图标底，数据源用成功色变体；目录在宽屏为常驻栏，窄屏收进 `<details>`。
+- **提示、徽标与状态**。`.badge` 为 6px 圆角、24px 最小高度、12px/500 的文字标签：`accent`（tint/link）、`ok`（success）、`warn`（warning）、`danger`（error）、`info`（info）、`muted`。`.notice` 用对应语义浅底 + 图标 + 正文，错误、警告、信息与成功均带文字，不单独依赖颜色。toast 在右下角（移动端在底部导航上方），2.3 秒自动消失，`role="status"`。
+- **表格、代码与空状态**。结果与同步表使用 8px 圆角滚动容器、`--fill` 表头、细分隔线、12px 字号，宽表横向滚动且不撑破页面；原始 JSON `<pre>` 用深色 `--code-bg`/`--code-text`、最多 280px 高滚动。空状态居中，配 `52px` `--tint` 方形图标底、标题、最多 560px 的说明和主操作按钮。
+- **同步任务列表**。任务按紧凑表格行展示（`名称与来源 / 状态 / 节点 / 延迟 / 阶段` 六列网格，含尾部箭头），边框下划线分隔，悬停 `--subtle`；整行点击由任务名链接的 `::after` 覆盖实现，阶段 `<details>` 通过定位层保持独立可点。状态用 7px 状态点 + 文字（不再用大色块徽标），待确认继续用警告徽标，延迟显示端到端时长或“空闲”；阶段列可展开摘要、更新时间等详情。列表上方为下划线式筛选页签（全部、待确认、运行中、已暂停、失败等，带数量），过滤在客户端即时执行，轮询保持当前筛选和展开状态；`updateSyncsListDom` 仅原地更新文本与徽标，行集合不变时不重建 DOM。窄屏下隐藏表头与尾部箭头，状态和延迟靠右，阶段详情占整行。
+- **欢迎页与编辑器**。首页保留品牌标记、新建草稿主按钮、最近三份草稿卡和可搜索插件目录，去掉旧的大号装饰图形；编辑器在 `1240px` 以下折叠目录、`980px` 以下改为单列，运行设置默认收起并可键盘展开（原生 `<details>/<summary>`）；只读身份禁用写入控件并显示只读徽标。
 
 ### 实现位置与验证
 
-- 令牌与所有组件样式：[studio/app.css](../studio/app.css)（`[data-theme]` 角色方案、`--md-shape-*`、`--md-elevation-*`、`--md-motion-*`）。
-- Material 图标路径表与 `icon(name, size)`（使用 SVG DOM API，`aria-hidden="true"`、`focusable="false"`，不信任任何外部图标文本）、配色切换 `applyMaterialTheme` / `cycleMaterialTheme`：[studio/app.js](../studio/app.js)。
-- 顶部应用栏、导航栏、首页矢量图、调色板 icon button 和品牌语义：[studio/index.html](../studio/index.html)。
-- 回归：`npm --prefix studio-e2e run check`、`npm --prefix studio-e2e test`。浏览器验收断言默认 `data-theme=teal`，点击切换为 `iris` 后刷新页面仍保留，继续循环到 `amber` 再回到 `teal`；F06 的全部交互、错误定位、预览恢复与截图验收仍通过。
-- F13 同步页面：`studio/app.js` 的 `/* Sync */` 区块、`studio/app.css` 的 `Sync wizard, task dashboard and calibration` 区块；使用现有颜色角色/形状/tonal/反馈令牌，不新增色值。同步列表、五步向导（`sync-stepper`、`sync-endpoint-grid`、`sync-mode-card`、`sync-confirm-check`、动态字段错误）、任务详情（`sync-dashboard`、`sync-metric-grid`、`sync-lag-block`）及校准范围预览（`sync-calibration`）的截图与真实浏览器用例见 [F13](f13.md)。`studio-e2e/f13.mjs` 由 `scripts/test_mysql_sync.py` 在 `FLOWRA_F13_BROWSER=yes` 时调用。
-- P06c 原生同步页面：复用 `/* Sync */` 区块与既有 Material You 组件（`card`、`card-pad`、`notice warn/info/error`、`badge warn/ok/info/muted`、`btn primary`、`kv`），不新增 CSS 文件、颜色令牌或页面专属色值。`studio-e2e/p06.mjs` 由 `scripts/test_p06_sync.py` 在 `FLOWRA_P06_BROWSER=yes` 时调用：创建阶段走完五步向导并暂停，待确认阶段在 1440px 视口与 390×844 窄视口核对无横向溢出，截图见 [待确认输出](evidence/p06c/pending-output.png)、[已恢复仪表盘](evidence/p06c/recovered-dashboard.png) 与 [暂停仪表盘](evidence/p06c/paused-dashboard.png)。
-- 设计语言变更必须同时更新本节、[F06 证据](f06.md) 中的截图/验证说明和浏览器用例；不得只改 CSS 而不更新规范或回归截图。
+- 令牌、组件、响应式与动效：[studio/app.css](../studio/app.css)；所有颜色来自 `:root`、`[data-mode="dark"]` 与 `[data-theme="*"]`。
+- 本地 Lucide SVG symbol 库、许可文本与 `color-scheme` 元数据：[studio/index.html](../studio/index.html)。
+- `icon(name, size)`（`<use href="#i-...">`、`aria-hidden="true"`、`focusable="false"`）、外观初始化 `initAppearance()`（主题、明暗、侧栏持久化及系统变化监听）、同步列表筛选与原地更新：[studio/app.js](../studio/app.js)。
+- 回归：`npm --prefix studio-e2e run check`、`npm --prefix studio-e2e test`（真实 Chromium + Coordinator/Worker，覆盖默认靛蓝、四套强调色循环、明暗模式持久化、侧栏折叠持久化、键盘焦点、移动与平板宽度、减少动效）；同步页继续跑 `FLOWRA_P06_BROWSER=yes scripts/test_p06_sync.py`（真实 WSL release 服务 + 浏览器）。本地结果、对比度与截图见 [UI-01 改版记录](ui-01.md)。
+- 设计语言变更必须同时更新本节、[UI-01 改版记录](ui-01.md)（或其后继）与浏览器用例；不得只改 CSS 而不更新规范和回归截图。
+
+<a id="material-you-设计语言studio-前端强制规范"></a>
+
+### 历史：Material You 设计语言（F06，已被 UI-01 取代）
+
+F06 及其后的 F06a、F13、P06c 曾按 Material You（Material 3）实现并验收：成对 color roles、28px 大圆角、pill 按钮与导航、填充式输入、Material 图标与三套浅色种子色（`teal` 默认、`iris`、`amber`）。该版本的验收证据保留在 [F06](f06.md)、[F06a](f06a.md)、[F13](f13.md) 与 [P06c](p06c.md)，代表当时状态；当前开发必须遵循上面的 Linear / shadcn 规范，旧 `flowra-studio-theme` 值仅作为兼容输入。
 
 ## F10 本地源预览
 

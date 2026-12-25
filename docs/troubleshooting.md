@@ -150,7 +150,7 @@ Coordinator 的 `health.last_control_error` 只保留最近一次控制错误摘
 - **同步页向导校验不过**：连接测试为只读作业，状态会先显示“正在检查”；失败看 `sync-error` 的 `code`/`path` 或步骤底部阻塞列表，按字段下方错误修正后重新测试。已修改未保存的表/方式/映射会禁用“下一步”；方式或连接变化后需要重新测试并重新确认映射。
 - **同步详情不前进或一直等待**：每约 0.7 秒轮询 `GET /api/v1/syncs/{id}`；等待时先看“诊断”面板的 `live` 等待原因与“诊断”按钮刷新 `syncs.diagnose`。暂停会在当前批次目标提交完成前显示“正在暂停”，不要重复点击；恢复/校准使用各自按钮，校准必须先看到范围预览并确认。
 - **同步页 404 或身份只读**：`sync_not_found` 返回 404 时确认任务 ID 与 Coordinator 管理库未被清理；viewer 身份只能看列表/详情/诊断，新建、保存、测试、启动、暂停、恢复、校准按钮禁用并由服务端再次返回 `permission_denied`。
-- **键盘/动效/尺寸**：0.1 已实现 Material You 三套浅色配色、减少动态效果和窄屏导航；若异常，记录视口、是否 `prefers-reduced-motion`、控制台错误与截图，按[Studio 规范](studio.md)与 [F06 证据](f06.md)核对。页面动态内容只作文本，不应注入 HTML。
+- **键盘/动效/尺寸**：Studio 已实现靛蓝、鸢尾、琥珀、青瓷四套强调色与浅色/深色模式、侧栏折叠与记忆、减少动态效果和窄屏底部导航；若异常，记录视口、`prefers-color-scheme`、`prefers-reduced-motion`、已保存的 `flowra-studio-*` 偏好、控制台错误与截图，按 [Studio 规范](studio.md#studio-design-system) 与 [UI-01 证据](ui-01.md)核对。页面动态内容只作文本，不应注入 HTML。
 
 ## 9. 直传（Exchange）与指标
 
