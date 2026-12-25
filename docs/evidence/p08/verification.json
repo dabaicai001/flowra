@@ -45,6 +45,16 @@
     "restartRecovered": true,
     "latencySource": "source MySQL NOW(6) stored in row label and target BEFORE INSERT trigger timestamp; avoids Python polling overhead"
   },
+  "remoteCi": {
+    "commit": "0c7966e651904ce736c0d2119450c35e5fadeb4b",
+    "run": 51774115351,
+    "status": "completed/success",
+    "jobs": ["check (windows-latest)", "check (ubuntu-latest)", "studio", "security", "storage", "storage-backends", "p02b", "p04", "p05", "p06"],
+    "note": "Default CI p06 job does not enable FLOWRA_P08_CONTROL/FLOWRA_P07_MULTI; real-service P08 latency and P07 failover evidence are local WSL2 release runs",
+    "followUpCommit": "79ce17d",
+    "followUpRun": 51775840556,
+    "followUpStatusAtRecording": "in_progress"
+  },
   "repeatAfterWildcardDiscovery": {
     "idleLatencyMs": [972.1, 1050.9, 1113.6, 1224.8, 1059.3, 1107.8, 1190.8, 1227.3, 1301.9, 1033.7, 1082.6, 1136.6, 1173.3, 1250.0, 1308.1],
     "loadedLatencyMs": [1459.8, 1114.0, 1104.4, 1072.4, 1205.0, 1151.4, 1113.3, 1073.2, 1229.3, 1199.9, 1168.4, 1139.2, 1121.5, 1099.9, 1051.9],

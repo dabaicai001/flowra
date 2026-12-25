@@ -24,6 +24,16 @@
     ],
     "sinkUnitTestsPassed": 10
   },
+  "remoteCi": {
+    "commit": "0c7966e651904ce736c0d2119450c35e5fadeb4b",
+    "run": 51774115351,
+    "status": "completed/success",
+    "jobs": ["check (windows-latest)", "check (ubuntu-latest)", "studio", "security", "storage", "storage-backends", "p02b", "p04", "p05", "p06"],
+    "note": "Default CI p06 job does not enable FLOWRA_P07_MULTI; multi-table failover evidence is the local WSL2 release fixture",
+    "followUpCommit": "79ce17d",
+    "followUpRun": 51775840556,
+    "followUpStatusAtRecording": "in_progress"
+  },
   "realFixture": {
     "topology": "1 Coordinator, 2 Workers (worker-a zone=east, worker-b zone=west), PostgreSQL 16, RustFS, two MySQL 8.0 TLS instances, release binaries, WSL2 single host",
     "p07Group": {
