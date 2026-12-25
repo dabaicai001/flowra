@@ -855,6 +855,38 @@ fn native_rust_source_and_sink_run_without_python_and_release_slots_after_crash(
     ));
     let done = wait_state(&mut c, "native-after-fault", "Completed");
     assert_eq!(done["result"]["records"][0]["name"], "rust-0");
+
+    // P06b: timeoutMs is part of the job snapshot, reaches the Worker host
+    // and replaces the old hard-coded 60-second limit.
+    let slow = write_json(
+        &dir,
+        "native-slow.json",
+        &json!({
+            "operation": "read",
+            "config": {"rows": 1, "delay_ms": 2500},
+            "input": {}
+        }),
+    );
+    c.send(&format!(
+        "submit native-timeout 1 plugin=org.flowra.example.native-source@0.1.0 timeoutMs=1000 \"payload={}\"",
+        slow.display()
+    ));
+    let failed = wait_state(&mut c, "native-timeout", "Failed");
+    // The host reports native_timeout; the native source adapter maps it to
+    // the role-specific source_timeout code.
+    assert_eq!(failed["error"]["code"], "source_timeout", "{failed}");
+    assert_eq!(failed["timeoutMs"], 1000);
+    c.send(&format!(
+        "submit native-long-timeout 1 plugin=org.flowra.example.native-source@0.1.0 timeoutMs=120000 \"payload={}\"",
+        slow.display()
+    ));
+    let done = wait_state(&mut c, "native-long-timeout", "Completed");
+    assert_eq!(done["timeoutMs"], 120_000);
+    assert_eq!(done["result"]["records"][0]["name"], "row-0");
+    assert_eq!(
+        c.send("submit native-bad-timeout 1 plugin=org.flowra.example.native-source@0.1.0 timeoutMs=999 \"payload=/nonexistent\"")["reason"],
+        "invalid_timeout"
+    );
     a.stop("shutdown");
     b.stop("shutdown");
     c.stop("shutdown");

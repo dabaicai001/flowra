@@ -181,6 +181,10 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 
 源插件清单升至 1.0.2，discover 的 preflight.rowImage 返回已校验的源库行镜像设置。旧版 1.0.1 仍按原摘要运行，缺少该字段时增量向导拒绝启动。原生源和原生目标 1.0.0 通过共享存储配对，混用历史进程插件返回 mixed_sync_runtime。目标回执须匹配表、父句柄、批次和下一账本序号，applied 与 alreadyApplied 恰有一项为真。详见 [P06a](p06.md) 与[验收摘要](evidence/p06a/acceptance.json)；该验收仅覆盖单输入、单指定 Worker 的本地开发范围，不代表生产就绪。
 
+## P06b 插件调用时限契约（本地开发范围验收）
+
+调度字段 `timeoutMs`（1000–86400000 毫秒，默认 60000）随 `StartPlugin` 订单下发，Worker 原生宿主以它构造 `NativeLimits`；缺失时按 60000 处理，超界订单整批 `invalid_batch`，提交时 `invalid_timeout`。宿主超时返回 `native_timeout`，原生源/目标适配映射为 `source_timeout`/`sink_timeout`，作业失败并释放槽位，同步保留待确认检查点。`PLUGIN_PROTOCOL` 升为 7，新旧版本不能混用（握手 `incompatible_version`）。时限是单次调用上限，不是整批/整次同步上限；跨批常驻会话与自动分段尚未实现。详见 [P06b](p06b.md)。
+
 ## 6. 验收与交接
 
 F05 的逐项输入、故障、预期结果、测试名和本地输出摘要见 [F05 实现与验收](f05.md)。后续任务必须保持的边界：

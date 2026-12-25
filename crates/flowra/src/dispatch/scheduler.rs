@@ -100,6 +100,8 @@ pub(super) struct Job {
     priority: Priority,
     #[serde(default)]
     algorithm: AlgorithmRef,
+    #[serde(default = "super::default_plugin_timeout_ms")]
+    timeout_ms: u64,
     #[serde(default)]
     enqueued_at_ms: u64,
     #[serde(default)]
@@ -129,6 +131,7 @@ impl Job {
             && self.per_unit == request.per_unit
             && self.priority == request.priority
             && self.algorithm == request.algorithm
+            && self.timeout_ms == request.timeout_ms
             && self.plugin == request.plugin
     }
 
@@ -141,6 +144,7 @@ impl Job {
             && self.placement.valid()
             && self.per_unit.valid()
             && self.algorithm.valid()
+            && super::valid_plugin_timeout(self.timeout_ms)
             && (1..=MAX_UNITS).contains(&self.units)
             && self.generation > 0
             && match (&self.plugin, self.capability.as_str()) {
@@ -625,7 +629,10 @@ impl Job {
                     let Some(run) = &self.plugin else {
                         continue;
                     };
-                    Action::StartPlugin { run: run.clone() }
+                    Action::StartPlugin {
+                        run: run.clone(),
+                        timeout_ms: self.timeout_ms,
+                    }
                 }
                 (Phase::Starting, Stage::Reserved) => Action::Start,
                 (Phase::Recovering | Phase::Cancelling, _) => Action::Cancel,
@@ -647,6 +654,7 @@ impl Job {
             "state":self.phase,"capability":self.capability,"units":self.units,"pool":self.pool,
             "placement":self.placement,"perUnit":self.per_unit,
             "priority":self.priority,"effectivePriority":self.effective_priority(now_ms),
+            "timeoutMs":self.timeout_ms,
             "enqueuedAtMs":self.enqueued_at_ms,"waitedMs":self.waited_ms(now_ms),
             "algorithm":self.algorithm,"cursor":self.cursor,
             "assignments":self.assignments,"previous":self.previous,"rejected":self.rejected});
@@ -927,6 +935,7 @@ impl Scheduler {
                     per_unit: request.per_unit,
                     priority: request.priority,
                     algorithm: request.algorithm.clone(),
+                    timeout_ms: request.timeout_ms,
                     enqueued_at_ms: unix_ms().max(1),
                     cursor: None,
                     plugin: request.plugin.clone(),
@@ -1027,6 +1036,7 @@ impl Scheduler {
             per_unit: request.per_unit,
             priority: request.priority,
             algorithm: request.algorithm.clone(),
+            timeout_ms: request.timeout_ms,
             enqueued_at_ms: now_ms,
             cursor: None,
             plugin: request.plugin.clone(),
@@ -1113,6 +1123,9 @@ impl Scheduler {
 fn validate_submit_request(request: &Submit) -> Result<(), &'static str> {
     if !request.algorithm.valid() {
         return Err("unsupported_algorithm");
+    }
+    if !super::valid_plugin_timeout(request.timeout_ms) {
+        return Err("invalid_timeout");
     }
     if !(1..=MAX_UNITS).contains(&request.units)
         || (request.capability == EXCHANGE && request.units != 2)
@@ -1209,6 +1222,7 @@ mod tests {
             per_unit: UnitResources::default(),
             priority: Priority::Normal,
             algorithm: AlgorithmRef::default(),
+            timeout_ms: crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS,
             plugin: None,
         }
     }
@@ -1912,5 +1926,71 @@ mod tests {
         assert_eq!(stored["state"], "Failed");
         assert_eq!(stored["error"]["code"], "missing_artifact");
         assert_eq!(stored["plugin"]["digest"], artifact.digest);
+    }
+
+    #[test]
+    fn plugin_timeout_is_fixed_in_the_job_and_start_plugin_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 8).unwrap();
+        let artifact = PluginArtifact {
+            id: "org.flowra.example.normalize".into(),
+            version: "0.1.0".into(),
+            digest: "a".repeat(64),
+        };
+        let run = PluginRun {
+            plugin: artifact.clone(),
+            operation: "transform".into(),
+            config: json!({"column": "name", "output": "clean"}),
+            input: json!({"records": [{"name": "Ada"}]}),
+        };
+        let mut nodes = nodes(&[("a", 2, 4000, 4096, "default", &["plugin"], &[])]);
+        nodes.get_mut("a").unwrap().resources.plugins.push(artifact);
+        let mut request = submit("slow-plugin", 1, "plugin");
+        request.plugin = Some(run);
+        request.timeout_ms = 120_000;
+        let event = scheduler
+            .handle(&Command::Submit(request.clone()), &nodes)
+            .unwrap();
+        assert_eq!(event["timeoutMs"], 120_000);
+        let reserve = scheduler.poll(&nodes, "a", "session-a", &[]).unwrap();
+        let receipts: Vec<_> = reserve
+            .iter()
+            .map(|order| Receipt {
+                allocation: order.allocation.clone(),
+                outcome: Outcome::Reserved,
+            })
+            .collect();
+        assert!(
+            receipts
+                .iter()
+                .all(|receipt| receipt.outcome == Outcome::Reserved)
+        );
+        let start = scheduler.poll(&nodes, "a", "session-a", &receipts).unwrap();
+        let timeout = start
+            .iter()
+            .find_map(|order| match &order.action {
+                Action::StartPlugin { timeout_ms, .. } => Some(*timeout_ms),
+                _ => None,
+            })
+            .expect("StartPlugin order");
+        assert_eq!(timeout, 120_000);
+
+        // The timeout is part of the pinned request: a replay with a different
+        // limit is a conflict rather than a silent change to a stored job.
+        let mut changed = request.clone();
+        changed.timeout_ms = crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS;
+        assert_eq!(
+            scheduler.handle(&Command::Submit(changed), &nodes).unwrap()["reason"],
+            "job_conflict"
+        );
+
+        for invalid in [0, 999, crate::dispatch::MAX_PLUGIN_TIMEOUT_MS + 1] {
+            let mut bad = submit("bad-timeout", 1, "probe");
+            bad.timeout_ms = invalid;
+            assert_eq!(
+                scheduler.handle(&Command::Submit(bad), &nodes).unwrap()["reason"],
+                "invalid_timeout"
+            );
+        }
     }
 }
