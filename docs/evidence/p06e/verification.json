@@ -3,10 +3,12 @@
   "parent_task": "P06",
   "title": "Target MySQL transactional generation fencing",
   "base_commit": "c58d98b",
+  "implementation_commit": "c5a05f6320c08f9bcbe952d152392b7c5144a7bd",
   "branch": "codex/p06e-target-fencing",
   "report": "../../p06e.md",
   "risks": ["R07", "R08"],
-  "accepted": false,
+  "accepted": true,
+  "acceptance_scope": "Local development scope only: managed single-table native sync in one WSL2 host with disposable loopback TLS MySQL/PostgreSQL/RustFS services and Chromium; not multi-host, performance, soak or production validation and not acceptance of parent P06.",
   "parent_accepted": false,
   "production_ready": false,
   "target_plugin": {
@@ -125,6 +127,30 @@
       ]
     }
   },
+  "remote_ci": {
+    "run": 51748097961,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51748097961",
+    "event": "push",
+    "head": "c5a05f6320c08f9bcbe952d152392b7c5144a7bd",
+    "status": "completed",
+    "conclusion": "success",
+    "attempt": 1,
+    "jobs_total": 10,
+    "jobs_passed": 10,
+    "jobs": [
+      "check (windows-latest)",
+      "check (ubuntu-latest)",
+      "studio",
+      "security",
+      "storage",
+      "storage-backends",
+      "p02b",
+      "p04",
+      "p05",
+      "p06"
+    ],
+    "note": "All ten jobs succeeded on the implementation commit, including real-service p05 (live_05 fence assertions), p06 (P06 fixture with browser) and Studio."
+  },
   "failures_and_resolutions": [
     {
       "attempt": "p05 live_05 initial",
@@ -143,7 +169,6 @@
     }
   ],
   "not_verified_or_open_gates": [
-    "Remote CI for this branch has not completed yet; accepted remains false until it is recorded.",
     "The transactional fence is verified with sequential real-service probes and live P05 tests; a fault-injection matrix at every target transaction/commit/acknowledgement point and multi-host Coordinator/Worker failover remain P06/P09/P12 work.",
     "Target fence does not bind a batch handle to a token; it orders submissions by (generation, attempt) and relies on existing ledger/manifest checks plus Worker order verification for batch identity.",
     "No throughput/latency benchmark or >=72 hour soak was run for the two extra target round trips; no performance claim is made.",

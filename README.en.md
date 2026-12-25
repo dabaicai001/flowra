@@ -1,6 +1,6 @@
 # Flowra
 
-[P06e](docs/p06e.md) adds a `(generation, attempt)` fence inside the target MySQL transaction: the managed sync target plugin `org.flowra.mysql.sink@1.0.1` monotonically claims and rechecks `_flowra_sink_fences` under row locks, rejecting stale generations/attempts and other sync identities without writing target rows or ledger entries. The Worker injects only this non-secret context; `native-v1` and plugin control protocol v8 are unchanged, and P06 remains in progress.
+**[P06e](docs/p06e.md) passes local development acceptance (production readiness is not claimed and parent P06 is not accepted):** a `(generation, attempt)` fence inside the target MySQL transaction. The managed sync target plugin `org.flowra.mysql.sink@1.0.1` monotonically claims and rechecks `_flowra_sink_fences` under row locks, rejecting stale generations/attempts and other sync identities without writing target rows or ledger entries. The Worker injects only this non-secret context; `native-v1` and plugin control protocol v8 are unchanged, and P06 remains in progress.
 
 [简体中文](README.md) · [Architecture](docs/architecture.md) · [Plugin contract](docs/plugins.md) · [Roadmap](docs/roadmap.md) · [Development plan](docs/development-plan.md)
 

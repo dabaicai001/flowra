@@ -1,6 +1,6 @@
 # Flowra · 流萤
 
-[P06e](docs/p06e.md) 在目标 MySQL 事务内加入 `(generation, attempt)` 代次栅栏：托管同步目标插件 `org.flowra.mysql.sink@1.0.1` 以 `_flowra_sink_fences` 单调抢占并锁定复核，旧代次/旧尝试和其它同步 ID 被拒且不写目标行或账本；宿主仅注入非秘密上下文，`native-v1` 与插件控制协议 v8 不变，P06 仍在实施。
+**[P06e](docs/p06e.md) 已通过本地开发范围验收（不代表生产就绪，P06 父项未验收）**：在目标 MySQL 事务内加入 `(generation, attempt)` 代次栅栏，托管同步目标插件 `org.flowra.mysql.sink@1.0.1` 以 `_flowra_sink_fences` 单调抢占并锁定复核，旧代次/旧尝试和其它同步 ID 被拒且不写目标行或账本；宿主仅注入非秘密上下文，`native-v1` 与插件控制协议 v8 不变，P06 仍在实施。
 
 [English](README.en.md) · [架构设计](docs/architecture.md) · [Worker 通信](docs/workers.md) · [插件开发](docs/plugins.md) · [开发排期](docs/development-plan.md) · [参与贡献](CONTRIBUTING.md)
 

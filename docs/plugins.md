@@ -177,9 +177,9 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 - **结构门禁**：`block` 默认阻止任何目标结构差异；`additive` 仅允许有安全默认值的非主键新增列并递增 `schema_version`；删除/改类型或顺序/改主键/无安全默认新增列均 `schema_change_blocked`，持久化 blocked 审计并复用相同 change_id。`rebase` 只接受 parent 为空的校准基线，普通 `apply` 对旧基线仍拒绝。`ledger_retention_batches` 为 P10 预备基础裁剪。
 - **验证与边界**：真实一次性 TLS MySQL 源/目标 + PostgreSQL/RustFS 标准套件 4/4（原生帧常驻/8 KiB、幂等、并发、结构门禁/rebase、账本裁剪、错误 CA 拒绝），百万行基线 13.38 秒与单事务 15,000 变更 0.41 秒重场景通过；本机 release 混合负载对 F13 Python 基线 8.33×、增量 P99 39.24 ms（单看基线阶段 1.49×，已如实记录）。真实多主机故障切换、≥72 小时综合长稳、完整 GC/可观测性与提交后进程强杀注入归 P06/P10–P12。详见 [P05](p05.md) 与[验收摘要](evidence/p05/acceptance.json)。
 
-## P06e 目标事务栅栏（本地开发范围实现，不代表生产就绪）
+## P06e 目标事务栅栏（已通过本地开发范围验收，不代表生产就绪）
 
-P06e 把 Worker 侧校验推进到目标 MySQL 事务内：托管同步目标步骤经共享记录核验后，Worker 原生宿主向目标插件子进程只注入非秘密环境变量 `FLOWRA_NATIVE_SYNC_FENCE`（JSON `{syncId,generation,attempt}`）；它不是任务配置、控制帧字段或凭证，`native-v1` 与插件控制协议 v8 均不改变。`apply`/`rebase` 先以 (generation, attempt) 字典序单调推进目标库 `_flowra_sink_fences(sink_id, sync_id, generation, attempt)`，再在同一个 InnoDB 事务中于读取账本和写业务行前 `SELECT ... FOR UPDATE` 复核令牌与所有者。低于当前栅栏的旧代次/旧尝试、或尝试接管同一目标的其它同步 ID 分别返回 `stale_generation`、`sink_fence_owner_mismatch`，且不写入目标行或账本；同一当前令牌的重放仍返回 `alreadyApplied`。新令牌的 claim 会等待已持有栅栏行锁的旧事务提交或回滚，旧令牌在 claim 之后无法再进入写入事务。`inspect`/`test` 保持只读，未携带该环境变量的普通直连插件调用维持原行为，不属于托管同步保证。固定旧产物 `1.0.0` 的已发布任务不会静默获得该栅栏，需安装 `1.0.1` 并新建任务；回退到 `1.0.0` 时 `_flowra_sink_fences` 留作惰性表，不删除账本或数据。详见 [P06e](p06e.md)。
+P06e 已通过本地与远端 CI 的本地开发范围验收（P06 父项未验收）。 把 Worker 侧校验推进到目标 MySQL 事务内：托管同步目标步骤经共享记录核验后，Worker 原生宿主向目标插件子进程只注入非秘密环境变量 `FLOWRA_NATIVE_SYNC_FENCE`（JSON `{syncId,generation,attempt}`）；它不是任务配置、控制帧字段或凭证，`native-v1` 与插件控制协议 v8 均不改变。`apply`/`rebase` 先以 (generation, attempt) 字典序单调推进目标库 `_flowra_sink_fences(sink_id, sync_id, generation, attempt)`，再在同一个 InnoDB 事务中于读取账本和写业务行前 `SELECT ... FOR UPDATE` 复核令牌与所有者。低于当前栅栏的旧代次/旧尝试、或尝试接管同一目标的其它同步 ID 分别返回 `stale_generation`、`sink_fence_owner_mismatch`，且不写入目标行或账本；同一当前令牌的重放仍返回 `alreadyApplied`。新令牌的 claim 会等待已持有栅栏行锁的旧事务提交或回滚，旧令牌在 claim 之后无法再进入写入事务。`inspect`/`test` 保持只读，未携带该环境变量的普通直连插件调用维持原行为，不属于托管同步保证。固定旧产物 `1.0.0` 的已发布任务不会静默获得该栅栏，需安装 `1.0.1` 并新建任务；回退到 `1.0.0` 时 `_flowra_sink_fences` 留作惰性表，不删除账本或数据。详见 [P06e](p06e.md)。
 
 ## P06a 单表同步契约（本地开发范围验收）
 
