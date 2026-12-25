@@ -121,6 +121,36 @@
       "note": "Checkpoint count differs from the local run (3 vs 4) because empty polls may group batches differently; assertions use the actual id and match ledger and incremental counters. Functional recovery fixture only; no performance or soak claim."
     }
   },
+  "acceptance_record_ci": {
+    "head": "83232f22b605a47ab430cf699e0c0d5f360aee6e",
+    "push_run": {
+      "run": 51716973559,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51716973559",
+      "attempt": 1,
+      "conclusion": "success",
+      "jobs_passed": 10
+    },
+    "pull_request_run": {
+      "run": 51716980063,
+      "url": "https://github.com/dabaicai001/flowra/actions/runs/51716980063",
+      "attempt": 2,
+      "conclusion": "success",
+      "jobs_passed": 10,
+      "attempt_1": {
+        "conclusion": "failure",
+        "failed_job": "check (windows-latest)",
+        "failed_tests": [
+          "control::resources::memory_and_cpu_reservations_bound_placement_and_release (resources.rs:149, Null vs 1)",
+          "control::resources::one_last_slot_is_granted_to_one_pending_job_at_a_time (resources.rs:209, Reserving vs Pending)",
+          "control::resources::strict_waits_for_named_worker_and_preferred_keeps_fallback (missing process event: Timeout)",
+          "control::studio::preview_runs_on_matching_worker_and_waits_for_recovery (missing process event: Timeout)"
+        ],
+        "process_tests": "47 passed; 4 failed",
+        "assessment": "Pre-existing timing-sensitive Windows process-fixture failures under parallel load; none touches timeoutMs or other P06b paths. The push run of the same commit passed the Windows check with 259 passed / 0 failed / 43 ignored, including 51/51 process tests.",
+        "resolution": "Reran the failed job on the same commit (attempt 2); all ten jobs passed. No assertion removed, no test skipped, no timeout relaxed."
+      }
+    }
+  },
   "requirements_mapping": {
     "R10": "The remaining fixed 60-second host timeout that blocked long source snapshots/sink batches is now a task-pinned, validated value carried to the Worker. A timed-out target write leaves the pending checkpoint decision intact and syncs.resume retries it; the original batch handle, manifest and plan digest are unchanged.",
     "P04 boundary": "docs/p04.md listed the fixed 60-second host timeout and requested configurable task timeouts under P06/P08; P06b supplies the per-call limit. Segmented snapshot execution and cross-batch resident sessions remain open."
