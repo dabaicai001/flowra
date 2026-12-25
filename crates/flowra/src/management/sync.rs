@@ -29,6 +29,7 @@ const MAX_CALIBRATIONS: usize = 16;
 const MAX_SYNC_ID_LEN: usize = 32;
 const MAX_GROUP_TABLES: usize = 32;
 const MAX_GROUP_SYNC_ID_LEN: usize = 27;
+const DISCOVER_ALL_TABLES: &str = "*";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1851,6 +1852,9 @@ fn load_group_children(
     parent: &SyncRecord,
 ) -> Result<Vec<SyncRecord>, &'static str> {
     let tables = parent.group_tables.as_deref().ok_or("sync_group_corrupt")?;
+    if tables.len() == 1 && tables[0] == DISCOVER_ALL_TABLES {
+        return Ok(Vec::new());
+    }
     let mut children = Vec::with_capacity(tables.len());
     for (index, table) in tables.iter().enumerate() {
         let id = group_child_id(&parent.id, index);
@@ -1891,6 +1895,7 @@ fn group_summary_value(children: &[&SyncRecord]) -> Value {
         .collect();
     json!({
         "total": children.len(),
+        "discovering": children.is_empty(),
         "draft": count(SyncStatus::Draft),
         "running": count(SyncStatus::Running),
         "pausing": count(SyncStatus::Pausing),
@@ -1982,23 +1987,30 @@ fn save_group(
     };
     let tables = match params.tables {
         Some(tables) => {
-            if tables.is_empty() || tables.len() > MAX_GROUP_TABLES {
-                return Err(invalid("invalid_tables", "/tables"));
-            }
-            let mut unique = BTreeSet::new();
-            for table in &tables {
-                if !valid_identifier_name(table) || !unique.insert(table.as_str()) {
+            if tables.len() == 1 && tables[0] == DISCOVER_ALL_TABLES {
+                match record.group_tables.as_deref() {
+                    Some(previous) if previous != [DISCOVER_ALL_TABLES] => previous.to_vec(),
+                    _ => vec![DISCOVER_ALL_TABLES.to_owned()],
+                }
+            } else {
+                if tables.is_empty() || tables.len() > MAX_GROUP_TABLES {
                     return Err(invalid("invalid_tables", "/tables"));
                 }
+                let mut unique = BTreeSet::new();
+                for table in &tables {
+                    if !valid_identifier_name(table) || !unique.insert(table.as_str()) {
+                        return Err(invalid("invalid_tables", "/tables"));
+                    }
+                }
+                if let Some(previous) = record.group_tables.as_deref()
+                    && previous != tables.as_slice()
+                {
+                    return Err(ApiError::conflict("sync_group_tables_immutable")
+                        .path("/tables")
+                        .message("多表任务保存后不能增删表；需要改变表集合请创建新的 syncId。"));
+                }
+                tables
             }
-            if let Some(previous) = record.group_tables.as_deref()
-                && previous != tables.as_slice()
-            {
-                return Err(ApiError::conflict("sync_group_tables_immutable")
-                    .path("/tables")
-                    .message("多表任务保存后不能增删表；需要改变表集合请创建新的 syncId。"));
-            }
-            tables
         }
         None => record
             .group_tables
@@ -2064,75 +2076,77 @@ fn save_group(
     // Persist children first. Their deterministic IDs and CAS revision make
     // a crash during save retryable: the parent revision only advances once
     // every child definition is durable.
-    for (index, table) in tables.iter().enumerate() {
-        let child_id = group_child_id(&record.id, index);
-        let existing_child = load_record(store, &child_id)
-            .map_err(|_| store_error())?
-            .filter(|child| child.group_parent.as_deref() == Some(record.id.as_str()));
-        if let Some(old) = load_record(store, &child_id).map_err(|_| store_error())?
-            && old.group_parent.as_deref() != Some(record.id.as_str())
-        {
-            return Err(ApiError::conflict("sync_child_id_conflict")
-                .path("/syncId")
-                .message("成员同步 ID 与已有任务冲突，请更换 syncId。"));
-        }
-        if let Some(old) = &existing_child
-            && old.status != SyncStatus::Draft
-        {
-            return Err(
-                ApiError::conflict("sync_not_editable").message("多表成员已启动，父任务配置只读。")
-            );
-        }
-        let mut child = SyncRecord::new(&child_id, identity, now);
-        child.group_parent = Some(record.id.clone());
-        child.auto_placement = true;
-        child.worker_id = None;
-        child.name = format!("{} · {table}", record.name);
-        child.source = record.source.clone();
-        child.target = record.target.clone();
-        child.table = Some(table.clone());
-        child.mode = record.mode;
-        child.scheduling = record.scheduling.clone();
-        child.poll_interval_ms = record.poll_interval_ms;
-        if let Some(old) = existing_child {
-            child.revision = old.revision;
-            child.created_at_ms = old.created_at_ms;
-            child.created_by = old.created_by.clone();
-            child.checks = old.checks.clone();
-            child.mapping.confirmed = old.mapping.confirmed;
-            child.history = old.history.clone();
-            child.history_seq = old.history_seq;
-            child.storage_revision.set(old.storage_revision.get());
-            if connection_key(&old) != connection_key(&child) {
-                child.checks = Checks {
-                    generation: child.checks.generation.saturating_add(1),
-                    ..Checks::default()
-                };
-                child.mapping.confirmed = false;
-            } else if scope_key(&old) != scope_key(&child) {
-                child.mapping.confirmed = false;
+    let wildcard = tables.len() == 1 && tables[0] == DISCOVER_ALL_TABLES;
+    if !wildcard {
+        for (index, table) in tables.iter().enumerate() {
+            let child_id = group_child_id(&record.id, index);
+            let existing_child = load_record(store, &child_id)
+                .map_err(|_| store_error())?
+                .filter(|child| child.group_parent.as_deref() == Some(record.id.as_str()));
+            if let Some(old) = load_record(store, &child_id).map_err(|_| store_error())?
+                && old.group_parent.as_deref() != Some(record.id.as_str())
+            {
+                return Err(ApiError::conflict("sync_child_id_conflict")
+                    .path("/syncId")
+                    .message("成员同步 ID 与已有任务冲突，请更换 syncId。"));
             }
-        }
-        if let Some(confirmed) = mapping_confirmed {
-            child.mapping.confirmed = confirmed;
-        }
-        child.revision = if child.revision > 0 {
-            child.revision.saturating_add(1)
-        } else {
-            1
-        };
-        child.updated_at_ms = now;
-        child.history_push(
-            now,
-            if child.revision > 1 {
-                "saved"
+            if let Some(old) = &existing_child
+                && old.status != SyncStatus::Draft
+            {
+                return Err(ApiError::conflict("sync_not_editable")
+                    .message("多表成员已启动，父任务配置只读。"));
+            }
+            let mut child = SyncRecord::new(&child_id, identity, now);
+            child.group_parent = Some(record.id.clone());
+            child.auto_placement = true;
+            child.worker_id = None;
+            child.name = format!("{} · {table}", record.name);
+            child.source = record.source.clone();
+            child.target = record.target.clone();
+            child.table = Some(table.clone());
+            child.mode = record.mode;
+            child.scheduling = record.scheduling.clone();
+            child.poll_interval_ms = record.poll_interval_ms;
+            if let Some(old) = existing_child {
+                child.revision = old.revision;
+                child.created_at_ms = old.created_at_ms;
+                child.created_by = old.created_by.clone();
+                child.checks = old.checks.clone();
+                child.mapping.confirmed = old.mapping.confirmed;
+                child.history = old.history.clone();
+                child.history_seq = old.history_seq;
+                child.storage_revision.set(old.storage_revision.get());
+                if connection_key(&old) != connection_key(&child) {
+                    child.checks = Checks {
+                        generation: child.checks.generation.saturating_add(1),
+                        ..Checks::default()
+                    };
+                    child.mapping.confirmed = false;
+                } else if scope_key(&old) != scope_key(&child) {
+                    child.mapping.confirmed = false;
+                }
+            }
+            if let Some(confirmed) = mapping_confirmed {
+                child.mapping.confirmed = confirmed;
+            }
+            child.revision = if child.revision > 0 {
+                child.revision.saturating_add(1)
             } else {
-                "created"
-            },
-            Some(format!("群组成员配置修订 {}", child.revision)),
-            None,
-        );
-        store_record(store, &child).map_err(|_| store_error())?;
+                1
+            };
+            child.updated_at_ms = now;
+            child.history_push(
+                now,
+                if child.revision > 1 {
+                    "saved"
+                } else {
+                    "created"
+                },
+                Some(format!("群组成员配置修订 {}", child.revision)),
+                None,
+            );
+            store_record(store, &child).map_err(|_| store_error())?;
+        }
     }
     record.revision = if existed {
         record.revision.saturating_add(1)
@@ -2423,6 +2437,9 @@ pub(crate) fn test_connections(
                 ApiError::conflict("sync_not_editable").message("只有草稿同步可以重新测试连接。")
             );
         }
+        if record.group_tables.as_deref() == Some(&[DISCOVER_ALL_TABLES.to_owned()]) {
+            return test_group_discovery(runtime, store, &record, unix_ms());
+        }
         for child in load_group_children(store, &record).map_err(|_| store_error())? {
             test_connections(runtime, store, &json!({"syncId": child.id})).map_err(|error| {
                 let mut error = error;
@@ -2586,6 +2603,170 @@ pub(crate) fn test_connections(
     // The controller owns subsequent check-result writes.
     runtime.wake_sync_controller();
     Ok(record_value(runtime, &record))
+}
+
+fn test_group_discovery(
+    runtime: &Runtime,
+    store: &Store,
+    record: &SyncRecord,
+    now: u64,
+) -> Result<Value, ApiError> {
+    let source = record
+        .source
+        .clone()
+        .ok_or_else(|| required_field("/source"))?;
+    let target = record
+        .target
+        .clone()
+        .ok_or_else(|| required_field("/target"))?;
+    let src = check_plugin(runtime, &source, "/source/plugin", true)?;
+    let dst = check_plugin(runtime, &target, "/target/plugin", false)?;
+    checkpoint::native_pair(
+        store,
+        src.manifest.native_source(),
+        dst.manifest.native_sink(),
+    )?;
+    let run = runtime
+        .prepare_run(
+            &source.plugin.id,
+            &source.plugin.version,
+            &RunPayload {
+                operation: Some("discover".into()),
+                config: source_base_config(record, src.manifest.native_source()),
+                input: json!({}),
+            },
+        )
+        .map_err(|error| plugin_error_at(error, "source"))?;
+    let mut record = record.clone();
+    let generation = record.checks.generation.saturating_add(1);
+    let job_id = format!("sc-{}-{generation}-s", record.id);
+    record.checks.generation = generation;
+    record.checks.connection_key = Some(connection_key(&record));
+    record.checks.config_key = Some(scope_key(&record));
+    record.checks.tables_cache = None;
+    record.checks.source = Some(CheckState {
+        state: CheckStatus::Pending,
+        job_id: job_id.clone(),
+        wait_reason: None,
+        checked_at_ms: None,
+        result: None,
+        error: None,
+    });
+    record.checks.target = None;
+    record.mapping.confirmed = false;
+    record.updated_at_ms = now;
+    record.history_push(now, "group_discovery_started", None, Some(&job_id));
+    if let Err(reason) = submit_run(runtime, &record, &job_id, run) {
+        if let Some(check) = record.checks.source.as_mut() {
+            check.state = CheckStatus::Error;
+            check.checked_at_ms = Some(now);
+            check.error = Some(CheckError {
+                code: reason.clone(),
+                path: Some("/source/plugin".into()),
+                message: Some("无法提交整库发现作业。".into()),
+            });
+        }
+        store_record(store, &record).map_err(|_| store_error())?;
+        return Err(ApiError::failed(reason)
+            .path("/source/plugin")
+            .message("无法提交整库发现作业。"));
+    }
+    for _ in 0..4 {
+        if store_record(store, &record).is_ok() {
+            runtime.wake_sync_controller();
+            return attach_group_value(runtime, store, &record);
+        }
+        let Ok(Some(mut latest)) = load_record(store, &record.id) else {
+            break;
+        };
+        latest.checks = record.checks.clone();
+        latest.updated_at_ms = record.updated_at_ms;
+        record = latest;
+    }
+    Err(store_error())
+}
+
+fn resolve_group_discovery(
+    store: &Store,
+    record: &mut SyncRecord,
+    now: u64,
+) -> Result<bool, &'static str> {
+    if record.group_tables.as_deref() != Some(&[DISCOVER_ALL_TABLES.to_owned()]) {
+        return Ok(false);
+    }
+    let Some(check) = record.checks.source.as_ref() else {
+        return Ok(false);
+    };
+    if check.state != CheckStatus::Ok {
+        return Ok(false);
+    }
+    let discovery_job = check.job_id.clone();
+    let discovered: Vec<String> = check
+        .result
+        .as_ref()
+        .and_then(|result| result.get("tables"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            let mut names: Vec<String> = items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|name| valid_identifier_name(name) && !is_ledger_table_name(name))
+                .map(str::to_owned)
+                .collect();
+            names.sort();
+            names.dedup();
+            names
+        })
+        .unwrap_or_default();
+    if discovered.is_empty() {
+        return Ok(false);
+    }
+    if discovered.len() > MAX_GROUP_TABLES {
+        return Err("group_too_many_tables");
+    }
+    let mut children = Vec::with_capacity(discovered.len());
+    for (index, table) in discovered.iter().enumerate() {
+        let child_id = group_child_id(&record.id, index);
+        if load_record(store, &child_id)?.is_some() {
+            return Err("sync_group_corrupt");
+        }
+        let mut child = SyncRecord::new(&child_id, &record.created_by, now);
+        child.group_parent = Some(record.id.clone());
+        child.auto_placement = true;
+        child.worker_id = None;
+        child.name = format!("{} · {table}", record.name);
+        child.source = record.source.clone();
+        child.target = record.target.clone();
+        child.table = Some(table.clone());
+        child.mode = record.mode;
+        child.scheduling = record.scheduling.clone();
+        child.poll_interval_ms = record.poll_interval_ms;
+        child.mapping.confirmed = record.mapping.confirmed;
+        child.revision = 1;
+        child.history_push(
+            now,
+            "group_discovered",
+            Some(format!("整库发现成员 {table}")),
+            Some(discovery_job.as_str()),
+        );
+        children.push(child);
+    }
+    for child in &children {
+        store_record(store, child)?;
+    }
+    record.group_tables = Some(discovered.clone());
+    record.updated_at_ms = now;
+    record.history_push(
+        now,
+        "group_discovered",
+        Some(format!("整库发现 {} 张表", discovered.len())),
+        Some(discovery_job.as_str()),
+    );
+    Ok(true)
+}
+
+fn is_ledger_table_name(name: &str) -> bool {
+    name.starts_with("_flowra_sink_")
 }
 
 // ---------------------------------------------------------------------------
@@ -3914,7 +4095,13 @@ pub(crate) fn tick_until(
             break;
         }
         let changed = if record.group_tables.is_some() {
-            tick_group(store, &mut record, now)
+            if record.status == SyncStatus::Draft {
+                let polled = tick_checks(runtime, &mut record, now);
+                let resolved = resolve_group_discovery(store, &mut record, now).unwrap_or(false);
+                polled || resolved
+            } else {
+                tick_group(store, &mut record, now)
+            }
         } else {
             match record.status {
                 SyncStatus::Draft => tick_checks(runtime, &mut record, now),
@@ -4675,5 +4862,60 @@ mod tests {
             parent.runtime.last_error.as_ref().unwrap().code,
             "worker_lost"
         );
+    }
+
+    #[test]
+    fn wildcard_group_materializes_discovered_tables_as_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("discover.sqlite")).unwrap();
+        let runtime = test_runtime();
+        let saved = save(
+            &runtime,
+            &store,
+            "admin",
+            &json!({
+                "syncId": "discover-all",
+                "tables": ["*"],
+                "source": {"plugin": {"id": "org.example.src", "version": "1.0.0"}, "config": {"profile": "reader"}},
+                "target": {"plugin": {"id": "org.example.dst", "version": "1.0.0"}, "config": {"profile": "writer"}}
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["group"]["discovering"], true);
+        assert_eq!(saved["group"]["total"], 0);
+        assert_eq!(saved["members"].as_array().unwrap().len(), 0);
+
+        let mut parent = load_record(&store, "discover-all").unwrap().unwrap();
+        parent.checks.source = Some(CheckState {
+            state: CheckStatus::Ok,
+            job_id: "disc-1".into(),
+            wait_reason: None,
+            checked_at_ms: Some(20),
+            result: Some(json!({
+                "tables": ["zeta", "_flowra_sink_state", "alpha", "bad name", "orders"]
+            })),
+            error: None,
+        });
+        assert!(resolve_group_discovery(&store, &mut parent, 20).unwrap());
+        store_record(&store, &parent).unwrap();
+        let children = load_group_children(&store, &parent).unwrap();
+        let names: Vec<_> = children
+            .iter()
+            .filter_map(|child| child.table.clone())
+            .collect();
+        assert_eq!(names, vec!["alpha", "orders", "zeta"]);
+        assert_eq!(
+            parent.group_tables,
+            Some(vec![
+                "alpha".to_owned(),
+                "orders".to_owned(),
+                "zeta".to_owned()
+            ])
+        );
+        for (index, child) in children.iter().enumerate() {
+            assert_eq!(child.id, format!("discover-all.t{index}"));
+            assert_eq!(child.group_parent.as_deref(), Some("discover-all"));
+            assert!(child.auto_placement && child.worker_id.is_none());
+        }
     }
 }

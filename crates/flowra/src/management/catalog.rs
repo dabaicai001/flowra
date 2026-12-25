@@ -1160,7 +1160,7 @@ fn sync_save_schema() -> Value {
             "source":sync_endpoint_schema(),
             "target":sync_endpoint_schema(),
             "table":{"type":"string","description":"单表名（ASCII 标识符）；空串清空选择。"},
-            "tables":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string"},"description":"P07 多表同步：每表一个独立提交单元（独立检查点与目标账本），省略则保持单表模式；表集合保存后不可变。"},
+            "tables":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string"},"description":"P07 多表同步：每表一个独立提交单元（独立检查点与目标账本），省略则保持单表模式；表集合保存后不可变。传 [\"*\"] 表示由 syncs.test 先提交整库发现作业，发现后把当前基础表（最多 32 张、排除 _flowra_sink_*）物化为显式成员；不持续跟踪后续新表。"},
             "mode":{"type":"string","enum":["snapshot_only","full_and_incremental"],"description":"默认 full_and_incremental：先建立全量基线再持续按批次追增量；snapshot_only 写完基线后完成。"},
             "mapping":{"type":"object","additionalProperties":false,"properties":{"confirmed":{"type":"boolean"}},"required":["confirmed"],"description":"确认字段映射；表或连接变化及重新测试会清除确认。"},
             "scheduling":{"type":"object","description":"复用作业调度字段 pool/perUnit/priority/algorithm/timeoutMs；单表传 workerId 时 placement 固定为 required，多表任务按 placement（pool/节点名单/标签）动态选点与接管。"},

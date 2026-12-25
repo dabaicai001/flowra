@@ -17,11 +17,11 @@
     "fixtureCommand": "FLOWRA_P08_CONTROL=yes FLOWRA_P07_MULTI=yes FLOWRA_P06_BROWSER=no FLOWRA_P06_SOAK_SECONDS=0 FLOWRA_FIXTURE_SUMMARY=/root/p07-summary.json bash /root/test-delegated.sh p06"
   },
   "workspaceTests": {
-    "passed": 270,
+    "passed": 271,
     "failed": 0,
     "ignored": 44,
     "suites": 48,
-    "flowraLibPassed": 134,
+    "flowraLibPassed": 135,
     "flowraProcessesPassed": 52,
     "newProcessTest": "control::p08::management_api_is_bounded_and_the_sync_controller_is_independent",
     "fmt": "cargo fmt --all -- --check passed",
@@ -44,6 +44,23 @@
     "appliedSeq": 34,
     "restartRecovered": true,
     "latencySource": "source MySQL NOW(6) stored in row label and target BEFORE INSERT trigger timestamp; avoids Python polling overhead"
+  },
+  "repeatAfterWildcardDiscovery": {
+    "idleLatencyMs": [972.1, 1050.9, 1113.6, 1224.8, 1059.3, 1107.8, 1190.8, 1227.3, 1301.9, 1033.7, 1082.6, 1136.6, 1173.3, 1250.0, 1308.1],
+    "loadedLatencyMs": [1459.8, 1114.0, 1104.4, 1072.4, 1205.0, 1151.4, 1113.3, 1073.2, 1229.3, 1199.9, 1168.4, 1139.2, 1121.5, 1099.9, 1051.9],
+    "idleMeanMs": 1148.9,
+    "loadedMeanMs": 1153.6,
+    "idleMedianMs": 1136.6,
+    "loadedMedianMs": 1121.5,
+    "medianDeviationPercent": -1.33,
+    "loadedApiOk": 715,
+    "loadedApiBusy": 1,
+    "loadedApiTimeouts": 0,
+    "restartLatencyMs": 4025.8,
+    "rowsAfterRecovery": 34,
+    "appliedSeq": 34,
+    "restartRecovered": true,
+    "p07AndP06RegressionPassed": true
   },
   "p06Regression": {
     "recovered": true,
