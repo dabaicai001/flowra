@@ -1585,6 +1585,8 @@ fn summary_value(runtime: &Runtime, record: &SyncRecord) -> Value {
             "plugin": {"id": endpoint.plugin.id, "version": endpoint.plugin.version}
         })),
         "phase": progress["phase"],
+        "checkpointId": progress["checkpoint"]["checkpointId"],
+        "pendingOutput": progress["checkpoint"]["pendingOutput"].as_bool().unwrap_or(false),
         "appliedSeq": progress["applied"]["seq"],
         "appliedRows": progress["applied"]["rows"],
         "incrementalChanges": progress["incremental"]["changes"],
@@ -1919,17 +1921,24 @@ fn plugin_error_at(error: crate::plugin::PluginError, side: &str) -> ApiError {
     api
 }
 
-fn source_base_config(record: &SyncRecord) -> Value {
+fn source_base_config(record: &SyncRecord, native_source: bool) -> Value {
     let mut config = record
         .source
         .as_ref()
         .and_then(|endpoint| endpoint.config.as_object().cloned())
         .unwrap_or_default();
-    config.insert(
-        "table".into(),
-        json!(record.table.clone().unwrap_or_default()),
-    );
-    config.insert("cdc".into(), json!("start"));
+    let table = record.table.clone().unwrap_or_default();
+    // Without a selected table, `syncs.test` is a read-only table discovery
+    // probe. Native sources reject a CDC cursor request without a table, so
+    // their probe omits cdc; legacy process sources keep cdc=start because it
+    // also reports the full row-metadata preflight.
+    let cdc = if table.is_empty() && native_source {
+        ""
+    } else {
+        "start"
+    };
+    config.insert("cdc".into(), json!(cdc));
+    config.insert("table".into(), json!(table));
     config.insert("follow_seconds".into(), json!(0));
     Value::Object(config)
 }
@@ -2029,7 +2038,7 @@ pub(crate) fn test_connections(
     )?;
     let source_payload = RunPayload {
         operation: Some("discover".into()),
-        config: source_base_config(&record),
+        config: source_base_config(&record, src.manifest.native_source()),
         input: json!({}),
     };
     let source_run = runtime
@@ -2603,7 +2612,7 @@ fn build_source_submit(
         .clone()
         .ok_or_else(|| required_field("/source"))?;
     let config = if step == ActiveStep::SourceBase {
-        source_base_config(record)
+        source_base_config(record, false)
     } else {
         let cdc = record.runtime.source_handle.as_deref().ok_or_else(|| {
             ApiError::failed("sync_missing_source_handle")
@@ -3242,6 +3251,71 @@ mod tests {
             checkpoint::native_pair(&store, false, false),
             Ok(false)
         ));
+    }
+
+    #[test]
+    fn table_discovery_probe_does_not_request_a_cdc_cursor() {
+        let mut record = draft();
+        record.table = None;
+        let native_discovery = source_base_config(&record, true);
+        assert_eq!(native_discovery["table"], "");
+        assert_eq!(native_discovery["cdc"], "");
+        assert_eq!(native_discovery["follow_seconds"], 0);
+        let legacy_discovery = source_base_config(&record, false);
+        assert_eq!(legacy_discovery["table"], "");
+        assert_eq!(legacy_discovery["cdc"], "start");
+        record.table = Some("orders".into());
+        for native in [true, false] {
+            let base = source_base_config(&record, native);
+            assert_eq!(base["table"], "orders");
+            assert_eq!(base["cdc"], "start");
+        }
+    }
+
+    fn test_runtime() -> Runtime {
+        let (shutdown, _) = std::sync::mpsc::sync_channel(1);
+        Runtime {
+            role: crate::Role::Coordinator,
+            node_id: "test".into(),
+            control: None,
+            jobs: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            shutdown,
+            config_summary: json!({}),
+        }
+    }
+
+    #[test]
+    fn sync_summary_exposes_checkpoint_and_pending_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_shared(
+            crate::storage::test_support::memory_backend(),
+            Some(dir.path()),
+        )
+        .unwrap();
+        let runtime = test_runtime();
+        let mut record = native_record(&store);
+        let before = summary_value(&runtime, &record);
+        assert_eq!(before["checkpointId"], 0);
+        assert_eq!(before["pendingOutput"], false);
+        let decision = checkpoint::complete(
+            &store,
+            &mut record,
+            ActiveStep::SourceBase,
+            &snapshot(1),
+            101,
+        )
+        .unwrap();
+        store_transition(&store, &record, Some(decision.mutation)).unwrap();
+        let pending = summary_value(&runtime, &record);
+        assert_eq!(pending["checkpointId"], 1);
+        assert_eq!(pending["pendingOutput"], true);
+        assert_eq!(pending["phase"], "apply");
+        let ack = checkpoint::complete(&store, &mut record, ActiveStep::SinkBase, &receipt(1), 105)
+            .unwrap();
+        store_transition(&store, &record, Some(ack.mutation)).unwrap();
+        let applied = summary_value(&runtime, &record);
+        assert_eq!(applied["checkpointId"], 1);
+        assert_eq!(applied["pendingOutput"], false);
     }
 
     #[test]

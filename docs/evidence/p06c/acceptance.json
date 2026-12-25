@@ -1,0 +1,90 @@
+{
+  "task": "P06c",
+  "parent_task": "P06",
+  "parent_accepted": false,
+  "title": "Studio native Rust sync wizard, checkpoint visibility and pending-output retry",
+  "status": "local_development_scope_accepted_production_gates_pending",
+  "accepted": true,
+  "production_ready": false,
+  "acceptance_scope": "Local development scope only: the existing five-step Studio sync wizard pairs native Rust source/sink plugins by their native permissions (preferring a complete native pair by default), renders the manifests' dynamic forms, locates shared-storage configuration errors, exposes checkpoint status in sync list/detail, and on pending output hides/refuses calibration while retrying the original persisted decision through the page. The tableless read-only connection probe omits cdc only for native sources so table discovery works without changing legacy process-plugin preflight or base snapshots. One designated Worker, single-table sync, shared metadata/object storage, real TLS MySQL source/target, PostgreSQL/RustFS and Chromium. Not a production-readiness claim and not acceptance of parent P06.",
+  "branch": "codex/p06c-studio-native-sync",
+  "base_commit": "0b3c37c5e5c6ecceee9d666a554d99a87690cb8c",
+  "implementation_commit": "",
+  "report": "../p06c.md",
+  "delivered": [
+    "Studio sync plugin candidates now recognize both Rust native (rust-source-v1/rust-sink-v1) and historical process (python-source-v1/python-sink-v1) permission families from catalog summaries. New drafts prefer a complete native pair; target choices follow the selected source runtime, source family switches realign the target default and reset its dynamic config, and labels show the runtime. Existing syncs keep their pinned plugin versions.",
+    "Native plugin forms remain fully driven by catalog form.fields; the wizard hides only task-managed source fields table/cdc/follow_seconds. The confirmation step shows runtime and the task-pinned per-call plugin timeout.",
+    "shared_storage_required, mixed_sync_runtime and outputs_pending errors have actionable page hints; the shared-storage hint names storage.metadata/storage.objects and restart before retesting, without probing or changing Coordinator configuration.",
+    "resources list sync summaries add checkpointId and pendingOutput; Studio list cards show a pending-output badge. The detail page adds a checkpoint card with runId, checkpoint id, plan digest, manifest digest and confirmed/pending/none/disabled state, patched in place by polling when state is unchanged.",
+    "Failed tasks with pendingOutput show the pending explanation and 'retry the original decision' (syncs.resume); header and diagnostic quick calibration actions are hidden and openSyncCalibration refuses with outputs_pending. Read-only identities see the checkpoint information without retry or calibration actions.",
+    "Tableless syncs.test no longer requests cdc=start for native sources (source_base_config is runtime-aware); legacy process sources keep cdc=start so their full row-metadata/checksum preflight is unchanged; base snapshots with a selected table still use cdc=start.",
+    "scripts/test_p06_sync.py with FLOWRA_P06_BROWSER=yes drives studio-e2e/p06.mjs in two phases against real services; CI p06 installs Node 22 and Playwright Chromium. docs/ai-coverage.json adds the P06c readable sync.checkpoint entry and P06c action mappings (66 readables / 43 actions)."
+  ],
+  "local_runs": {
+    "windows_workspace": {
+      "command": "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace",
+      "cargo_build_jobs": 2,
+      "fmt": "passed",
+      "clippy_strict": "passed",
+      "passed": 261,
+      "failed": 0,
+      "ignored": 43,
+      "ignored_note": "Environment-gated real-service/opt-in tests plus one pre-existing ignored SDK doctest.",
+      "process_integration_tests_passed": 51
+    },
+    "unit_tests_added": [
+      "management::sync::tests::sync_summary_exposes_checkpoint_and_pending_output",
+      "management::sync::tests::table_discovery_probe_does_not_request_a_cdc_cursor"
+    ],
+    "wsl_release_real_services_browser": {
+      "fixture": "scripts/test_p06_sync.py with FLOWRA_P06_BROWSER=yes via a delegated cgroup v2 systemd unit (release binaries, FLOWRA_P05_SKIP_BUILD=1)",
+      "environment": "WSL2 Ubuntu, Rust 1.100.1 release binaries, 1 Coordinator, 1 Worker, 1 flowra-studio development proxy, dedicated cgroup v2 subtree, two MySQL 8.0.46 TLS instances, PostgreSQL 16 metadata, RustFS objects, disposable synthetic data and credentials; Chromium 159 driven by Playwright from the host test harness",
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 3,
+        "rows": 3,
+        "changes": 4,
+        "timeoutMs": 1500,
+        "timeoutCode": "sink_timeout",
+        "timeoutCheckpointId": 1,
+        "timeoutRetried": true,
+        "browser": true
+      },
+      "browser_phases": [
+        "create: five-step native wizard, dynamic required/profile fields, table discovery, mapping confirmation, task-pinned summary, start, base seq 1, pause at boundary, checkpoint card shows matching checkpoint id, confirmed output, run id and 64-hex manifest digest, calibrate action visible, 1440px and 390x844 viewport checks pass.",
+        "pending: reopen failed task after target trigger rejects incremental key 777; pending notice, checkpoint +1, confirm pending badge, target_database_error, no header/diagnostic calibration, retry original decision visible; fixture drops trigger once pending state is visible; UI retries until applied seq advances; pending clears, calibrate returns, source/target ui_orders equal (1 one, 2 two, 777 retry), latest sink ledger seq/count/distinct handles/max seq equal checkpointId."
+      ],
+      "screenshots": [
+        "docs/evidence/p06c/paused-dashboard.png",
+        "docs/evidence/p06c/pending-output.png",
+        "docs/evidence/p06c/recovered-dashboard.png"
+      ],
+      "note": "Checkpoint counts vary with empty-poll grouping; assertions use actual ids and ledger rows. P06a/P06b recovery and timeout scenarios ran in the same fixture and passed."
+    },
+    "f13_legacy_browser_regression": {
+      "command": "F13 fixture with FLOWRA_DISPOSABLE_MYSQL=yes FLOWRA_F13_BROWSER=yes, real two MySQL 8.0 containers and Chromium",
+      "result": "F13 browser OK; F13 OK 18 checks: wizard, progress/lag, pause/resume, calibration, diagnostics",
+      "note": "Ran against the current WSL release binaries after the runtime-aware tableless probe fix; this verifies the historical process-plugin default selection, preflight rowMetadata/checksum and calibration page still work."
+    }
+  },
+  "remote_ci": {},
+  "acceptance_record_ci": {},
+  "requirements_mapping": {
+    "R16": "The page keeps using the existing management identity, permissions, idempotency and audit path through flowra-studio; read-only users can inspect checkpoint state but receive no retry or calibration actions. No new credential or permission shortcut is introduced.",
+    "P06 page/CLI consistency": "Studio now exposes the native Rust single-table workflow, checkpoint state and pending-output retry that P06a/P06b provided via management API/CLI, using the same fields and actions; page states and server records agree in the real-browser fixture.",
+    "Discovery probe": "Only the tableless read-only syncs.test probe for native sources omits cdc; legacy plugin preflight and the base snapshot cdc=start remain unchanged, so no position or exactly-once boundary changes."
+  },
+  "not_verified_or_open_gates": [
+    "Parent P06 is not accepted: Worker-side generation isolation, cross-batch resident sessions, automatic snapshot segmentation, more process-fault points (mid-snapshot, before barrier, DDL interruption), multi-input/stateful operator recovery and real multi-host/failover remain open.",
+    "The Studio fixture has one runtime family installed at a time (native in the P06 fixture, legacy in the F13 fixture); cross-family catalog switching/auto-realignment and the shared_storage_required hint branch were not exercised against a second non-shared Coordinator in a real browser. Their logic is covered by code inspection only.",
+    "Only a single local WSL2 host with loopback disposable services is verified; this is not multi-host or production validation. No performance benchmark or >=72-hour soak for this chain; P05 numbers are not reused as P06c performance results.",
+    "The public-document and browser evidence does not add a new shared-storage schema, object format, protocol version or end-to-end exactly-once claim. Retention/GC of handles, objects, ledgers and checkpoints remains P10-P12.",
+    "F14 remains paused; no production release authorization."
+  ],
+  "rollback": [
+    "Stop new dispatch; replace Studio/Coordinator binaries with the previous compatible build. Existing sync records, checkpoint decisions, handles, target tables and ledgers stay intact; older Studio ignores the additive checkpointId/pendingOutput summary fields.",
+    "If the new page path fails, keep the persisted decision and target ledger; use syncs.diagnose and syncs.resume (API/CLI) to retry the same original batch after repair. Never calibrate around pendingOutput, undo committed external writes, or fall back to the historical Python connectors as a production path.",
+    "If the runtime-aware discovery change is reverted, native sources again fail the tableless Studio connection test with table_required /config/table; legacy preflight and base snapshots are otherwise unchanged. Any protocol/storage rollback must keep the existing shared checkpoint fences."
+  ]
+}
