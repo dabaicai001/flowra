@@ -11,6 +11,12 @@
       "label": "目标结构变化策略（block 阻止，additive 允许兼容新增列自动应用）",
       "component": "text",
       "default": "block"
+    },
+    {
+      "key": "ledger_retention_batches",
+      "label": "目标账本保留批次数（0 保留全部；正数在同一提交事务内裁剪已确认旧批次）",
+      "component": "number",
+      "default": 0
     }
   ]
 }

@@ -1,0 +1,165 @@
+{
+  "task": "P06f",
+  "parent_task": "P06",
+  "title": "P06 fault matrix, DDL interruption recovery, 10-minute sustained sync and parent closure",
+  "base_commit": "c58d98b",
+  "branch": "codex/p06e-target-fencing",
+  "report": "../../p06f.md",
+  "risks": ["R07", "R08", "R10", "R16"],
+  "accepted": true,
+  "parent_accepted": true,
+  "acceptance_scope": "P06 single-table stateless native sync production path: shared checkpoint decisions/output confirmation, Worker and target fencing, Studio/CLI, snapshot-kill and DDL recovery, and the user-approved 10-minute real-service sustained sync with injected Coordinator and target faults. This is not whole-product production certification; real multi-host/HA/GC/observability and release authorization remain P07/P09-P12 and the >=72h unified soak is deferred to F24 by explicit user decision.",
+  "production_ready": false,
+  "production_path_ready": true,
+  "production_ready_note": "No claim of completed >=72h stability or true multi-host production validation; P06 production path is ready for production-mode deployment review, while release remains blocked by P12/F24 and authorization.",
+  "policy_change": {
+    "date": "2026-12-25",
+    "user_decision": "P06 and current remediation long-run gate uses 10 minutes of real-service sustained sync plus fault recovery; the >=72-hour validation is deferred to F24 unified validation.",
+    "applies_to": ["AGENTS.md", "docs/development-plan.md", "docs/p00.md", "README.md", "README.en.md", "docs/roadmap.md", "docs/architecture.md", "docs/streaming-cdc.md"]
+  },
+  "delivered": [
+    "connectors/mysql-sink-rust/schema.json exposes ledger_retention_batches as an optional numeric form field (default 0) and plugin manifest/version becomes org.flowra.mysql.sink@1.0.2; Studio default and confirmation summary expect 1.0.2.",
+    "scripts/test_p06_sync.py blocks a 120,000-row source snapshot with a real MySQL WRITE lock, SIGKILLs the Coordinator before any checkpoint decision, restarts and verifies exact target aggregate and one-batch ledger.",
+    "scripts/test_p06_sync.py injects source DDL (ALTER TABLE ADD COLUMN extra) during incremental sync, verifies schema_changed failure writes nothing to target, then adds the compatible target column, previews calibration with a bound one-time token, confirms it, and verifies rebase recovery and row equality.",
+    "scripts/test_p06_sync.py runs a configurable sustained sync (CI and default 600 seconds; local smoke may set 0) with fixed-cadence source transactions, two Coordinator SIGKILL/restarts and one target trigger failure/pending-output retry, asserts exact applied change count, source/target row equality, ledger retention <=32 with max seq == applied seq, and bounded Worker peak RSS.",
+    "CI p06 job passes FLOWRA_P06_SOAK_SECONDS=600 so the 10-minute gate runs with Chromium regression.",
+    "Documentation separates P06 production-path closure from whole-product production readiness, records 10 minutes replacing 72 hours for current gate, moves >=72h to F24, and keeps P06 parent acceptance scoped to single-table sync."
+  ],
+  "local_runs": {
+    "windows_workspace": {
+      "status": "passed",
+      "command": "cargo fmt --all -- --check; cargo clippy --locked --workspace --all-targets -- -D warnings; cargo test --locked --workspace (CARGO_BUILD_JOBS=1, RUST_TEST_THREADS=1)",
+      "passed": 267,
+      "failed": 0,
+      "ignored": 44,
+      "process_tests_passed": 51
+    },
+    "wsl_p06_soak_600": {
+      "command": "FLOWRA_P06_SOAK_SECONDS=600 FLOWRA_P06_BROWSER=no bash scripts/test-delegated.sh p06",
+      "elapsed_seconds": 697.206,
+      "exit_code": 0,
+      "fixture_services": "1 Coordinator, 1 Worker, dedicated cgroup v2, two MySQL 8.0.46 TLS instances, PostgreSQL 16, RustFS, release Rust binaries",
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 3,
+        "rows": 3,
+        "changes": 4,
+        "timeoutMs": 1500,
+        "timeoutCode": "sink_timeout",
+        "timeoutCheckpointId": 1,
+        "timeoutRetried": true,
+        "staleAssignmentRejected": true,
+        "leaseRecovered": true,
+        "targetFenceRejected": true,
+        "fenceGenerationAdvanced": true,
+        "snapshotKillRecovered": true,
+        "ddlRecovered": true,
+        "soak": {
+          "enabled": true,
+          "seconds": 600,
+          "iterations": 1799,
+          "expectedChanges": 7116,
+          "appliedChanges": 7116,
+          "coordinatorKills": 2,
+          "targetFaults": 1,
+          "ledgerBatches": 32,
+          "ledgerMaxSeq": 210,
+          "appliedSeq": 210,
+          "workerPeakRssKiB": 71792,
+          "workerPeakRssLimitKiB": 786432
+        },
+        "browser": false
+      },
+      "assertions": {
+        "snapshot_kill": "source_base active with applied.seq=0, Coordinator SIGKILLed under held WRITE lock, restarted, completed; target COUNT=120000, SUM(id)=7200060000, ledger count/max seq=1/1, pendingOutput=false",
+        "ddl": "incremental source failed schema_changed; target extra column absent and original rows unchanged; target column added; dry-run + confirm token calibration generation 2; source/target id,label,extra rows equal and pendingOutput=false",
+        "sustained": "600 s wall window, 1799 fixed-cadence transactions, 7116/7116 incremental changes applied, 2 Coordinator kills and 1 target fault recovered, target ledger retained 32 batches with max seq 210 == applied seq 210, Worker peak RSS 71792 KiB < 786432 KiB"
+      },
+      "boundary": "Single WSL2 host disposable loopback TLS fixture; Rust data path; no Python connectors; not true multi-host and not a >=72h soak."
+    },
+    "wsl_p06_browser_soak0": {
+      "command": "FLOWRA_P06_SOAK_SECONDS=0 FLOWRA_P06_BROWSER=yes bash scripts/test-delegated.sh p06",
+      "elapsed_seconds": 110.62,
+      "exit_code": 0,
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "snapshotKillRecovered": true,
+        "ddlRecovered": true,
+        "targetFenceRejected": true,
+        "browser": true,
+        "soak": {"enabled": false, "seconds": 0}
+      },
+      "browser_markers": ["P06 browser create OK", "P06 browser pending retry OK"],
+      "purpose": "verify Studio wizard/target plugin 1.0.2/new optional numeric field and pending-output retry in Chromium"
+    }
+  },
+  "remote_ci": {
+    "run": 51754139025,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51754139025",
+    "event": "push",
+    "head": "c9da066e93073a8d82de5db66e6e945e04d406da",
+    "status": "completed",
+    "conclusion": "success",
+    "attempt": 2,
+    "jobs_total": 10,
+    "jobs_passed": 10,
+    "jobs": [
+      "check (windows-latest)",
+      "check (ubuntu-latest)",
+      "studio",
+      "security",
+      "storage",
+      "storage-backends",
+      "p02b",
+      "p04",
+      "p05",
+      "p06"
+    ],
+    "p06_job_result": {
+      "recovered": true,
+      "retried": true,
+      "snapshotKillRecovered": true,
+      "ddlRecovered": true,
+      "targetFenceRejected": true,
+      "browser": true,
+      "soak": {
+        "enabled": true,
+        "seconds": 600,
+        "iterations": 1897,
+        "expectedChanges": 7508,
+        "appliedChanges": 7508,
+        "coordinatorKills": 2,
+        "targetFaults": 1,
+        "ledgerBatches": 32,
+        "ledgerMaxSeq": 229,
+        "appliedSeq": 229,
+        "workerPeakRssKiB": 71976
+      },
+      "browser_markers": ["P06 browser create OK", "P06 browser pending retry OK"]
+    },
+    "attempt_1": {
+      "conclusion": "failure",
+      "failed_job": "security",
+      "failed_step": "MySQL 8 TLS custom CA and credential rotation",
+      "error": "docker exec mysql client could not connect through /var/run/mysqld/mysqld.sock (ERROR 2002); disposable MySQL container not ready",
+      "assessment": "Startup race in existing P03 MySQL TLS fixture, unrelated to P06f files; all other nine jobs including p06 10-minute soak and Chromium passed on attempt 1.",
+      "resolution": "Reran failed job on same commit (gh run rerun --failed); security passed and run attempt 2 completed 10/10 success. No assertion removed, no retry threshold relaxed in repository code."
+    }
+  },
+  "not_verified_or_open_gates": [
+    "True multi-host deployment, network partitions, MySQL/PostgreSQL/RustFS failover and RTO/RPO are P09/P11/P12 work; this run used one WSL2 host with disposable loopback services.",
+    ">=72-hour connected stability is explicitly deferred to F24 unified validation by user decision and was not executed or represented as complete.",
+    "Generic multi-input/stateful operator execution and cross-batch resident native sessions/automatic segmentation are not implemented in this P06 single-table sync path; they remain follow-up runtime/performance scope (P07/P08/P01b and subsequent milestones).",
+    "No performance baseline (throughput/P50/P95/P99/CPU/in-flight bytes/scale-out efficiency) was measured in P06f; only functional correctness, bounded target ledger, change equality and bounded Worker RSS were asserted.",
+    "P10 full lifecycle GC/archival/quotas for source objects, snapshots, binlog shards and checkpoint history and P11 observability/backup runbooks remain open.",
+    "No production release authorization is granted; F14 remains paused under P00 pending P01-P11/P12 and F24 gates."
+  ],
+  "rollback": [
+    "Stop dispatch, drain in-flight jobs and back up shared records/objects plus target tables and _flowra_sink_* ledgers before switching binaries.",
+    "The new optional ledger_retention_batches form field defaults to 0 and does not change existing records; old pinned 1.0.0/1.0.1 target artifacts remain runnable by digest and are not silently upgraded.",
+    "If a config sets ledger_retention_batches, do not reduce it below the recovery window needed by active parent handles; retained target ledger rows are the recovery audit and must not be manually deleted to bypass errors.",
+    "Rollback binaries while keeping _flowra_sink_fences and _flowra_sink_* tables inert; never roll back committed external target writes or bypass pending-output decisions with calibration."
+  ]
+}

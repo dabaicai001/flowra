@@ -1,6 +1,6 @@
 # 流计算与 CDC 一致性设计
 
-[P06d](p06d.md) 增加原生调用前的代次核验。Worker 只读复用 F09 待确认输出校验，只有 Coordinator 可以写入确认。失租中断后保留原提交决议和批次，恢复时读取目标账本。[P06e](p06e.md) 进一步把 (generation, attempt) 栅栏放进目标 MySQL 的 `apply`/`rebase` 事务：较新令牌 claim 后旧令牌不能写入，目标账本与栅栏同库持久。检查与目标 claim 之间仍需依赖 Worker 终止/租约与目标幂等账本协调，跨主机故障、DDL 中断与 ≥72 小时长稳未验收，不能据此声明生产精确一次。
+[P06d](p06d.md) 增加原生调用前的代次核验。Worker 只读复用 F09 待确认输出校验，只有 Coordinator 可以写入确认。失租中断后保留原提交决议和批次，恢复时读取目标账本。[P06e](p06e.md) 进一步把 (generation, attempt) 栅栏放进目标 MySQL 的 `apply`/`rebase` 事务：较新令牌 claim 后旧令牌不能写入，目标账本与栅栏同库持久。检查与目标 claim 之间仍需依赖 Worker 终止/租约与目标幂等账本协调，跨主机故障、DDL 中断与长稳未完成前不能据此声明生产精确一次。[P06f](p06f.md) 增加源快照中 Coordinator 强杀、源 DDL 后校准恢复、快照/增量持续同步与 10 分钟故障注入证据；≥72 小时全产品长稳按用户决定移交 F24，不在 P06 声称完成。
 
 [架构](architecture.md) · [插件](plugins.md) · [路线图](roadmap.md)
 
