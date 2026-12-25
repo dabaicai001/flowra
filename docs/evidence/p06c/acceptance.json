@@ -9,7 +9,7 @@
   "acceptance_scope": "Local development scope only: the existing five-step Studio sync wizard pairs native Rust source/sink plugins by their native permissions (preferring a complete native pair by default), renders the manifests' dynamic forms, locates shared-storage configuration errors, exposes checkpoint status in sync list/detail, and on pending output hides/refuses calibration while retrying the original persisted decision through the page. The tableless read-only connection probe omits cdc only for native sources so table discovery works without changing legacy process-plugin preflight or base snapshots. One designated Worker, single-table sync, shared metadata/object storage, real TLS MySQL source/target, PostgreSQL/RustFS and Chromium. Not a production-readiness claim and not acceptance of parent P06.",
   "branch": "codex/p06c-studio-native-sync",
   "base_commit": "0b3c37c5e5c6ecceee9d666a554d99a87690cb8c",
-  "implementation_commit": "",
+  "implementation_commit": "69e3ee61e4cb56b26aa6cb0f8b884f28524f92a6",
   "report": "../p06c.md",
   "delivered": [
     "Studio sync plugin candidates now recognize both Rust native (rust-source-v1/rust-sink-v1) and historical process (python-source-v1/python-sink-v1) permission families from catalog summaries. New drafts prefer a complete native pair; target choices follow the selected source runtime, source family switches realign the target default and reset its dynamic config, and labels show the runtime. Existing syncs keep their pinned plugin versions.",
@@ -68,8 +68,65 @@
       "note": "Ran against the current WSL release binaries after the runtime-aware tableless probe fix; this verifies the historical process-plugin default selection, preflight rowMetadata/checksum and calibration page still work."
     }
   },
-  "remote_ci": {},
-  "acceptance_record_ci": {},
+  "remote_ci": {
+    "run": 51727039574,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51727039574",
+    "event": "push",
+    "head": "69e3ee61e4cb56b26aa6cb0f8b884f28524f92a6",
+    "status": "completed",
+    "conclusion": "success",
+    "attempt": 2,
+    "jobs_total": 10,
+    "jobs_passed": 10,
+    "jobs": [
+      "check (windows-latest)",
+      "check (ubuntu-latest)",
+      "studio",
+      "security",
+      "storage",
+      "storage-backends",
+      "p02b",
+      "p04",
+      "p05",
+      "p06"
+    ],
+    "windows_check": {
+      "passed": 261,
+      "failed": 0,
+      "ignored": 43,
+      "note": "Attempt 2 matches the local workspace run."
+    },
+    "p06_job": {
+      "runner": "ubuntu-24.04",
+      "command": "delegated scripts/test-delegated.sh p06 with release binaries and FLOWRA_P06_BROWSER=yes after installing Node 22 and Playwright Chromium",
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 3,
+        "rows": 3,
+        "changes": 4,
+        "timeoutMs": 1500,
+        "timeoutCode": "sink_timeout",
+        "timeoutCheckpointId": 1,
+        "timeoutRetried": true,
+        "browser": true
+      },
+      "conclusion": "success",
+      "browser_markers": [
+        "P06 browser create OK",
+        "P06 browser pending retry OK"
+      ],
+      "note": "Functional local-development fixture only; no performance or soak claim."
+    },
+    "attempt_1": {
+      "conclusion": "failure",
+      "failed_job": "check (windows-latest)",
+      "failed_test": "control::dispatch::restart_preserves_identity_and_fences_old_assignments (crates/flowra/tests/control/dispatch.rs:180, generation left 4 vs right 3)",
+      "process_tests": "50 passed; 1 failed",
+      "assessment": "Pre-existing timing-sensitive Windows process-fixture failure under parallel load, unrelated to P06c sync/Studio/discovery changes; the same test passed on attempt 2 and on the PR run of the same commit. The failure path does not touch sync.rs, studio/app.js, or the new tests.",
+      "resolution": "Reran the failed job on the same commit (attempt 2); all ten jobs passed. No assertion removed, no test skipped, no timeout relaxed."
+    }
+  },
   "requirements_mapping": {
     "R16": "The page keeps using the existing management identity, permissions, idempotency and audit path through flowra-studio; read-only users can inspect checkpoint state but receive no retry or calibration actions. No new credential or permission shortcut is introduced.",
     "P06 page/CLI consistency": "Studio now exposes the native Rust single-table workflow, checkpoint state and pending-output retry that P06a/P06b provided via management API/CLI, using the same fields and actions; page states and server records agree in the real-browser fixture.",
@@ -86,5 +143,40 @@
     "Stop new dispatch; replace Studio/Coordinator binaries with the previous compatible build. Existing sync records, checkpoint decisions, handles, target tables and ledgers stay intact; older Studio ignores the additive checkpointId/pendingOutput summary fields.",
     "If the new page path fails, keep the persisted decision and target ledger; use syncs.diagnose and syncs.resume (API/CLI) to retry the same original batch after repair. Never calibrate around pendingOutput, undo committed external writes, or fall back to the historical Python connectors as a production path.",
     "If the runtime-aware discovery change is reverted, native sources again fail the tableless Studio connection test with table_required /config/table; legacy preflight and base snapshots are otherwise unchanged. Any protocol/storage rollback must keep the existing shared checkpoint fences."
-  ]
+  ],
+  "pull_request_run": {
+    "run": 51727110431,
+    "url": "https://github.com/dabaicai001/flowra/actions/runs/51727110431",
+    "event": "pull_request",
+    "head": "69e3ee61e4cb56b26aa6cb0f8b884f28524f92a6",
+    "status": "completed",
+    "conclusion": "success",
+    "attempt": 1,
+    "jobs_total": 10,
+    "jobs_passed": 10,
+    "windows_check": {
+      "passed": 261,
+      "failed": 0,
+      "ignored": 43
+    },
+    "p06_job": {
+      "conclusion": "success",
+      "result": {
+        "recovered": true,
+        "retried": true,
+        "checkpoints": 3,
+        "rows": 3,
+        "changes": 4,
+        "timeoutMs": 1500,
+        "timeoutCode": "sink_timeout",
+        "timeoutCheckpointId": 1,
+        "timeoutRetried": true,
+        "browser": true
+      },
+      "browser_markers": [
+        "P06 browser create OK",
+        "P06 browser pending retry OK"
+      ]
+    }
+  }
 }
