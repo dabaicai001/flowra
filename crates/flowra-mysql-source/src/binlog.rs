@@ -3,8 +3,8 @@
 //!
 //! The connector keeps a strict byte-accounting rule: every event must start
 //! exactly where the previous event ended, in the requested file/range, with
-//! a valid CRC32 checksum. A gap, purged log, EOF or unknown statement event
-//! stops the batch explicitly. No partial transaction is ever exposed.
+//! a valid CRC32 checksum. Only a clean early EOF at a transaction boundary
+//! permits a single verified reopen. No partial transaction is ever exposed.
 
 use std::collections::HashMap;
 
@@ -73,6 +73,42 @@ struct Range {
     file: String,
     start: u64,
     end: u64,
+}
+
+fn dump_error(error: mysql_async::Error) -> PluginError {
+    // Driver diagnostics can include raw packets. Expose only the error code.
+    err(&mysql_error(error).code)
+}
+
+async fn open_dump(
+    pool: &Pool,
+    range: &Range,
+    offset: u64,
+    resume: Option<&mut Conn>,
+) -> Result<mysql_async::BinlogStream, PluginError> {
+    let mut connection = pool.get_conn().await.map_err(mysql_error)?;
+    if let Some(control) = resume {
+        // A non-blocking dump can signal EOF while the source is advancing.
+        // Recheck the catalog on the actual replacement session. Never follow
+        // a different server or move the requested high watermark.
+        let uuid = |row: Option<String>| row.ok_or_else(|| err("source_identity_mismatch"));
+        let query = "SELECT @@server_uuid";
+        let original = uuid(control.query_first(query).await.map_err(mysql_error)?)?;
+        let current = uuid(connection.query_first(query).await.map_err(mysql_error)?)?;
+        if original != current || original.is_empty() {
+            return Err(err("source_identity_mismatch"));
+        }
+        let low = BinlogPosition::plain(&range.file, offset);
+        let high = BinlogPosition::plain(&range.file, range.end);
+        log_ranges(&mut connection, &low, &high, 1).await?;
+    }
+    let request = mysql_async::BinlogStreamRequest::new(0)
+        .with_filename(range.file.as_bytes())
+        .with_pos(offset);
+    connection
+        .get_binlog_stream(request)
+        .await
+        .map_err(dump_error)
 }
 
 #[derive(Default)]
@@ -392,21 +428,8 @@ pub(crate) async fn replay_window(
             last_position = BinlogPosition::plain(range.file, range.end);
             continue;
         }
-        let connection = pool.get_conn().await.map_err(mysql_error)?;
-        let request = mysql_async::BinlogStreamRequest::new(0)
-            .with_filename(range.file.as_bytes())
-            .with_pos(range.start);
-        let mut stream = connection
-            .get_binlog_stream(request)
-            .await
-            .map_err(|error| {
-                let mapped = mysql_error(error);
-                if mapped.code == "mysql_error" {
-                    position_error("binlog_gap")
-                } else {
-                    mapped
-                }
-            })?;
+        let mut stream = open_dump(pool, &range, range.start, None).await?;
+        let mut reopened = false;
         let mut expected = range.start;
         let mut current_file = range.file.clone();
         let mut tables: HashMap<u64, mysql_async::binlog::events::TableMapEvent<'static>> =
@@ -414,19 +437,23 @@ pub(crate) async fn replay_window(
 
         loop {
             let Some(item) = stream.next().await else {
-                if expected != range.end {
-                    return Err(position_error("binlog_gap"));
+                if expected == range.end {
+                    break;
                 }
-                break;
+                if reopened || state.in_tx || state.pending_gtid || current_file != range.file {
+                    return Err(PluginError::detail(
+                        "binlog_gap",
+                        None,
+                        format!("early EOF at {expected}, expected end {}", range.end),
+                    ));
+                }
+                stream.close().await.map_err(dump_error)?;
+                stream = open_dump(pool, &range, expected, Some(&mut control)).await?;
+                reopened = true;
+                tables.clear();
+                continue;
             };
-            let event = item.map_err(|error| {
-                let mapped = mysql_error(error);
-                if mapped.code == "mysql_error" {
-                    position_error("binlog_gap")
-                } else {
-                    mapped
-                }
-            })?;
+            let event = item.map_err(dump_error)?;
             if let Some(max_event) =
                 (limits.max_binlog_event_bytes > 0).then_some(limits.max_binlog_event_bytes)
                 && event.header().event_size() as usize > max_event
@@ -720,7 +747,7 @@ pub(crate) async fn replay_window(
                                 && committed_changes >= limits.binlog_batch_changes)
                     {
                         target_reached = true;
-                        break 'ranges;
+                        break;
                     }
                     if log_pos == range.end {
                         break;
@@ -745,15 +772,17 @@ pub(crate) async fn replay_window(
                 break;
             }
         }
-        if expected != range.end && !target_reached {
+        // A dump may still have unread packets. Never recycle it as a SQL session.
+        stream.close().await.map_err(dump_error)?;
+        if target_reached {
+            break 'ranges;
+        }
+        if expected != range.end {
             return Err(position_error("binlog_gap"));
         }
-        if !target_reached {
-            last_position = BinlogPosition::plain(range.file, range.end);
-        }
+        last_position = BinlogPosition::plain(range.file, range.end);
     }
 
-    let _ = target_reached;
     if state.in_tx || state.pending_gtid {
         return Err(err("incomplete_transaction"));
     }

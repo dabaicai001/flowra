@@ -25,6 +25,8 @@ pub(crate) struct Config {
     #[serde(default, deserialize_with = "explicit_value")]
     pub max_pending: Option<usize>,
     #[serde(default, deserialize_with = "explicit_value")]
+    pub coordinator_lease_ms: Option<u64>,
+    #[serde(default, deserialize_with = "explicit_value")]
     pub control: Option<Settings>,
     #[serde(default, deserialize_with = "explicit_value")]
     pub management: Option<crate::management::Settings>,
@@ -53,6 +55,34 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 impl Config {
+    /// Do not advertise standby readiness or contend for the lease until
+    /// local credentials are usable. Repeat after waiting for a new term.
+    pub(crate) fn preflight_candidate(&self) -> Result<(), String> {
+        if self.role != Role::Coordinator
+            || !self
+                .storage
+                .as_ref()
+                .is_some_and(|s| s.metadata.backend == crate::storage::MetadataBackend::Postgres)
+        {
+            return Ok(());
+        }
+        if let Some(control) = &self.control {
+            control.preflight(&self.base, &self.node_id, self.mode)?;
+        }
+        if let Some(api) = &self.management {
+            api.load_token_materials(&self.base)?;
+            if let Some(tls) = &api.tls {
+                crate::transport::root_store(&self.base.join(&tls.ca))?;
+                crate::transport::server_config(
+                    &self.base.join(&tls.certificate),
+                    &self.base.join(&tls.key),
+                    None,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn load(role: Role, path: Option<&Path>) -> Result<Self, String> {
         let mut config = match path {
             Some(path) => Self::read(File::open(path).map_err(|e| format!("open config: {e}"))?)?,
@@ -65,6 +95,7 @@ impl Config {
                 .into(),
                 mode: Mode::default(),
                 max_pending: None,
+                coordinator_lease_ms: None,
                 control: None,
                 management: None,
                 storage: None,
@@ -84,6 +115,17 @@ impl Config {
         }
         if let Some(management) = &config.management {
             management.validate(config.mode)?;
+        }
+        if let Some(ms) = config.coordinator_lease_ms
+            && (role != Role::Coordinator
+                || !(6000..=15000).contains(&ms)
+                || !config.storage.as_ref().is_some_and(|s| {
+                    s.metadata.backend == crate::storage::MetadataBackend::Postgres
+                }))
+        {
+            return Err(
+                "coordinator_lease_ms requires PostgreSQL Coordinator and 6000..=15000".into(),
+            );
         }
         match role {
             Role::Coordinator => {

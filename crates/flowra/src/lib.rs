@@ -5,6 +5,7 @@ mod config;
 mod console;
 mod control;
 mod dispatch;
+mod leadership;
 mod management;
 pub mod output;
 pub mod plan;
@@ -110,6 +111,16 @@ fn start(role: Role) -> Result<(), String> {
     let Some((mut config, console)) = options(role)? else {
         return Ok(());
     };
+    let (tx, rx) = mpsc::sync_channel(32);
+    let signal = tx.clone();
+    let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = stopping.clone();
+    ctrlc::set_handler(move || {
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let _ = signal.send(Command::Stop("signal"));
+    })
+    .map_err(|e| format!("install signal handler: {e}"))?;
+    config.preflight_candidate()?;
     let shared = config
         .storage
         .as_ref()
@@ -119,10 +130,16 @@ fn start(role: Role) -> Result<(), String> {
                 &config.base,
                 config.mode,
                 config.management.as_ref(),
+                (role == Role::Coordinator).then_some(leadership::Candidate {
+                    node: &config.node_id,
+                    ttl_ms: config.coordinator_lease_ms.unwrap_or(9000),
+                    stopping: &stopping,
+                }),
             )
             .map(Arc::new)
         })
         .transpose()?;
+    config.preflight_candidate()?;
     let jobs = Arc::new(Mutex::new(config.max_pending.map(PendingJobs::new)));
     let control = config
         .control
@@ -140,12 +157,6 @@ fn start(role: Role) -> Result<(), String> {
         })
         .transpose()?
         .map(Arc::new);
-    let (tx, rx) = mpsc::sync_channel(32);
-    let signal = tx.clone();
-    ctrlc::set_handler(move || {
-        let _ = signal.send(Command::Stop("signal"));
-    })
-    .map_err(|e| format!("install signal handler: {e}"))?;
     if console {
         let console_tx = tx.clone();
         std::thread::Builder::new()
@@ -153,12 +164,15 @@ fn start(role: Role) -> Result<(), String> {
             .spawn(move || console::listen(console_tx))
             .map_err(|e| format!("start console: {e}"))?;
     }
-    let summary = config_summary(
+    let mut summary = config_summary(
         role,
         &config,
         control.is_some(),
         control.as_ref().is_some_and(|c| c.plugins.is_some()),
     );
+    if let Some(leader) = shared.as_ref().and_then(|s| s.leadership.as_ref()) {
+        summary["leadership"] = leader.summary();
+    }
     let runtime = Arc::new(Runtime {
         role,
         node_id: config.node_id.clone(),
@@ -206,8 +220,12 @@ fn start(role: Role) -> Result<(), String> {
         match command {
             Command::Stop(reason) => {
                 drop(management);
-                log(json!({"event":"stopped", "reason":reason}))?;
                 drop(runtime);
+                drop(control);
+                if let Some(shared) = &shared {
+                    shared.resign()?;
+                }
+                log(json!({"event":"stopped", "reason":reason}))?;
                 return Ok(());
             }
             Command::ReadError => return Err("console read failed".into()),

@@ -30,6 +30,8 @@ def docker(*args, **kwargs):
 
 
 class Topology(Scenarios):
+    coordinators = ["coordinator"]
+
     def __init__(self):
         self.name = "flowra-p07-" + secrets.token_hex(5)
         self.containers = []
@@ -66,7 +68,7 @@ class Topology(Scenarios):
             self.network = ipaddress.ip_network(subnet)
             # Distinct network stacks, even for the coordinator. A fifth host
             # keeps the same slot count per Worker for the 1 vs 4 comparison.
-            for i, node in enumerate(["coordinator", *WORKERS], 10):
+            for i, node in enumerate([*self.coordinators, *WORKERS], 10):
                 name = self.container(node, i, "--entrypoint", "sleep", "postgres:16-alpine", "infinity")
                 self.hosts[node] = (self.ip(i), docker("inspect", name, "-f", "{{.State.Pid}}"))
             with_services(self.exercise, expose_test_sql=True, topology=self)
@@ -136,7 +138,7 @@ class Topology(Scenarios):
         p04.security(["pki-init", str(pki), "--name", "P07 temporary CA", "--validity-days", "2"])
         peers = {}
         for name, (ip, _) in self.hosts.items():
-            role = "coordinator" if name == "coordinator" else "worker"
+            role = "coordinator" if name in self.coordinators else "worker"
             for node in ([name] if role == "coordinator" else [name, name.replace("worker", "data")]):
                 p04.security(["pki-issue", str(pki), "--node", node, "--role", role, "--dns",
                               node + ".internal", "--ip", ip, "--validity-days", "2"])
@@ -149,7 +151,7 @@ class Topology(Scenarios):
                         key=f"nodes/nodes/{node}.key")
 
         for name, (ip, _) in self.hosts.items():
-            role = "coordinator" if name == "coordinator" else "worker"
+            role = "coordinator" if name in self.coordinators else "worker"
             management = dict(address=f"{ip}:18501", store=name + ".sqlite", discovery=name + ".discovery",
                               checkpointDir=name + "-cp", vault="vault.json", vaultKeyFile="vault.key",
                               identities={"admin": {"role": "admin", "tokenSecret": "admin-token"}},
@@ -157,6 +159,7 @@ class Topology(Scenarios):
             control = dict(cert(name), address=self.hosts["coordinator"][0] + ":18502",
                            revocations="nodes/pki.json", plugins=name + "-plugins")
             if role == "coordinator":
+                control["address"] = f"{ip}:18502"
                 control.update(production=True, workers={n: f"nodes/nodes/{n}.trust.pem" for n in WORKERS},
                                job_store="jobs.sqlite")
             else:
@@ -174,16 +177,18 @@ class Topology(Scenarios):
             self.configs[name].write_text(json.dumps(config))
         self.config = self.configs["coordinator"]
 
-    def start(self, node):
-        binary = "flowra-coordinator" if node == "coordinator" else "flowra-worker"
+    def start(self, node, *, wait=True, binaries=BIN):
+        binary = "flowra-coordinator" if node in self.coordinators else "flowra-worker"
         ip, pid = self.hosts[node]
         log = self.root / (node + ".log")
         self.logs[node] = log
         with log.open("ab") as output:
-            proc = subprocess.Popen(["nsenter", "-t", pid, "-n", str(BIN / binary), "--config",
+            proc = subprocess.Popen(["nsenter", "-t", pid, "-n", str(binaries / binary), "--config",
                                      str(self.configs[node])], env=self.env, cwd=self.root,
                                     stdout=output, stderr=subprocess.STDOUT)
         self.nodes[node] = proc
+        if not wait:
+            return
         for _ in range(300):
             if proc.poll() is not None:
                 raise RuntimeError(node + ": " + log.read_text()[-1000:])
@@ -218,7 +223,7 @@ class Topology(Scenarios):
             self.start(node)
         cli.wait_for(lambda: len(cli.ok_call(self.config, ["resources", "list", "node"])["items"]) >= 4,
                      30, "four Workers")
-        print("5 Docker network hosts ready")
+        print(len(self.hosts), "Docker network hosts ready")
         self.verify()
 
 

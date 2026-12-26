@@ -1,5 +1,7 @@
 # Coordinator 与 Worker 通信设计
 
+[P09](p09.md) 允许 Worker 在原 `control.address/server_name/server_id` 后配置最多四个 `alternates`。连接失败或会话结束后顺序轮换，每次重新验证服务名、证书节点 ID、角色和吊销状态。一次仅维持一个会话。主节点剩余租期不足一次 Worker 租期时停止响应注册与轮询。订单、控制协议和插件协议版本不变。
+
 [P07](p07-transfer.md) 为托管原生插件增加独立的 FRT1 数据块通道。通过 `control.transfer` 指定本节点数据身份、对端信任和缓存、在途、超时配额。未命中、超时或身份校验失败时仅允许从共享存储按摘要复核。分片计划与句柄沿用控制协议 v8，Worker 对作业、分配代次和计划槽位分别验证。
 
 [项目首页](../README.md) · [系统架构](architecture.md) · [检查点与恢复](streaming-cdc.md)

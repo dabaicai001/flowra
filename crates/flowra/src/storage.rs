@@ -260,6 +260,7 @@ impl Settings {
 }
 
 pub(crate) struct SharedBackend {
+    pub leadership: Option<crate::leadership::Leader>,
     pub sync_checkpoint_history: u64,
     runtime: tokio::runtime::Runtime,
     metadata: Arc<dyn RuntimeRecordsStore>,
@@ -308,6 +309,7 @@ impl SharedBackend {
         base: &Path,
         mode: Mode,
         management: Option<&crate::management::Settings>,
+        candidate: Option<crate::leadership::Candidate<'_>>,
     ) -> Result<Self, String> {
         settings.validate(base, mode)?;
         let key_path = if let Some(path) = &settings.vault_key_file {
@@ -344,6 +346,7 @@ impl SharedBackend {
             .build()
             .map_err(|_| "cannot start shared storage runtime".to_owned())?;
         let password = secret(&settings.metadata.password_secret)?;
+        let mut leadership = None;
         let metadata: Arc<dyn RuntimeRecordsStore> = match settings.metadata.backend {
             MetadataBackend::Postgres => {
                 let mut config = PgConfig::new(
@@ -394,7 +397,14 @@ impl SharedBackend {
                         "shared metadata schema is behind v{METADATA_LATEST_SCHEMA}; run controlled migration first"
                     ));
                 }
-                Arc::new(store)
+                if let Some(candidate) = candidate {
+                    let leader = candidate.elect(store, &runtime)?;
+                    let writer = leader.writer.clone();
+                    leadership = Some(leader);
+                    writer
+                } else {
+                    Arc::new(store)
+                }
             }
             MetadataBackend::Mysql => {
                 let mut config = MySqlConfig::new(
@@ -519,11 +529,19 @@ impl SharedBackend {
             }
         };
         Ok(Self {
+            leadership,
             sync_checkpoint_history: settings.sync_checkpoint_history,
             runtime,
             metadata,
             objects,
         })
+    }
+
+    pub fn resign(&self) -> Result<(), String> {
+        if let Some(leader) = &self.leadership {
+            self.runtime.block_on(leader.resign())?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -537,6 +555,7 @@ impl SharedBackend {
             .build()
             .map_err(|_| "cannot start shared storage runtime".to_owned())?;
         Ok(Self {
+            leadership: None,
             sync_checkpoint_history: default_sync_history(),
             runtime,
             metadata,

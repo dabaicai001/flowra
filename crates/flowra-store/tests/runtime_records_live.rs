@@ -1052,6 +1052,96 @@ async fn concurrent_cas_has_one_winner<S: RuntimeRecordsStore>(left: &S, right: 
 
 #[tokio::test]
 #[ignore = "requires real FLOWRA_P02A_PG_* PostgreSQL"]
+async fn postgres_coordinator_takeover_fences_old_writes_and_release() {
+    let db = PgTestDatabase::create("lease").await;
+    {
+        let mut a = PgMetadataStore::connect(&db.config).await.unwrap();
+        a.migrate_to(3).await.unwrap();
+        let mut b = PgMetadataStore::connect(&db.config).await.unwrap();
+        assert!(a.try_lead("a", 5999).await.is_err());
+        let (first, second) = tokio::join!(a.try_lead("same", 6000), b.try_lead("same", 6000));
+        let (mut old, mut next) = match (first.unwrap(), second.unwrap()) {
+            (Some(1), None) => (a, b),
+            (None, Some(1)) => (b, a),
+            other => panic!("unexpected election: {other:?}"),
+        };
+        old.renew_leadership().await.unwrap();
+        let job = write("dispatch.job", "a", ExpectedRevision::Any, 0, json!(1));
+        old.write_records(std::slice::from_ref(&job)).await.unwrap();
+        for scope in ["dispatch.active", "checkpoint.run", "management.sync"] {
+            assert!(matches!(
+                next.mutate_records(&[delete(scope, "a", ExpectedRevision::Any)])
+                    .await,
+                Err(StoreError::Fenced(_))
+            ));
+        }
+        assert_eq!(next.try_lead("same", 6000).await.unwrap(), None);
+        tokio::time::sleep(std::time::Duration::from_millis(6100)).await;
+        assert!(matches!(
+            old.renew_leadership().await,
+            Err(StoreError::Fenced(_))
+        ));
+        assert!(matches!(
+            old.write_records(std::slice::from_ref(&job)).await,
+            Err(StoreError::Fenced(_))
+        ));
+        assert_eq!(next.try_lead("same", 6000).await.unwrap(), Some(2));
+        assert!(matches!(
+            old.release_leadership().await,
+            Err(StoreError::Fenced(_))
+        ));
+        assert!(matches!(
+            old.try_lead("same", 6000).await,
+            Err(StoreError::Fenced(_))
+        ));
+        let stale = [
+            delete("dispatch.job", "a", ExpectedRevision::Any),
+            RecordMutation::Write(write(
+                "checkpoint.run",
+                "a",
+                ExpectedRevision::Any,
+                0,
+                json!("stale"),
+            )),
+        ];
+        assert!(matches!(
+            old.mutate_records(&stale).await,
+            Err(StoreError::Fenced(_))
+        ));
+        assert_eq!(
+            next.get_record("dispatch.job", "a")
+                .await
+                .unwrap()
+                .unwrap()
+                .revision,
+            1
+        );
+        assert!(
+            next.get_record("checkpoint.run", "a")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            next.get_record("\x01flowra.coordinator.v1", "leader")
+                .await
+                .is_err()
+        );
+        next.renew_leadership().await.unwrap();
+        next.write_records(&[job]).await.unwrap();
+        next.release_leadership().await.unwrap();
+        assert!(matches!(
+            next.mutate_records(&stale).await,
+            Err(StoreError::Fenced(_))
+        ));
+        let mut third = PgMetadataStore::connect(&db.config).await.unwrap();
+        assert_eq!(third.try_lead("third", 6000).await.unwrap(), Some(3));
+    }
+    db.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires real FLOWRA_P02A_PG_* PostgreSQL"]
 async fn postgres_runtime_records_are_atomic_versioned_and_persistent() {
     let db = PgTestDatabase::create("records").await;
     let mut store = PgMetadataStore::connect(&db.config).await.unwrap();

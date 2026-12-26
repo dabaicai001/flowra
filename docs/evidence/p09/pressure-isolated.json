@@ -1,0 +1,119 @@
+{
+  "caught_up_ms": 2115,
+  "changes": 41634,
+  "disconnects": 4,
+  "failure_ms": 943,
+  "max_write_gap_ms": 461,
+  "peak_put_bytes": 131423,
+  "seconds": 20,
+  "span_ms": 20031,
+  "transactions": 81,
+  "verified_rows_including_warmup": 41902,
+  "windows": [
+    {
+      "changes": 7710,
+      "commit_to_response_us": [
+        118618,
+        215066,
+        215066
+      ],
+      "cpu_ms": 100,
+      "injected_hold_us": 0,
+      "max_backlog_tx": 0,
+      "peak_kib": 13892,
+      "put_bytes": 2781039,
+      "put_wait_us": 1364159,
+      "puts": 30,
+      "request_us": [
+        103081,
+        214767,
+        214767
+      ],
+      "requests": 14
+    },
+    {
+      "changes": 8738,
+      "commit_to_response_us": [
+        84540,
+        136086,
+        136086
+      ],
+      "cpu_ms": 120,
+      "injected_hold_us": 0,
+      "max_backlog_tx": 0,
+      "peak_kib": 13896,
+      "put_bytes": 3166813,
+      "put_wait_us": 1125838,
+      "puts": 34,
+      "request_us": [
+        84268,
+        135791,
+        135791
+      ],
+      "requests": 17
+    },
+    {
+      "changes": 8224,
+      "commit_to_response_us": [
+        77336,
+        128981,
+        128981
+      ],
+      "cpu_ms": 100,
+      "injected_hold_us": 0,
+      "max_backlog_tx": 0,
+      "peak_kib": 14032,
+      "put_bytes": 2983952,
+      "put_wait_us": 1014154,
+      "puts": 32,
+      "request_us": [
+        77056,
+        128635,
+        128635
+      ],
+      "requests": 16
+    },
+    {
+      "changes": 4112,
+      "commit_to_response_us": [
+        2705659,
+        3533087,
+        3533087
+      ],
+      "cpu_ms": 40,
+      "injected_hold_us": 3077724,
+      "max_backlog_tx": 11,
+      "peak_kib": 14304,
+      "put_bytes": 1623272,
+      "put_wait_us": 3735388,
+      "puts": 17,
+      "request_us": [
+        1809134,
+        2705381,
+        2705381
+      ],
+      "requests": 2
+    },
+    {
+      "changes": 12850,
+      "commit_to_response_us": [
+        782715,
+        2545183,
+        2770343
+      ],
+      "cpu_ms": 110,
+      "injected_hold_us": 0,
+      "max_backlog_tx": 8,
+      "peak_kib": 14320,
+      "put_bytes": 4662425,
+      "put_wait_us": 1755106,
+      "puts": 50,
+      "request_us": [
+        80543,
+        375145,
+        375145
+      ],
+      "requests": 14
+    }
+  ]
+}

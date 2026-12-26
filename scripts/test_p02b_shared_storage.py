@@ -365,6 +365,22 @@ def main() -> int:
         wait_for(nodes, 45, "coordinator and three workers to register")
         checks += 1
 
+        # P09: a second process with the wrong node identity must fail before
+        # it can report standby readiness, even with a valid leader online.
+        original_epoch = ok_invoke(coordinator_path, "process.health", {})["leadership"]["epoch"]
+        invalid = dict(coordinator_config, node_id="another-coordinator")
+        invalid_path = coordinator_path.with_name("invalid-candidate.json")
+        invalid_path.write_text(json.dumps(invalid))
+        rejected = run([str(binary("flowra-coordinator")), "--config", str(invalid_path)],
+                       expected=None, timeout=10)
+        output = rejected.stderr + rejected.stdout
+        require(rejected.returncode != 0 and b"identity_mismatch" in output
+                and b"coordinator_standby" not in output and b"coordinator_elected" not in output,
+                "candidate with mismatched certificate contested leadership")
+        require(ok_invoke(coordinator_path, "process.health", {})["leadership"]["epoch"] == original_epoch,
+                "invalid candidate interrupted active term")
+        checks += 1
+
         normalize = ROOT / "examples/plugins/normalize"
         installed = ok_invoke(coordinator_path, "plugins.install", {"path": str(normalize)},
                               "p02b-install")

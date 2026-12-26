@@ -1,0 +1,11 @@
+{
+  "standby": "PostgreSQL 16 TLS synchronous streaming",
+  "rows": 12000,
+  "restoredEpoch": 2,
+  "takeoverSeconds": 9.919,
+  "reconciledSeconds": 13.978,
+  "pendingDecisionPreserved": true,
+  "ledgerSeq": 3,
+  "externalUpdates": 1,
+  "differences": 0
+}

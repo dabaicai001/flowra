@@ -26,6 +26,35 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Endpoint {
+    address: SocketAddr,
+    server_name: String,
+    server_id: String,
+}
+
+fn validate_endpoints(endpoints: &[Endpoint], mode: flowra_security::Mode) -> Result<()> {
+    if !(1..=5).contains(&endpoints.len()) {
+        return Err("expected one to five coordinator endpoints");
+    }
+    for (index, peer) in endpoints.iter().enumerate() {
+        flowra_security::validate_connect(peer.address, mode)
+            .map_err(|_| "invalid coordinator address")?;
+        crate::transport::server_name(&peer.server_name)
+            .map_err(|_| "invalid control.server_name")?;
+        if !crate::config::valid_id(&peer.server_id)
+            || peer.address.port() == 0
+            || endpoints[..index]
+                .iter()
+                .any(|p| p.server_id == peer.server_id || p.address == peer.address)
+        {
+            return Err("invalid or duplicate coordinator identity/address");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
     address: SocketAddr,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
@@ -39,6 +68,8 @@ pub(crate) struct Settings {
     server_name: Option<String>,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
     server_id: Option<String>,
+    #[serde(default)]
+    alternates: Vec<Endpoint>,
     #[serde(default)]
     workers: BTreeMap<String, PathBuf>,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
@@ -60,6 +91,45 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    fn validate_coordinator(&self, mode: flowra_security::Mode) -> Result<()> {
+        flowra_security::validate_listen(self.address, mode, self.advertise_address)
+            .map_err(|_| "invalid control.address")?;
+        if mode.is_production() && self.revocations.is_none() {
+            return Err("production control requires revocation state");
+        }
+        if !self.alternates.is_empty() {
+            return Err("control.alternates is worker-only");
+        }
+        if self.server_name.is_some() || self.server_id.is_some() {
+            return Err("server_name/server_id are worker-only");
+        }
+        if self.transfer.is_some() {
+            return Err("transfer is worker-only");
+        }
+        if self.resources.is_some() || self.exchange.is_some() {
+            return Err("resources are worker-only");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preflight(
+        &self,
+        base: &Path,
+        node: &str,
+        mode: flowra_security::Mode,
+    ) -> Result<()> {
+        self.validate_coordinator(mode)?;
+        let credentials = tls::Credentials::load(base, self)?;
+        let chain = crate::transport::load_certificates(&base.join(&self.certificate))?;
+        credentials.verify_peer(
+            chain.first().ok_or("missing_certificate")?.as_ref(),
+            node,
+            flowra_security::pki::NodeRole::Coordinator,
+        )?;
+        credentials.server_assets(base, &self.workers)?.acceptor()?;
+        Ok(())
+    }
+
     fn strict_plugins(&self, mode: flowra_security::Mode) -> bool {
         mode.is_production() || self.production
     }
@@ -190,20 +260,7 @@ impl Control {
     ) -> Result<Self> {
         let mut address = settings.address;
         match role {
-            Role::Coordinator => {
-                flowra_security::validate_listen(
-                    settings.address,
-                    mode,
-                    settings.advertise_address,
-                )
-                .map_err(|_| "invalid control.address")?;
-                if mode.is_production() && settings.revocations.is_none() {
-                    return Err("production control requires revocation state");
-                }
-                if settings.server_name.is_some() || settings.server_id.is_some() {
-                    return Err("server_name/server_id are worker-only");
-                }
-            }
+            Role::Coordinator => settings.validate_coordinator(mode)?,
             Role::Worker => {
                 flowra_security::validate_connect(settings.address, mode)
                     .map_err(|_| "invalid control.address")?;
@@ -257,12 +314,6 @@ impl Control {
         };
         match role {
             Role::Coordinator => {
-                if settings.transfer.is_some() {
-                    return Err("transfer is worker-only");
-                }
-                if settings.resources.is_some() || settings.exchange.is_some() {
-                    return Err("resources are worker-only");
-                }
                 let assets = credentials.server_assets(base, &settings.workers)?;
                 let listener = runtime
                     .block_on(tokio::net::TcpListener::bind(address))
@@ -294,6 +345,10 @@ impl Control {
                     assets,
                     state.clone(),
                     dispatch.clone(),
+                    shared
+                        .as_ref()
+                        .and_then(|s| s.leadership.as_ref())
+                        .map(|l| l.deadline.clone()),
                 ));
             }
             Role::Worker => {
@@ -377,20 +432,20 @@ impl Control {
                     .server_name
                     .clone()
                     .unwrap_or_else(|| "localhost".to_owned());
-                crate::transport::server_name(&server_name)
-                    .map_err(|_| "invalid control.server_name")?;
                 let server_id = settings
                     .server_id
                     .clone()
                     .unwrap_or_else(|| "coordinator".to_owned());
-                if !crate::config::valid_id(&server_id) {
-                    return Err("invalid control.server_id");
-                }
-                runtime.spawn(worker::connect(worker::WorkerConnection {
+                let mut endpoints = vec![Endpoint {
                     address,
-                    tls: credentials,
                     server_name,
                     server_id,
+                }];
+                endpoints.extend(settings.alternates);
+                validate_endpoints(&endpoints, mode)?;
+                runtime.spawn(worker::connect(worker::WorkerConnection {
+                    endpoints,
+                    tls: credentials,
                     id: node.to_owned(),
                     instance: identifier()?,
                     state: state.clone(),
@@ -452,6 +507,28 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alternate_coordinators_require_independent_identities_and_addresses() {
+        use flowra_security::Mode;
+        let peer = |i: u16| Endpoint {
+            address: format!("192.0.2.{i}:9000").parse().unwrap(),
+            server_name: format!("c{i}.internal"),
+            server_id: format!("c{i}"),
+        };
+        let mut peers = vec![peer(1), peer(2), peer(3)];
+        assert!(validate_endpoints(&peers, Mode::Production).is_ok());
+        peers[2].server_id = "c1".into();
+        assert!(validate_endpoints(&peers, Mode::Production).is_err());
+        peers[2] = peer(3);
+        peers[2].address = peers[1].address;
+        assert!(validate_endpoints(&peers, Mode::Production).is_err());
+        peers[2].address = "127.0.0.1:9000".parse().unwrap();
+        assert!(validate_endpoints(&peers, Mode::Production).is_err());
+        assert!(
+            validate_endpoints(&(1..=6).map(peer).collect::<Vec<_>>(), Mode::Production).is_err()
+        );
+    }
 
     #[test]
     fn production_mode_cannot_disable_plugin_isolation() {

@@ -76,7 +76,7 @@ Studio 和 [AI 操作 CLI](ai-cli.md) 共用管理 API、授权、校验与审�
 
 [P01a](p01.md) 在现有 Worker 上接入独立授权的原生进程（已通过本地与远端 CI 验收，仅宿主侧）。目录登记只证明可发现，Worker 另行绑定平台、权限、版本和摘要。作业先预留，再按实际预算配置操作系统隔离，启动成功才发送请求。会话归分配所有，取消、超时、崩溃、失联、换代均销毁整组；Linux 以每分配 cgroup v2 和同机最小 reaper 处理 Worker 异常退出，Windows 由 Job Object 关闭句柄回收。原生连接器仍属受信代码，配额不提供文件、网络或身份隔离。纯计算沿用 WASM。
 
-[P02a](p02.md) 新增独立 `flowra-store` 存储适配器：共享 `MetadataStore` 契约有 PostgreSQL 与 MySQL 8 实现，保存带格式/schema 版本与迁移校验和的可变元数据表（计划版本、作业、同步任务、提交决议、幂等键、审计及 v2 内容寻址对象引用）；共享 `ObjectStore` 契约有 S3 兼容、Flowra 内置轻量复制 Blob（`flowra-blob` 单二进制节点 + 法定人数客户端）与 HDFS(WebHDFS 暂存+原子 RENAME) 实现，均按内容寻址并逐字节校验 SHA-256，本地磁盘仅是经校验且有界、可清空重建的缓存。它已通过隔离 PostgreSQL 16/MySQL 8.0.46、RustFS/rclone、Apache Hadoop 3.3.6 与三节点 Blob 真实服务实测及远端 CI 验收（适配器范围，代码提交 `2aad608`/`263045b`），但现有 Coordinator/Worker/同步路径尚未切换（P02b 需 P03），因此不能宣称生产持久化已接入。跨主机交付拆为 P02a 存储接口、P03 身份和安全通道、P02b 持久状态迁移。P04 和 P05 实现 Rust 数据源和输出，P06 负责真实提交与恢复协议，P01b 才能测与 F13 可比的业务路径。Worker 的有界预览和持久化 CDC 数据通道分开，禁止把业务流经由管理结果转发。R14–R20 的责任与测试见[追加风险](p00.md#复核追加风险与验收责任)。
+[P02a](p02.md) 新增独立 `flowra-store` 存储适配器：共享 `MetadataStore` 契约有 PostgreSQL 与 MySQL 8 实现，保存带格式/schema 版本与迁移校验和的可变元数据表（计划版本、作业、同步任务、提交决议、幂等键、审计及 v2 内容寻址对象引用）；共享 `ObjectStore` 契约有 S3 兼容、Flowra 内置轻量复制 Blob（`flowra-blob` 单二进制节点 + 法定人数客户端）与 HDFS(WebHDFS 暂存+原子 RENAME) 实现，均按内容寻址并逐字节校验 SHA-256，本地磁盘仅是经校验且有界、可清空重建的缓存。它已通过隔离 PostgreSQL 16/MySQL 8.0.46、RustFS/rclone、Apache Hadoop 3.3.6 与三节点 Blob 真实服务实测及远端 CI 验收（适配器范围，代码提交 `2aad608`/`263045b`），但现有 Coordinator/Worker/同步路径尚未切换（P02b 需 P03），因此不能宣称生产持久化已接入。跨主机交付拆为 P02a 存储接口、P03 身份和安全通道、P02b 持久状态迁移。P04 和 P05 实现 Rust 数据源和输出，P06 负责真实提交与恢复协议，P01b 才能测与 F13 可比的业务路径。Worker 的有界预览和持久化 CDC 数据通道分开，禁止把业务流经由管理结果转发。R14–R22 的责任与测试见[追加风险](p00.md#复核追加风险与验收责任)。
 
 [P02b](p02b.md) 在 P02a/P03 基础上交付共享存储运行时切换：`flowra-store` schema v3 的 `RuntimeRecordsStore` 在 PostgreSQL 16/MySQL 8 上以原子 CAS 批写/删除保存运行时文档；Coordinator/Worker 显式 `storage` 配置以 vault 取数据库/S3 凭证，管理草稿/幂等请求/操作/事件/计划、调度作业、插件目录/不可变制品、检查点决议/清单/快照均可在清空本地缓存与主库 dump 恢复切换后重建读取；S3 对象使用内容寻址与有界可重建缓存。WSL 真实 PostgreSQL/RustFS 的 1 Coordinator + 3 Worker 强制终止/清缓存/主库恢复场景 23 项检查通过。未配置 `storage` 的开发模式仍保留原 SQLite/目录实现；生产部署必须配置共享后端但强制门禁/HA/长稳/性能归 P09–P12，不能据此宣称生产就绪。[P03](p03.md) 新增 `flowra-security`：文件后端节点 PKI（CA、带节点身份 SAN 的叶证书、密码学签名、新旧 CA/叶 trust bundle 宽限、序列号吊销表）与 AES-256-GCM 加密密钥库，提供离线 `flowra security` CLI；配置默认 production，回环和明文仅限显式 development。控制面 mTLS 在每次握手重新加载证书/CA/peer trust bundle/revocation 并校验节点身份、过期和吊销；管理 API 与 Studio 支持 TLS 1.3，管理身份令牌可由 vault 提供并在连接间热轮换；Worker 直传支持每 peer 非回环地址与跨主机 mTLS。MySQL 8 适配器支持自定义 CA、明确 server name 与验证成功后才替换的 `reconnect` 凭证轮换。管理目录增加只读 `security`/`security.status`。这些是跨主机生产部署的基础，但尚未把现有 Coordinator/Worker 运行状态切到共享持久后端，也未替代 P06 检查点接入、P09 高可用或 P11/P12 生产运维证据。
 
@@ -129,11 +129,11 @@ Flowra 从第一版采用独立的 Coordinator 和 Worker 进程。Coordinator �
 | 控制面 | Studio 与管理服务调用 Coordinator，PostgreSQL 保存任务版本和提交决议 | 重启时先读取持久决议，再重建分配 |
 | 执行面 | Worker 主动注册资源、插件和标签，数据通过 Worker 间通道交换 | 租约过期立即停止接收旧代次结果，按恢复点重新调度 |
 | 共享存储 | 快照和插件包保存到共享对象存储，Worker 本地缓存可重建 | 存储不可用时禁止确认新快照 |
-| 高可用 | 协调者租约、单调递增代次、输出端写入隔离 | 验证网络分区与失效主节点后再声明高可用 |
+| 高可用 | [P09](p09.md) 使用 PostgreSQL 单写主库的数据库时钟与事务行锁保证 Coordinator 代次独占，目标事务保留独立同步栅栏 | 失租退出，其他候选重建分配和待确认决议。数据库自身的选主、防双主和同步复制由部署层保证 |
 
 正式集群必须先实现节点身份验证、传输保护、权限控制和可靠的租约机制。
 
-**P00 现状核对：** 当前实现的 Coordinator、管理 API 与 Studio 均强制监听回环地址；管理元数据、作业、插件目录、检查点与 CDC 暂存依赖本机 SQLite 或本地目录，目标批次账本与业务表同在目标 MySQL；同步任务绑定单 Worker、单表、单单元；仅有一个 Coordinator，缺少协调者选举、主租约和旧主写入隔离，Worker 租约与 F09 执行代次已有独立实现；生产密钥来源、备份恢复和统一运维尚未交付。上表是 P01–P12 的验收目标，不是已交付能力；在这些目标于真实多主机拓扑通过前不得宣称高可用或生产部署。
+**历史基线** 见 [P00 审查](p00.md)。P02b、P03、P06、P07 和 P09 分别推进共享持久化、安全传输、检查点与输出确认、多 Worker 调度和主节点接管。故障证据仅覆盖各专项记录的范围，生产准入仍受 P12 约束。
 
 ## 5. 可观测性
 

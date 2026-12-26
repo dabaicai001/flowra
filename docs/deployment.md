@@ -1,5 +1,7 @@
 # Flowra 0.1 部署与运行手册
 
+使用 PostgreSQL 共享元数据时，Coordinator 先检查本地控制身份、Worker 信任列表与管理凭证，再参与选主。同一个数据库只承载一个集群。旧版单主切换前必须排空并隔离旧进程。两个版本均支持相同栅栏时，先逐台替换备机，确认待命后再让主。多地址、日志、主节点切换、升级及回退见 [P09 运行说明](p09.md)和[排障手册](troubleshooting.md)。本文后续的单节点开发例子不验证主备切换。
+
 [P06d 升级与回退](p06d.md#升级与回退) 要求暂停同步并排空旧作业，备份共享元数据后成对升级 Coordinator 和插件 Worker。控制协议 v8 与 v7 不混用。Worker 需要读取同一套共享作业、同步与检查点记录。已写入新版托管作业记录时禁止直接降级。
 
 [P01a 宿主](p01.md) 已通过本地与远端 CI 验收（仅宿主侧），使用 Worker 独立授权和内核隔离；[P03](p03.md) 已交付跨主机 TLS/mTLS、节点 PKI、加密密钥库与 MySQL TLS/凭证基础（本地隔离验证）；[P02b](p02b.md) 已交付共享存储运行时切换（显式 `storage` 配置使用 vault 凭证、PostgreSQL 16/MySQL 记录契约与 S3 不可变对象；WSL 真实 PostgreSQL/RustFS 1 Coordinator + 3 Worker 主库恢复切换验证与[远端 CI run 51527252071](https://github.com/dabaicai001/flowra/actions/runs/51527252071) 七作业通过）。此处的 `dev_cluster` 生成配置显式标记 `mode:"development"`，仅用于单机开发。P04–P12 完成前不要将本手册用于生产；无 `storage` 的本机 SQLite/目录路径仍只允许开发验收。

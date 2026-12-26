@@ -21,6 +21,9 @@ use serde_json::Value;
 use tokio_postgres::{Client, GenericClient, NoTls, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
+mod leadership;
+use leadership::CoordinatorLease;
+
 use crate::error::StoreError;
 use crate::object::{ObjectKind, canonical_json_sha256_hex, sha256_hex, validate_digest};
 use crate::records::{
@@ -558,6 +561,7 @@ pub struct PgMetadataStore {
     /// `Transaction` guards are cancellation-safe.
     client: tokio::sync::Mutex<Client>,
     connection: tokio::task::JoinHandle<()>,
+    coordinator: Option<CoordinatorLease>,
 }
 
 impl fmt::Debug for PgMetadataStore {
@@ -608,6 +612,7 @@ impl PgMetadataStore {
         let store = Self {
             client: tokio::sync::Mutex::new(client),
             connection,
+            coordinator: None,
         };
         // Validate format and applied migration checksums on connect.
         store.schema_state().await?;
@@ -1788,7 +1793,17 @@ impl RuntimeRecordsStore for PgMetadataStore {
         validate_record_mutations(mutations)?;
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(db_error)?;
+        // Serialize against takeover, including deletes and unconditional
+        // scheduler upserts. Recheck expiry after any waits on data rows.
+        if let Some(lease) = &self.coordinator {
+            lease.guard(&tx).await?;
+        } else if mutations.iter().any(leadership::requires_leader) {
+            return Err(StoreError::Fenced("coordinator lease required".into()));
+        }
         let results = apply_runtime_record_mutations(&tx, mutations).await?;
+        if let Some(lease) = &self.coordinator {
+            lease.guard(&tx).await?;
+        }
         tx.commit().await.map_err(db_error)?;
         Ok(results)
     }

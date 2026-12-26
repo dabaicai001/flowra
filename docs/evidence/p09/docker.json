@@ -1,0 +1,127 @@
+{
+  "samples": [
+    {
+      "stage": "range_dispatch",
+      "fault": "kill",
+      "old": "coordinator",
+      "new": "coord-c",
+      "epoch": 2,
+      "seconds": 8.917
+    },
+    {
+      "stage": "before_decision",
+      "fault": "kill",
+      "old": "coord-c",
+      "new": "coordinator",
+      "epoch": 3,
+      "seconds": 10.484
+    },
+    {
+      "stage": "pending_target",
+      "fault": "network",
+      "old": "coordinator",
+      "new": "coord-b",
+      "epoch": 4,
+      "seconds": 12.323
+    },
+    {
+      "stage": "after_target_commit",
+      "fault": "kill",
+      "old": "coord-b",
+      "new": "coord-c",
+      "epoch": 5,
+      "seconds": 10.14
+    },
+    {
+      "stage": "suspended_leader",
+      "fault": "pause",
+      "old": "coord-c",
+      "new": "coordinator",
+      "epoch": 6,
+      "seconds": 12.255
+    },
+    {
+      "stage": "handover",
+      "fault": "resign",
+      "old": "coordinator",
+      "new": "coord-c",
+      "epoch": 7,
+      "seconds": 0.953
+    }
+  ],
+  "seconds": {
+    "p50": 10.14,
+    "p95": 12.32,
+    "p99": 12.32
+  },
+  "workers": 4,
+  "rows": 60000,
+  "ledgerSeq": 8,
+  "externalUpdates": 4,
+  "differences": 0,
+  "topology": "WSL2 Docker 7 node network namespaces, TLS PostgreSQL/RustFS/MySQL x2",
+  "rollback": {
+    "previousSha256": "e60f316c4ee866efbb06e532f1a2efe568f6e043dd5abbdf074cbc40765109ac",
+    "restoredEpoch": 8,
+    "resumedSeq": 10,
+    "externalUpdates": 5
+  },
+  "transfer": {
+    "worker-a": {
+      "backpressure": 0,
+      "cacheBytes": 1223817,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 7,
+      "misses": 0,
+      "peakInFlightBytes": 1222788,
+      "protocol": "FRT1",
+      "publishedBytes": 1223817,
+      "remoteBytes": 0,
+      "remoteHits": 0
+    },
+    "worker-b": {
+      "backpressure": 0,
+      "cacheBytes": 2490000,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 1245000,
+      "protocol": "FRT1",
+      "publishedBytes": 2490000,
+      "remoteBytes": 2490000,
+      "remoteHits": 2
+    },
+    "worker-c": {
+      "backpressure": 0,
+      "cacheBytes": 0,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 0,
+      "protocol": "FRT1",
+      "publishedBytes": 0,
+      "remoteBytes": 0,
+      "remoteHits": 0
+    },
+    "worker-d": {
+      "backpressure": 0,
+      "cacheBytes": 1245000,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 1245000,
+      "protocol": "FRT1",
+      "publishedBytes": 1245000,
+      "remoteBytes": 1245000,
+      "remoteHits": 1
+    }
+  }
+}
