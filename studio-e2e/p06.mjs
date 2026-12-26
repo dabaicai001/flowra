@@ -97,8 +97,8 @@ try {
     assert.equal(await field("sync-worker").inputValue(), "worker-a");
     // Native Rust plugins are the preferred default pair and the dynamic
     // forms come from their manifests.
-    assert.equal(await field("sync-source-plugin").inputValue(), "org.flowra.mysql.source@1.1.1");
-    assert.equal(await field("sync-target-plugin").inputValue(), "org.flowra.mysql.sink@1.1.0");
+    assert.equal(await field("sync-source-plugin").inputValue(), "org.flowra.mysql.source@1.2.0");
+    assert.equal(await field("sync-target-plugin").inputValue(), "org.flowra.mysql.sink@1.2.0");
     assert.match(await field("sync-runtime-hint").innerText(), /Rust 原生/);
     const targetOptions = await field("sync-target-plugin").innerText();
     assert.match(targetOptions, /Rust 原生/);
@@ -146,8 +146,8 @@ try {
     await field("sync-step-body-5").waitFor({ state: "visible", timeout: 15000 });
     const summary = await field("sync-step-body-5").innerText();
     assert.match(summary, /Rust 原生/);
-    assert.match(summary, /org\.flowra\.mysql\.source@1\.1\.1/);
-    assert.match(summary, /org\.flowra\.mysql\.sink@1\.1\.0/);
+    assert.match(summary, /org\.flowra\.mysql\.source@1\.2\.0/);
+    assert.match(summary, /org\.flowra\.mysql\.sink@1\.2\.0/);
     assert.match(summary, /end_to_end_exactly_once/);
     assert.match(summary, /单次插件时限 60000 ms/);
     await enabled("sync-start-button").click();
@@ -240,6 +240,7 @@ try {
       assert.match(detail, /基线 3 行/);
       assert.match(detail, /输出已确认/);
       assert.match(detail, /已应用 #1/);
+      assert.match(detail, /共享暂存 [1-9]\d* \/ \d+ 项/);
     }
     const link = page.getByRole("link", { name: "ui_group_a", exact: true });
     await link.focus();
@@ -359,6 +360,26 @@ try {
     await enabled("sync-calibrate-open").waitFor({ state: "visible", timeout: 15000 });
     const checkpoint = Number((await text("sync-checkpoint-id")).replace(/[^0-9]/g, ""));
     assert.ok(checkpoint >= 2, `checkpoint id ${checkpoint}`);
+    await waitText("sync-capacity", "检查点保留");
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const [action, status] of [["stop", "已停止"], ["delete", "已删除"], ["takeover", "已暂停"]]) {
+      await enabled("sync-" + action).click();
+      await field("retirement-preview").waitFor({ state: "visible" });
+      assert.match(await text("retirement-preview"), /ui_orders/);
+      assert.ok((await text("retirement-preview")).includes("检查点 #" + checkpoint));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        "retirement preview overflows");
+      if (action === "delete" && process.env.FLOWRA_P06_RECOVERED_SCREENSHOT) {
+        await page.screenshot({ path: process.env.FLOWRA_P06_RECOVERED_SCREENSHOT + ".delete.png", fullPage: true });
+      }
+      await enabled("retirement-confirm").focus();
+      await page.keyboard.press("Enter");
+      await waitText("sync-status", status);
+      await field("retirement-preview").waitFor({ state: "detached" });
+      assert.equal(Number((await text("sync-checkpoint-id")).replace(/[^0-9]/g, "")), checkpoint);
+      if (action !== "takeover") assert.equal(await field("sync-resume").count(), 0);
+    }
+    await page.setViewportSize({ width: 1440, height: 1100 });
     if (process.env.FLOWRA_P06_RECOVERED_SCREENSHOT) {
       await delay(400);
       await page.screenshot({ path: process.env.FLOWRA_P06_RECOVERED_SCREENSHOT, fullPage: true });

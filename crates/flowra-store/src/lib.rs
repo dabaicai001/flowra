@@ -23,6 +23,7 @@
 pub mod cache;
 pub mod error;
 pub mod hdfs;
+pub mod lifecycle;
 pub mod metadata;
 pub mod mysql;
 pub mod object;

@@ -1,0 +1,44 @@
+{
+  "recovered": true,
+  "retried": true,
+  "checkpoints": 3,
+  "rows": 3,
+  "changes": 4,
+  "timeoutMs": 1500,
+  "timeoutCode": "sink_timeout",
+  "timeoutCheckpointId": 1,
+  "timeoutRetried": true,
+  "staleAssignmentRejected": true,
+  "leaseRecovered": true,
+  "targetFenceRejected": true,
+  "fenceGenerationAdvanced": true,
+  "snapshotKillRecovered": true,
+  "ddlRecovered": true,
+  "soak": {
+    "enabled": false,
+    "seconds": 0
+  },
+  "p08": {
+    "enabled": false
+  },
+  "p07": {
+    "enabled": true,
+    "baseWorkers": [
+      "worker-a",
+      "worker-b"
+    ],
+    "baseJobs": 4,
+    "constrainedWorkers": [
+      "worker-b"
+    ],
+    "killedWorker": "worker-b",
+    "failoverRecovered": true,
+    "rowsByTable": {
+      "p07_orders": 300,
+      "p07_invoices": 300,
+      "p07_constrained": 20
+    },
+    "groupStatus": "paused"
+  },
+  "browser": true
+}

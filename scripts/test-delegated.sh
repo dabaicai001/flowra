@@ -7,6 +7,10 @@ export FLOWRA_CGROUP_ROOT="/sys/fs/cgroup$relative"
 mkdir "$FLOWRA_CGROUP_ROOT/harness"
 echo "$$" > "$FLOWRA_CGROUP_ROOT/harness/cgroup.procs"
 echo "+cpu +memory +io" > "$FLOWRA_CGROUP_ROOT/cgroup.subtree_control"
+if [[ "${1:-}" == "p10" ]]; then
+    export FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1
+    exec python3 -Bu scripts/test_p10_cluster.py
+fi
 if [[ "${1:-}" == "p09-rolling" ]]; then
     export FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1
     exec python3 -Bu scripts/test_p09_rolling.py

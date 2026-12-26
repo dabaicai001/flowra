@@ -1,0 +1,240 @@
+[
+  {
+    "caught_up_ms": 1207,
+    "changes": 41634,
+    "disconnects": 4,
+    "failure_ms": 943,
+    "max_write_gap_ms": 352,
+    "peak_put_bytes": 131423,
+    "seconds": 20,
+    "span_ms": 20016,
+    "transactions": 81,
+    "verified_rows_including_warmup": 41902,
+    "windows": [
+      {
+        "changes": 8224,
+        "commit_to_response_us": [
+          47369,
+          411470,
+          411470
+        ],
+        "cpu_ms": 140,
+        "injected_hold_us": 0,
+        "max_backlog_tx": 1,
+        "peak_kib": 14128,
+        "put_bytes": 2966507,
+        "put_wait_us": 1136542,
+        "puts": 32,
+        "request_us": [
+          47094,
+          411013,
+          411013
+        ],
+        "requests": 16
+      },
+      {
+        "changes": 8224,
+        "commit_to_response_us": [
+          50108,
+          255703,
+          255703
+        ],
+        "cpu_ms": 130,
+        "injected_hold_us": 0,
+        "max_backlog_tx": 1,
+        "peak_kib": 14136,
+        "put_bytes": 2981345,
+        "put_wait_us": 929604,
+        "puts": 32,
+        "request_us": [
+          49707,
+          252839,
+          252839
+        ],
+        "requests": 16
+      },
+      {
+        "changes": 8224,
+        "commit_to_response_us": [
+          61389,
+          99699,
+          99699
+        ],
+        "cpu_ms": 120,
+        "injected_hold_us": 0,
+        "max_backlog_tx": 0,
+        "peak_kib": 14272,
+        "put_bytes": 2983952,
+        "put_wait_us": 720775,
+        "puts": 32,
+        "request_us": [
+          61061,
+          99334,
+          99334
+        ],
+        "requests": 16
+      },
+      {
+        "changes": 4112,
+        "commit_to_response_us": [
+          2577930,
+          3328258,
+          3328258
+        ],
+        "cpu_ms": 40,
+        "injected_hold_us": 3079397,
+        "max_backlog_tx": 10,
+        "peak_kib": 14544,
+        "put_bytes": 1623272,
+        "put_wait_us": 3509408,
+        "puts": 17,
+        "request_us": [
+          1641556,
+          2664227,
+          2664227
+        ],
+        "requests": 2
+      },
+      {
+        "changes": 12850,
+        "commit_to_response_us": [
+          133624,
+          2380725,
+          2611247
+        ],
+        "cpu_ms": 150,
+        "injected_hold_us": 0,
+        "max_backlog_tx": 7,
+        "peak_kib": 14552,
+        "put_bytes": 4662425,
+        "put_wait_us": 1178622,
+        "puts": 50,
+        "request_us": [
+          62113,
+          291640,
+          291640
+        ],
+        "requests": 16
+      }
+    ]
+  },
+  {
+    "caught_up_ms": 952,
+    "changes": 41634,
+    "disconnects": 4,
+    "failure_ms": 931,
+    "max_write_gap_ms": 316,
+    "peak_put_bytes": 131423,
+    "seconds": 20,
+    "span_ms": 20016,
+    "transactions": 81,
+    "verified_rows_including_warmup": 41902,
+    "windows": [
+      {
+        "changes": 8224,
+        "commit_to_response_us": [
+          62870,
+          84152,
+          84152
+        ],
+        "cpu_ms": 110,
+        "injected_hold_us": 0,
+        "max_backlog_tx": 0,
+        "peak_kib": 13808,
+        "put_bytes": 2966507,
+        "put_wait_us": 729480,
+        "puts": 32,
+        "request_us": [
+          62633,
+          83711,
+          83711
+        ],
+        "requests": 16
+      },
+      {
+        "changes": 8224,
+        "commit_to_response_us": [
+          55580,
+          112315,
+          112315
+        ],
+        "cpu_ms": 120,
+        "injected_hold_us": 0,
+        "max_backlog_tx": 0,
+        "peak_kib": 13816,
+        "put_bytes": 2981345,
+        "put_wait_us": 703712,
+        "puts": 32,
+        "request_us": [
+          55313,
+          112074,
+          112074
+        ],
+        "requests": 16
+      },
+      {
+        "changes": 8224,
+        "commit_to_response_us": [
+          57397,
+          98658,
+          98658
+        ],
+        "cpu_ms": 110,
+        "injected_hold_us": 0,
+        "max_backlog_tx": 0,
+        "peak_kib": 13968,
+        "put_bytes": 2983952,
+        "put_wait_us": 716141,
+        "puts": 32,
+        "request_us": [
+          57165,
+          98349,
+          98349
+        ],
+        "requests": 16
+      },
+      {
+        "changes": 4112,
+        "commit_to_response_us": [
+          2493687,
+          3242955,
+          3242955
+        ],
+        "cpu_ms": 30,
+        "injected_hold_us": 3079704,
+        "max_backlog_tx": 9,
+        "peak_kib": 14240,
+        "put_bytes": 1623272,
+        "put_wait_us": 3450094,
+        "puts": 17,
+        "request_us": [
+          1657734,
+          2566260,
+          2566260
+        ],
+        "requests": 2
+      },
+      {
+        "changes": 12850,
+        "commit_to_response_us": [
+          83442,
+          2116064,
+          2353759
+        ],
+        "cpu_ms": 120,
+        "injected_hold_us": 0,
+        "max_backlog_tx": 6,
+        "peak_kib": 14240,
+        "put_bytes": 4662425,
+        "put_wait_us": 1018642,
+        "puts": 50,
+        "request_us": [
+          59404,
+          234711,
+          234711
+        ],
+        "requests": 17
+      }
+    ]
+  }
+]

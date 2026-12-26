@@ -1377,6 +1377,35 @@ impl Store {
         matches!(self.backend, Backend::Shared(_)) && self.checkpoints.is_some()
     }
 
+    pub fn lifecycle(&self, id: &str) -> Result<Value, &'static str> {
+        let Backend::Shared(shared) = &self.backend else {
+            return Ok(Value::Null);
+        };
+        let usage = shared
+            .get_record(flowra_store::lifecycle::USAGE, id)
+            .map_err(|_| "storage_unavailable")?
+            .map(|r| r.value)
+            .unwrap_or_else(|| serde_json::json!({"bytes":0,"items":0}));
+        let p = shared.lifecycle;
+        let bytes = usage["maxBytes"].as_u64().unwrap_or(p.max_bytes);
+        let items = usage["maxItems"].as_u64().unwrap_or(p.max_items);
+        let warning = usage["denied"] == true
+            || usage["bytes"]
+                .as_u64()
+                .unwrap_or(u64::MAX)
+                .saturating_mul(5)
+                >= bytes.saturating_mul(4)
+            || usage["items"]
+                .as_u64()
+                .unwrap_or(u64::MAX)
+                .saturating_mul(5)
+                >= items.saturating_mul(4);
+        Ok(
+            serde_json::json!({"usage":usage,"policy":p,"checkpointHistory":shared.sync_checkpoint_history,
+            "warning":warning}),
+        )
+    }
+
     pub fn sync_record(&self, id: &str) -> Result<Option<(Value, Option<u64>)>, &'static str> {
         if let Backend::Shared(shared) = &self.backend {
             return shared

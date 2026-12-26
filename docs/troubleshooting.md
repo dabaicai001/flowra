@@ -1,5 +1,7 @@
 # Flowra 0.1 排障手册
 
+[P10 排障与回退](p10.md) 中，`staging_quota_exceeded` 或 `snapshot_quota_exceeded` 要先查用量、活动恢复点、GC 失败和存储余量。扩容或等待安全回收后按原位点重试。`snapshot_lock_timeout` 时检查旧 SELECT 和长事务，等待释放。`sync_revision_conflict` 时重新读取范围并预览，`outputs_pending` 时按原决议完成确认。禁止清账本、删除对象或跳过位点。
+
 ## 活跃源日志提前结束
 
 原生 MySQL 源报 `binlog_gap` 时先保留父句柄、最后已提交文件和偏移、错误时间及目标账本。由源库管理员核对实例 UUID、`SHOW MASTER STATUS`、`SHOW BINARY LOGS`、清理与切主记录。目录存在不能证明中间事件完整。1.1.1 只在干净的事务边界对提前 EOF 做一次同位置复读。持续 EOF、缺口、异常事件或校验错误均停写。连接驱动错误单独报告 `mysql_error`。检查服务可达性、TLS 和连接数，不要改位点、删除账本或开启无限重试。按[处置步骤](p09.md#r21)核对原位点与目标副作用后恢复。

@@ -93,7 +93,7 @@ mod tests {
     fn validate_coverage(coverage: &Coverage) -> Result<(), String> {
         let expected: BTreeSet<&str> = [
             "F01", "F02", "F03", "F03a", "F03b", "F04", "F05", "F05a", "F06", "F06a", "F08", "F09",
-            "F10", "F11", "F12", "F13", "P01a", "P03", "P06a", "P06b", "P06c", "P06d",
+            "F10", "F11", "F12", "F13", "P01a", "P03", "P06a", "P06b", "P06c", "P06d", "P10",
         ]
         .into_iter()
         .collect();
@@ -108,7 +108,7 @@ mod tests {
             != expected
         {
             return Err(
-                "coverage scope must name exactly F01..F06a, F08 through F13, P01a, P03 and P06a..P06d"
+                "coverage scope must name exactly F01..F06a, F08 through F13, P01a, P03, P06a..P06d and P10"
                     .into(),
             );
         }
@@ -281,9 +281,9 @@ mod tests {
             serde_json::from_str(include_str!("../../../../docs/ai-coverage.json")).unwrap();
         validate_coverage(&coverage).unwrap();
         assert_eq!(RESOURCES.len(), 15);
-        assert_eq!(OPERATIONS.len(), 31);
-        assert!(coverage.readables.len() >= 65);
-        assert!(coverage.actions.len() >= 43);
+        assert_eq!(OPERATIONS.len(), 34);
+        assert!(coverage.readables.len() >= 66);
+        assert!(coverage.actions.len() >= 46);
 
         let mut missing_readable = coverage.clone();
         missing_readable

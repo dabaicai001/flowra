@@ -771,6 +771,58 @@ async fn live_03_binlog_transactions_batches_gtid_quota_ddl_and_gap() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_04_blocked_snapshot_does_not_publish_or_kill_the_reader() {
+    let source = connector().await;
+    let ResolvedState::Postgres(pg) = &source.profile().state else {
+        unreachable!()
+    };
+    let records = PgMetadataStore::connect(pg).await.unwrap();
+    let before = handle_record_count(&records).await;
+    let pool = writer_pool(&source);
+    let mut conn = pool.get_conn().await.unwrap();
+    fresh(&mut conn, "DROP TABLE IF EXISTS lock_probe").await;
+    fresh(
+        &mut conn,
+        "CREATE TABLE lock_probe(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB",
+    )
+    .await;
+    fresh(
+        &mut conn,
+        "INSERT INTO lock_probe VALUES(18446744073709551615)",
+    )
+    .await;
+    let mut reader = pool.get_conn().await.unwrap();
+    let id = reader.id();
+    let task = tokio::spawn(async move {
+        reader
+            .query_first::<u64, _>("SELECT SLEEP(8) FROM lock_probe")
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while conn.exec_first::<u64,_,_>("SELECT COUNT(*) FROM information_schema.processlist WHERE ID=? AND STATE='User sleep'",(id,)).await.unwrap() != Some(1) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("concurrent reader did not start");
+    let limits = Limits::default();
+    let error = source
+        .snapshot("lock_probe", "probe", None, &limits)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "snapshot_lock_timeout");
+    assert_eq!(handle_record_count(&records).await, before);
+    assert_eq!(task.await.unwrap(), Some(0));
+    let result = source
+        .snapshot("lock_probe", "probe", None, &limits)
+        .await
+        .unwrap();
+    let rows = source.snapshot_rows(&result.handle).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], u64::MAX);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
 async fn live_04_large_snapshot_kill_restart_and_128mib_streaming() {
     let connector = connector().await;
     let pool = writer_pool(&connector);
