@@ -1,8 +1,8 @@
 //! F13 persistent sync tasks: five-step wizard state, batch orchestration,
 //! progress/lag, pause/resume, guarded calibration and diagnostics.
 //!
-//! The management thread owns the store and drives sync tasks in
-//! short ticks. All data movement still happens in scheduled Worker plugin
+//! The controller drives sync tasks in short ticks independently of API
+//! workers. All data movement still happens in scheduled Worker plugin
 //! jobs; this module only submits jobs, records their bounded results and
 //! decides the next control step.
 
@@ -3056,98 +3056,83 @@ pub(crate) fn start(
     attach_group_value(runtime, store, &record)
 }
 
-fn pause_group(
-    runtime: &Runtime,
-    store: &Store,
-    mut parent: SyncRecord,
-    now: u64,
-) -> Result<Value, ApiError> {
-    match parent.status {
-        SyncStatus::Running => {
-            for mut child in load_group_children(store, &parent).map_err(|_| store_error())? {
-                match child.status {
-                    SyncStatus::Running => {
-                        child.status = SyncStatus::Pausing;
-                        child.runtime.pause_requested = true;
-                        child.updated_at_ms = now;
-                        child.history_push(now, "pause_requested", None, None);
-                        store_record(store, &child).map_err(|_| store_error())?;
-                    }
-                    SyncStatus::Pausing | SyncStatus::Paused | SyncStatus::Completed => {}
-                    SyncStatus::Failed => {
-                        return Err(ApiError::conflict("sync_failed")
-                            .message("多表成员已失败，请先按诊断处理。"));
-                    }
-                    SyncStatus::Draft => {
-                        return Err(
-                            ApiError::invalid("sync_not_started").message("多表成员尚未启动。")
-                        );
-                    }
-                }
-            }
-            parent.status = SyncStatus::Pausing;
-            parent.runtime.pause_requested = true;
-            parent.updated_at_ms = now;
-            parent.history_push(now, "pause_requested", None, None);
-            store_record(store, &parent).map_err(|_| store_error())?;
-            runtime.wake_sync_controller();
-        }
-        SyncStatus::Pausing | SyncStatus::Paused => {}
-        SyncStatus::Completed => {
-            return Err(ApiError::conflict("sync_completed").message("同步已完成，无需暂停。"));
-        }
-        SyncStatus::Failed => {
-            return Err(ApiError::conflict("sync_failed")
-                .message("同步已失败，请先按诊断处理，再校准或重建任务。"));
-        }
-        SyncStatus::Draft => {
-            return Err(ApiError::invalid("sync_not_started").message("同步尚未启动。"));
-        }
-    }
-    let refreshed = load_record(store, &parent.id)
-        .map_err(|_| store_error())?
-        .ok_or_else(store_error)?;
-    attach_group_value(runtime, store, &refreshed)
-}
-
 pub(crate) fn pause(
     runtime: &Runtime,
     store: &mut Store,
     input: &Value,
 ) -> Result<Value, ApiError> {
     let params: IdInput = parse(input)?;
-    let mut record = load_record(store, &params.sync_id)
+    let record = load_record(store, &params.sync_id)
         .map_err(|_| store_error())?
         .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
-    if record.group_tables.is_some() {
-        return pause_group(runtime, store, record, unix_ms());
-    }
-    match record.status {
-        SyncStatus::Running => {
-            record.status = SyncStatus::Pausing;
-            record.runtime.pause_requested = true;
-            let now = unix_ms();
-            record.updated_at_ms = now;
-            record.history_push(now, "pause_requested", None, None);
-            store_record(store, &record).map_err(|_| store_error())?;
-            runtime.wake_sync_controller();
-        }
-        SyncStatus::Pausing | SyncStatus::Paused => {}
-        SyncStatus::Completed => {
-            return Err(ApiError::conflict("sync_completed").message("同步已完成，无需暂停。"));
-        }
-        SyncStatus::Failed => {
-            return Err(ApiError::conflict("sync_failed")
-                .message("同步已失败，请先按诊断处理，再校准或重建任务。"));
-        }
-        SyncStatus::Draft => {
-            return Err(ApiError::invalid("sync_not_started").message("同步尚未启动。"));
+    if record.group_tables.is_some() && record.status == SyncStatus::Running {
+        for child in load_group_children(store, &record).map_err(|_| store_error())? {
+            request_pause(store, child, true)?;
         }
     }
+    request_pause(store, record, false)?;
+    runtime.wake_sync_controller();
     let record = load_record(store, &params.sync_id)
         .map_err(|_| store_error())?
         .ok_or_else(store_error)?;
     attach_group_value(runtime, store, &record)
+}
+
+// The controller can commit a batch between the API read and write. Reapply
+// only the pause intent to the latest record, never a stale checkpoint cursor.
+fn request_pause(store: &Store, mut record: SyncRecord, member: bool) -> Result<(), ApiError> {
+    const MAX_ATTEMPTS: usize = 4;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match record.status {
+            SyncStatus::Running => {}
+            SyncStatus::Pausing | SyncStatus::Paused => return Ok(()),
+            SyncStatus::Completed if member => return Ok(()),
+            SyncStatus::Completed => {
+                return Err(ApiError::conflict("sync_completed").message("同步已完成，无需暂停。"));
+            }
+            SyncStatus::Failed => {
+                let message = if member {
+                    "多表成员已失败，请先按诊断处理。"
+                } else {
+                    "同步已失败，请先按诊断处理，再校准或重建任务。"
+                };
+                return Err(ApiError::conflict("sync_failed").message(message));
+            }
+            SyncStatus::Draft => {
+                let message = if member {
+                    "多表成员尚未启动。"
+                } else {
+                    "同步尚未启动。"
+                };
+                return Err(ApiError::invalid("sync_not_started").message(message));
+            }
+        }
+        let now = unix_ms();
+        record.status = SyncStatus::Pausing;
+        record.runtime.pause_requested = true;
+        record.updated_at_ms = now;
+        record.history_push(now, "pause_requested", None, None);
+        match store_record(store, &record) {
+            Ok(()) => return Ok(()),
+            Err(super::store::SYNC_STALE_REVISION) if attempt < MAX_ATTEMPTS => {
+                let latest = load_record(store, &record.id)
+                    .map_err(|_| store_error())?
+                    .ok_or_else(store_error)?;
+                if latest.revision != record.revision
+                    || latest.runtime.generation != record.runtime.generation
+                {
+                    return Err(ApiError::conflict("sync_revision_conflict")
+                        .message("同步配置或代次已变化，请重新读取后再暂停。"));
+                }
+                record = latest;
+            }
+            Err(super::store::SYNC_STALE_REVISION) => break,
+            Err(_) => return Err(store_error()),
+        }
+    }
+    Err(ApiError::conflict("sync_revision_conflict")
+        .retryable(true)
+        .message("同步进度正在更新，请重试暂停。"))
 }
 
 fn resume_group(
@@ -4219,6 +4204,88 @@ mod tests {
             config_summary: json!({}),
             sync_wake: std::sync::Mutex::new(None),
         }
+    }
+
+    #[test]
+    fn pause_preserves_concurrent_checkpoint_and_stops_after_ack() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_shared(
+            crate::storage::test_support::memory_backend(),
+            Some(dir.path()),
+        )
+        .unwrap();
+        let mut record = native_record(&store);
+        // The API reads the running sync, then the controller commits before
+        // the pause write. The decision must survive both pause requests.
+        let stale = record.clone();
+        let decision = checkpoint::complete(
+            &store,
+            &mut record,
+            ActiveStep::SourceBase,
+            &snapshot(1),
+            101,
+        )
+        .unwrap();
+        store_transition(&store, &record, Some(decision.mutation)).unwrap();
+        request_pause(&store, stale.clone(), false).unwrap();
+        request_pause(&store, stale, false).unwrap();
+        let mut latest = load_record(&store, &record.id).unwrap().unwrap();
+        assert_eq!(latest.status, SyncStatus::Pausing);
+        assert!(latest.runtime.pause_requested);
+        assert_eq!(
+            latest
+                .history
+                .iter()
+                .filter(|h| h.event == "pause_requested")
+                .count(),
+            1
+        );
+        checkpoint::verify_pending(&store, &latest).unwrap();
+        let ack = checkpoint::complete(&store, &mut latest, ActiveStep::SinkBase, &receipt(1), 105)
+            .unwrap();
+        store_transition(&store, &latest, Some(ack.mutation)).unwrap();
+        schedule_next(&test_runtime(), &store, &mut latest, 106).unwrap();
+        let paused = load_record(&store, &record.id).unwrap().unwrap();
+        assert_eq!(paused.status, SyncStatus::Paused);
+        assert_eq!(paused.runtime.applied.seq, 1);
+        assert!(paused.runtime.pending.is_none());
+    }
+
+    #[test]
+    fn pause_rechecks_member_status_and_rejects_a_new_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_shared(
+            crate::storage::test_support::memory_backend(),
+            Some(dir.path()),
+        )
+        .unwrap();
+        let mut record = native_record(&store);
+        let stale = record.clone();
+        record.status = SyncStatus::Completed;
+        store_record(&store, &record).unwrap();
+        request_pause(&store, stale.clone(), true).unwrap();
+        assert_eq!(
+            request_pause(&store, stale.clone(), false)
+                .unwrap_err()
+                .code,
+            "sync_completed"
+        );
+        record.status = SyncStatus::Failed;
+        store_record(&store, &record).unwrap();
+        assert_eq!(
+            request_pause(&store, stale.clone(), true).unwrap_err().code,
+            "sync_failed"
+        );
+        record.status = SyncStatus::Running;
+        record.runtime.generation += 1;
+        store_record(&store, &record).unwrap();
+        assert_eq!(
+            request_pause(&store, stale, false).unwrap_err().code,
+            "sync_revision_conflict"
+        );
+        let latest = load_record(&store, &record.id).unwrap().unwrap();
+        assert_eq!(latest.status, SyncStatus::Running);
+        assert!(!latest.runtime.pause_requested);
     }
 
     #[test]

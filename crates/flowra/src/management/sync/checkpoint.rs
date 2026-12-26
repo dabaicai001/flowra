@@ -205,9 +205,9 @@ pub(super) fn complete(
         if next.runtime.pending.is_some()
             || snapshot["snapshotId"] != next.runtime.snapshot_id
             || snapshot["table"].as_str() != next.table.as_deref()
-            || !snapshot["position"]
+            || snapshot["position"]
                 .as_object()
-                .is_some_and(|v| !v.is_empty())
+                .is_none_or(|v| v.is_empty())
             || !matches!(snapshot.get("parent"), Some(Value::Null | Value::String(_)))
         {
             return Err("invalid_source_result".into());
