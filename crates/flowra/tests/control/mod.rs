@@ -17,6 +17,7 @@ mod api;
 mod checkpoint;
 mod dispatch;
 mod p03;
+mod p08;
 mod plan;
 mod plugin;
 mod resources;

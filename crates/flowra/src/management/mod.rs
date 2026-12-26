@@ -7,6 +7,7 @@
 //! records and a persistent audit stream.
 
 mod catalog;
+mod controller;
 mod server;
 mod settings;
 mod store;
@@ -14,6 +15,7 @@ mod sync;
 
 pub(crate) use server::Handle;
 pub(crate) use settings::Settings;
+use store::Store;
 pub(crate) use sync::verify_sync_order;
 
 pub(crate) fn start(
@@ -26,6 +28,29 @@ pub(crate) fn start(
     shared: Option<std::sync::Arc<crate::storage::SharedBackend>>,
 ) -> Result<Handle, String> {
     server::start(runtime, settings, base, node_id, role, mode, shared)
+}
+
+/// Open one Store connection for the controller or an API worker. Shared
+/// backends hand each caller the same durable backend without sharing a
+/// connection lock; local SQLite uses WAL so independent connections can
+/// commit short transactions without holding a process-wide mutex across
+/// request or network waits.
+pub(crate) fn open_store(
+    settings: &Settings,
+    base: &std::path::Path,
+    role: crate::Role,
+    shared: Option<std::sync::Arc<crate::storage::SharedBackend>>,
+) -> Result<Store, String> {
+    if let Some(shared) = shared {
+        let checkpoint_cache =
+            (role == crate::Role::Coordinator).then(|| base.join("checkpoint-cache"));
+        Store::open_shared(shared, checkpoint_cache.as_deref()).map_err(str::to_owned)
+    } else {
+        let store_path = base.join(&settings.store);
+        let checkpoint_dir =
+            (role == crate::Role::Coordinator).then(|| base.join(&settings.checkpoint_dir));
+        Store::open_with_checkpoints(&store_path, checkpoint_dir.as_deref()).map_err(str::to_owned)
+    }
 }
 
 #[cfg(test)]

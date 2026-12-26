@@ -1,6 +1,6 @@
 # Flowra · 流萤
 
-**[P06f](docs/p06f.md) 已完成 P06 单表生产路径收口（本地隔离验证；不代表整产品生产就绪，F14 暂停）**：目标插件 `org.flowra.mysql.sink@1.0.2` 动态表单支持 `ledger_retention_batches`；真实服务夹具补齐源快照中 Coordinator 强杀、源 DDL `schema_changed` 零写入与目标补列校准恢复，以及 **10 分钟**持续同步（600 秒/1,799 事务/7,116 变更全部追平，期间 2 次 Coordinator 强杀+1 次目标写入故障后按原决议恢复，目标账本保留 32 批、峰值 RSS 71,792 KiB）。按用户 2026-12-25 决定，原 **≥72 小时**综合长稳统一延期到 **F24**，P06 不声称完成 72 小时；真实多主机/HA、完整 GC/可观测性与发布授权仍归 P07–P12/F24。
+**[P08](docs/p08.md) 已通过本地开发范围验收（管理 API 与同步控制循环解耦、有界并发/超时/背压；真实夹具饱和 API 下同步延迟中位数偏差 3.98%；不代表生产就绪）；[P07](docs/p07.md) 多表群组、`tables:["*"]` 一次性整库发现、动态 Worker 选点与故障接管已实现，但父项未验收（缺跨 Worker 键范围分片、直传、新表自动纳入、Studio 页面与性能门禁）。** **[P06f](docs/p06f.md) 已完成 P06 单表生产路径收口（本地隔离验证；不代表整产品生产就绪，F14 暂停）**：目标插件 `org.flowra.mysql.sink@1.0.2` 动态表单支持 `ledger_retention_batches`；真实服务夹具补齐源快照中 Coordinator 强杀、源 DDL `schema_changed` 零写入与目标补列校准恢复，以及 **10 分钟**持续同步（600 秒/1,799 事务/7,116 变更全部追平，期间 2 次 Coordinator 强杀+1 次目标写入故障后按原决议恢复，目标账本保留 32 批、峰值 RSS 71,792 KiB）。按用户 2026-12-25 决定，原 **≥72 小时**综合长稳统一延期到 **F24**，P06 不声称完成 72 小时；真实多主机/HA、完整 GC/可观测性与发布授权仍归 P07–P12/F24。
 
 [English](README.en.md) · [架构设计](docs/architecture.md) · [Worker 通信](docs/workers.md) · [插件开发](docs/plugins.md) · [开发排期](docs/development-plan.md) · [参与贡献](CONTRIBUTING.md)
 

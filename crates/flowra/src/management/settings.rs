@@ -10,8 +10,16 @@ use std::path::{Path, PathBuf};
 pub(crate) const DEFAULT_STORE: &str = "management.sqlite";
 pub(crate) const DEFAULT_CONFIRMATION_TTL_MS: u64 = 60_000;
 pub(crate) const DEFAULT_CHECKPOINT_DIR: &str = "checkpoints";
+pub(crate) const DEFAULT_API_WORKERS: usize = 8;
+pub(crate) const DEFAULT_API_QUEUE: usize = 64;
+pub(crate) const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const DEFAULT_SYNC_TICK_MS: u64 = 120;
 const MAX_TOKEN_BYTES: u64 = 4096;
 const MAX_IDENTITIES: usize = 8;
+const MAX_API_WORKERS: usize = 64;
+const MAX_API_QUEUE: usize = 4096;
+const MAX_REQUEST_TIMEOUT_MS: u64 = 60_000;
+const MAX_SYNC_TICK_MS: u64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -74,6 +82,19 @@ pub(crate) struct Settings {
     pub vault: Option<PathBuf>,
     #[serde(default)]
     pub vault_key_file: Option<PathBuf>,
+    /// Fixed management request worker pool. Each worker owns its own Store
+    /// connection and handles one connection at a time.
+    #[serde(default = "default_api_workers")]
+    pub api_workers: usize,
+    /// Bounded queue of accepted connections waiting for an API worker.
+    #[serde(default = "default_api_queue")]
+    pub api_queue: usize,
+    /// Per-connection read and write deadline.
+    #[serde(default = "default_request_timeout_ms")]
+    pub request_timeout_ms: u64,
+    /// Delay between independent sync controller rounds.
+    #[serde(default = "default_sync_tick_ms")]
+    pub sync_tick_ms: u64,
 }
 
 fn default_store() -> PathBuf {
@@ -86,6 +107,22 @@ fn default_checkpoint_dir() -> PathBuf {
 
 fn default_ttl() -> u64 {
     DEFAULT_CONFIRMATION_TTL_MS
+}
+
+fn default_api_workers() -> usize {
+    DEFAULT_API_WORKERS
+}
+
+fn default_api_queue() -> usize {
+    DEFAULT_API_QUEUE
+}
+
+fn default_request_timeout_ms() -> u64 {
+    DEFAULT_REQUEST_TIMEOUT_MS
+}
+
+fn default_sync_tick_ms() -> u64 {
+    DEFAULT_SYNC_TICK_MS
 }
 
 fn valid_relative_file(path: &Path) -> bool {
@@ -127,6 +164,26 @@ impl Settings {
         }
         if !(10..=3_600_000).contains(&self.confirmation_ttl_ms) {
             return Err("management.confirmationTtlMs must be in 10..=3600000".into());
+        }
+        if !(1..=MAX_API_WORKERS).contains(&self.api_workers) {
+            return Err(format!(
+                "management.apiWorkers must be in 1..={MAX_API_WORKERS}"
+            ));
+        }
+        if !(1..=MAX_API_QUEUE).contains(&self.api_queue) {
+            return Err(format!(
+                "management.apiQueue must be in 1..={MAX_API_QUEUE}"
+            ));
+        }
+        if !(100..=MAX_REQUEST_TIMEOUT_MS).contains(&self.request_timeout_ms) {
+            return Err(format!(
+                "management.requestTimeoutMs must be in 100..={MAX_REQUEST_TIMEOUT_MS}"
+            ));
+        }
+        if !(20..=MAX_SYNC_TICK_MS).contains(&self.sync_tick_ms) {
+            return Err(format!(
+                "management.syncTickMs must be in 20..={MAX_SYNC_TICK_MS}"
+            ));
         }
         for (name, identity) in &self.identities {
             if !valid_id(name) {

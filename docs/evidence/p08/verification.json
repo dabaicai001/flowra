@@ -1,0 +1,100 @@
+{
+  "task": "P08",
+  "status": "local development verification passed",
+  "productionReady": false,
+  "branch": "codex/p07-p08-parallel-runtime",
+  "baseline": "b41961b",
+  "scope": [
+    "dedicated sync-controller thread with own Store connection and bounded wake coalescing",
+    "management API fixed worker pool with per-worker Store connection and bounded queue",
+    "request read/write timeouts, server_busy backpressure, graceful shutdown",
+    "dispatch path no longer holds legacy jobs mutex across scheduler persistence",
+    "capabilities server.api metrics"
+  ],
+  "environment": {
+    "windowsTests": "Windows Rust stable, cargo test --locked --workspace with CARGO_BUILD_JOBS=1",
+    "realFixture": "WSL2 Ubuntu, release binaries, 1 Coordinator, 2 Workers, disposable PostgreSQL 16 metadata, RustFS object store, two separate MySQL 8.0 TLS instances",
+    "fixtureCommand": "FLOWRA_P08_CONTROL=yes FLOWRA_P07_MULTI=yes FLOWRA_P06_BROWSER=no FLOWRA_P06_SOAK_SECONDS=0 FLOWRA_FIXTURE_SUMMARY=/root/p07-summary.json bash /root/test-delegated.sh p06"
+  },
+  "workspaceTests": {
+    "passed": 271,
+    "failed": 0,
+    "ignored": 44,
+    "suites": 48,
+    "flowraLibPassed": 135,
+    "flowraProcessesPassed": 52,
+    "newProcessTest": "control::p08::management_api_is_bounded_and_the_sync_controller_is_independent",
+    "fmt": "cargo fmt --all -- --check passed",
+    "clippy": "cargo clippy --locked --workspace --all-targets -- -D warnings passed"
+  },
+  "realFixture": {
+    "idleLatencyMs": [959.6, 1294.2, 1303.5, 1030.8, 1081.9, 1088.7, 1135.1, 1173.5, 1107.4, 1119.8, 1064.2, 1061.4, 1058.5, 1080.6, 1110.3],
+    "loadedLatencyMs": [1132.0, 1107.9, 1251.8, 1406.3, 1023.2, 1001.7, 1257.2, 1197.2, 1122.1, 1085.0, 1046.3, 994.7, 1266.5, 1220.2, 1157.0],
+    "idleMeanMs": 1111.3,
+    "loadedMeanMs": 1151.3,
+    "idleMedianMs": 1088.7,
+    "loadedMedianMs": 1132.0,
+    "medianDeviationPercent": 3.98,
+    "thresholdPercent": 10,
+    "loadedApiOk": 699,
+    "loadedApiBusy": 1,
+    "loadedApiTimeouts": 0,
+    "restartLatencyMs": 3917.1,
+    "rowsAfterRecovery": 34,
+    "appliedSeq": 34,
+    "restartRecovered": true,
+    "latencySource": "source MySQL NOW(6) stored in row label and target BEFORE INSERT trigger timestamp; avoids Python polling overhead"
+  },
+  "remoteCi": {
+    "commit": "0c7966e651904ce736c0d2119450c35e5fadeb4b",
+    "run": 51774115351,
+    "status": "completed/success",
+    "jobs": ["check (windows-latest)", "check (ubuntu-latest)", "studio", "security", "storage", "storage-backends", "p02b", "p04", "p05", "p06"],
+    "note": "Default CI p06 job does not enable FLOWRA_P08_CONTROL/FLOWRA_P07_MULTI; real-service P08 latency and P07 failover evidence are local WSL2 release runs",
+    "followUpCommit": "79ce17d",
+    "followUpRun": 51775840556,
+    "followUpStatusAtRecording": "in_progress"
+  },
+  "repeatAfterWildcardDiscovery": {
+    "idleLatencyMs": [972.1, 1050.9, 1113.6, 1224.8, 1059.3, 1107.8, 1190.8, 1227.3, 1301.9, 1033.7, 1082.6, 1136.6, 1173.3, 1250.0, 1308.1],
+    "loadedLatencyMs": [1459.8, 1114.0, 1104.4, 1072.4, 1205.0, 1151.4, 1113.3, 1073.2, 1229.3, 1199.9, 1168.4, 1139.2, 1121.5, 1099.9, 1051.9],
+    "idleMeanMs": 1148.9,
+    "loadedMeanMs": 1153.6,
+    "idleMedianMs": 1136.6,
+    "loadedMedianMs": 1121.5,
+    "medianDeviationPercent": -1.33,
+    "loadedApiOk": 715,
+    "loadedApiBusy": 1,
+    "loadedApiTimeouts": 0,
+    "restartLatencyMs": 4025.8,
+    "rowsAfterRecovery": 34,
+    "appliedSeq": 34,
+    "restartRecovered": true,
+    "p07AndP06RegressionPassed": true
+  },
+  "p06Regression": {
+    "recovered": true,
+    "retried": true,
+    "checkpoints": 4,
+    "rows": 3,
+    "changes": 4,
+    "timeoutMs": 1500,
+    "timeoutCode": "sink_timeout",
+    "timeoutRetried": true,
+    "staleAssignmentRejected": true,
+    "leaseRecovered": true,
+    "targetFenceRejected": true,
+    "fenceGenerationAdvanced": true,
+    "snapshotKillRecovered": true,
+    "ddlRecovered": true,
+    "soak": {"enabled": false, "seconds": 0, "note": "10-minute soak remains an explicit local/release-gate run; not rerun in this fast matrix"}
+  },
+  "limits": [
+    "single-host WSL2 isolated fixture with development loopback management API and tokens; not production TLS topology",
+    "no >=72h soak (deferred to F24)",
+    "no 3+ host or production reference performance report",
+    "TLS backpressure closes connection instead of JSON server_busy",
+    "concurrent sync write CAS conflicts may require client retry"
+  ],
+  "rollback": "Stop new tasks and drain in-flight batches, remove apiWorkers/apiQueue/requestTimeoutMs/syncTickMs from config for older deny_unknown_fields binaries, switch back to previous stable binary; schema unchanged"
+}

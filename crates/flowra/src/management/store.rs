@@ -23,6 +23,7 @@ enum Backend {
 const DRAFT: &str = "management.draft";
 const PLAN: &str = "management.plan";
 pub(super) const SYNC: &str = "management.sync";
+pub(super) const SYNC_STALE_REVISION: &str = "sync_stale_revision";
 const REQUEST: &str = "management.request";
 const OPERATION: &str = "management.operation";
 const EVENT: &str = "management.event";
@@ -1448,11 +1449,17 @@ impl Store {
             let sort_key = record["updatedAtMs"].as_i64().unwrap_or(0);
             let mut write = Self::record_write(SYNC, id, record.clone(), sort_key);
             write.expected = revision.map_or(ExpectedRevision::Missing, ExpectedRevision::Revision);
+            let sync_only = checkpoint.is_none();
             let mut mutations = vec![RecordMutation::Write(write)];
             mutations.extend(checkpoint);
             return shared
                 .mutate_records(&mutations)
-                .map_err(|_| "sync_store_error")?
+                .map_err(|error| match error {
+                    flowra_store::StoreError::Fenced(_) if sync_only && revision.is_some() => {
+                        SYNC_STALE_REVISION
+                    }
+                    _ => "sync_store_error",
+                })?
                 .into_iter()
                 .next()
                 .flatten()

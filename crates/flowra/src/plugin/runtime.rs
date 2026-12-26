@@ -526,7 +526,7 @@ pub(crate) fn validate_result(
                     ));
                 }
             }
-            if !sink.get("handle").and_then(Value::as_str).is_some() {
+            if sink.get("handle").and_then(Value::as_str).is_none() {
                 return Err(invalid_result("/result/sink/handle", "invalid_response"));
             }
             let level = sink
@@ -546,7 +546,7 @@ pub(crate) fn validate_result(
                 .get("sink")
                 .and_then(Value::as_object)
                 .ok_or_else(|| invalid_result("/result/sink", "invalid_response"))?;
-            if !sink.get("schemaStatus").and_then(Value::as_str).is_some() {
+            if sink.get("schemaStatus").and_then(Value::as_str).is_none() {
                 return Err(invalid_result(
                     "/result/sink/schemaStatus",
                     "invalid_response",
