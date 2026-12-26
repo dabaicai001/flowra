@@ -357,6 +357,74 @@ async fn live_02_native_v1_plugin_reuses_connector_and_vault_profile() {
     assert_eq!(rows.len(), 5);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_03_active_binlog_readers_preserve_every_commit() {
+    const N: usize = 600;
+    let source = connector().await;
+    let pool = writer_pool(&source);
+    let mut writer = pool.get_conn().await.unwrap();
+    fresh(
+        &mut writer,
+        "CREATE TABLE active_log(id BIGINT PRIMARY KEY, label VARCHAR(64) NOT NULL) ENGINE=InnoDB",
+    )
+    .await;
+    fresh(&mut writer, "INSERT INTO active_log VALUES(17,'change0')").await;
+    let initial = source
+        .snapshot("active_log", "active", Some("start"), &Limits::default())
+        .await
+        .unwrap()
+        .handle;
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        let mut parent = initial.clone();
+        let reader = connector().await;
+        readers.push(tokio::spawn(async move {
+            let mut seen = 0;
+            while seen < N {
+                let step = reader
+                    .snapshot(
+                        "active_log",
+                        "active",
+                        Some(&parent.handle),
+                        &Limits::default(),
+                    )
+                    .await
+                    .unwrap()
+                    .handle;
+                assert_eq!(step.parent.as_ref(), Some(&parent.handle));
+                let changes = reader.change_rows(&step).await.unwrap();
+                assert_eq!(step.transactions.len(), changes.len());
+                for row in changes {
+                    assert_eq!(row.before.unwrap()["label"], format!("change{seen}"));
+                    seen += 1;
+                    assert_eq!(row.after.unwrap()["label"], format!("change{seen}"));
+                }
+                parent = step;
+            }
+            assert_eq!(seen, N);
+            parent.position
+        }));
+    }
+    for n in 1..=N {
+        fresh(
+            &mut writer,
+            &format!("UPDATE active_log SET label='change{n}' WHERE id=17"),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(6)).await;
+    }
+    let high = get_position(&mut writer).await.unwrap();
+    for reader in readers {
+        let position = tokio::time::timeout(Duration::from_secs(30), reader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(position.file, high.file);
+        assert_eq!(position.offset, high.offset);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn replay_until<F>(
     connector: &Connector,

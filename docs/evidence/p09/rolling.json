@@ -1,0 +1,183 @@
+{
+  "previous": "3e3c4477a2298d739cfd6ee8547fd360336bf166d6c0b4220b1ae952ee54618c",
+  "candidate": "f967f7161e8483081d8eec44e7ec387a9c53fea1edc5bb2a71d96caa9ba49d02",
+  "switches": [
+    {
+      "stage": "upgrade",
+      "fault": "resign",
+      "old": "coordinator",
+      "new": "coord-c",
+      "epoch": 2,
+      "seconds": 0.717
+    },
+    {
+      "stage": "rollback",
+      "fault": "resign",
+      "old": "coord-c",
+      "new": "coordinator",
+      "epoch": 3,
+      "seconds": 0.356
+    },
+    {
+      "stage": "upgrade",
+      "fault": "resign",
+      "old": "coordinator",
+      "new": "coord-b",
+      "epoch": 4,
+      "seconds": 0.68
+    }
+  ],
+  "plugins": {
+    "source": {
+      "id": "org.flowra.mysql.source",
+      "version": "1.1.1"
+    },
+    "sink": {
+      "id": "org.flowra.mysql.sink",
+      "version": "1.1.0"
+    }
+  },
+  "sourceSha256": "569599a5573a0051ceb01b7f83b15538297e7ecbf2060c7ca101ffe452b282e9",
+  "durationSeconds": 600.0,
+  "reconciliationSeconds": 3.212,
+  "transactions": 600,
+  "externalUpdates": 600,
+  "differences": 0,
+  "ledgerSeq": 283,
+  "retainedBatches": 32,
+  "observations": [
+    {
+      "atSeconds": 30,
+      "epoch": 1,
+      "batches": 18,
+      "updates": 30,
+      "totalRssKiB": 435804
+    },
+    {
+      "atSeconds": 60,
+      "epoch": 2,
+      "batches": 32,
+      "updates": 61,
+      "totalRssKiB": 374072
+    },
+    {
+      "atSeconds": 90,
+      "epoch": 2,
+      "batches": 32,
+      "updates": 88,
+      "totalRssKiB": 375280
+    },
+    {
+      "atSeconds": 120,
+      "epoch": 2,
+      "batches": 32,
+      "updates": 117,
+      "totalRssKiB": 375960
+    },
+    {
+      "atSeconds": 150,
+      "epoch": 2,
+      "batches": 32,
+      "updates": 148,
+      "totalRssKiB": 376068
+    },
+    {
+      "atSeconds": 180,
+      "epoch": 2,
+      "batches": 32,
+      "updates": 180,
+      "totalRssKiB": 376424
+    },
+    {
+      "atSeconds": 210,
+      "epoch": 2,
+      "batches": 32,
+      "updates": 209,
+      "totalRssKiB": 376896
+    },
+    {
+      "atSeconds": 240,
+      "epoch": 3,
+      "batches": 32,
+      "updates": 240,
+      "totalRssKiB": 428504
+    },
+    {
+      "atSeconds": 270,
+      "epoch": 3,
+      "batches": 32,
+      "updates": 268,
+      "totalRssKiB": 429848
+    },
+    {
+      "atSeconds": 300,
+      "epoch": 3,
+      "batches": 32,
+      "updates": 297,
+      "totalRssKiB": 430420
+    },
+    {
+      "atSeconds": 330,
+      "epoch": 3,
+      "batches": 32,
+      "updates": 327,
+      "totalRssKiB": 430464
+    },
+    {
+      "atSeconds": 360,
+      "epoch": 3,
+      "batches": 32,
+      "updates": 358,
+      "totalRssKiB": 430880
+    },
+    {
+      "atSeconds": 390,
+      "epoch": 3,
+      "batches": 32,
+      "updates": 389,
+      "totalRssKiB": 430932
+    },
+    {
+      "atSeconds": 420,
+      "epoch": 4,
+      "batches": 32,
+      "updates": 419,
+      "totalRssKiB": 428948
+    },
+    {
+      "atSeconds": 450,
+      "epoch": 4,
+      "batches": 32,
+      "updates": 449,
+      "totalRssKiB": 430560
+    },
+    {
+      "atSeconds": 480,
+      "epoch": 4,
+      "batches": 32,
+      "updates": 478,
+      "totalRssKiB": 431000
+    },
+    {
+      "atSeconds": 510,
+      "epoch": 4,
+      "batches": 32,
+      "updates": 508,
+      "totalRssKiB": 431420
+    },
+    {
+      "atSeconds": 540,
+      "epoch": 4,
+      "batches": 32,
+      "updates": 538,
+      "totalRssKiB": 431444
+    },
+    {
+      "atSeconds": 570,
+      "epoch": 4,
+      "batches": 32,
+      "updates": 568,
+      "totalRssKiB": 431472
+    }
+  ]
+}

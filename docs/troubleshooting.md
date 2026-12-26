@@ -1,5 +1,17 @@
 # Flowra 0.1 排障手册
 
+## 活跃源日志提前结束
+
+原生 MySQL 源报 `binlog_gap` 时先保留父句柄、最后已提交文件和偏移、错误时间及目标账本。由源库管理员核对实例 UUID、`SHOW MASTER STATUS`、`SHOW BINARY LOGS`、清理与切主记录。目录存在不能证明中间事件完整。1.1.1 只在干净的事务边界对提前 EOF 做一次同位置复读。持续 EOF、缺口、异常事件或校验错误均停写。连接驱动错误单独报告 `mysql_error`。检查服务可达性、TLS 和连接数，不要改位点、删除账本或开启无限重试。按[处置步骤](p09.md#r21)核对原位点与目标副作用后恢复。
+
+## PostgreSQL 候选协调者没有接管
+
+先检查进程日志和当前主的 `process.health`。出现 `coordinator_standby` 时，候选尚未取得写权，不对外监听。主节点正常工作时，备用端口连接失败符合预期。
+
+- `identity_mismatch` 或 `certificate_revoked` 表示候选控制证书的节点 ID、角色或吊销状态错误。核对 `node_id`、节点清单和 Worker 配置的 `server_id`。修复时为该节点签发自己的证书，保持身份检查开启。
+- `cannot open credential` 时按配置文件所在目录解析控制、管理的 CA、证书和密钥引用，检查运行账户读取权限。修复挂载后逐个重启候选并观察待命事件，确认原主任期和在线 Worker 数不变。
+- 出现 `coordinator_lease_lost` 或竞选超时时，检查主库可写性、同步复制等待和连接质量。若提升了备库，核对同步等待名单不会指向它自己。不要清空租约行或手工跳过检查点。按 [P09](p09.md) 恢复唯一写主并核对目标账本。
+
 ## 原生作业被 Worker 拒绝
 
 读取 `syncs.diagnose` 和子作业。遇到 `stale_assignment` 或 `stale_sync_assignment` 时核对运行 ID、分配代次、节点会话、同步尝试与检查点。遇到 `stale_generation` 时，目标 MySQL 的 `_flowra_sink_fences` 已推进到更新代次/尝试，旧进程的 `apply`/`rebase` 不会写入目标行或账本；`sink_fence_owner_mismatch` 表示另一同步 ID 试图接管同一目标表，应停写并核对目标账本、同步记录与栅栏所有者，不要删除栅栏表绕过。遇到 `assignment_unavailable` 或 `invalid_assignment` 时检查共享元数据可用性与记录版本。失租或 `assignment_expired` 后确认旧进程已停止，核对目标账本。仅在修复后通过 Studio 或 `syncs.resume` 按原决议重试，核对相同清单摘要和目标可见行。禁止删除决议、栅栏行或用校准跳过待确认输出。详见 [P06d](p06d.md)、[P06e](p06e.md)。

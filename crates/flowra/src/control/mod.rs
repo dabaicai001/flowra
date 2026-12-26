@@ -91,6 +91,45 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    fn validate_coordinator(&self, mode: flowra_security::Mode) -> Result<()> {
+        flowra_security::validate_listen(self.address, mode, self.advertise_address)
+            .map_err(|_| "invalid control.address")?;
+        if mode.is_production() && self.revocations.is_none() {
+            return Err("production control requires revocation state");
+        }
+        if !self.alternates.is_empty() {
+            return Err("control.alternates is worker-only");
+        }
+        if self.server_name.is_some() || self.server_id.is_some() {
+            return Err("server_name/server_id are worker-only");
+        }
+        if self.transfer.is_some() {
+            return Err("transfer is worker-only");
+        }
+        if self.resources.is_some() || self.exchange.is_some() {
+            return Err("resources are worker-only");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preflight(
+        &self,
+        base: &Path,
+        node: &str,
+        mode: flowra_security::Mode,
+    ) -> Result<()> {
+        self.validate_coordinator(mode)?;
+        let credentials = tls::Credentials::load(base, self)?;
+        let chain = crate::transport::load_certificates(&base.join(&self.certificate))?;
+        credentials.verify_peer(
+            chain.first().ok_or("missing_certificate")?.as_ref(),
+            node,
+            flowra_security::pki::NodeRole::Coordinator,
+        )?;
+        credentials.server_assets(base, &self.workers)?.acceptor()?;
+        Ok(())
+    }
+
     fn strict_plugins(&self, mode: flowra_security::Mode) -> bool {
         mode.is_production() || self.production
     }
@@ -221,23 +260,7 @@ impl Control {
     ) -> Result<Self> {
         let mut address = settings.address;
         match role {
-            Role::Coordinator => {
-                flowra_security::validate_listen(
-                    settings.address,
-                    mode,
-                    settings.advertise_address,
-                )
-                .map_err(|_| "invalid control.address")?;
-                if mode.is_production() && settings.revocations.is_none() {
-                    return Err("production control requires revocation state");
-                }
-                if !settings.alternates.is_empty() {
-                    return Err("control.alternates is worker-only");
-                }
-                if settings.server_name.is_some() || settings.server_id.is_some() {
-                    return Err("server_name/server_id are worker-only");
-                }
-            }
+            Role::Coordinator => settings.validate_coordinator(mode)?,
             Role::Worker => {
                 flowra_security::validate_connect(settings.address, mode)
                     .map_err(|_| "invalid control.address")?;
@@ -291,12 +314,6 @@ impl Control {
         };
         match role {
             Role::Coordinator => {
-                if settings.transfer.is_some() {
-                    return Err("transfer is worker-only");
-                }
-                if settings.resources.is_some() || settings.exchange.is_some() {
-                    return Err("resources are worker-only");
-                }
                 let assets = credentials.server_assets(base, &settings.workers)?;
                 let listener = runtime
                     .block_on(tokio::net::TcpListener::bind(address))

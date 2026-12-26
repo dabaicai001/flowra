@@ -120,6 +120,7 @@ fn start(role: Role) -> Result<(), String> {
         let _ = signal.send(Command::Stop("signal"));
     })
     .map_err(|e| format!("install signal handler: {e}"))?;
+    config.preflight_candidate()?;
     let shared = config
         .storage
         .as_ref()
@@ -138,6 +139,7 @@ fn start(role: Role) -> Result<(), String> {
             .map(Arc::new)
         })
         .transpose()?;
+    config.preflight_candidate()?;
     let jobs = Arc::new(Mutex::new(config.max_pending.map(PendingJobs::new)));
     let control = config
         .control

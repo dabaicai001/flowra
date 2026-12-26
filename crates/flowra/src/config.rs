@@ -55,6 +55,34 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 impl Config {
+    /// Do not advertise standby readiness or contend for the lease until
+    /// local credentials are usable. Repeat after waiting for a new term.
+    pub(crate) fn preflight_candidate(&self) -> Result<(), String> {
+        if self.role != Role::Coordinator
+            || !self
+                .storage
+                .as_ref()
+                .is_some_and(|s| s.metadata.backend == crate::storage::MetadataBackend::Postgres)
+        {
+            return Ok(());
+        }
+        if let Some(control) = &self.control {
+            control.preflight(&self.base, &self.node_id, self.mode)?;
+        }
+        if let Some(api) = &self.management {
+            api.load_token_materials(&self.base)?;
+            if let Some(tls) = &api.tls {
+                crate::transport::root_store(&self.base.join(&tls.ca))?;
+                crate::transport::server_config(
+                    &self.base.join(&tls.certificate),
+                    &self.base.join(&tls.key),
+                    None,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn load(role: Role, path: Option<&Path>) -> Result<Self, String> {
         let mut config = match path {
             Some(path) => Self::read(File::open(path).map_err(|e| format!("open config: {e}"))?)?,
