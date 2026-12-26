@@ -1,6 +1,6 @@
 # Flowra · 流萤
 
-**[P07](docs/p07.md) 已通过 [Docker 多主机模拟验收](docs/p07-docker.md)**。Studio 支持多表和整库同步、自动纳表、动态选点、跨 Worker 主键范围快照与有界直传。Rust 源、目标 1.1.0 按表独立提交。4 Worker 的稳态吞吐中位数为单 Worker 的 4.052 倍。[P08](docs/p08.md) 补齐管理 API 连接总时限、队满背压与三轮混合负载验证。[P09](docs/p09.md) 已实现 PostgreSQL 主租约、写入栅栏及 Worker 多地址重连，Docker 3 Coordinator + 4 Worker 六次切换与停机单主回退已通过，跨版本滚动及 R19 联动仍待验证。P09–P12 尚未全部验收，F14 暂停，未授权发布。
+**[P07](docs/p07.md) 已通过 [Docker 多主机模拟验收](docs/p07-docker.md)**。Studio 支持多表和整库同步、自动纳表、动态选点、跨 Worker 主键范围快照与有界直传。Rust 源、目标 1.1.0 按表独立提交。4 Worker 的稳态吞吐中位数为单 Worker 的 4.052 倍。[P08](docs/p08.md) 补齐管理 API 连接总时限、队满背压与三轮混合负载验证。[P09](docs/p09.md) 已实现 PostgreSQL 主租约、写入栅栏及 Worker 多地址重连，Docker 3 Coordinator + 4 Worker 六次切换与停机单主回退已通过，R19 主库联动切换已实测，跨版本滚动仍待验证。P09–P12 尚未全部验收，F14 暂停，未授权发布。
 
 **[P06f](docs/p06f.md) 已完成 P06 单表生产路径收口（本地隔离验证；不代表整产品生产就绪，F14 暂停）**：目标插件 `org.flowra.mysql.sink@1.0.2` 动态表单支持 `ledger_retention_batches`；真实服务夹具补齐源快照中 Coordinator 强杀、源 DDL `schema_changed` 零写入与目标补列校准恢复，以及 **10 分钟**持续同步（600 秒/1,799 事务/7,116 变更全部追平，期间 2 次 Coordinator 强杀+1 次目标写入故障后按原决议恢复，目标账本保留 32 批、峰值 RSS 71,792 KiB）。按用户 2026-12-25 决定，原 **≥72 小时**综合长稳统一延期到 **F24**，P06 不声称完成 72 小时；真实多主机/HA、完整 GC/可观测性与发布授权仍归 P07–P12/F24。
 
