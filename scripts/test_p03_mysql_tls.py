@@ -25,7 +25,7 @@ FLOWRA = BIN_DIR / "flowra"
 NAME = f"flowra-p03-mysql-{os.getpid()}"
 
 
-def run(command, *, input_data=None, check=True, timeout=120, env=None):
+def run(command, *, input_data=None, check=True, timeout=120, env=None, redact=()):
     result = subprocess.run(
         command,
         input=input_data,
@@ -35,6 +35,9 @@ def run(command, *, input_data=None, check=True, timeout=120, env=None):
         check=False,
         env=env,
     )
+    for value in redact:
+        result.stdout = result.stdout.replace(value.encode(), b"[redacted]")
+        result.stderr = result.stderr.replace(value.encode(), b"[redacted]")
     if check and result.returncode != 0:
         raise RuntimeError(
             f"command failed ({result.returncode}): {command}\n"
@@ -162,7 +165,7 @@ def main() -> None:
                 "--name",
                 NAME,
                 "-e",
-                f"MYSQL_ROOT_PASSWORD={root_password}",
+                "MYSQL_ROOT_PASSWORD",
                 "-e",
                 "MYSQL_ROOT_HOST=%",
                 "-p",
@@ -175,31 +178,37 @@ def main() -> None:
                 "--ssl-cert=/etc/mysql/tls/server-cert.pem",
                 "--ssl-key=/etc/mysql/tls/server-key.pem",
                 "--binlog-row-metadata=FULL",
-            ]
+            ],
+            env={**os.environ, "MYSQL_ROOT_PASSWORD": root_password},
+            redact=(root_password,),
         ).stdout.decode().strip()
+        # The image bootstraps with a socket-only temporary mysqld, which
+        # accepts SQL before shutting down. Probe and provision through the
+        # final TLS listener, passing only the variable name on the CLI.
+        mysql = [
+            "docker", "exec", "-i", "-e", "MYSQL_PWD", NAME,
+            "mysql", "-uroot", "--protocol=TCP", "--host=127.0.0.1",
+            "--ssl-mode=VERIFY_IDENTITY", "--ssl-ca=/etc/mysql/tls/ca.pem",
+            "--connect-timeout=5",
+        ]
+        mysql_env = {**os.environ, "MYSQL_PWD": root_password}
         deadline = time.monotonic() + 90
         while True:
             ping = run(
-                [
-                    "docker",
-                    "exec",
-                    "-e",
-                    f"MYSQL_PWD={root_password}",
-                    NAME,
-                    "mysql",
-                    "-uroot",
-                    "-e",
-                    "SELECT 1",
-                ],
+                [*mysql, "-e", "SELECT 1"],
+                env=mysql_env,
+                redact=(root_password,),
                 check=False,
                 timeout=10,
             )
-            logs = run(["docker", "logs", NAME], check=False, timeout=10)
             if ping.returncode == 0:
                 break
             if time.monotonic() > deadline:
+                logs = run(["docker", "logs", "--tail", "30", NAME], check=False,
+                           timeout=10, redact=(root_password,))
                 raise RuntimeError(
                     "MySQL TLS container did not become ready:\n"
+                    + ping.stderr.decode(errors="replace")
                     + logs.stderr.decode(errors="replace")
                 )
             time.sleep(1)
@@ -211,19 +220,7 @@ def main() -> None:
             f"GRANT ALL PRIVILEGES ON flowra_p03.* TO '{user}'@'%';\n"
             "FLUSH PRIVILEGES;\n"
         ).encode()
-        run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                "-e",
-                f"MYSQL_PWD={root_password}",
-                NAME,
-                "mysql",
-                "-uroot",
-            ],
-            input_data=sql,
-        )
+        run(mysql, input_data=sql, env=mysql_env, redact=(root_password, old_password))
 
         env = os.environ.copy()
         env.update(
@@ -261,6 +258,7 @@ def main() -> None:
             check=False,
             timeout=600,
             env=env,
+            redact=(root_password, old_password, new_password),
         )
         sys.stdout.buffer.write(result.stdout)
         sys.stderr.buffer.write(result.stderr)

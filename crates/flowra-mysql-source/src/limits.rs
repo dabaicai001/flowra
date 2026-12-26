@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::err;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Limits {
     /// Rows per primary-key range when planning shards.
     pub shard_rows: u64,

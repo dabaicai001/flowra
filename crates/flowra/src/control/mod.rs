@@ -49,13 +49,20 @@ pub(crate) struct Settings {
     exchange: Option<exchange::Config>,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
     plugins: Option<PathBuf>,
-    /// Production Workers refuse to advertise or execute the F10-F13 legacy
-    /// Python process plugins. Rust WASM and Rust native plugins remain
-    /// available. Development-only compatibility defaults to false.
+    /// Explicit opt-in to strict plugin admission in development. Production
+    /// deployment mode always enforces these checks, even if omitted or false.
     #[serde(default)]
     production: bool,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
     native_policy: Option<PathBuf>,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    transfer: Option<PathBuf>,
+}
+
+impl Settings {
+    fn strict_plugins(&self, mode: flowra_security::Mode) -> bool {
+        mode.is_production() || self.production
+    }
 }
 
 #[derive(Serialize)]
@@ -168,6 +175,7 @@ pub(crate) struct Control {
     pub dispatch: Option<Dispatch>,
     pub plugins: Option<Arc<Mutex<PluginStore>>>,
     reload: Option<Arc<AtomicBool>>,
+    transfer: Option<Arc<flowra_store::transfer::Metrics>>,
 }
 
 impl Control {
@@ -221,6 +229,7 @@ impl Control {
             .map_err(|_| "cannot start control runtime")?;
         let state = Shared::default();
         let mut dispatch = None;
+        let mut transfer = None;
         let reload = (role == Role::Worker).then(|| Arc::new(AtomicBool::new(false)));
         let plugins = match &settings.plugins {
             Some(path) if path.as_os_str().is_empty() || path == Path::new(":memory:") => {
@@ -239,7 +248,7 @@ impl Control {
                     }
                     store.set_native_policy(base.join(policy));
                 }
-                if settings.production {
+                if settings.strict_plugins(mode) {
                     store.set_production(true);
                 }
                 Some(Arc::new(Mutex::new(store)))
@@ -248,6 +257,9 @@ impl Control {
         };
         match role {
             Role::Coordinator => {
+                if settings.transfer.is_some() {
+                    return Err("transfer is worker-only");
+                }
                 if settings.resources.is_some() || settings.exchange.is_some() {
                     return Err("resources are worker-only");
                 }
@@ -285,6 +297,34 @@ impl Control {
                 ));
             }
             Role::Worker => {
+                if let Some(path) = &settings.transfer {
+                    let store = plugins.as_ref().ok_or("transfer requires plugins")?;
+                    if settings.native_policy.is_none() || shared.is_none() {
+                        return Err("transfer requires native policy and shared storage");
+                    }
+                    let path = base
+                        .join(path)
+                        .canonicalize()
+                        .map_err(|_| "invalid transfer configuration path")?;
+                    let config = flowra_store::transfer::Config::load(&path, mode)?;
+                    if node == config.node() {
+                        return Err("use a separate transfer identity");
+                    }
+                    let listener = runtime
+                        .block_on(tokio::net::TcpListener::bind(config.address()))
+                        .map_err(|_| "transfer bind failed")?;
+                    let metrics = Arc::new(flowra_store::transfer::Metrics::default());
+                    runtime.spawn(flowra_store::transfer::serve(
+                        config,
+                        listener,
+                        metrics.clone(),
+                    ));
+                    transfer = Some(metrics);
+                    store
+                        .lock()
+                        .map_err(|_| "plugin store unavailable")?
+                        .set_transfer(path, mode);
+                }
                 if settings
                     .resources
                     .as_ref()
@@ -368,6 +408,7 @@ impl Control {
             dispatch,
             plugins,
             reload,
+            transfer,
         })
     }
 
@@ -379,6 +420,9 @@ impl Control {
         match role {
             Role::Coordinator => event["workers"] = json!(state.online),
             Role::Worker => {
+                if let Some(transfer) = &self.transfer {
+                    event["transfer"] = transfer.snapshot();
+                }
                 event["registered"] = json!(!state.online.is_empty());
                 event["lease"] = json!(state.online.values().next());
             }
@@ -408,6 +452,26 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_mode_cannot_disable_plugin_isolation() {
+        use flowra_security::Mode;
+        let mut raw = json!({
+            "address":"192.0.2.1:9000", "ca":"ca.pem",
+            "certificate":"worker.der", "key":"worker.key"
+        });
+        for value in [None, Some(false), Some(true)] {
+            if let Some(setting) = value {
+                raw["production"] = json!(setting);
+            }
+            let settings: Settings = serde_json::from_value(raw.clone()).unwrap();
+            assert!(settings.strict_plugins(Mode::Production));
+            assert_eq!(
+                settings.strict_plugins(Mode::Development),
+                value == Some(true)
+            );
+        }
+    }
 
     #[test]
     fn stalled_reader_cannot_block_a_write_past_its_deadline() {

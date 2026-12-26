@@ -156,7 +156,7 @@ function initAppearance() {
   };
 }
 
-async function apiRequest(method, path, body) {
+async function apiRequest(method, path, body, attempt = 0) {
   const init = { method, headers: {} };
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
@@ -173,6 +173,12 @@ async function apiRequest(method, path, body) {
     data = await response.json();
   } catch {
     throw new ApiError({ code: "invalid_response", kind: "failed", message: `Studio 返回了无法解析的响应（HTTP ${response.status}）。` }, response.status);
+  }
+  // A burst of reads on startup can fill a small management queue.
+  // Retry only explicit backpressure on reads, never replay a mutation.
+  if (method === "GET" && data.error?.code === "server_busy" && attempt < 3) {
+    await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt));
+    return apiRequest(method, path, body, attempt + 1);
   }
   if (!response.ok || data.ok === false) throw new ApiError(data.error || { code: `http_${response.status}` }, response.status);
   return data;
@@ -206,7 +212,8 @@ function parseRoute() {
   const view = ["builder", "drafts", "queue", "nodes", "syncs", "sync"].includes(path) ? path : "builder";
   const stepText = params.get("step");
   const stepNumber = stepText && /^[1-5]$/.test(stepText) ? Number(stepText) : null;
-  return { view, draftId: params.get("draft"), nodeId: params.get("node"), syncId: params.get("syncId"), step: stepNumber };
+  return { view, draftId: params.get("draft"), nodeId: params.get("node"), syncId: params.get("syncId"),
+    newGroup: params.get("newGroup") === "1", step: stepNumber };
 }
 
 function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = null } = {}) {
@@ -828,7 +835,7 @@ function renderNodePanel() {
       h("button", { class: "btn primary", type: "button", id: "btn-preview", "data-testid": "preview-button", onClick: () => startPreview(node.id) }, icon("play"), h("span", { id: "preview-label", text: "运行预览" }))),
     renderSampleInput(node, detail, sample),
     h("div", { class: "preview-panel", id: "preview-container", "data-testid": "preview-panel" }));
-  const setup = h("div", { class: "setup" }, panel, renderSettings(node),
+  const setup = h("div", { class: "setup" }, panel, renderSettings(),
     h("div", { class: "validation-block", id: "validation-summary", role: "status", "data-testid": "validation-summary" }),
     h("div", { class: "row" },
       h("button", { class: "btn ghost", id: "btn-validate", "data-testid": "validate-button", onClick: () => validateAndUpdate(node.id) }, icon("check"), h("span", { id: "validate-label", text: "校验配置" })),
@@ -867,8 +874,9 @@ function validPolicy() {
   return false;
 }
 
-function renderSettings(node) {
-  const policy = state.draft.scheduling;
+function renderSettings(groupForm = null) {
+  const policy = groupForm ? groupForm.scheduling : state.draft.scheduling;
+  const owner = groupForm || state;
   const { placement, perUnit } = policy;
   const summary = h("span", { class: "small muted", "data-testid": "policy-summary" });
   const resources = h("span", { class: "small muted" });
@@ -888,8 +896,8 @@ function renderSettings(node) {
   const choices = h("div", { class: "row" });
   const hint = h("span", { class: "small muted" });
   ids.parentElement.append(choices, hint);
-  const labels = field("labels", "匹配标签", input(state.policyLabels ?? Object.entries(placement.labels || {}).map(([k,v]) => k + "=" + v).join(", "), { placeholder: "如 zone=east, tier=dev" }), true);
-  const sizing = h("div", { class: "row between wide" }, h("h3", { text: "每单元资源 · 1 个单元" }),
+  const labels = field("labels", "匹配标签", input(owner.policyLabels ?? Object.entries(placement.labels || {}).map(([k,v]) => k + "=" + v).join(", "), { placeholder: "如 zone=east, tier=dev" }), true);
+  const sizing = h("div", { class: "row between wide" }, h("h3", { text: groupForm ? "每个分片和插件作业的资源" : "每单元资源 · 1 个单元" }),
     h("button", { type: "button", class: "btn ghost small", text: "恢复推荐值", onClick: () => {
       for (const [key, control] of Object.entries(numbers)) control.value = state.boot.schedulingDefaults.perUnit[key];
       sync(true);
@@ -908,6 +916,8 @@ function renderSettings(node) {
   const algorithm = field("algorithm", "分配算法", select(Object.fromEntries(algorithms.map((a) => [keyOf(a), `${a.name} v${a.version}`])), keyOf(policy.algorithm)));
   const rule = h("div", { class: "small muted wide" });
   form.append(rule);
+  const timeout = groupForm && field("timeout", "单次插件时限 (ms)", input(policy.timeoutMs ?? 60000,
+    { type: "number", required: true, min: 1000, max: 86400000, step: 1 }));
   const identifier = /^[A-Za-z0-9._-]{1,64}$/;
   const split = (value) => value.trim() ? value.split(/[,，]/).map((s) => s.trim()) : [];
   function sync(changed) {
@@ -935,21 +945,26 @@ function renderSettings(node) {
       policy.pool = pool.value;
       placement.mode = mode.value;
       placement.workerIds = workers;
-      state.policyLabels = labels.value;
+      owner.policyLabels = labels.value;
       if (valid) placement.labels = tags;
       for (const [key, control] of Object.entries(numbers)) perUnit[key] = control.valueAsNumber;
       policy.priority = priority.value;
       if (selected) policy.algorithm = { id: selected.id, version: selected.version };
-      markDirty();
-      state.validations.clear();
-      for (const item of state.draft.nodes) invalidateForEdit(item.id);
+      if (groupForm) {
+        policy.timeoutMs = timeout.valueAsNumber;
+        state.syncFormDirty = true;
+      } else {
+        markDirty();
+        state.validations.clear();
+        for (const item of state.draft.nodes) invalidateForEdit(item.id);
+      }
     }
     summary.textContent = policyText(policy);
     resources.textContent = form.querySelector(":invalid") ? "请检查运行设置" : amount(perUnit);
   }
   form.addEventListener("input", () => sync(true));
   sync(false);
-  return h("details", { class: "card settings", open: state.settingsOpen, onToggle: (e) => { if (e.target.isConnected) state.settingsOpen = e.target.open; } },
+  return h("details", { class: "card settings", open: owner.settingsOpen, onToggle: (e) => { if (e.target.isConnected) owner.settingsOpen = e.target.open; } },
     h("summary", { "data-testid": "settings-toggle" }, icon("tune"), h("span", {}, h("h3", { text: "运行设置" }), summary, resources)),
     form);
 }
@@ -2016,19 +2031,25 @@ function scheduleSyncsPoll() {
 
 function scheduleSyncPoll() {
   stopSyncPolling();
-  if (state.route.view !== "sync" || !state.sync) return;
+  if (state.route.view !== "sync" || !state.sync || state.route.newGroup || state.syncBusy) return;
   const id = state.sync.id;
   const pendingChecks = state.sync.status === "draft"
-    && (state.sync.checks?.source?.state === "pending" || state.sync.checks?.target?.state === "pending");
+    && (state.sync.checks?.source?.state === "pending" || state.sync.checks?.target?.state === "pending"
+      || state.sync.members?.some((member) => member.wizard?.blockers?.some((b) => b.code === "check_running")));
   const delay = pendingChecks ? 350 : (state.sync.status === "draft" ? 2500 : 700);
   state.syncPollTimer = setTimeout(async () => {
     if (state.route.view !== "sync" || state.route.syncId !== id) return;
-    const before = JSON.stringify(state.sync);
+    const snapshot = (value) => JSON.stringify(value, (key, field) => key === "generatedAtMs" ? undefined : field);
+    const before = snapshot(state.sync);
     try {
       const response = await api.sync(id);
-      if (state.route.view !== "sync" || state.route.syncId !== id) return;
+      if (state.route.view !== "sync" || state.route.syncId !== id || state.syncBusy || snapshot(state.sync) !== before) return;
       const fresh = response.result.resource || response.result;
-      if (JSON.stringify(fresh) !== before) {
+      if (snapshot(fresh) !== before) {
+        if (state.sync.group?.discovering && fresh.group?.total && state.syncForm && !state.syncFormDirty) {
+          state.syncForm.revision = fresh.revision;
+          state.syncForm.tableNames = fresh.group.tables.map((member) => member.table).join(", ");
+        }
         const sameDashboard = state.sync
           && state.sync.id === fresh.id
           && state.sync.status === fresh.status
@@ -2037,11 +2058,21 @@ function scheduleSyncPoll() {
         state.sync = fresh;
         if (state.sync.status !== "draft" && state.syncForm) state.syncForm = null;
         state.syncDiagnosis = null;
-        if (sameDashboard && updateSyncDashboardDom(fresh)) {
+        if (sameDashboard && (fresh.group ? updateGroupDashboard(fresh) : updateSyncDashboardDom(fresh))) {
           // Routine polling only patches the values that changed. Rebuilding
           // the whole view would replay the enter animation on every API call.
         } else {
+          const focused = document.activeElement;
+          const focusId = focused?.id;
+          const testId = focused?.dataset.testid;
+          const cursor = focused?.selectionStart;
           render();
+          if (fresh.group && (focusId || testId)) {
+            const control = focusId ? document.getElementById(focusId)
+              : viewEl.querySelector('[data-testid="' + CSS.escape(testId) + '"]');
+            control?.focus({ preventScroll: true });
+            if (cursor != null) control?.setSelectionRange(cursor, cursor);
+          }
         }
       }
     } catch (error) {
@@ -2057,8 +2088,7 @@ function scheduleSyncPoll() {
 }
 
 async function initSyncForm(record) {
-  const pluginDetails = [];
-  const defaultFamily = syncDefaultFamily();
+  const defaultFamily = record.group ? "native" : syncDefaultFamily();
   const sourceKey = record.source?.plugin ? pluginRefKey(record.source.plugin) : defaultSyncPluginKey("source", defaultFamily);
   const sourceFamily = syncPluginFamilyForRef("source", sourceKey) || defaultFamily;
   const targetKey = record.target?.plugin
@@ -2087,14 +2117,28 @@ async function initSyncForm(record) {
     table: record.table || "",
     mode: record.mode || "full_and_incremental",
     mappingConfirmed: Boolean(record.mapping?.confirmed),
+    ...(record.group ? {
+      scheduling: structuredClone(record.scheduling || state.boot.schedulingDefaults),
+      rangeShards: record.rangeShards ?? 1,
+      autoIncludeTables: Boolean(record.autoIncludeTables),
+      allTables: Boolean(record.group.discovering || record.autoIncludeTables),
+      tableNames: (record.group.tables || []).map((member) => member.table).join(", "),
+    } : {}),
   };
   state.syncFormDirty = false;
   state.syncTableSearch = "";
-  void pluginDetails;
 }
 
 async function loadSyncRoute() {
   const id = state.route.syncId;
+  if (state.route.newGroup && canWrite()) {
+    const key = randomHex(5);
+    state.sync = { id: "group-" + key, name: "多表同步 " + key.slice(-4), status: "draft",
+      mode: "full_and_incremental", group: { total: 0, tables: [] }, members: [] };
+    state.syncForm = null;
+    await initSyncForm(state.sync);
+    return;
+  }
   if (!id) {
     go("syncs", {}, true);
     return;
@@ -2260,7 +2304,7 @@ async function switchSyncPlugin(side, key) {
 }
 
 function syncPluginSelect(side, currentKey) {
-  const partnerFamily = side === "target" && state.syncForm
+  const partnerFamily = state.sync?.group ? "native" : side === "target" && state.syncForm
     ? syncPluginFamilyForRef("source", state.syncForm.sourcePlugin)
     : null;
   const candidates = syncPluginCandidates(side, partnerFamily);
@@ -2320,13 +2364,20 @@ function buildSyncPayload() {
   const form = state.syncForm;
   const payload = {
     syncId: state.sync.id,
-    expectedRevision: state.sync.revision,
+    expectedRevision: form.revision,
     name: (form.name || "").trim() || state.sync.name || state.sync.id,
     mode: form.mode || state.sync.mode,
-    table: form.table || "",
     mapping: { confirmed: Boolean(form.mappingConfirmed) },
   };
-  if (form.workerId) payload.workerId = form.workerId;
+  if (state.sync.group) {
+    if (!form.revision) payload.tables = form.allTables ? ["*"] : parseGroupTables(form.tableNames);
+    payload.scheduling = form.scheduling;
+    payload.rangeShards = form.rangeShards;
+    payload.autoIncludeTables = Boolean(form.allTables && form.autoIncludeTables && form.mode === "full_and_incremental");
+  } else {
+    payload.table = form.table || "";
+    if (form.workerId) payload.workerId = form.workerId;
+  }
   const sourceRef = parsePluginKey(form.sourcePlugin);
   if (sourceRef) payload.source = { plugin: sourceRef, config: openSyncConfig(form.sourceConfig) };
   const targetRef = parsePluginKey(form.targetPlugin);
@@ -2347,6 +2398,10 @@ function openSyncConfig(config) {
 async function saveSyncSilently() {
   const response = await api.saveSync({ requestId: syncRequestId("syncsave"), ...buildSyncPayload() });
   state.sync = response.result;
+  if (state.route.newGroup) {
+    history.replaceState(null, "", routeHash("sync", { syncId: state.sync.id, step: 1 }));
+    state.route = parseRoute();
+  }
   state.syncForm.revision = state.sync.revision;
   state.syncForm.mappingConfirmed = Boolean(state.sync.mapping?.confirmed);
   state.syncFormDirty = false;
@@ -2356,6 +2411,7 @@ async function saveSyncSilently() {
 
 async function runSyncBusy(task) {
   if (state.syncBusy) return;
+  stopSyncPolling();
   state.syncBusy = true;
   state.syncError = null;
   render();
@@ -2372,10 +2428,16 @@ async function runSyncBusy(task) {
 }
 
 async function syncSaveAndTest() {
+  if (state.sync.group && !validateGroupForm()) return;
   await runSyncBusy(async () => {
+    state.syncForm.mappingConfirmed = false;
     await saveSyncSilently();
     const response = await api.syncAction(state.sync.id, "test", { requestId: syncRequestId("synctest") });
     state.sync = response.result;
+    if (state.sync.group && state.route.step === 1) {
+      history.replaceState(null, "", routeHash("sync", { syncId: state.sync.id, step: 2 }));
+      state.route = parseRoute();
+    }
   });
 }
 
@@ -2395,7 +2457,7 @@ async function syncConfirmMapping() {
     state.syncForm.mappingConfirmed = true;
     await saveSyncSilently();
   });
-  if (state.sync?.wizard?.steps?.[3]?.status === "completed") {
+  if (!state.syncError && syncWizardView(state.sync).wizard?.steps?.[3]?.status === "completed") {
     go("sync", { syncId: state.sync.id, step: 5 }, true);
   }
 }
@@ -2486,7 +2548,7 @@ async function createSyncDraft() {
 
 const syncFilters = {
   all: ["全部", () => true],
-  pending: ["待确认", (task) => task.pendingOutput],
+  pending: ["待确认", (task) => task.pendingOutput || task.group?.tables?.some((table) => table.pendingOutput)],
   running: ["运行中", (task) => task.status === "running"],
   paused: ["已暂停", (task) => task.status === "paused"],
   failed: ["失败", (task) => task.status === "failed"],
@@ -2543,6 +2605,8 @@ function renderSyncs() {
     h("div", { class: "head-actions" },
       h("button", { class: "icon-button", type: "button", title: "刷新", "aria-label": "刷新同步任务",
         "data-testid": "sync-refresh", onClick: async () => { await refreshSyncs(); render(); } }, icon("refresh")),
+      h("button", { class: "btn", type: "button", disabled: !canWrite(), "data-testid": "sync-new-group",
+        onClick: () => { location.hash = "#/sync?newGroup=1"; } }, icon("table"), "多表同步"),
       h("button", { class: "btn primary", type: "button", "data-testid": "sync-new", disabled: !canWrite(), onClick: createSyncDraft }, icon("add"), "新建同步"))));
   if (!canWrite()) {
     viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-readonly" },
@@ -2594,6 +2658,7 @@ function setSyncBadge(testid, text, tone) {
 }
 
 function syncListItemSummary(item) {
+  if (item.group) return groupStatusText(item.group);
   return `阶段：${syncPhaseLabel(item.phase)} · 已应用目标序号 ${item.appliedSeq ?? 0} · 增量变更 ${item.incrementalChanges ?? 0}`;
 }
 
@@ -2612,9 +2677,10 @@ function updateSyncsListDom(items) {
     setSyncText("open-sync-" + item.id, item.name || item.id);
     const link = document.querySelector(`[data-testid="open-sync-${item.id}"]`);
     link.setAttribute("aria-label", "打开同步 " + (item.name || item.id));
-    setSyncText(key + "-source", (item.table || "未选表") + " · " + syncModeLabel(item.mode));
-    setSyncText(key + "-worker", item.workerId || "未选 Worker");
-    setSyncText(key + "-phase", syncPhaseLabel(item.phase));
+    const scope = item.group ? (item.group.discovering ? "待发现" : item.group.total + " 张表") : (item.table || "未选表");
+    setSyncText(key + "-source", scope + " · " + syncModeLabel(item.mode));
+    setSyncText(key + "-worker", item.group ? "动态调度" : item.workerId || "未选 Worker");
+    setSyncText(key + "-phase", item.group ? "逐表进度" : syncPhaseLabel(item.phase));
     setSyncText(`sync-card-${item.id}-status`, syncStatusLabel(item.status));
     const statusBadge = document.querySelector(`[data-testid="sync-card-${item.id}-status"]`);
     if (statusBadge) {
@@ -2622,10 +2688,10 @@ function updateSyncsListDom(items) {
       if (statusBadge.className !== className) statusBadge.className = className;
     }
     const pendingBadge = document.querySelector(`[data-testid="sync-card-${item.id}-pending"]`);
-    if (pendingBadge) pendingBadge.classList.toggle("hidden", !item.pendingOutput);
+    if (pendingBadge) pendingBadge.classList.toggle("hidden", !syncFilters.pending[1](item));
     setSyncText(`sync-card-${item.id}-summary`, syncListItemSummary(item));
     const latency = lag.endToEndLagMs == null ? syncLagLabel(lag.state) : formatDuration(lag.endToEndLagMs);
-    setSyncBadge(key + "-lag-badge", latency, syncLagTone(lag.state));
+    setSyncBadge(key + "-lag-badge", item.group ? "按表查看" : latency, item.group ? "muted" : syncLagTone(lag.state));
     const backlog = document.querySelector(`[data-testid="sync-card-${item.id}-backlog"]`);
     if (backlog) {
       const count = lag.backlogChanges ?? 0;
@@ -2646,6 +2712,7 @@ function syncStepper(record, current) {
       type: "button", class: `sync-step ${step.status} ${active ? "active" : ""}`,
       "data-testid": `sync-step-${step.index}`,
       "aria-current": active ? "step" : null,
+      disabled: state.syncBusy || (record.group && (!record.revision || state.syncFormDirty) && step.index !== current),
       onClick: () => { state.syncError = null; go("sync", { syncId: record.id, step: step.index }); },
     },
       h("span", { class: "sync-step-index", text: step.status === "completed" ? "✓" : String(step.index) }),
@@ -2669,7 +2736,136 @@ function syncBlockerList(blockers) {
   return list;
 }
 
+function parseGroupTables(value) {
+  return value.trim().split(/[\s,，]+/).filter(Boolean);
+}
+
+function validateGroupForm() {
+  if (!validPolicy()) return false;
+  const tables = document.getElementById("group-tables");
+  if (tables) {
+    const names = parseGroupTables(tables.value);
+    const ok = names.length && names.length <= 32 && new Set(names).size === names.length
+      && names.every((name) => /^[A-Za-z0-9_$]{1,64}$/.test(name));
+    tables.setCustomValidity(ok ? "" : "请填写 1 至 32 个不同表名，每个表名限 1 至 64 个字母、数字、下划线或 $。");
+    tables.setAttribute("aria-invalid", String(!ok));
+    if (!tables.reportValidity()) return false;
+  }
+  return document.getElementById("group-shards")?.reportValidity() ?? true;
+}
+
+function groupStatusText(group) {
+  return "运行 " + group.running + " · 暂停 " + group.paused + " · 完成 " + group.completed + " · 失败 " + group.failed;
+}
+
+function groupOptions(record, form) {
+  const scope = h("section", { class: "stack group-scope", "aria-label": "群组范围" });
+  if (!record.revision) {
+    const names = h("div", { class: "field", hidden: form.allTables },
+      h("label", { for: "group-tables", text: "源表名称（逗号或换行分隔）" }),
+      h("textarea", { class: "input mono", id: "group-tables", "data-testid": "group-tables", rows: 2,
+        placeholder: "orders, invoices", value: form.tableNames, disabled: form.allTables,
+        onInput: (event) => {
+          state.syncFormDirty = true;
+          form.tableNames = event.target.value;
+          event.target.setCustomValidity("");
+          event.target.removeAttribute("aria-invalid");
+        } }));
+    const automatic = h("label", { class: "sync-confirm-check", hidden: !form.allTables },
+      h("input", { type: "checkbox", checked: form.autoIncludeTables, "data-testid": "group-auto-include",
+        onChange: (event) => { form.autoIncludeTables = event.target.checked; state.syncFormDirty = true; } }),
+      "持续同步时自动纳入新表。仅当目标表为空且字段匹配时自动启动，预检失败后需修复并恢复。");
+    scope.append(h("div", { class: "field" },
+      h("label", { for: "group-scope", text: "同步范围" }),
+      h("select", { id: "group-scope", "data-testid": "group-scope",
+        onChange: (event) => {
+          state.syncFormDirty = true;
+          form.allTables = event.target.value === "all";
+          names.hidden = form.allTables;
+          names.querySelector("textarea").disabled = form.allTables;
+          automatic.hidden = !form.allTables;
+        } },
+        h("option", { value: "selected", selected: !form.allTables, text: "指定表" }),
+        h("option", { value: "all", selected: form.allTables, text: "整库发现" }))),
+    names, automatic, h("p", { class: "small muted", text: "每组最多 32 张表。保存后不能手动增删成员，请先核对范围。" }));
+  } else {
+    scope.append(h("p", { text: record.group.discovering ? "整库发现尚未完成" : "已固定表集合 · " + record.group.tables.map((m) => m.table).join("、") }));
+  }
+  scope.append(h("div", { class: "field" },
+    h("label", { for: "group-shards", text: "每表主键范围分片上限" }),
+    h("input", { type: "number", id: "group-shards", class: "input", min: 1, max: 16, step: 1, required: true,
+      "data-testid": "group-shards", value: form.rangeShards,
+      onInput: (event) => { state.syncFormDirty = true; form.rangeShards = event.target.valueAsNumber; } }),
+    h("p", { class: "small muted", text: "1 至 16 个分片，按可用主键范围切分。所有分片对齐后按表提交，各表独立推进。" })),
+  renderSettings(form));
+  return scope;
+}
+
+// Each table owns its preflight, mapping and checkpoint. Never use the
+// parent record's single-table wizard as authorization to start a group.
+function syncWizardView(record) {
+  if (!record.group) return record;
+  const members = record.members || [];
+  const every = (ok) => members.length > 0 && members.length === record.group.total && members.every(ok);
+  const complete = [Boolean(record.revision && !record.group.discovering),
+    ...[1, 2, 3].map((i) => every((m) => m.wizard?.steps?.[i]?.status === "completed")), false];
+  const currentStep = complete.indexOf(false) + 1;
+  const blockers = members.flatMap((member) => (member.wizard?.blockers || []).map((b) => ({
+    ...b, message: member.table + " · " + b.message,
+  })));
+  const steps = ["连接", "逐表检查", "方式", "映射", "确认"].map((title, i) => ({
+    title, index: i + 1, status: complete[i] ? "completed" : currentStep === i + 1 ? "current" : "pending",
+  }));
+  return { ...record,
+    wizard: { currentStep, steps, blockers, scopeCurrent: complete[1], readyToStart: every((m) => m.wizard?.readyToStart) },
+    mapping: { status: every((m) => m.mapping?.status === "matched") && complete[2] ? "matched" : "unknown",
+      hasExistingRows: members.some((m) => m.mapping?.hasExistingRows) },
+  };
+}
+
+function syncMappingTable(mapping, prefix = "") {
+  const rows = h("tbody");
+  for (const column of mapping.columns) {
+    const target = column.target || {};
+    const statusText = { matched: "一致", missing_target: "目标缺列", type_narrowing: "类型收窄", changed: "不一致" }[column.status] || column.status;
+    const tone = column.status === "matched" ? "ok" : "danger";
+    rows.appendChild(h("tr", { "data-testid": `${prefix}sync-mapping-row-${column.name}` },
+      h("td", { class: "mono", text: column.name }),
+      h("td", { class: "mono", text: `${column.source?.type || ""} · ${column.source?.native || ""}` }),
+      h("td", { class: "mono", text: target.name ? `${target.type} · ${target.native || ""}` : "—" }),
+      h("td", {}, h("span", { class: `badge ${tone}`, text: statusText }))));
+  }
+  return h("div", { class: "stack" },
+    h("div", { class: "section-title" }, h("h3", { text: `字段映射 · ${mapping.matchedColumns ?? 0}/${mapping.sourceColumns ?? mapping.columns.length} 自动匹配` })),
+    h("div", { class: "table-wrap" },
+      h("table", { class: "sync-table", "data-testid": prefix + "sync-mapping-table" },
+        h("thead", {}, h("tr", {}, h("th", { text: "字段" }), h("th", { text: "源类型" }), h("th", { text: "目标类型" }), h("th", { text: "状态" }))),
+        rows)));
+}
+
+function groupMemberChecks(record, mapping) {
+  const list = h("div", { class: "stack", "data-testid": "group-checks" });
+  for (const member of record.members || []) {
+    const ok = member.wizard?.steps?.[1]?.status === "completed";
+    const blockers = (member.wizard?.blockers || []).filter((b) => b.code !== "mapping_unconfirmed");
+    const pending = blockers.some((b) => b.code === "check_running");
+    const match = member.mapping?.status === "matched";
+    const ready = ok && match && !blockers.length;
+    const details = h("details", { class: "group-member", open: !ready && !pending, "data-testid": "group-check-" + member.table },
+      h("summary", {}, h("strong", { class: "mono", text: member.table }),
+        h("span", { class: "badge " + (ready ? "ok" : "warn"),
+          text: ready ? "映射一致 · " + member.mapping.columns.length + " 列" : pending ? "正在检查" : ok ? "请核对" : "等待检查" })));
+    if (blockers.length) details.append(syncBlockerList(blockers));
+    if (member.mapping?.hasExistingRows) details.append(h("p", { class: "notice warn", text: "目标已有数据，基线将覆盖同键行并删除多余行。" }));
+    if (member.mapping?.columns?.length) details.append(syncMappingTable(member.mapping, member.id));
+    if (!mapping) details.append(h("p", { class: "muted small", text: "同步单元 " + member.id }));
+    list.append(details);
+  }
+  return list;
+}
+
 function renderSyncWizard(record) {
+  record = syncWizardView(record);
   const form = state.syncForm;
   if (!form) {
     viewEl.appendChild(h("div", { class: "card card-pad muted", text: "正在准备同步向导…" }));
@@ -2702,11 +2898,14 @@ function renderSyncWizard(record) {
   }
 
   if (step === 1) {
-    body.appendChild(h("p", { class: "muted", text: "选择承载源与目标的唯一 Worker 及其已启用写入插件，连接密码只保存在 Worker 私有别名文件中。" }));
+    body.appendChild(h("p", { class: "muted", text: record.group
+      ? "调度器按表与分片选择合格的 Worker。所有候选节点都需安装指定版本的原生插件并配置相同连接别名。"
+      : "选择执行同步的 Worker 及其已启用插件，通过私有别名引用连接凭证。" }));
     if (!state.syncPluginLoading) {
       const sourceDetail = state.pluginDetails.get(form.sourcePlugin) || null;
       const targetDetail = state.pluginDetails.get(form.targetPlugin) || null;
-      body.appendChild(h("div", { class: "field" },
+      if (record.group) body.append(groupOptions(record, form));
+      else body.appendChild(h("div", { class: "field" },
         h("label", { for: "sync-worker" }, "执行 Worker（固定，不自动改用其他节点）"),
         syncWorkerSelect(form.workerId)));
       body.appendChild(h("div", { class: "sync-endpoint-grid" },
@@ -2735,16 +2934,30 @@ function renderSyncWizard(record) {
     } else {
       body.appendChild(h("div", { class: "notice info" }, h("span", { class: "spin" }), "正在加载插件表单…"));
     }
-    body.appendChild(h("div", { class: "sync-check-grid" },
+    if (!record.group) body.appendChild(h("div", { class: "sync-check-grid" },
       syncCheckNotice("source", record.checks?.source),
       syncCheckNotice("target", record.checks?.target)));
     const step1Complete = record.wizard?.steps?.[0]?.status === "completed";
     body.appendChild(h("div", { class: "actions-row" },
       h("button", { class: "btn primary", type: "button", "data-testid": "sync-test-button", disabled: busy, onClick: syncSaveAndTest },
-        icon(busy ? "refresh" : "play", 18), busy ? "正在提交只读检查…" : "保存并测试连接"),
+        icon(busy ? "refresh" : "play", 18), busy ? "正在提交只读检查…" : record.group ? "保存并检查范围" : "保存并测试连接"),
       h("button", { class: "btn", type: "button", "data-testid": "sync-next-1",
         disabled: busy || !step1Complete || state.syncFormDirty,
-        onClick: () => { go("sync", { syncId: record.id, step: 2 }); }, text: "下一步：选表" })));
+        onClick: () => { go("sync", { syncId: record.id, step: 2 }); }, text: record.group ? "下一步：逐表检查" : "下一步：选表" })));
+  } else if (step === 2 && record.group) {
+    const discovering = record.group.discovering;
+    const checking = record.checks?.source?.state === "pending" || record.wizard.blockers.some((b) => b.code === "check_running");
+    body.append(h("h3", { text: discovering ? "整库发现" : "逐表检查 · " + record.group.total + " 张表" }),
+      h("p", { class: "muted", text: "只读检查源字段与目标结构。整库发现后，请对清单内所有成员执行一次检查。" }));
+    if (discovering && record.checks?.source) body.append(syncCheckNotice("source", record.checks.source));
+    body.append(groupMemberChecks(record, false),
+      h("div", { class: "actions-row" },
+        h("button", { class: "btn ghost", type: "button", onClick: () => go("sync", { syncId: record.id, step: 1 }), text: "上一步" }),
+        h("button", { class: "btn", type: "button", "data-testid": "sync-table-check-button",
+          disabled: busy || checking, onClick: syncSaveAndTest }, icon("refresh"), discovering ? "重新发现" : "检查全部成员"),
+        h("button", { class: "btn primary", type: "button", "data-testid": "sync-next-2",
+          disabled: busy || !record.wizard.scopeCurrent || state.syncFormDirty,
+          onClick: () => go("sync", { syncId: record.id, step: 3 }), text: "下一步：同步方式" })));
   } else if (step === 2) {
     body.appendChild(h("p", { class: "muted", text: "搜索并选择一张源表。检查会在指定 Worker 上读取源表字段与目标端当前表结构，不写入目标。" }));
     const tables = syncAvailableTables(record);
@@ -2816,10 +3029,12 @@ function renderSyncWizard(record) {
     ]) {
       modes.appendChild(h("label", { class: `sync-mode-card ${form.mode === value ? "active" : ""}`, "data-testid": `sync-mode-${value}` },
         h("input", { type: "radio", name: "sync-mode", value, checked: form.mode === value,
+          disabled: value === "snapshot_only" && form.autoIncludeTables,
           onChange: () => { state.syncFormDirty = true; form.mode = value; render(); } }),
         h("div", {}, h("strong", { text: title }), h("p", { class: "small muted", text: description }))));
     }
     body.appendChild(modes);
+    if (form.autoIncludeTables) body.append(h("p", { class: "notice info", text: "已选择自动纳入新表，需持续同步。新表的目标必须为空且映射一致。" }));
     const preflight = record.checks?.source?.result?.preflight;
     if (preflight) {
       body.appendChild(h("div", { class: "card sync-preflight" },
@@ -2848,30 +3063,15 @@ function renderSyncWizard(record) {
   } else if (step === 4) {
     body.appendChild(h("p", { class: "muted", text: "系统按同名列自动匹配源与目标字段，并标出缺失列、类型收窄、主键不一致与目标已有数据。当前版本只支持同表同名、同名列的一对一映射，不支持改目标表名或脱敏。" }));
     const mapping = record.mapping || {};
-    if (record.wizard?.scopeCurrent !== true || !mapping.status || mapping.status === "unknown") {
+    if (record.wizard?.scopeCurrent !== true || (!record.group && (!mapping.status || mapping.status === "unknown"))) {
       body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-mapping-stale" },
         h("div", {}, "需要先对所选表重新执行只读检查，才能分析目标表字段与已有数据。"),
         h("button", { class: "btn small", type: "button", "data-testid": "sync-mapping-retest", disabled: busy, onClick: syncSaveAndTest, text: "重新测试表结构" })));
     }
     if (blockers.length) body.appendChild(syncBlockerList(blockers));
+    if (record.group) body.append(groupMemberChecks(record, true));
     if (Array.isArray(mapping.columns) && mapping.columns.length) {
-      const rows = h("tbody");
-      for (const column of mapping.columns) {
-        const target = column.target || {};
-        const statusText = { matched: "一致", missing_target: "目标缺列", type_narrowing: "类型收窄", changed: "不一致" }[column.status] || column.status;
-        const tone = column.status === "matched" ? "ok" : "danger";
-        rows.appendChild(h("tr", { "data-testid": `sync-mapping-row-${column.name}` },
-          h("td", { class: "mono", text: column.name }),
-          h("td", { class: "mono", text: `${column.source?.type || ""} · ${column.source?.native || ""}` }),
-          h("td", { class: "mono", text: target.name ? `${target.type} · ${target.native || ""}` : "—" }),
-          h("td", {}, h("span", { class: `badge ${tone}`, text: statusText }))));
-      }
-      body.appendChild(h("div", { class: "stack" },
-        h("div", { class: "section-title" }, h("h3", { text: `字段映射 · ${mapping.matchedColumns ?? 0}/${mapping.sourceColumns ?? mapping.columns.length} 自动匹配` })),
-        h("div", { class: "table-wrap" },
-          h("table", { class: "sync-table", "data-testid": "sync-mapping-table" },
-            h("thead", {}, h("tr", {}, h("th", { text: "字段" }), h("th", { text: "源类型" }), h("th", { text: "目标类型" }), h("th", { text: "状态" }))),
-            rows))));
+      body.appendChild(syncMappingTable(mapping));
     }
     if (mapping.targetTableExists === false) {
       body.appendChild(h("div", { class: "notice error" },
@@ -2895,7 +3095,8 @@ function renderSyncWizard(record) {
     const confirmBox = h("label", { class: "sync-confirm-check" },
       h("input", { type: "checkbox", "data-testid": "sync-mapping-confirm", checked: Boolean(form.mappingConfirmed),
         disabled: busy || !mappingMatched,
-        onChange: (event) => { state.syncFormDirty = true; form.mappingConfirmed = event.target.checked; } }),
+        onChange: (event) => { state.syncFormDirty = true; form.mappingConfirmed = event.target.checked;
+          viewEl.querySelector('[data-testid="sync-confirm-mapping"]').disabled = !event.target.checked; } }),
       h("span", {}, "我已核对自动匹配的字段、类型与目标已有数据；允许按主键对账写入并在基线中删除目标多余行。"));
     body.appendChild(confirmBox);
     body.appendChild(h("div", { class: "actions-row" },
@@ -2904,16 +3105,19 @@ function renderSyncWizard(record) {
         disabled: busy || !mappingMatched || !form.mappingConfirmed,
         onClick: syncConfirmMapping }, icon("check", 18), busy ? "正在保存映射…" : "确认映射并继续")));
   } else {
-    body.appendChild(h("p", { class: "muted", text: "核对以下配置和影响。启动后由指定 Worker 的进程插件执行数据读取与写入，Coordinator 只编排作业和记录有界结果。" }));
+    body.appendChild(h("p", { class: "muted", text: record.group
+      ? "各表单独建立基线并在目标端按表提交。暂停时各自在批次边界停下，不保证跨表同时提交。"
+      : "核对以下配置和影响。启动后由指定 Worker 的进程插件执行数据读取与写入，Coordinator 只编排作业和记录有界结果。" }));
     const summary = h("dl", { class: "kv sync-summary" });
     summary.append(
       h("dt", { text: "任务" }), h("dd", { text: `${form.name || record.id} · ${record.id}` }),
-      h("dt", { text: "执行 Worker" }), h("dd", { class: "mono", text: form.workerId || "未选择" }),
+      h("dt", { text: "执行 Worker" }), h("dd", { class: "mono", text: record.group ? "动态选择" : form.workerId || "未选择" }),
       h("dt", { text: "来源插件" }), h("dd", { class: "mono", text: `${form.sourcePlugin} · ${JSON.stringify(form.sourceConfig)}` }),
       h("dt", { text: "目标插件" }), h("dd", { class: "mono", text: `${form.targetPlugin} · ${JSON.stringify(form.targetConfig)}` }),
       h("dt", { text: "运行时" }), h("dd", { "data-testid": "sync-confirm-runtime", text: `${syncRuntimeLabel(syncPluginFamilyForRef("source", form.sourcePlugin))} / ${syncRuntimeLabel(syncPluginFamilyForRef("target", form.targetPlugin))}` }),
-      h("dt", { text: "表与方式" }), h("dd", { text: `${form.table || "未选表"} · ${syncModeLabel(form.mode)}` }),
-      h("dt", { text: "调度" }), h("dd", { text: `仅限 ${form.workerId || "指定 Worker"} · 优先级 ${priorities[record.scheduling?.priority] || record.scheduling?.priority || "普通"} · 每批 1 个单元 · 单次插件时限 ${record.scheduling?.timeoutMs ?? 60000} ms` }));
+      h("dt", { text: "表与方式" }), h("dd", { text: (record.group ? record.members.map((m) => m.table).join("、") : form.table || "未选表") + " · " + syncModeLabel(form.mode) }),
+      h("dt", { text: "调度" }), h("dd", { text: record.group ? groupPolicyText(record)
+        : `仅限 ${form.workerId || "指定 Worker"} · 优先级 ${priorities[record.scheduling?.priority] || record.scheduling?.priority || "普通"} · 每批 1 个单元 · 单次插件时限 ${record.scheduling?.timeoutMs ?? 60000} ms` }));
     const targetPlugin = (state.plugins || []).find((plugin) => pluginRefKey(plugin) === form.targetPlugin);
     if (targetPlugin?.outputLevel) {
       summary.append(h("dt", { text: "输出等级声明" }), h("dd", {}, h("span", { class: "badge ok", text: targetPlugin.outputLevel })));
@@ -2938,6 +3142,9 @@ function renderSyncWizard(record) {
         onClick: syncStart }, icon("play", 18), busy ? "正在启动同步…" : "启动同步")));
   }
   card.appendChild(body);
+  if (!canWrite() || record.groupParent) {
+    card.querySelectorAll("input, select, textarea, .btn.primary, [data-testid=sync-table-check-button]").forEach((control) => { control.disabled = true; });
+  }
   viewEl.appendChild(card);
 }
 
@@ -3123,6 +3330,86 @@ function updateSyncDashboardDom(record) {
   return true;
 }
 
+function groupPolicyText(record) {
+  return [policyText(record.scheduling), amount(record.scheduling.perUnit),
+    "单次插件时限 " + (record.scheduling.timeoutMs ?? 60000) + " ms",
+    "每表最多 " + record.rangeShards + " 个主键范围分片",
+    record.autoIncludeTables ? "自动纳入新表" : "固定表清单"].join(" · ");
+}
+
+function renderGroupDashboard(record) {
+  const actions = h("div", { class: "head-actions" });
+  if (canWrite() && ["running", "pausing"].includes(record.status)) {
+    const waiting = record.status === "pausing";
+    actions.append(h("button", { class: "btn", type: "button", "data-testid": "sync-pause",
+      disabled: state.syncBusy || waiting, onClick: syncPause }, icon("pause"), waiting ? "等待各表暂停" : "暂停全部"));
+  } else if (canWrite() && ["paused", "failed"].includes(record.status)) {
+    actions.append(h("button", { class: "btn primary", type: "button", "data-testid": "sync-resume",
+      disabled: state.syncBusy, onClick: syncResume }, icon("play"), record.status === "failed" ? "修复后重试" : "恢复全部"));
+  }
+  viewEl.append(h("div", { class: "page-head sync-head" },
+    h("div", {},
+      h("div", { class: "row" },
+        h("a", { class: "btn ghost small", href: "#/syncs", "data-testid": "sync-back", text: "← 同步任务" }),
+        h("span", { class: "badge " + syncStatusTone(record.status), "data-testid": "sync-status", text: syncStatusLabel(record.status) })),
+      h("h1", { text: record.name }),
+      h("p", { class: "small muted", text: [record.id, record.group.total + " 张表", syncModeLabel(record.mode)].join(" · ") })),
+    actions));
+  const dashboard = h("section", { class: "stack", "data-testid": "group-progress", "aria-label": "各表进度" });
+  viewEl.append(dashboard);
+  for (const error of [state.syncError, record.progress?.lastError].filter(Boolean)) {
+    dashboard.append(h("div", { class: "notice error", role: "alert" }, icon("warning"),
+      h("div", {}, h("strong", { text: [error.code, error.path].filter(Boolean).join(" · ") }), h("p", { text: error.message || "请打开对应成员排查。" }))));
+  }
+  if (record.status === "failed") dashboard.append(h("p", { class: "notice warn",
+    text: "请打开失败成员查看诊断。目标提交待确认时，恢复会重试原决议。若自动纳表预检失败，请先修复目标空表及字段，再重试。" }));
+  dashboard.append(h("div", { class: "sync-metric-grid" }, ["running", "paused", "completed", "failed"].map((key) =>
+    syncMetric(syncStatusLabel(key), record.group[key], "group-" + key))),
+  h("div", { class: "card card-pad stack" },
+    h("h2", { text: "表与检查点" }),
+    h("p", { class: "small muted", text: "各表按批次独立提交。打开表名可查看位点、分片和故障诊断。" }),
+    h("div", { class: "group-rows" }, record.members.map((member) => {
+      const prefix = "group-" + member.id + "-";
+      return h("article", { class: "group-row", "data-testid": "group-member-" + member.table },
+        h("div", {},
+          h("a", { class: "mono", href: routeHash("sync", { syncId: member.id }), text: member.table }),
+          h("div", { class: "small muted", "data-testid": prefix + "phase" })),
+        h("div", { class: "group-state" }, h("span", { "data-testid": prefix + "status" }),
+          h("div", { class: "small muted", "data-testid": prefix + "worker" })),
+        h("div", {}, h("span", { "data-testid": prefix + "base" }),
+          h("div", { class: "small muted", "data-testid": prefix + "lag" })),
+        h("div", {}, h("span", { "data-testid": prefix + "checkpoint" }),
+          h("div", { class: "small muted", "data-testid": prefix + "applied" })),
+        h("div", { class: "notice error", hidden: true, "data-testid": prefix + "error" }));
+    }))),
+  h("details", { class: "card card-pad sync-detail" },
+    h("summary", { text: "调度与同步范围" }), h("p", { class: "small", text: groupPolicyText(record) }),
+    h("pre", { text: JSON.stringify({ source: record.source, target: record.target, scheduling: record.scheduling }, null, 2) })));
+  updateGroupDashboard(record);
+}
+
+function updateGroupDashboard(record) {
+  if (viewEl.querySelectorAll(".group-row").length !== record.members.length) return false;
+  for (const key of ["running", "paused", "completed", "failed"]) setSyncText("group-" + key, record.group[key]);
+  for (const member of record.members) {
+    const prefix = "group-" + member.id + "-";
+    const live = member.diagnostics?.live;
+    const problem = member.progress?.lastError || member.wizard?.blockers?.find((b) => b.code !== "mapping_unconfirmed" && b.code !== "check_running" && member.status === "draft");
+    const error = viewEl.querySelector('[data-testid="' + prefix + 'error"]');
+    if (!error) return false;
+    error.hidden = !problem;
+    if (problem) setSyncText(prefix + "error", [problem.code, problem.path, problem.message].filter(Boolean).join(" · "));
+    setSyncText(prefix + "phase", syncPhaseLabel(member.phase));
+    setSyncBadge(prefix + "status", syncStatusLabel(member.status), syncStatusTone(member.status));
+    setSyncText(prefix + "worker", live?.assignments?.map((a) => a.worker).join("、") || live?.reason || "动态调度");
+    setSyncText(prefix + "base", "基线 " + (member.progress?.base?.rowsRead ?? 0) + " 行 · " + (member.progress?.base?.shards ?? 0) + " 分片");
+    setSyncText(prefix + "lag", member.lag?.endToEndLagMs == null ? syncLagLabel(member.lag?.state) : "延迟 " + formatDuration(member.lag.endToEndLagMs));
+    setSyncBadge(prefix + "checkpoint", syncCheckpointLabel(member.progress?.checkpoint), member.pendingOutput ? "warn" : "muted");
+    setSyncText(prefix + "applied", "已应用 #" + member.appliedSeq + " · 增量 " + member.incrementalChanges);
+  }
+  return true;
+}
+
 function renderSyncDashboard(record) {
   const progress = record.progress || {};
   const base = progress.base || {};
@@ -3300,8 +3587,16 @@ function renderSyncDetail() {
     return;
   }
   const record = state.sync;
+  if (record.groupParent) {
+    viewEl.append(h("a", { class: "btn ghost small", href: routeHash("sync", { syncId: record.groupParent }),
+      "data-testid": "group-parent", text: "← 返回群组 " + record.groupParent }));
+  }
   if (record.status === "draft") {
+    if (record.group) viewEl.append(h("div", { class: "page-head" }, h("h1", { text: "多表同步" }),
+      h("a", { class: "btn ghost small", href: "#/syncs", text: "返回同步任务" })));
     renderSyncWizard(record);
+  } else if (record.group) {
+    renderGroupDashboard(record);
   } else {
     renderSyncDashboard(record);
   }

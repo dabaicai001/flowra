@@ -1,5 +1,7 @@
 # 系统架构
 
+[P07](p07.md) 在表级独立决议内增加主键范围读取。源 Worker 持久化并发布有界块，目标 Worker 优先通过双向 TLS 直取，缓存失效时从共享存储校验回读。Coordinator 只处理计划、引用、调度和确认。生产模式强制执行插件准入。[P08](p08.md) 的同步控制器独立于管理请求池，排队、握手、读写共用连接时限。多主机验收按 [Docker 方案](p07-docker.md) 执行，P09–P12 与发布授权另计。
+
 [项目首页](../README.md) · [插件](plugins.md) · [流计算与 CDC](streaming-cdc.md) · [Studio](studio.md)
 
 本文记录目标架构。控制面由 Coordinator 管理，数据面由独立的 Worker 执行。组件之间的消息、流量控制和故障隔离见 [Worker 通信设计](workers.md)。

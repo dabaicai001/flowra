@@ -21,6 +21,8 @@ use crate::state::{
 use crate::value::{encode_snapshot_row, row_key};
 use crate::{PROTOCOL, bounded_message, err};
 
+mod ranges;
+
 #[derive(Clone, Debug)]
 pub struct SnapshotResult {
     pub handle: SnapshotHandle,
@@ -69,6 +71,16 @@ impl Connector {
         cdc: Option<&str>,
         limits: &Limits,
     ) -> Result<Json, PluginError> {
+        self.discover_catalog(table, cdc, limits, false).await
+    }
+
+    pub async fn discover_catalog(
+        &self,
+        table: Option<&str>,
+        cdc: Option<&str>,
+        limits: &Limits,
+        group: bool,
+    ) -> Result<Json, PluginError> {
         limits.validate()?;
         let mut conn = self.connection().await?;
         let info = preflight(
@@ -82,22 +94,33 @@ impl Connector {
             if cdc.is_some_and(|value| !value.is_empty()) {
                 return Err(PluginError::at("table_required", "/config/table"));
             }
-            let mut rows = conn
-                .query_iter(
+            // Keep the interactive preview unchanged. A wildcard group needs
+            // one complete, bounded catalog read plus one overflow sentinel.
+            let (query, limit) = if group {
+                (
+                    "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES \
+                  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' \
+                  AND BINARY LEFT(TABLE_NAME,13) <> '_flowra_sink_' \
+                  ORDER BY BINARY TABLE_NAME LIMIT 33",
+                    32,
+                )
+            } else {
+                (
                     "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES \
                      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' \
                      ORDER BY BINARY TABLE_NAME LIMIT 21",
+                    20,
                 )
-                .await
-                .map_err(mysql_error)?;
+            };
+            let mut rows = conn.query_iter(query).await.map_err(mysql_error)?;
             let mut items = Vec::new();
             while let Some(row) = rows.next().await.map_err(mysql_error)? {
                 let name: String = row.get(0).ok_or_else(|| err("invalid_catalog_row"))?;
                 let engine: Option<String> = row.get(1);
                 items.push(json!({"table": name, "engine": engine.unwrap_or_default()}));
             }
-            let next = if items.len() > 20 {
-                items.truncate(20);
+            let next = if items.len() > limit {
+                items.truncate(limit);
                 items
                     .last()
                     .and_then(|item| item["table"].as_str())
@@ -105,16 +128,20 @@ impl Connector {
             } else {
                 None
             };
-            return Ok(json!({
+            let mut result = json!({
                 "schema": [
                     {"name": "table", "type": "string"},
                     {"name": "engine", "type": "string"}
                 ],
-                "records": items,
+                "records": if group { &items[..0] } else { &items[..] },
                 "tables": items.iter().filter_map(|item| item["table"].as_str()).collect::<Vec<_>>(),
                 "next": next,
                 "preflight": preflight_json,
-            }));
+            });
+            if group {
+                result["groupVersion"] = json!(1);
+            }
+            return Ok(result);
         };
         let schema = describe(
             &mut conn,
@@ -126,6 +153,7 @@ impl Connector {
         let mut result = json!({
             "schema": schema.schema_json(),
             "schemaDigest": schema.digest,
+            "rangeVersion": 1,
             "preflight": preflight_json,
         });
         if let Some(cursor) = cdc.filter(|value| !value.is_empty() && *value != "start") {

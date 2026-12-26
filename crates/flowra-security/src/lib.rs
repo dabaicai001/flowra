@@ -7,6 +7,7 @@
 
 pub mod cli;
 pub mod pki;
+pub mod transport;
 pub mod vault;
 
 use serde::{Deserialize, Serialize};

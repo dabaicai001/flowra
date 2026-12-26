@@ -60,13 +60,22 @@ async fn dispatch(
             format!("/operation/{operation}"),
         ));
     }
+    let mut input = request.input;
+    let require_empty = match input
+        .as_object_mut()
+        .and_then(|object| object.remove("requireEmpty"))
+    {
+        None => false,
+        Some(Value::Bool(true)) if operation == "apply" => true,
+        _ => return Err(PluginError::at("invalid_input", "/input/requireEmpty")),
+    };
     let batch = if matches!(operation, "apply" | "rebase" | "inspect") {
-        Some(validate_batch_handle(&request.input)?)
+        Some(validate_batch_handle(&input)?)
     } else {
         None
     };
     let table = if operation == "test" {
-        Some(validate_test_input(&request.input)?)
+        Some(validate_test_input(&input)?)
     } else {
         None
     };
@@ -91,11 +100,12 @@ async fn dispatch(
     let sink = sink(slot, current, profile).await?;
     match operation {
         "apply" => {
-            sink.apply_with_fence(
+            sink.apply_guarded(
                 batch.as_deref().unwrap_or_default(),
                 policy,
                 retention,
                 fence.as_ref(),
+                require_empty,
             )
             .await
         }

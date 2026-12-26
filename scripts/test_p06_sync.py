@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Disposable local-only P06 fixture. Both connectors and all nodes are Rust."""
 import hashlib
+import getpass
 import json
 import os
 from pathlib import Path
@@ -29,13 +30,15 @@ def browser_command():
         # services and Studio run inside the delegated Linux environment.
         node = "/mnt/c/nvm4w/nodejs/node.exe"
         script = Path(subprocess.check_output(["wslpath", "-w", str(script)], text=True).strip())
-        env.setdefault("CHROME_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+        if env.get("FLOWRA_P06_WSL_FORWARD") == "yes":
+            env["FLOWRA_P06_WSL_USER"] = getpass.getuser()
         # WSL interop only forwards selected variables to Windows processes.
         forwarded = [part for part in env.get("WSLENV", "").split(":") if part]
         for key in ("FLOWRA_P06_SYNC_SCREENSHOT", "FLOWRA_P06_PENDING_SCREENSHOT",
-                    "FLOWRA_P06_RECOVERED_SCREENSHOT"):
+                    "FLOWRA_P06_RECOVERED_SCREENSHOT", "FLOWRA_P06_WSL_FORWARD",
+                    "FLOWRA_P06_WSL_USER", "WSL_DISTRO_NAME", "CHROME_PATH"):
             if key in env and not any(part.split("/")[0] == key for part in forwarded):
-                forwarded.append(key + "/w")
+                forwarded.append(key + ("/pw" if key.endswith("_SCREENSHOT") else "/w"))
         if forwarded:
             env["WSLENV"] = ":".join(forwarded)
     if node is None:
@@ -191,6 +194,11 @@ def exercise(env, sql):
         sql("target", "CREATE TABLE ui_orders(id BIGINT PRIMARY KEY, label VARCHAR(50) NOT NULL) ENGINE=InnoDB")
         sql("source", "INSERT INTO ui_orders VALUES(1,'one'),(2,'two')")
         sql("target", "INSERT INTO ui_orders VALUES(9,'extra')")
+        if os.environ.get("FLOWRA_P06_BROWSER") == "yes":
+            for table in ("ui_group_a", "ui_group_b"):
+                for side in ("source", "target"):
+                    sql(side, f"CREATE TABLE {table} LIKE ui_orders")
+                sql("source", f"INSERT INTO {table} VALUES(1,'one'),(2,'two'),(3,'three')")
         for side in ("source", "target"):
             sql(side, "CREATE TABLE snap_fault(id BIGINT PRIMARY KEY, payload VARCHAR(64) NOT NULL) ENGINE=InnoDB")
             sql(side, "CREATE TABLE ddl_orders(id BIGINT PRIMARY KEY, label VARCHAR(40) NOT NULL) ENGINE=InnoDB")
@@ -764,7 +772,6 @@ def exercise(env, sql):
                     time.sleep(0.01)
                 raise AssertionError(f"p08 row {key} did not commit")
 
-            idle_latencies = [insert_and_wait(10 + n, "B") for n in range(15)]
             discovery = json.loads((root / "coordinator.management.json").read_text())
             management_host, management_port = discovery["address"].rsplit(":", 1)
             management_port = int(management_port)
@@ -799,69 +806,82 @@ def exercise(env, sql):
             assert prompt and prompt.get("ok") is True, prompt
             assert time.monotonic() - prompt_started < 0.8, "slow socket blocked another request"
 
-            # Drive valid API traffic from a separate OS process so GIL
-            # contention in the load generator cannot bias the measurement.
-            load_code = "\n".join([
-                "import json,socket,sys,threading,time",
-                "host=sys.argv[1]; port=int(sys.argv[2]); token=sys.argv[3]",
-                "stop=threading.Event(); stats={'ok':0,'busy':0,'timeout':0,'errors':[]}; lock=threading.Lock()",
-                "def worker(index):",
-                "    seq=0",
-                "    while not stop.is_set():",
-                "        for _ in range(4):",
-                "            seq+=1",
-                "            try:",
-                "                with socket.create_connection((host,port),timeout=2.0) as s:",
-                "                    s.settimeout(2.0)",
-                "                    s.sendall((json.dumps({'apiVersion':'v1','requestId':f'p08-load-{index}-{seq}','token':token,'kind':'resources.list','params':{'resourceType':'sync'}})+'\\n').encode())",
-                "                    data=b''",
-                "                    while not data.endswith(b'\\n'):",
-                "                        chunk=s.recv(65536)",
-                "                        if not chunk: break",
-                "                        data+=chunk",
-                "                response=json.loads(data) if data else None",
-                "                with lock:",
-                "                    if response and response.get('ok') is True: stats['ok']+=1",
-                "                    elif response and response.get('error',{}).get('code')=='server_busy': stats['busy']+=1",
-                "                    else: stats['errors'].append(str(response)[:120])",
-                "            except Exception as error:",
-                "                with lock:",
-                "                    if 'timed out' in str(error): stats['timeout']+=1",
-                "                    else: stats['errors'].append(str(error)[:120])",
-                "        time.sleep(0.5)",
-                "threads=[threading.Thread(target=worker,args=(i,),daemon=True) for i in range(4)]",
-                "for t in threads: t.start()",
-                "sys.stdin.readline()",
-                "stop.set()",
-                "for t in threads: t.join(timeout=4)",
-                "print(json.dumps(stats),flush=True)",
-            ])
-            load_process = subprocess.Popen(
-                [shutil.which("python3") or "python3", "-c", load_code,
-                 management_host, str(management_port), admin_token],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            time.sleep(0.3)
-            try:
-                insert_and_wait(99, "W")
-                loaded_latencies = [insert_and_wait(100 + n, "L") for n in range(15)]
-            finally:
-                load_process.stdin.write("stop\n")
-                load_process.stdin.flush()
-                load_process.stdin.close()
-                load_output = load_process.stdout.read()
-                load_errors = load_process.stderr.read()
-                load_process.wait(timeout=15)
-            load_stats = json.loads(load_output) if load_output.strip() else {
-                "ok": 0, "busy": 0, "timeout": 0, "errors": [load_errors[:300]]}
             for slow in slow_sockets:
                 slow.close()
-            assert not load_stats["errors"], load_stats["errors"][:3]
-            assert load_stats["ok"] > 0, load_stats
+
+            # Freeze both workloads before the first run: three pairs, one
+            # warm-up then 15 measured writes on each side of every pair.
+            def percentiles(samples):
+                ascending = sorted(samples)
+                return {f"p{q}Ms": round(1000 * ascending[(q * len(ascending) - 1) // 100], 2)
+                        for q in (50, 95, 99)}
+
+            def resources():
+                proc = Path("/proc") / str(coordinator.pid)
+                times = (proc / "stat").read_text().split()
+                hwm = next(row for row in (proc / "status").read_text().splitlines()
+                           if row.startswith("VmHWM:"))
+                return (time.monotonic(), int(times[13]) + int(times[14]), int(hwm.split()[1]))
+
+            def sample_window(first_key, prefix):
+                insert_and_wait(first_key, "W")
+                before, start_ticks, _ = resources()
+                samples = [insert_and_wait(first_key + n, prefix) for n in range(1, 16)]
+                after, end_ticks, peak = resources()
+                wall = after - before
+                return samples, {
+                    **percentiles(samples),
+                    "rowsPerSecond": round(len(samples) / wall, 3),
+                    "coordinatorCpuPctOfCore": round(
+                        100 * (end_ticks - start_ticks) / os.sysconf("SC_CLK_TCK") / wall, 2),
+                    "coordinatorPeakRssKiB": peak,
+                }
+
+            idle_latencies, loaded_latencies, rounds = [], [], []
+            for run_id in range(3):
+                draft_id = f"p08-draft-{run_id}"
+                saved = cluster.ok_invoke(config, "syncs.save", {"syncId": draft_id})
+                assert saved["revision"] == 1
+                baseline, idle_stats = sample_window(10 + run_id * 16, "B")
+                # A separate process prevents generator threads from competing
+                # with the measurement loop for the Python interpreter lock.
+                load_process = subprocess.Popen(
+                    [shutil.which("python3") or "python3", "-B", ROOT / "scripts/p08_management_load.py",
+                     management_host, str(management_port), root / "admin.token", str(run_id)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    time.sleep(0.3)
+                    samples, active_stats = sample_window(100 + run_id * 16, "L")
+                finally:
+                    try:
+                        load_output, load_errors = load_process.communicate("stop\n", timeout=15)
+                    except subprocess.TimeoutExpired:
+                        load_process.kill()
+                        load_process.wait(timeout=5)
+                        raise
+                assert load_process.returncode == 0, load_errors[:300]
+                load_stats = json.loads(load_output)
+                assert not load_stats["errors"], load_stats["errors"][:3]
+                assert load_stats["writes"] > 0 and load_stats["reads"] > 0, load_stats
+                assert load_stats["busy"] > 0 and load_stats["timeout"] == 0, load_stats
+                assert load_stats["maxResponseBytes"] <= 512 * 1024
+                assert read("sync", draft_id)["revision"] == load_stats["writes"] + 1
+                api = raw_management(f"p08-metrics-{run_id}")["result"]["server"]["api"]
+                assert api["workers"] == 4 and api["queueCapacity"] == 2
+                assert api["maxObservedInFlight"] <= 4 and api["rejectedBusy"] > 0, api
+                assert api["controller"]["ticks"] > prompt["result"]["server"]["api"]["controller"]["ticks"]
+                assert api["controller"]["errors"] == 0, api
+                idle_latencies.extend(baseline)
+                loaded_latencies.extend(samples)
+                rounds.append({"idle": idle_stats, "loaded": active_stats, "traffic": load_stats, "api": api})
+                print(json.dumps({"p08Round": run_id + 1, **rounds[-1]}), flush=True)
+            load_stats = {key: sum(r["traffic"][key] for r in rounds)
+                          for key in ("ok", "busy", "timeout", "reads", "writes")}
             idle_mean = sum(idle_latencies) / len(idle_latencies)
             loaded_mean = sum(loaded_latencies) / len(loaded_latencies)
             idle_median = sorted(idle_latencies)[len(idle_latencies) // 2]
             loaded_median = sorted(loaded_latencies)[len(loaded_latencies) // 2]
-            assert loaded_median <= idle_median * 1.10 + 0.02, (
+            assert loaded_median <= idle_median * 1.10, (
                 idle_latencies, loaded_latencies, idle_median, loaded_median)
 
             # Kill and restart the Coordinator while the sync is still
@@ -871,7 +891,8 @@ def exercise(env, sql):
             coordinator.wait(timeout=10)
             coordinator = start("coordinator")
             restart_latency = insert_and_wait(200, "R")
-            p08_paused = p08_wait(lambda r: r["progress"]["incremental"]["changes"] >= 32, timeout=60)
+            expected_changes = 3 * 2 * (1 + 15) + 1
+            p08_paused = p08_wait(lambda r: r["progress"]["incremental"]["changes"] >= expected_changes, timeout=60)
             p08_call("pause")
             p08_paused = p08_wait(lambda r: r["status"] == "paused", timeout=60)
             source_rows = dict(line.split("\t", 1)
@@ -881,7 +902,7 @@ def exercise(env, sql):
             assert source_rows.keys() == target_rows.keys(), (source_rows, target_rows)
             for key, label in source_rows.items():
                 assert target_rows[key].split("|", 1)[0] == label, (key, label, target_rows[key])
-            expected_rows = 2 + 32
+            expected_rows = 2 + expected_changes
             assert len(source_rows) == expected_rows, source_rows
             applied_seq = p08_paused["progress"]["applied"]["seq"]
             ledger = sql(
@@ -894,6 +915,12 @@ def exercise(env, sql):
             assert p08_paused["progress"]["checkpoint"]["pendingOutput"] is False
             p08_summary = {
                 "enabled": True,
+                "rounds": rounds,
+                "idle": percentiles(idle_latencies),
+                "loaded": percentiles(loaded_latencies),
+                "medianChangePct": round((loaded_median / idle_median - 1) * 100, 3),
+                "apiReads": load_stats["reads"],
+                "apiWrites": load_stats["writes"],
                 "idleLatencyMs": [round(value * 1000, 1) for value in idle_latencies],
                 "loadedLatencyMs": [round(value * 1000, 1) for value in loaded_latencies],
                 "idleMeanMs": round(idle_mean * 1000, 1),
@@ -1080,6 +1107,12 @@ def exercise(env, sql):
 
         browser = os.environ.get("FLOWRA_P06_BROWSER") == "yes"
         if browser:
+            if p07_enabled:
+                # Rejoin only after proving takeover and checking the target.
+                # The existing single-table browser scenario pins worker-a.
+                start(killed_worker)
+                cluster.wait_for(lambda: len(cluster.ok_call(config, ["resources", "list", "node"])["items"]) == 2,
+                                 20, "Worker re-registration after P07 failover")
             port = start_studio()
             base_url = f"http://127.0.0.1:{port}"
             command, node_env = browser_command()
@@ -1106,6 +1139,9 @@ def exercise(env, sql):
                                 and r["progress"]["checkpoint"]["checkpointId"] == r["progress"]["applied"]["seq"])
             assert paused_ui["progress"]["checkpoint"]["pendingOutput"] is False
             assert sql("target", "SELECT id,label FROM ui_orders ORDER BY id") == "1\tone\n2\ttwo"
+            for table in ("ui_group_a", "ui_group_b"):
+                rows = f"SELECT id,label FROM {table} ORDER BY id"
+                assert sql("source", rows) == sql("target", rows)
             # Reject an incremental write, then drop the trigger once the
             # persisted pending decision is visible. The page reopens the
             # failed task, observes the pending checkpoint without calibration,

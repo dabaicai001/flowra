@@ -3,21 +3,21 @@
 //! Files are re-read when a new TLS handshake is built so atomic certificate,
 //! CA bundle and revocation updates take effect without restarting listeners.
 
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
-use std::sync::Arc;
-use tokio_rustls::rustls::{
+use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
     crypto::aws_lc_rs::default_provider,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
     server::WebPkiClientVerifier,
     version::TLS13,
 };
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
 
 const MAX_CREDENTIAL_BYTES: u64 = 64 * 1024;
 
-pub(crate) fn load_file(path: &Path) -> Result<Vec<u8>, &'static str> {
+pub fn load_file(path: &Path) -> Result<Vec<u8>, &'static str> {
     let mut data = Vec::new();
     File::open(path)
         .map_err(|_| "cannot open credential")?
@@ -30,19 +30,18 @@ pub(crate) fn load_file(path: &Path) -> Result<Vec<u8>, &'static str> {
     Ok(data)
 }
 
-pub(crate) fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, &'static str> {
+pub fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, &'static str> {
     let bytes = load_file(path)?;
-    let bundle = flowra_security::pki::parse_certificate_bundle(&bytes)
-        .map_err(|_| "invalid certificate")?;
+    let bundle = crate::pki::parse_certificate_bundle(&bytes).map_err(|_| "invalid certificate")?;
     Ok(bundle.into_iter().map(CertificateDer::from).collect())
 }
 
-pub(crate) fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, &'static str> {
+pub fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, &'static str> {
     let bytes = load_file(path)?;
     Ok(PrivatePkcs8KeyDer::from(bytes).into())
 }
 
-pub(crate) fn root_store(path: &Path) -> Result<RootCertStore, &'static str> {
+pub fn root_store(path: &Path) -> Result<RootCertStore, &'static str> {
     let mut roots = RootCertStore::empty();
     for cert in load_certificates(path)? {
         roots.add(cert).map_err(|_| "invalid CA")?;
@@ -55,7 +54,7 @@ pub(crate) fn root_store(path: &Path) -> Result<RootCertStore, &'static str> {
 
 /// Server config asserting Flowra's TLS 1.3 floor. If `client_ca` is set,
 /// clients must present a certificate signed by that CA.
-pub(crate) fn server_config(
+pub fn server_config(
     certificate: &Path,
     key: &Path,
     client_ca: Option<&Path>,
@@ -86,7 +85,7 @@ pub(crate) fn server_config(
     Ok(server)
 }
 
-pub(crate) fn client_config(
+pub fn client_config(
     ca: &Path,
     certificate: Option<&Path>,
     key: Option<&Path>,
@@ -109,7 +108,7 @@ pub(crate) fn client_config(
     }
 }
 
-pub(crate) fn server_name(name: &str) -> Result<ServerName<'static>, &'static str> {
+pub fn server_name(name: &str) -> Result<ServerName<'static>, &'static str> {
     if name.is_empty() || name.len() > 253 {
         return Err("invalid server name");
     }
@@ -119,7 +118,7 @@ pub(crate) fn server_name(name: &str) -> Result<ServerName<'static>, &'static st
 /// Load revoked serial numbers from either a JSON array of serial hex
 /// strings or a `pki.json` manifest with a `revoked` array. Missing or
 /// malformed files fail closed.
-pub(crate) fn load_revocations(
+pub fn load_revocations(
     path: Option<&Path>,
 ) -> Result<std::collections::BTreeSet<String>, &'static str> {
     let Some(path) = path else {
@@ -129,9 +128,7 @@ pub(crate) fn load_revocations(
     parse_revocations(&bytes)
 }
 
-pub(crate) fn parse_revocations(
-    bytes: &[u8],
-) -> Result<std::collections::BTreeSet<String>, &'static str> {
+pub fn parse_revocations(bytes: &[u8]) -> Result<std::collections::BTreeSet<String>, &'static str> {
     use std::collections::BTreeSet;
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| "revocations_invalid")?;
@@ -167,11 +164,11 @@ fn validate_serial(serial: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(crate) fn check_not_revoked(
+pub fn check_not_revoked(
     revocations: &std::collections::BTreeSet<String>,
     certificate_der: &[u8],
 ) -> Result<(), &'static str> {
-    let serial = flowra_security::pki::certificate_serial_hex(certificate_der)
+    let serial = crate::pki::certificate_serial_hex(certificate_der)
         .map_err(|_| "invalid_peer_certificate")?;
     if revocations.contains(&serial.to_ascii_lowercase()) {
         return Err("certificate_revoked");
@@ -179,12 +176,12 @@ pub(crate) fn check_not_revoked(
     Ok(())
 }
 
-pub(crate) fn check_node_identity(
+pub fn check_node_identity(
     certificate_der: &[u8],
     node_id: &str,
-    role: flowra_security::pki::NodeRole,
+    role: crate::pki::NodeRole,
 ) -> Result<(), &'static str> {
-    let identity = flowra_security::pki::certificate_identity(certificate_der)
+    let identity = crate::pki::certificate_identity(certificate_der)
         .map_err(|_| "invalid_peer_certificate")?;
     if identity.node_id != node_id || identity.role != role {
         return Err("identity_mismatch");

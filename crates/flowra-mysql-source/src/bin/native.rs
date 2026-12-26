@@ -66,7 +66,12 @@ async fn dispatch(
                 .and_then(Value::as_str)
                 .filter(|value| !value.is_empty());
             connector
-                .discover((!table.is_empty()).then_some(table), cdc, &limits)
+                .discover_catalog(
+                    (!table.is_empty()).then_some(table),
+                    cdc,
+                    &limits,
+                    request.input.get("groupDiscovery") == Some(&Value::Bool(true)),
+                )
                 .await
         }
         "read" => {
@@ -112,6 +117,14 @@ async fn dispatch(
                     Some("/config/follow_seconds".into()),
                     "P04 native connector returns committed batches; continuous follow remains P06/P10",
                 ));
+            }
+            if let Some(range) = request.input.get("rangePlan") {
+                if cdc != Some("start") {
+                    return Err(PluginError::at("range_base_required", "/config/cdc"));
+                }
+                return connector
+                    .range_snapshot(table, snapshot_id, range, &limits)
+                    .await;
             }
             let result = connector.snapshot(table, snapshot_id, cdc, &limits).await?;
             Ok(result.result)

@@ -1,5 +1,9 @@
 # 插件契约与扩展设计
 
+## P07 原生连接器 1.1.0
+
+[范围协议及兼容性](p07-shards.md) 规定源 `discover` 的 `groupVersion`、`rangeVersion` 和 `snapshot` 的三阶段 `rangePlan`，目标 `test` 的 `sink.requireEmptyVersion` 和受管 `apply` 的 `requireEmpty`。启用新特性必须显式选择支持的源、目标清单和摘要。旧任务保持既有固定版本。插件只接受宿主授权的[直传配置](p07-transfer.md)，不接受作业自填的网络端点和私钥。现有 SDK、native-v1、单表输出语义不变。
+
 [项目首页](../README.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)
 
 > **P00 生产就绪转向（2026-12-23）：本文 F10–F13 的 `python-source-v1` / `python-sink-v1` 受信进程接口、`connectors/` 下的 Python 实现与相关测试，只记录本地开发阶段已交付原型，不是生产插件路线。** 正式 source、sink、transform 与后续算子/连接器以 Rust 为默认和首选：纯计算走 Rust→WASM 沙箱；受信连接器为 Rust 常驻原生进程/批量会话（P01）。MySQL 源与目标将由 P04/P05 用 Rust 重写，P01 落实 OS 级资源隔离与无 Python 运行时依赖。**生产路径、回退方案与生产验收不得依赖 Python 解释器**；跨主机 TLS、共享持久存储与多 Worker 分片分别由 P02–P07 交付。详见 [P00 生产就绪专项审查](p00.md) 与[整改排期](development-plan.md#p-remediation)。F14 已暂停。

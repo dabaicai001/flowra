@@ -1,0 +1,308 @@
+{
+  "recovered": true,
+  "retried": true,
+  "checkpoints": 3,
+  "rows": 3,
+  "changes": 4,
+  "timeoutMs": 1500,
+  "timeoutCode": "sink_timeout",
+  "timeoutCheckpointId": 1,
+  "timeoutRetried": true,
+  "staleAssignmentRejected": true,
+  "leaseRecovered": true,
+  "targetFenceRejected": true,
+  "fenceGenerationAdvanced": true,
+  "snapshotKillRecovered": true,
+  "ddlRecovered": true,
+  "soak": {
+    "enabled": false,
+    "seconds": 0
+  },
+  "p08": {
+    "enabled": true,
+    "rounds": [
+      {
+        "idle": {
+          "p50Ms": 1528.15,
+          "p95Ms": 1785.2,
+          "p99Ms": 1785.2,
+          "rowsPerSecond": 0.605,
+          "coordinatorCpuPctOfCore": 5.36,
+          "coordinatorPeakRssKiB": 25444
+        },
+        "loaded": {
+          "p50Ms": 1515.14,
+          "p95Ms": 1693.53,
+          "p99Ms": 1693.53,
+          "rowsPerSecond": 0.615,
+          "coordinatorCpuPctOfCore": 18.69,
+          "coordinatorPeakRssKiB": 26784
+        },
+        "traffic": {
+          "ok": 692,
+          "writes": 157,
+          "reads": 535,
+          "busy": 4,
+          "timeout": 0,
+          "errors": [],
+          "maxResponseBytes": 8845,
+          "slowConnections": 105,
+          "durationSec": 25.995
+        },
+        "api": {
+          "connections": 861,
+          "controller": {
+            "errors": 0,
+            "lastTickAtMs": 1798284255994,
+            "lastTickDurationMs": 3.186,
+            "maxTickDurationMs": 131.92,
+            "running": true,
+            "ticks": 1298
+          },
+          "deadlineExceeded": 0,
+          "inFlight": 1,
+          "maxObservedInFlight": 4,
+          "queueCapacity": 2,
+          "rejectedBusy": 44,
+          "rejectedShutdown": 0,
+          "requests": 860,
+          "workers": 4
+        }
+      },
+      {
+        "idle": {
+          "p50Ms": 1516.72,
+          "p95Ms": 1605.21,
+          "p99Ms": 1605.21,
+          "rowsPerSecond": 0.619,
+          "coordinatorCpuPctOfCore": 5.57,
+          "coordinatorPeakRssKiB": 31308
+        },
+        "loaded": {
+          "p50Ms": 1507.68,
+          "p95Ms": 1537.9,
+          "p99Ms": 1537.9,
+          "rowsPerSecond": 0.621,
+          "coordinatorCpuPctOfCore": 19.41,
+          "coordinatorPeakRssKiB": 31384
+        },
+        "traffic": {
+          "ok": 692,
+          "writes": 164,
+          "reads": 528,
+          "busy": 8,
+          "timeout": 0,
+          "errors": [],
+          "maxResponseBytes": 8854,
+          "slowConnections": 105,
+          "durationSec": 25.834
+        },
+        "api": {
+          "connections": 1627,
+          "controller": {
+            "errors": 0,
+            "lastTickAtMs": 1798284307839,
+            "lastTickDurationMs": 4.869,
+            "maxTickDurationMs": 131.92,
+            "running": true,
+            "ticks": 2286
+          },
+          "deadlineExceeded": 0,
+          "inFlight": 1,
+          "maxObservedInFlight": 4,
+          "queueCapacity": 2,
+          "rejectedBusy": 86,
+          "rejectedShutdown": 0,
+          "requests": 1626,
+          "workers": 4
+        }
+      },
+      {
+        "idle": {
+          "p50Ms": 1505.47,
+          "p95Ms": 1543.15,
+          "p99Ms": 1543.15,
+          "rowsPerSecond": 0.621,
+          "coordinatorCpuPctOfCore": 5.72,
+          "coordinatorPeakRssKiB": 35908
+        },
+        "loaded": {
+          "p50Ms": 1507.78,
+          "p95Ms": 1543.74,
+          "p99Ms": 1543.74,
+          "rowsPerSecond": 0.62,
+          "coordinatorCpuPctOfCore": 19.55,
+          "coordinatorPeakRssKiB": 36032
+        },
+        "traffic": {
+          "ok": 691,
+          "writes": 159,
+          "reads": 532,
+          "busy": 5,
+          "timeout": 0,
+          "errors": [],
+          "maxResponseBytes": 8849,
+          "slowConnections": 105,
+          "durationSec": 25.752
+        },
+        "api": {
+          "connections": 2396,
+          "controller": {
+            "errors": 0,
+            "lastTickAtMs": 1798284359254,
+            "lastTickDurationMs": 6.077,
+            "maxTickDurationMs": 131.92,
+            "running": true,
+            "ticks": 3258
+          },
+          "deadlineExceeded": 0,
+          "inFlight": 1,
+          "maxObservedInFlight": 4,
+          "queueCapacity": 2,
+          "rejectedBusy": 121,
+          "rejectedShutdown": 0,
+          "requests": 2395,
+          "workers": 4
+        }
+      }
+    ],
+    "idle": {
+      "p50Ms": 1517.24,
+      "p95Ms": 1644.4,
+      "p99Ms": 1785.2
+    },
+    "loaded": {
+      "p50Ms": 1510.42,
+      "p95Ms": 1543.74,
+      "p99Ms": 1693.53
+    },
+    "medianChangePct": -0.449,
+    "apiReads": 1595,
+    "apiWrites": 480,
+    "idleLatencyMs": [
+      1481.5,
+      1522.5,
+      1545.9,
+      1515.7,
+      1528.1,
+      1471.6,
+      1524.2,
+      1482.0,
+      1542.1,
+      1679.8,
+      1785.2,
+      1556.0,
+      1555.2,
+      1644.4,
+      1506.6,
+      1421.6,
+      1516.7,
+      1545.9,
+      1523.9,
+      1465.5,
+      1519.2,
+      1540.3,
+      1505.9,
+      1605.2,
+      1601.0,
+      1528.6,
+      1506.8,
+      1493.4,
+      1503.1,
+      1489.9,
+      1497.0,
+      1501.3,
+      1505.5,
+      1521.0,
+      1511.3,
+      1501.3,
+      1517.2,
+      1531.0,
+      1529.6,
+      1480.6,
+      1531.3,
+      1543.1,
+      1487.5,
+      1496.3,
+      1502.7
+    ],
+    "loadedLatencyMs": [
+      1413.3,
+      1492.4,
+      1494.3,
+      1515.1,
+      1500.1,
+      1496.8,
+      1525.3,
+      1511.9,
+      1531.4,
+      1542.8,
+      1503.6,
+      1533.1,
+      1527.7,
+      1693.5,
+      1660.9,
+      1507.7,
+      1481.4,
+      1464.3,
+      1530.9,
+      1493.7,
+      1521.0,
+      1481.3,
+      1521.2,
+      1521.4,
+      1482.2,
+      1501.3,
+      1517.5,
+      1510.4,
+      1537.9,
+      1488.1,
+      1543.7,
+      1516.1,
+      1484.1,
+      1497.8,
+      1483.9,
+      1519.3,
+      1524.9,
+      1500.0,
+      1497.9,
+      1516.7,
+      1518.0,
+      1480.7,
+      1479.6,
+      1531.9,
+      1507.8
+    ],
+    "idleMeanMs": 1528.1,
+    "loadedMeanMs": 1513.4,
+    "idleMedianMs": 1517.2,
+    "loadedMedianMs": 1510.4,
+    "restartLatencyMs": 4916.3,
+    "apiOk": 2075,
+    "apiBusy": 17,
+    "apiTimeouts": 0,
+    "rows": 99,
+    "appliedSeq": 98,
+    "restartRecovered": true
+  },
+  "p07": {
+    "enabled": true,
+    "baseWorkers": [
+      "worker-a",
+      "worker-b"
+    ],
+    "baseJobs": 4,
+    "constrainedWorkers": [
+      "worker-b"
+    ],
+    "killedWorker": "worker-b",
+    "failoverRecovered": true,
+    "rowsByTable": {
+      "p07_orders": 300,
+      "p07_invoices": 300,
+      "p07_constrained": 20
+    },
+    "groupStatus": "paused"
+  },
+  "browser": true
+}

@@ -1,15 +1,66 @@
 // Called by scripts/test_p06_sync.py against a private real cluster, two MySQL
 // instances, PostgreSQL/RustFS, the Rust connectors and Studio.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join } from "node:path";
 import { chromium } from "playwright";
 import { setTimeout as delay } from "node:timers/promises";
 
-const base = process.argv[2];
+const upstream = process.argv[2];
 const phase = process.argv[3] || "create";
 const syncId = process.argv[4] || "";
-assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
+assert.match(upstream, /^http:\/\/127\.0\.0\.1:\d+$/);
 assert.ok(["create", "pending"].includes(phase), `unknown phase ${phase}`);
-const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+// Optional test-only bridge for Windows hosts without WSL localhost
+// forwarding. Let Windows choose a free loopback port (the WSL guest's
+// ephemeral port can be in an excluded range on the Windows host) and
+// pass unmodified HTTP bytes over WSL's standard streams. Never expose the
+// fixture on a LAN address or change the system network configuration.
+async function forwardStudio() {
+  if (process.env.FLOWRA_P06_WSL_FORWARD !== "yes") return null;
+  assert.equal(process.platform, "win32");
+  const port = new URL(upstream).port;
+  const user = process.env.FLOWRA_P06_WSL_USER;
+  assert.ok(user, "missing WSL fixture user");
+  const distro = process.env.WSL_DISTRO_NAME;
+  const relay = `import os, select, socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5) as s:
+    while True:
+        ready = select.select([0, s], [], [], 20)[0]
+        if not ready:
+            break
+        if s in ready:
+            data = s.recv(65536)
+            if not data:
+                break
+            sys.stdout.buffer.write(data)
+        if 0 in ready:
+            data = os.read(0, 65536)
+            if not data:
+                break
+            s.sendall(data)`;
+  const server = createServer((stream) => {
+    const args = [...(distro ? ["-d", distro] : []), "-u", user, "-e", "python3", "-u", "-c", relay, port];
+    const child = spawn("wsl.exe", args, { windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+    child.on("error", () => stream.destroy());
+    child.stdin.on("error", () => stream.destroy());
+    stream.on("error", () => stream.destroy());
+    stream.on("close", () => { child.stdin.end(); child.kill(); });
+    stream.pipe(child.stdin);
+    child.stdout.pipe(stream);
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  return server.unref();
+}
+const bridge = await forwardStudio();
+const base = bridge ? `http://127.0.0.1:${bridge.address().port}` : upstream;
+const windowsChrome = process.platform === "win32"
+  ? [process.env.LOCALAPPDATA, process.env.ProgramFiles].filter(Boolean)
+      .map((root) => join(root, "Google/Chrome/Application/chrome.exe")).find(existsSync)
+  : undefined;
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || windowsChrome });
 let page;
 const errors = [];
 try {
@@ -46,8 +97,8 @@ try {
     assert.equal(await field("sync-worker").inputValue(), "worker-a");
     // Native Rust plugins are the preferred default pair and the dynamic
     // forms come from their manifests.
-    assert.equal(await field("sync-source-plugin").inputValue(), "org.flowra.mysql.source@1.0.2");
-    assert.equal(await field("sync-target-plugin").inputValue(), "org.flowra.mysql.sink@1.0.2");
+    assert.equal(await field("sync-source-plugin").inputValue(), "org.flowra.mysql.source@1.1.0");
+    assert.equal(await field("sync-target-plugin").inputValue(), "org.flowra.mysql.sink@1.1.0");
     assert.match(await field("sync-runtime-hint").innerText(), /Rust 原生/);
     const targetOptions = await field("sync-target-plugin").innerText();
     assert.match(targetOptions, /Rust 原生/);
@@ -95,8 +146,8 @@ try {
     await field("sync-step-body-5").waitFor({ state: "visible", timeout: 15000 });
     const summary = await field("sync-step-body-5").innerText();
     assert.match(summary, /Rust 原生/);
-    assert.match(summary, /org\.flowra\.mysql\.source@1\.0\.2/);
-    assert.match(summary, /org\.flowra\.mysql\.sink@1\.0\.2/);
+    assert.match(summary, /org\.flowra\.mysql\.source@1\.1\.0/);
+    assert.match(summary, /org\.flowra\.mysql\.sink@1\.1\.0/);
     assert.match(summary, /end_to_end_exactly_once/);
     assert.match(summary, /单次插件时限 60000 ms/);
     await enabled("sync-start-button").click();
@@ -130,6 +181,89 @@ try {
     assert.ok(await page.locator(".sync-card:visible").count() > 0, "missing paused task");
     await page.locator("#filter-all").click();
     assert.equal(await page.locator("#filter-all").getAttribute("aria-pressed"), "true");
+    // P07 uses the same authenticated Studio session and native plugin forms.
+    // Exercise validation before the immutable group is first persisted.
+    await field("sync-new-group").click();
+    await field("sync-name").fill("ui-multi");
+    assert.equal(await field("sync-worker").count(), 0);
+    await field("group-scope").selectOption("all");
+    await field("group-auto-include").check();
+    assert.ok(await field("group-tables").isHidden());
+    await field("group-auto-include").uncheck();
+    await field("group-scope").selectOption("selected");
+    await field("group-tables").fill("ui_group_a,ui_group_a");
+    await field("sync-test-button").click();
+    assert.equal(await field("group-tables").getAttribute("aria-invalid"), "true");
+    await field("group-tables").fill("ui_group_a, ui_group_b");
+    await field("group-shards").fill("17");
+    await field("sync-test-button").click();
+    assert.ok(await field("group-shards").evaluate((el) => el.validity.rangeOverflow));
+    await field("group-shards").fill("2");
+    await field("settings-toggle").click();
+    await field("policy-mode").selectOption("preferred");
+    await field("policy-workers").fill("worker-a");
+    await field("policy-algorithm").selectOption("spread@1");
+    await field("sync-source-profile").fill("source");
+    await field("sync-target-profile").fill("target");
+    await field("sync-test-button").click();
+    await enabled("sync-next-2").waitFor({ timeout: 60000 });
+    await page.reload();
+    await enabled("sync-next-2").waitFor({ timeout: 30000 });
+    await field("sync-step-1").click();
+    assert.equal(await field("group-shards").inputValue(), "2");
+    assert.equal(await field("policy-workers").inputValue(), "worker-a");
+    assert.equal(await field("policy-mode").inputValue(), "preferred");
+    assert.equal(await field("policy-algorithm").inputValue(), "spread@1");
+    await enabled("sync-next-1").click();
+    await enabled("sync-next-2").click();
+    await field("sync-mode-snapshot_only").click();
+    await field("sync-save-mode").click();
+    await enabled("sync-next-3").waitFor({ timeout: 60000 });
+    await enabled("sync-next-3").click();
+    for (const name of ["ui_group_a", "ui_group_b"]) {
+      const section = field("group-check-" + name);
+      assert.match(await section.innerText(), /映射一致/);
+      await section.locator("summary").click();
+      assert.match(await section.innerText(), /label/);
+    }
+    await field("sync-mapping-confirm").check();
+    await enabled("sync-confirm-mapping").click();
+    await enabled("sync-start-button").waitFor({ timeout: 20000 });
+    const groupSummary = await text("sync-step-body-5");
+    assert.match(groupSummary, /每表最多 2 个主键范围分片/);
+    assert.match(groupSummary, /优先指定节点 worker-a/);
+    await enabled("sync-start-button").click();
+    await waitText("sync-status", "已完成", 90000);
+    assert.equal(await text("group-completed"), "2");
+    for (const name of ["ui_group_a", "ui_group_b"]) {
+      const detail = await text("group-member-" + name);
+      assert.match(detail, /基线 3 行/);
+      assert.match(detail, /输出已确认/);
+      assert.match(detail, /已应用 #1/);
+    }
+    const link = page.getByRole("link", { name: "ui_group_a", exact: true });
+    await link.focus();
+    await delay(1550);
+    assert.ok(await link.evaluate((el) => el === document.activeElement));
+    const shot = async (name) => {
+      if (!process.env.FLOWRA_P06_SYNC_SCREENSHOT) return;
+      await page.screenshot({ path: join(dirname(process.env.FLOWRA_P06_SYNC_SCREENSHOT), name), fullPage: true });
+    };
+    await shot("group.png");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#mode-toggle").click();
+    await field("theme-toggle").click();
+    await delay(2500);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "group dashboard overflow");
+    await shot("group-mobile.png");
+    await link.click();
+    await field("sync-checkpoint").waitFor({ state: "visible" });
+    await field("group-parent").click();
+    await waitText("group-completed", "2");
+    await field("sync-back").click();
+    await page.getByRole("link", { name: "打开同步 ui-multi" }).click();
+    await waitText("group-completed", "2");
+    console.log("P07 browser group OK");
     console.log("P06 browser create OK");
   } else {
     assert.ok(syncId, "pending phase requires a syncId");
@@ -238,4 +372,5 @@ try {
   throw error;
 } finally {
   await browser.close();
+  bridge?.close();
 }

@@ -1,7 +1,7 @@
 [plugin]
 id = "org.flowra.mysql.source"
 name = "MySQL 8 Rust 源连接器"
-version = "1.0.2"
+version = "1.1.0"
 type = "source"
 category = "数据库"
 description = "P04 常驻 Rust 原生源：远程 TLS MySQL 8.0；一致快照按主键范围并行流式读取到共享对象存储；原生 binlog 逐事务重组，位点/GTID/轮转/断档/DDL 检测与共享句柄续读。无 Python、无本地 SQLite 暂存。需 Worker 原生授权 rust-source-v1、私有连接 profile 与 P03 加密 vault。"

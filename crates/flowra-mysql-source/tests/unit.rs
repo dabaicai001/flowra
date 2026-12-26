@@ -276,3 +276,112 @@ async fn durable_handles_are_checksum_verified_and_tamper_evident() {
         .await;
     assert_eq!(other_kind.unwrap_err().code, "shared_storage_error");
 }
+
+#[tokio::test]
+async fn shard_routes_never_change_batch_digest_or_skip_durable_fallback() {
+    use flowra_mysql_source::state::ShardManifest;
+    use flowra_security::{
+        Mode,
+        pki::{NodeRole, PkiStore},
+    };
+    use flowra_store::transfer::{Config, Metrics, serve};
+    use tokio::net::TcpListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut pki = PkiStore::init(&tmp.path().join("pki"), "Object transfer fixture", 3600).unwrap();
+    let source_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sink_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut peers = json!({});
+    for (name, socket) in [("data-a", &source_socket), ("data-b", &sink_socket)] {
+        let dns = format!("{name}.example.test");
+        let cert = pki
+            .issue_node(
+                name,
+                NodeRole::Worker,
+                std::slice::from_ref(&dns),
+                &[],
+                3600,
+            )
+            .unwrap();
+        peers[name] = json!({"address":socket.local_addr().unwrap(), "serverName":dns, "trust":cert.trust_bundle_file});
+    }
+    let config = |name: &str| {
+        let leaf = &pki.node(name).unwrap().active;
+        let path = pki.dir().join(name);
+        std::fs::write(
+            &path,
+            json!({
+                "node":name, "peers":peers, "ca":"ca-bundle.pem", "revocations":"pki.json",
+                "certificate":leaf.cert_file, "key":leaf.key_file,
+                "cacheBytes":65536, "inFlightBytes":65536, "timeoutMs":2000,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        Config::load(&path, Mode::Development).unwrap()
+    };
+    let metrics = Arc::new(Metrics::default());
+    let server = tokio::spawn(serve(config("data-a"), source_socket, metrics.clone()));
+    let records = Arc::new(MemoryRecords::default());
+    let objects = Arc::new(Objects(Mutex::new(BTreeMap::new())));
+    let store = HandleStore::from_parts(records.clone(), objects.clone());
+    let source = store.clone().with_transfer(config("data-a"));
+    let sink = store.with_transfer(config("data-b"));
+    let bytes = b"{\"id\":1}\n";
+    let kind = ObjectKind::Snapshot;
+    let item = source.put_object(kind, bytes).await.unwrap();
+    let mut handle = handle_fixture();
+    handle.shards.push(ShardManifest {
+        index: 0,
+        first_key: None,
+        last_key: None,
+        rows: 1,
+        bytes: item.bytes,
+        chunks: vec![item.clone()],
+    });
+    // The merge runs on data-b; shard 0 came from data-a.
+    let handle = sink
+        .put_handle_with_producers(handle, vec![source.producer()])
+        .await
+        .unwrap();
+    let expected = canonical_json_sha256_hex(&serde_json::to_value(&handle).unwrap()).unwrap();
+    sink.get_handle(&handle.handle).await.unwrap();
+    assert_eq!(sink.get_object(kind, &item.digest).await.unwrap(), bytes);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while metrics.snapshot()["remoteHits"] != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    // The producer has evicted the first chunk. Read it again from durable
+    // storage, then verify an untrusted address is never dialled.
+    source.put_object(kind, &vec![7; 65536]).await.unwrap();
+    assert_eq!(sink.get_object(kind, &item.digest).await.unwrap(), bytes);
+    assert_eq!(metrics.snapshot()["misses"], 1);
+    records
+        .rows
+        .lock()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap()
+        .value["shardProducers"] = json!(["unknown-peer"]);
+    let restored = sink.get_handle(&handle.handle).await.unwrap();
+    assert_eq!(
+        canonical_json_sha256_hex(&serde_json::to_value(restored).unwrap()).unwrap(),
+        expected
+    );
+    assert_eq!(sink.get_object(kind, &item.digest).await.unwrap(), bytes);
+    objects
+        .0
+        .lock()
+        .unwrap()
+        .values_mut()
+        .for_each(|value| value.clear());
+    assert_eq!(
+        sink.get_object(kind, &item.digest).await.unwrap_err().code,
+        "shared_storage_corrupt"
+    );
+    server.abort();
+}

@@ -1,7 +1,7 @@
 [plugin]
 id = "org.flowra.mysql.sink"
 name = "MySQL 8 Rust 幂等批写"
-version = "1.0.2"
+version = "1.1.0"
 type = "sink"
 category = "数据库"
 description = "P05 常驻 Rust 原生 MySQL 8.0 目标连接器：远程 TLS，连接池复用的批量删除/写入/更新；从共享元数据与不可变对象流式消费源批次，不读源端本地文件；数据与同事务幂等批次账本、结构契约和阻塞记录在目标库单事务提交；重复回放返回 alreadyApplied，旧句柄、乱序分支与危险 DDL 显式拒绝；支持校准 rebase 与可配置保留账本。需 Worker 原生授权 rust-sink-v1、私有 profile 与 P03 加密 vault。"

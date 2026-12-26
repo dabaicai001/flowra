@@ -2,7 +2,10 @@
 //! configured PostgreSQL/MySQL metadata store and payload chunks live as
 //! immutable content-addressed objects in the S3-compatible store.
 
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use flowra_plugin_sdk::PluginError;
 use flowra_store::{
@@ -102,6 +105,49 @@ pub struct SnapshotHandle {
 pub struct HandleStore {
     records: Arc<dyn RuntimeRecordsStore>,
     objects: Arc<dyn ObjectStore>,
+    transfer: Option<Arc<Transfer>>,
+}
+
+struct Transfer {
+    client: flowra_store::transfer::Client,
+    // One verified handle's worth of hints, never a growing digest index.
+    routes: Mutex<HashMap<String, String>>,
+}
+
+impl Transfer {
+    fn config() -> Option<flowra_store::transfer::Config> {
+        let path = std::env::var_os("FLOWRA_TRANSFER_CONFIG")?;
+        let mode = match std::env::var("FLOWRA_TRANSFER_MODE").ok()?.as_str() {
+            "production" => flowra_security::Mode::Production,
+            "development" => flowra_security::Mode::Development,
+            _ => return None,
+        };
+        flowra_store::transfer::Config::load(std::path::Path::new(&path), mode).ok()
+    }
+
+    fn remember(&self, handle: &SnapshotHandle, wrapper: &Value) {
+        let producer = wrapper.get("producer").and_then(Value::as_str);
+        let producers = wrapper.get("shardProducers").and_then(Value::as_array);
+        let mut routes = HashMap::new();
+        let mut add = |refs: &[ObjectRef], node: Option<&str>| {
+            if let Some(node) = node.filter(|id| id.len() <= 128) {
+                for item in refs {
+                    routes.insert(item.digest.clone(), node.to_owned());
+                }
+            }
+        };
+        for (index, shard) in handle.shards.iter().enumerate() {
+            let node = match producers {
+                Some(items) => items.get(index).and_then(Value::as_str),
+                None => producer,
+            };
+            add(&shard.chunks, node);
+        }
+        add(&handle.change_chunks, producer);
+        if let Ok(mut current) = self.routes.lock() {
+            *current = routes;
+        }
+    }
 }
 
 impl std::fmt::Debug for HandleStore {
@@ -129,7 +175,11 @@ impl HandleStore {
         records: Arc<dyn RuntimeRecordsStore>,
         objects: Arc<dyn ObjectStore>,
     ) -> Self {
-        Self { records, objects }
+        Self {
+            records,
+            objects,
+            transfer: None,
+        }
     }
 
     pub async fn open(profile: &ResolvedProfile) -> Result<Self, PluginError> {
@@ -175,7 +225,21 @@ impl HandleStore {
         };
         let objects: Arc<dyn ObjectStore> =
             Arc::new(S3ObjectStore::new(profile.objects.clone()).map_err(store_error)?);
-        Ok(Self { records, objects })
+        let store = Self::from_parts(records, objects);
+        Ok(match Transfer::config() {
+            Some(config) => store.with_transfer(config),
+            None => store,
+        })
+    }
+
+    /// Optional transport for immutable objects, with an independently
+    /// authenticated peer list. Never use endpoint data supplied by a job.
+    pub fn with_transfer(mut self, config: flowra_store::transfer::Config) -> Self {
+        self.transfer = Some(Arc::new(Transfer {
+            client: flowra_store::transfer::Client::new(config),
+            routes: Mutex::default(),
+        }));
+        self
     }
 
     pub fn objects(&self) -> Arc<dyn ObjectStore> {
@@ -188,6 +252,12 @@ impl HandleStore {
         bytes: &[u8],
     ) -> Result<ObjectRef, PluginError> {
         let outcome = self.objects.put(kind, bytes).await.map_err(store_error)?;
+        if let Some(transfer) = &self.transfer {
+            transfer
+                .client
+                .publish(kind, &outcome.info.digest, bytes)
+                .await;
+        }
         Ok(ObjectRef {
             digest: outcome.info.digest,
             bytes: outcome.info.size,
@@ -196,12 +266,33 @@ impl HandleStore {
     }
 
     pub async fn get_object(&self, kind: ObjectKind, digest: &str) -> Result<Vec<u8>, PluginError> {
+        if let Some(transfer) = &self.transfer {
+            let node = transfer
+                .routes
+                .lock()
+                .ok()
+                .and_then(|map| map.get(digest).cloned());
+            if let Some(node) = node
+                && let Some(bytes) = transfer.client.fetch(&node, kind, digest).await
+            {
+                return Ok(bytes);
+            }
+        }
         self.objects.get(kind, digest).await.map_err(store_error)
     }
 
-    pub async fn put_handle(
+    pub fn producer(&self) -> Option<String> {
+        self.transfer.as_ref().map(|t| t.client.node().to_owned())
+    }
+
+    pub async fn put_handle(&self, handle: SnapshotHandle) -> Result<SnapshotHandle, PluginError> {
+        self.put_handle_with_producers(handle, vec![]).await
+    }
+
+    pub async fn put_handle_with_producers(
         &self,
         mut handle: SnapshotHandle,
+        producers: Vec<Option<String>>,
     ) -> Result<SnapshotHandle, PluginError> {
         for _ in 0..8 {
             let mut bytes = [0_u8; 16];
@@ -209,7 +300,7 @@ impl HandleStore {
             handle.handle = hex::encode(bytes);
             let value = serde_json::to_value(&handle).map_err(|_| err("invalid_handle"))?;
             let digest = canonical_json_sha256_hex(&value).map_err(store_error)?;
-            let wrapper = json!({
+            let mut wrapper = json!({
                 "protocol": PROTOCOL,
                 "digest": digest,
                 "body": value,
@@ -217,6 +308,19 @@ impl HandleStore {
             let encoded = serde_json::to_vec(&wrapper).map_err(|_| err("invalid_handle"))?;
             if encoded.len() > MAX_HANDLE_RECORD_BYTES {
                 return Err(err("handle_manifest_too_large"));
+            }
+            // Hints are outside the canonical body. Their loss, eviction, or
+            // replacement cannot change a checkpoint or sink ledger digest.
+            if encoded.len() + 2048 <= MAX_HANDLE_RECORD_BYTES {
+                if let Some(node) = self.producer() {
+                    wrapper["producer"] = json!(node);
+                }
+                if producers.len() == handle.shards.len()
+                    && !producers.is_empty()
+                    && serde_json::to_vec(&producers).is_ok_and(|data| data.len() <= 1536)
+                {
+                    wrapper["shardProducers"] = json!(producers);
+                }
             }
             let write = RecordWrite {
                 scope: HANDLE_SCOPE.to_owned(),
@@ -270,6 +374,9 @@ impl HandleStore {
             serde_json::from_value(body.clone()).map_err(|_| err("cdc_cursor_corrupt"))?;
         if handle.handle != record.key || handle.protocol != PROTOCOL {
             return Err(err("cdc_cursor_corrupt"));
+        }
+        if let Some(transfer) = &self.transfer {
+            transfer.remember(&handle, &record.value);
         }
         Ok(handle)
     }

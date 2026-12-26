@@ -23,6 +23,9 @@ pub(super) struct Grant {
     permission: String,
     platform: String,
     disk: Option<Disk>,
+    // Only the host can attach transfer configuration, never a policy file.
+    #[serde(skip)]
+    pub(super) transfer: Option<(std::path::PathBuf, flowra_security::Mode)>,
 }
 
 impl Grant {
@@ -266,6 +269,13 @@ pub(super) fn start(
                 )
                 .await
                 .map_err(|_| PluginError::new("assignment_unavailable"))??;
+                if fence.sync_id.is_some()
+                    && let Some((path, mode)) = &grant.transfer
+                {
+                    environment
+                        .push(("FLOWRA_TRANSFER_CONFIG".to_owned(), path.as_os_str().into()));
+                    environment.push(("FLOWRA_TRANSFER_MODE".to_owned(), mode.as_str().into()));
+                }
                 if let Some(context) = context {
                     let encoded = serde_json::to_string(&context)
                         .map_err(|_| PluginError::new("invalid_sync_fence"))?;

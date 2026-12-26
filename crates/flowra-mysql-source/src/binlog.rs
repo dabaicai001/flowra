@@ -90,6 +90,26 @@ fn position_error(code: &str) -> PluginError {
     err(code)
 }
 
+// An identical post-DDL schema says nothing about the old rows. For example,
+// TRUNCATE and DROP/CREATE may produce no row events at all. Identifiers in
+// this connector are bounded ASCII names and lower_case_table_names=0.
+// Treat ambiguous mentions as unsafe, including names inside comments.
+fn may_replace_rows(query: &str, database: &str, table: &str) -> bool {
+    let mut drop = false;
+    let mut database_ddl = false;
+    let mut mentions_database = false;
+    for token in query.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '$')) {
+        if token == table {
+            return true;
+        }
+        drop |= token.eq_ignore_ascii_case("drop");
+        database_ddl |=
+            token.eq_ignore_ascii_case("database") || token.eq_ignore_ascii_case("schema");
+        mentions_database |= token == database;
+    }
+    drop && database_ddl && mentions_database
+}
+
 pub(crate) fn mysql_error(error: mysql_async::Error) -> PluginError {
     let code = match &error {
         mysql_async::Error::Server(server) if server.code == 1236 => "binlog_gap",
@@ -326,6 +346,20 @@ pub async fn replay(
     end: &BinlogPosition,
     pool: &Pool,
 ) -> Result<ChangeBatch, PluginError> {
+    replay_window(store, schema, limits, start, end, pool, false).await
+}
+
+/// Range readers can start at different times. Publishing any prefix of
+/// their common log window could expose rows from a future transaction.
+pub(crate) async fn replay_window(
+    store: &HandleStore,
+    schema: &TableSchema,
+    limits: &Limits,
+    start: &BinlogPosition,
+    end: &BinlogPosition,
+    pool: &Pool,
+    complete_window: bool,
+) -> Result<ChangeBatch, PluginError> {
     let mut batch = ChangeBatch {
         position: Some(start.clone()),
         ..Default::default()
@@ -469,6 +503,10 @@ pub async fn replay(
                         state.pending_gtid = false;
                     } else if state.in_tx {
                         return Err(err("unsupported_binlog_statement"));
+                    } else if complete_window {
+                        // Even a DROP/re-create or TRUNCATE with an identical
+                        // schema digest can invalidate an earlier read view.
+                        return Err(err("range_ddl_detected"));
                     } else {
                         // DDL/statement event outside a row transaction. Track
                         // it by hashing the statement and re-reading schema.
@@ -490,12 +528,14 @@ pub async fn replay(
                                 )
                             })?;
                         let query_sha256 = flowra_store::sha256_hex(text.as_bytes());
-                        if probe.digest != schema.digest {
+                        if probe.digest != schema.digest
+                            || may_replace_rows(&text, &schema.database, &schema.table)
+                        {
                             return Err(PluginError::detail(
                                 "schema_changed",
                                 None,
                                 format!(
-                                    "DDL at {}:{} changed the tracked table schema",
+                                    "DDL at {}:{} may have changed the tracked table or its contents",
                                     position.file, position.offset
                                 ),
                             ));
@@ -674,9 +714,10 @@ pub async fn replay(
                     }
                     last_position = commit;
                     state = TxState::default();
-                    if committed_bytes >= limits.binlog_batch_bytes
-                        || limits.binlog_batch_changes > 0
-                            && committed_changes >= limits.binlog_batch_changes
+                    if !complete_window
+                        && (committed_bytes >= limits.binlog_batch_bytes
+                            || limits.binlog_batch_changes > 0
+                                && committed_changes >= limits.binlog_batch_changes)
                     {
                         target_reached = true;
                         break 'ranges;
@@ -724,5 +765,31 @@ pub fn stats(batch: &ChangeBatch) -> ChangeStats {
     ChangeStats {
         transactions: batch.transactions.len() as u64,
         changes: batch.changes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_replace_rows;
+
+    #[test]
+    fn schema_preserving_ddl_never_silently_advances_over_row_removal() {
+        for query in [
+            "TRUNCATE `sales`.`orders`",
+            "truncate /* comment */ table orders",
+            "ALTER TABLE orders TRUNCATE PARTITION p0",
+            "DROP TABLE IF EXISTS old, orders",
+            "RENAME TABLE sales.orders TO sales.previous",
+            "DROP SCHEMA IF EXISTS `sales`",
+        ] {
+            assert!(may_replace_rows(query, "sales", "orders"), "{query}");
+        }
+        for query in [
+            "CREATE TABLE audit_orders(id INT)",
+            "DROP TABLE sales.orders_old",
+            "DROP DATABASE other",
+        ] {
+            assert!(!may_replace_rows(query, "sales", "orders"), "{query}");
+        }
     }
 }

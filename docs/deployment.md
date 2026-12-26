@@ -183,9 +183,11 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 | `address`、`advertise_address` | 顶层 `mode:"production"`（默认）要求 Coordinator 监听具体非回环地址与非零端口（通配监听须同时配 `advertise_address`），Worker 的 `address` 是 Coordinator 的非回环可达地址；`mode:"development"` 只允许回环端口。Worker 还需 `server_name` 与 `server_id` 校验 Coordinator 证书 DNS/IP SAN 与节点身份（Production 必填） |
 | `ca`、`certificate`、`key`、`revocations` | CA 信任包（单个 DER 或 PEM bundle，轮换宽限期可含新旧 CA）、节点叶/私钥文件；Production 还须配置 `revocations` 撤销序列号文件（`pki.json`）。私钥文件 0600，不进配置/镜像/日志/仓库；可用 `flowra security` vault 封存与受控导出 |
 | `workers` | 仅 Coordinator；映射 Worker ID → 该节点有效叶证书的 trust bundle（可含轮换中的新旧叶，1–32 个 ID）。TLS 握手校验 CA 链、节点身份 SAN、允许列表、过期与吊销；新增 Worker 必须先签发证书并同步 trust bundle |
-| `job_store` | 仅 Coordinator 可设；持久化作业与调度记录的文件名（如 `jobs.sqlite`）。省略则无持久作业调度 |
-| `plugins` | 共享插件目录；Coordinator 与每个 Worker 必须指向同一实际目录。Worker 使用插件还需 `resources.capabilities` 含 `"plugin"` |
-| `resources` | 仅 Worker；`slots` 1–8、`capabilities` 1–8 个唯一能力名（`probe`/`alpha`/`beta`/`exchange`/`plugin` 等）、`pool`（默认 `default`）、`labels` 最多 8 个键值对、`cpuMillis` 1–1000000、`memoryMiB` 1–1048576。**只用于调度预留账本，不设置 cgroup/Job Object 等 OS 限额** |
+| `job_store` | 仅 Coordinator 可设。使用共享 `storage` 时作业持久化到共享元数据后端。无共享存储的开发环境可用 `jobs.sqlite` |
+| `plugins` | 开启插件目录，Worker 还需 `resources.capabilities` 含 `"plugin"`。使用共享 `storage` 时目录和产物从共享后端读取，各节点只使用可重建的缓存。无共享存储的开发进程需指向同一实际目录 |
+| `production`、`native_policy` | P07 起，顶层 `mode:"production"` 强制 Coordinator 和 Worker 执行严格插件准入，省略或关闭 `control.production` 都不能绕过。开发环境可以显式开启相同策略。仅 Worker 可配置 `native_policy`，逐个授权原生产物的版本、摘要、权限、平台和磁盘配额 |
+| `resources` | 仅 Worker。配置 `slots` 1–8、`capabilities` 1–8 个唯一能力名、`pool`（默认 `default`）、`labels` 最多 8 个键值对、`cpuMillis` 1–1000000、`memoryMiB` 1–1048576。调度预留必须匹配实际可用资源。原生插件按每单元规格实施 CPU 和内存硬隔离，严格策略还要求 Linux cgroup v2 整盘 IO 配额，见 [P01](p01.md) |
+| `transfer` | 仅 Worker，可选的 [P07 数据块直传配置文件](p07-transfer.md)。需要共享存储、原生策略、专用数据身份和双向 TLS。使用 `process.health` 核对 `transfer.remoteHits`、`remoteBytes` 和 `peakInFlightBytes` |
 | `exchange` | 可选，仅需要 F04 直传的 Worker；含 `peers`（对端 ID → trust bundle）、`batch_records`、`consume_delay_ms`。Production 须配置非回环 `listen` 与每个 peer 的 `peer_addresses`（Development 默认回环）；两端互列 `peers` 并持有可用于数据服务端的证书。直传仍只承载当前有界合成流/插件契约，不是生产多表 CDC 数据面；详见 [F04](f04.md) 与 [P03](p03.md) |
 
 `resources.plugins`、`resources.exchangePeers` 是运行派生字段，不能直接写在配置中。节点的资源、标签、能力和插件摘要会进入注册快照；`reload` 或重启后才会刷新。修改静态配置须重启对应进程，同时遵守证书、数据目录和版本兼容要求。
@@ -218,7 +220,8 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 - `tls { ca, certificate, key, serverName }`：Production 必填，提供 TLS 1.3 管理 API 与证书/服务器名校验；CLI/Studio 按配置验证。开发模式可省略以下发回环明文。
 - `discovery` 可选，相对文件名；默认 `<node_id>.management.json`。文件由进程以临时文件+重命名发布，包含实际 `address`、`nodeId`、`role`、`pid`、`startedAtMs`，不含令牌；CLI/Studio 依它连接管理 API。
 - `confirmationTtlMs` 默认 60000，范围 10–3,600,000；目前仅 `process.shutdown` 声明需要确认。
-- P08 起管理 API 使用固定大小请求 worker 池（`apiWorkers` 默认 8、范围 1–64）和有界等待队列（`apiQueue` 默认 64、范围 1–4096）；每连接读写超时由 `requestTimeoutMs`（默认 5000、范围 100–60000）控制。队列满时返回 `server_busy`（TLS 连接直接关闭，禁止明文降级）；慢连接只占一个 worker。同步控制循环运行于独立 `sync-controller` 线程，间隔 `syncTickMs`（默认 120、范围 20–5000），各自持有 Store 连接、不共享 API 互斥锁；版本接口 `server.api` 暴露队列拒绝数、在途/峰值请求与控制器 tick 指标。
+- P08 管理 API 使用固定请求线程池（`apiWorkers` 默认 8、范围 1–64）与有界队列（`apiQueue` 默认 64、范围 1–4096）。[每连接总时限](p08-deadlines.md) `requestTimeoutMs` 默认 5000，范围 100–60000 毫秒，从接收连接起计算，覆盖排队、TLS 握手与全部网络读写。队列满时开发明文连接尽力返回 `server_busy`，TLS 连接直接关闭。已提交的变更不会随网络超时撤回，重试前核对原请求和持久状态。
+- 同步控制循环运行于独立 `sync-controller` 线程，间隔 `syncTickMs`（默认 120、范围 20–5000 毫秒），使用独立的 Store 连接。版本接口 `server.api` 暴露 `rejectedBusy`、`deadlineExceeded`、在途与峰值请求数、控制器 tick 指标。
 - `viewer` 可以读资源/调用只读操作，但所有写操作都返回 `permission_denied`；0.1 没有对象级 ACL、用户账号、CSRF/登录会话或审计导出。Studio 以进程 `--identity` 代浏览器访问，不能暴露到不受信网络。
 
 ### 5.3 `storage`（P02b 共享存储切换）
@@ -270,7 +273,7 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 
 实现、限制与真实服务验证见 [P04](p04.md)。当前部署注意：
 
-1. 在 Worker 主机构建本平台二进制并制作原生包：`cargo build --locked -p flowra-mysql-source --bin flowra-mysql-source`，把目标目录中的 `flowra-mysql-source`（Windows 为 `.exe`）复制为 `connectors/mysql-source-rust/plugin.bin`，再按与其它插件相同的目录/tar 安装流程安装 `org.flowra.mysql.source@1.0.1`（`plugin.toml`、`schema.json`、`plugin.bin` 固定摘要；不要提交 `plugin.bin`）。 此版本为本轮开发候选。为新产物单独计算摘要并授权，已发布任务继续绑定原版本与摘要，禁止覆盖 1.0.0。
+1. 使用 `cargo build --release --locked -p flowra-mysql-source -p flowra-mysql-sink --bins` 构建本平台 Rust 产物。将 `flowra-mysql-source`、`flowra-mysql-sink` 分别复制到两个独立打包目录，改名为 `plugin.bin`，与各自 `connectors/mysql-*-rust` 的 `plugin.toml` 和 `schema.json` 一同安装。[P07 范围分片](p07-shards.md) 使用 `org.flowra.mysql.source@1.1.0` 和 `org.flowra.mysql.sink@1.1.0`。为新产物单独核算摘要并授权，不要提交二进制或覆盖历史版本。
 2. Worker 控制配置仍需 `plugins` 目录与 `native_policy` 路径；策略文件条目包含完整 `artifact`（id/version/digest）、`permission: "rust-source-v1"` 与平台。Worker 进程（或服务管理器）还需提供三个绝对路径环境变量：`FLOWRA_NATIVE_PROFILES`（0600 非秘密 profile JSON）、`FLOWRA_VAULT`（P03 加密 vault）、`FLOWRA_VAULT_KEY_FILE`（0600 密钥文件）。宿主不继承其它环境变量；对经核验的托管同步目标步骤，宿主还会注入非秘密 `FLOWRA_NATIVE_SYNC_FENCE`（`syncId/generation/attempt` JSON）供目标插件执行事务内栅栏，见 [P06e](p06e.md)。口令/S3 密钥在 vault 中设置（`flowra security vault-set ...`），profile 只引用名称；不要把栅栏变量写入 Worker 配置或镜像。
 3. profile 示例（`mode` 默认 production；本地夹具用 `development`，生产必须 `verify_full` + `ca_cert` + `server_name`，S3 端点必须 HTTPS；`state` 支持独立 PostgreSQL/MySQL 元数据存储，`migrate` 仅在受控迁移时显式设为 true）：
 
@@ -308,6 +311,9 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 
 4. **源 MySQL 与元数据存储必须分离**：若元数据与源共用同一 MySQL 实例/binlog 流，句柄写入自身会触发增量位点推进；P04 实测/推荐使用独立 PostgreSQL 16 或独立 MySQL 实例作为共享元数据。
 5. 原生连接器当前只支持 InnoDB 单表、单一非空整数主键与受支持标量列；增量模式拒绝生成列/外键，要求 MySQL 8.0、ROW/FULL/FULL 元数据、CRC32、未压缩/未加密 binlog；`follow_seconds` 只接受 `0`。Worker 单次分配时限在 P06b 起由任务 `timeoutMs` 配置（默认 60000，范围 1000–86400000）；跨批常驻会话、自动分段与大表连续追平仍归 P06/P08；`scripts/test_p04_mysql_source.py` 只能在 WSL/Linux 一次性 Docker 服务上运行，不能替代多主机生产验收。
+
+6. 使用私有 CA 时，节点 `storage.objects.extra_ca_cert` 指向相对于配置目录的 PEM 文件，连接器 profile 同步设置 `objects.extra_ca_cert`。升级先分发信任包。回退至不支持此字段的二进制前需要恢复原受信存储配置，不能关闭 HTTPS 验证。
+7. P07 将多表组拆成单表提交单元。按 [分片契约](p07-shards.md) 设置 `rangeShards`，并给每个可调度的 Worker 安装相同源、目标版本及授权。启用 [数据块直传](p07-transfer.md) 时，Worker 自动向经核验的托管分配注入 `FLOWRA_TRANSFER_CONFIG` 和 `FLOWRA_TRANSFER_MODE`。不得从任务或表单传入证书、私钥、节点地址或这些宿主变量。严格准入要求策略条目中的 `disk` 包含实际整盘 `major`、`minor` 与正值 `bytesPerSecond`。无法落实硬隔离时拒绝启动。
 
 ### 5.5 Studio 进程选项
 

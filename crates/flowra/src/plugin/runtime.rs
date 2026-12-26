@@ -247,9 +247,10 @@ pub(crate) fn validate_operation(
     }
 }
 
-fn valid_batch_input(input: &Value) -> bool {
+fn valid_batch_input(input: &Value, operation: &str) -> bool {
     input.as_object().is_some_and(|object| {
-        object.len() == 1
+        (object.len() == 1
+            || (operation == "apply" && object.len() == 2 && input["requireEmpty"] == true))
             && object
                 .get("batch")
                 .and_then(Value::as_str)
@@ -260,6 +261,40 @@ fn valid_batch_input(input: &Value) -> bool {
                             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
                 })
     })
+}
+
+fn valid_range_plan(input: &Value) -> bool {
+    let Some(obj) = input.as_object() else {
+        return false;
+    };
+    if input["version"] != 1 {
+        return false;
+    }
+    if input["stage"] == "plan" {
+        return obj.len() == 3
+            && input["count"]
+                .as_u64()
+                .is_some_and(|n| (1..=16).contains(&n));
+    }
+    let count = input["plan"]["count"].as_u64().unwrap_or(0);
+    if obj.len() != 4
+        || !(1..=16).contains(&count)
+        || input["plan"]["version"] != 1
+        || input["plan"].to_string().len() > 8192
+    {
+        return false;
+    }
+    match input["stage"].as_str() {
+        Some("read") => input["index"].as_u64().is_some_and(|i| i < count),
+        Some("merge") => input["parts"].as_array().is_some_and(|parts| {
+            parts.len() == count as usize
+                && parts.iter().all(|p| {
+                    p.as_str()
+                        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                })
+        }),
+        _ => false,
+    }
 }
 
 fn valid_test_input(input: &Value) -> bool {
@@ -304,12 +339,12 @@ pub(crate) fn validate_request(
             if !valid_test_input(input) {
                 return Err(PluginError::at("invalid_input", "/input"));
             }
-        } else if !valid_batch_input(input) {
+        } else if !valid_batch_input(input, &operation) {
             return Err(PluginError::at("invalid_batch_handle", "/input/batch"));
         }
     } else if trusted_source && operation == "snapshot" {
         if !input.as_object().is_some_and(|obj| {
-            obj.len() == 1
+            (obj.len() == 1 || (obj.len() == 2 && valid_range_plan(&input["rangePlan"])))
                 && obj
                     .get("snapshotId")
                     .and_then(Value::as_str)

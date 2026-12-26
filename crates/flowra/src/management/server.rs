@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_rustls::rustls::{ServerConnection, StreamOwned};
 
 const MAX_FRAME_BYTES: usize = 512 * 1024;
@@ -44,6 +44,7 @@ pub(crate) struct ServerMetrics {
     queue_capacity: usize,
     rejected_busy: AtomicU64,
     rejected_shutdown: AtomicU64,
+    deadline_exceeded: AtomicU64,
     connections: AtomicU64,
     requests: AtomicU64,
     in_flight: AtomicU64,
@@ -58,6 +59,7 @@ impl ServerMetrics {
             queue_capacity: settings.api_queue,
             rejected_busy: AtomicU64::new(0),
             rejected_shutdown: AtomicU64::new(0),
+            deadline_exceeded: AtomicU64::new(0),
             connections: AtomicU64::new(0),
             requests: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
@@ -97,6 +99,7 @@ impl ServerMetrics {
             "queueCapacity": self.queue_capacity,
             "rejectedBusy": self.rejected_busy.load(Ordering::Relaxed),
             "rejectedShutdown": self.rejected_shutdown.load(Ordering::Relaxed),
+            "deadlineExceeded": self.deadline_exceeded.load(Ordering::Relaxed),
             "connections": self.connections.load(Ordering::Relaxed),
             "requests": self.requests.load(Ordering::Relaxed),
             "inFlight": self.in_flight.load(Ordering::Relaxed),
@@ -108,6 +111,40 @@ impl ServerMetrics {
 
 struct Job {
     stream: TcpStream,
+    deadline: Instant,
+}
+
+// Rustls may perform multiple socket reads/writes inside a single buffered
+// operation. Enforce the same deadline below TLS and plaintext, so a small
+// amount of progress never restarts the full connection timeout.
+impl Job {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for Job {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        let count = self.stream.read(bytes)?;
+        self.remaining()?;
+        Ok(count)
+    }
+}
+
+impl Write for Job {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.remaining()?;
+        self.stream.flush()
+    }
 }
 
 pub(crate) struct Handle {
@@ -254,9 +291,10 @@ pub(crate) fn start(
     let accept_stop = shutdown.clone();
     let accept_metrics = metrics.clone();
     let tls = settings.tls.is_some();
+    let timeout = Duration::from_millis(settings.request_timeout_ms);
     let accept_thread = thread::Builder::new()
         .name("management-accept".into())
-        .spawn(move || accept_loop(listener, job_tx, accept_stop, tls, accept_metrics))
+        .spawn(move || accept_loop(listener, job_tx, accept_stop, tls, timeout, accept_metrics))
         .map_err(|_| "cannot start management accept thread".to_owned())?;
     Ok(Handle {
         shutdown,
@@ -316,14 +354,15 @@ fn accept_loop(
     sender: SyncSender<Job>,
     stop: Arc<AtomicBool>,
     tls: bool,
+    timeout: Duration,
     metrics: Arc<ServerMetrics>,
 ) {
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _peer)) => {
-                let _ = stream.set_nonblocking(false);
+                let deadline = Instant::now() + timeout;
                 let _ = stream.set_nodelay(true);
-                match sender.try_send(Job { stream }) {
+                match sender.try_send(Job { stream, deadline }) {
                     Ok(()) => {}
                     Err(TrySendError::Full(job)) => {
                         metrics.rejected_busy.fetch_add(1, Ordering::Relaxed);
@@ -332,8 +371,9 @@ fn accept_loop(
                         // connection close rather than a plaintext downgrade.
                         if !tls {
                             let mut stream = job.stream;
-                            let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-                            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+                            if stream.set_nonblocking(true).is_err() {
+                                continue;
+                            }
                             let response = error_response(
                                 "busy",
                                 &ApiError::failed("server_busy")
@@ -347,7 +387,9 @@ fn accept_loop(
                             // before closing, otherwise the kernel can discard
                             // the explicit backpressure response with an RST.
                             let mut drain = [0u8; 8192];
-                            loop {
+                            // Never wait for future bytes or keep draining a
+                            // continuously writable peer on the accept thread.
+                            for _ in 0..MAX_FRAME_BYTES.div_ceil(drain.len()) {
                                 match stream.read(&mut drain) {
                                     Ok(0) | Err(_) => break,
                                     Ok(_) => continue,
@@ -395,26 +437,26 @@ fn api_worker(
             continue;
         }
         metrics.connection_started();
-        if let Err(()) = handle_stream(job.stream, &runtime, &mut store, &settings, &base, &metrics)
-        {
-            // Malformed, timed-out or oversized connections are closed while
-            // the worker stays available for the next bounded job.
+        let deadline = job.deadline;
+        if Instant::now() < deadline {
+            let _ = handle_stream(job, &runtime, &mut store, &settings, &base, &metrics);
+        }
+        if Instant::now() >= deadline {
+            metrics.deadline_exceeded.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
 
 fn handle_stream(
-    mut stream: TcpStream,
+    mut stream: Job,
     runtime: &Runtime,
     store: &mut Store,
     settings: &Settings,
     base: &Path,
     metrics: &ServerMetrics,
 ) -> Result<(), ()> {
-    let timeout = Duration::from_millis(settings.request_timeout_ms);
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
+    stream.stream.set_nonblocking(false).map_err(|_| ())?;
+    let deadline = stream.deadline;
     // Re-read atomic token/vault updates before authenticating this
     // connection. A failed reload revokes access until the credential source
     // is repaired.
@@ -435,6 +477,7 @@ fn handle_stream(
                         settings,
                         &tokens,
                         metrics,
+                        deadline,
                     );
                     encrypted.conn.send_close_notify();
                     let _ = encrypted.flush();
@@ -445,7 +488,15 @@ fn handle_stream(
             Err(_) => Err(()),
         }
     } else {
-        handle_connection(&mut stream, runtime, store, settings, &tokens, metrics)
+        handle_connection(
+            &mut stream,
+            runtime,
+            store,
+            settings,
+            &tokens,
+            metrics,
+            deadline,
+        )
     }
 }
 
@@ -479,6 +530,7 @@ fn handle_connection(
     settings: &Settings,
     tokens: &[TokenEntry],
     metrics: &ServerMetrics,
+    deadline: Instant,
 ) -> Result<(), ()> {
     let read = {
         let mut reader = BufReader::new(&mut *stream);
@@ -496,7 +548,7 @@ fn handle_connection(
         }
         Err(LineError::Io) => return Err(()),
     };
-    if line.is_empty() {
+    if line.is_empty() || Instant::now() >= deadline {
         return Ok(());
     }
     metrics.request_started();
@@ -3818,5 +3870,33 @@ fn preview_operation(
         }
         "syncs.calibrate" => sync_tasks::calibration_preview(runtime, store, input),
         _ => Err(ApiError::invalid("dry_run_not_supported")),
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn read_progress_cannot_renew_a_write_or_flush_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(b"ab").unwrap();
+        let mut job = Job {
+            stream: listener.accept().unwrap().0,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        job.read_exact(&mut [0]).unwrap();
+        job.write_all(b"first").unwrap();
+        job.flush().unwrap();
+        // Advance past the budget while both directions are still ready.
+        job.deadline = Instant::now();
+        for error in [
+            job.read(&mut [0]).unwrap_err(),
+            job.write(b"second").unwrap_err(),
+            job.flush().unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        }
     }
 }
