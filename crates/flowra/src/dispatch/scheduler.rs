@@ -109,7 +109,7 @@ pub(super) struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plugin: Option<PluginRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sync_id: Option<String>,
+    pub(super) sync_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

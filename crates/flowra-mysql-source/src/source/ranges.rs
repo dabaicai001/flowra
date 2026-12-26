@@ -268,9 +268,7 @@ impl Connector {
                 let cuts = balanced_cuts(&mut conn, &schema, *count, limits).await?;
                 // Freeze commits only for the low watermark. Reads and
                 // scheduling never occur under the global read lock.
-                conn.query_drop("FLUSH TABLES WITH READ LOCK")
-                    .await
-                    .map_err(mysql_error)?;
+                snapshot_lock(&mut conn).await?;
                 let low = get_position(&mut conn).await;
                 conn.query_drop("UNLOCK TABLES")
                     .await
@@ -307,13 +305,14 @@ impl Connector {
                     return Err(err("invalid_range_index"));
                 }
                 let quoted = quote_table(&schema.database, table)?;
-                // One streaming SELECT is a single InnoDB consistent read.
-                // The global log overlay handles different range read times.
-                conn.query_drop("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                    .await
-                    .map_err(mysql_error)?;
+                // All keyset pages of a range must share one read view.
+                let mut options = TxOpts::default();
+                options
+                    .with_isolation_level(IsolationLevel::RepeatableRead)
+                    .with_readonly(true);
+                let mut tx = conn.start_transaction(options).await.map_err(mysql_error)?;
                 let shard = read_shard(
-                    &mut conn,
+                    &mut tx,
                     &self.store,
                     &quoted,
                     &schema,
@@ -324,6 +323,7 @@ impl Connector {
                     &AtomicU64::new(0),
                 )
                 .await?;
+                tx.rollback().await.map_err(mysql_error)?;
                 let part = Part {
                     plan_digest: digest,
                     shard,
@@ -446,6 +446,7 @@ mod tests {
                 rows: 2,
                 bytes: 16,
                 chunks: vec![ObjectRef {
+                    stage: None,
                     digest: "a".repeat(64),
                     rows: 2,
                     bytes: 16,

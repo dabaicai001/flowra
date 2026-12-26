@@ -14,7 +14,7 @@
     },
     {
       "key": "ledger_retention_batches",
-      "label": "目标账本保留批次数（0 保留全部；正数在同一提交事务内裁剪已确认旧批次）",
+      "label": "目标账本保留批次数（托管同步填 0 保留 128 批，独立调用填 0 保留全部；正数按指定批数裁剪）",
       "component": "number",
       "default": 0
     }

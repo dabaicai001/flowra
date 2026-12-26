@@ -288,6 +288,37 @@ pub(crate) fn start(
             }
         }
     }
+    if role == Role::Coordinator
+        && controller_handle.is_some()
+        && let Some(backend) = shared
+    {
+        let stop = shutdown.clone();
+        workers.push(
+            thread::Builder::new()
+                .name("storage-lifecycle".into())
+                .spawn(move || {
+                    let (mut offset, mut tasks) = (0, 0);
+                    while !stop.load(Ordering::Acquire) {
+                        if backend
+                            .collect(&mut offset, crate::runtime::unix_ms())
+                            .is_err()
+                        {
+                            eprintln!(r#"{{"event":"lifecycle_sweep_failed"}}"#);
+                        }
+                        if backend.prune_jobs(&mut tasks).is_err() {
+                            eprintln!(r#"{{"event":"lifecycle_history_failed"}}"#);
+                        }
+                        for _ in 0..10 {
+                            if stop.load(Ordering::Acquire) {
+                                return;
+                            }
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                })
+                .map_err(|_| "cannot start lifecycle worker")?,
+        );
+    }
     let accept_stop = shutdown.clone();
     let accept_metrics = metrics.clone();
     let tls = settings.tls.is_some();
@@ -1071,7 +1102,8 @@ fn unavailable_reason(
                 None
             }
         }
-        "syncs.test" | "syncs.start" | "syncs.pause" | "syncs.resume" | "syncs.calibrate" => {
+        "syncs.test" | "syncs.start" | "syncs.pause" | "syncs.resume" | "syncs.calibrate"
+        | "syncs.stop" | "syncs.delete" | "syncs.takeover" => {
             if runtime.role != Role::Coordinator {
                 Some("coordinator_only")
             } else if !runtime.has_dispatch() {
@@ -3517,6 +3549,10 @@ fn execute_mutation(
         "syncs.start" => sync_tasks::start(runtime, store, input).map(|value| (value, None)),
         "syncs.pause" => sync_tasks::pause(runtime, store, input).map(|value| (value, None)),
         "syncs.resume" => sync_tasks::resume(runtime, store, input).map(|value| (value, None)),
+        "syncs.stop" | "syncs.delete" | "syncs.takeover" => {
+            sync_tasks::retirement::change(runtime, store, spec.id, input, false)
+                .map(|value| (value, None))
+        }
         "syncs.calibrate" => sync_tasks::calibrate(runtime, store, &caller.identity, input)
             .map(|value| (value, None)),
         _ => Err(ApiError::failed("operation_not_implemented")),
@@ -3869,6 +3905,9 @@ fn preview_operation(
             }))
         }
         "syncs.calibrate" => sync_tasks::calibration_preview(runtime, store, input),
+        "syncs.stop" | "syncs.delete" | "syncs.takeover" => {
+            sync_tasks::retirement::change(runtime, store, spec.id, input, true)
+        }
         _ => Err(ApiError::invalid("dry_run_not_supported")),
     }
 }

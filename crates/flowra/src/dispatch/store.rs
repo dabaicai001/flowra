@@ -248,6 +248,15 @@ impl Store {
                         value: Value::String(job.job_id.clone()),
                     }));
                     if job.phase.is_terminal() {
+                        if let Some(id) = &job.sync_id {
+                            mutations.push(RecordMutation::Write(RecordWrite {
+                                scope: "dispatch.history".into(),
+                                key: format!("{id}:{}", job.job_id),
+                                expected: ExpectedRevision::Any,
+                                sort_key: crate::runtime::unix_ms() as i64,
+                                value: serde_json::json!({"job":job.job_id,"run":job.run_id}),
+                            }));
+                        }
                         mutations.push(RecordMutation::Delete(DeleteRecord {
                             scope: ACTIVE_SCOPE.into(),
                             key: job.job_id.clone(),

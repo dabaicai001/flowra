@@ -128,6 +128,121 @@ fn error_code<T>(result: Result<T, EngineError>) -> &'static str {
 }
 
 #[test]
+fn shared_snapshot_quota_rejects_before_upload_and_resumes_same_checkpoint() {
+    let mut backend = crate::storage::test_support::memory_backend();
+    let dir = tempfile::tempdir().unwrap();
+    std::sync::Arc::get_mut(&mut backend)
+        .unwrap()
+        .lifecycle
+        .max_bytes = 1;
+    let mut c =
+        CheckpointCoordinator::open_shared(backend.clone(), dir.path().join("cache")).unwrap();
+    open_run(&mut c, "quota");
+    c.start_checkpoint("quota", 1, 1).unwrap();
+    let request = || SnapshotUpload {
+        run_id: "quota".into(),
+        generation: 1,
+        checkpoint_id: 1,
+        participant_id: "agg".into(),
+        state: state_snapshot(1, Some(1)),
+    };
+    assert_eq!(
+        error_code(c.upload_snapshot(request(), 2)),
+        "snapshot_quota_exceeded"
+    );
+    assert!(
+        backend
+            .get_record("checkpoint.capacity", "total")
+            .unwrap()
+            .is_none()
+    );
+    drop(c);
+    std::sync::Arc::get_mut(&mut backend)
+        .unwrap()
+        .lifecycle
+        .max_bytes = 65536;
+    let mut c =
+        CheckpointCoordinator::open_shared(backend.clone(), dir.path().join("cache")).unwrap();
+    c.upload_snapshot(request(), 3).unwrap();
+    c.upload_snapshot(request(), 4).unwrap();
+    assert_eq!(
+        backend
+            .get_record("checkpoint.capacity", "total")
+            .unwrap()
+            .unwrap()
+            .value["items"],
+        1
+    );
+}
+
+#[test]
+fn shared_compaction_preserves_cross_run_references_and_last_restore_point() {
+    let backend = crate::storage::test_support::memory_backend();
+    let dir = tempfile::tempdir().unwrap();
+    let mut c =
+        CheckpointCoordinator::open_shared(backend.clone(), dir.path().join("cache")).unwrap();
+    for run in ["alpha", "beta"] {
+        open_run(&mut c, run);
+    }
+    let mut common = String::new();
+    for run in ["alpha", "beta"] {
+        for n in 1..=10 {
+            c.start_checkpoint(run, 1, 10 * n).unwrap();
+            let d = prepare_all(
+                &mut c,
+                run,
+                1,
+                n,
+                n as i64,
+                &json!({"pos":n}),
+                &json!({"tx":n}),
+            );
+            if n == 1 {
+                if run == "alpha" {
+                    common = d;
+                } else {
+                    assert_eq!(common, d);
+                }
+            }
+            c.resolve_checkpoint(run, 1, n, 30 * n).unwrap();
+            if n == 9 {
+                assert_eq!(
+                    error_code(c.start_checkpoint(run, 1, 1000)),
+                    "outputs_pending"
+                );
+            }
+            c.ack_output(run, 1, &format!("{run}:{n}:out"), "committed", 30 * n + 1)
+                .unwrap();
+            if n == 1 && run == "alpha" {
+                // Pin the original digest in an independent run before pruning.
+                open_run(&mut c, "pin");
+                c.start_checkpoint("pin", 1, 11).unwrap();
+                upload(&mut c, "pin", 1, 1, "agg", state_snapshot(1, Some(1)));
+            }
+        }
+        assert_eq!(
+            error_code(c.checkpoint_detail(run, 1)),
+            "checkpoint_not_found"
+        );
+        assert_eq!(c.snapshot_detail(&common).unwrap()["referenceCount"], 1);
+        assert_eq!(c.recover(run, 400).unwrap()["restore"]["checkpointId"], 10);
+    }
+    assert!(
+        backend
+            .list_records(
+                "checkpoint.retired",
+                "",
+                flowra_store::RecordOrder::OrdinalAscending,
+                10,
+                0
+            )
+            .unwrap()
+            .len()
+            >= 2
+    );
+}
+
+#[test]
 fn shared_checkpoint_switches_coordinators_clears_cache_and_fences_old_generation() {
     let backend = crate::storage::test_support::memory_backend();
     let cache = tempfile::tempdir().unwrap();

@@ -99,6 +99,8 @@ pub(crate) struct Settings {
     pub cache_max_bytes: u64,
     #[serde(default = "default_sync_history")]
     pub sync_checkpoint_history: u64,
+    #[serde(default)]
+    pub lifecycle: flowra_store::lifecycle::Policy,
     /// Explicitly advance an older shared metadata schema to the version
     /// compiled into this runtime. Never downgrades a newer schema.
     #[serde(default)]
@@ -155,6 +157,7 @@ fn validate_secret_name(name: &str) -> Result<(), String> {
 impl Settings {
     pub fn validate(&self, base: &Path, mode: Mode) -> Result<(), String> {
         bounded_relative(&self.vault, "vault")?;
+        self.lifecycle.validate().map_err(store_error)?;
         if !(2..=16).contains(&self.sync_checkpoint_history) {
             return Err("storage.sync_checkpoint_history must be in 2..=16".into());
         }
@@ -260,6 +263,8 @@ impl Settings {
 }
 
 pub(crate) struct SharedBackend {
+    pub lifecycle: flowra_store::lifecycle::Policy,
+    raw: Option<S3ObjectStore>,
     pub leadership: Option<crate::leadership::Leader>,
     pub sync_checkpoint_history: u64,
     runtime: tokio::runtime::Runtime,
@@ -463,6 +468,7 @@ impl SharedBackend {
                 Arc::new(store)
             }
         };
+        let raw_store;
         let objects: Arc<dyn ObjectStore> = match &settings.objects {
             ObjectsSettings::S3 {
                 endpoint,
@@ -511,6 +517,7 @@ impl SharedBackend {
                     max_delay_ms: 2_000,
                 };
                 let raw = S3ObjectStore::new(config).map_err(store_error)?;
+                raw_store = raw.clone();
                 let cache_dir = settings
                     .cache_dir
                     .as_ref()
@@ -530,6 +537,8 @@ impl SharedBackend {
         };
         Ok(Self {
             leadership,
+            raw: Some(raw_store),
+            lifecycle: settings.lifecycle,
             sync_checkpoint_history: settings.sync_checkpoint_history,
             runtime,
             metadata,
@@ -556,6 +565,8 @@ impl SharedBackend {
             .map_err(|_| "cannot start shared storage runtime".to_owned())?;
         Ok(Self {
             leadership: None,
+            raw: None,
+            lifecycle: Default::default(),
             sync_checkpoint_history: default_sync_history(),
             runtime,
             metadata,
@@ -570,6 +581,104 @@ impl SharedBackend {
         key: &str,
     ) -> Result<Option<Record>, StoreError> {
         self.metadata.get_record(scope, key).await
+    }
+
+    pub(crate) async fn stage_context(&self, id: &str, job: &str) -> Result<String, String> {
+        let row = self
+            .read_record("management.sync", id)
+            .await
+            .map_err(store_error)?
+            .ok_or("missing sync")?;
+        let active = row.value["runtime"]["activeJobId"]
+            .as_str()
+            .ok_or("inactive")?;
+        if job != active && !job.starts_with(&format!("{active}.r")) {
+            return Err("stale assignment".into());
+        }
+        let location =
+            flowra_store::lifecycle::location(self.raw.as_ref().ok_or("missing object store")?);
+        let stage =
+            flowra_store::lifecycle::Stage::current(&row.value, location).map_err(store_error)?;
+        serde_json::to_string(&(stage, self.lifecycle)).map_err(|_| "invalid stage".into())
+    }
+
+    pub(crate) fn collect(&self, offset: &mut u64, now: u64) -> Result<(), String> {
+        let Some(raw) = &self.raw else { return Ok(()) };
+        crate::plan::checkpoint::collect_snapshots(self, now).map_err(|e| e.message)?;
+        let report = self
+            .blocking(|rt| {
+                rt.block_on(flowra_store::lifecycle::sweep(
+                    self.metadata.as_ref(),
+                    raw,
+                    self.lifecycle,
+                    offset,
+                    now as i64,
+                ))
+            })
+            .map_err(store_error)?;
+        if report.removed > 0 || (self.lifecycle.dry_run && report.eligible > 0) {
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"lifecycle_sweep","dryRun":self.lifecycle.dry_run,"report":report})
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prune_jobs(&self, offset: &mut u64) -> Result<(), String> {
+        use flowra_store::{DeleteRecord, ExpectedRevision, RecordMutation};
+        if self.lifecycle.dry_run {
+            return Ok(());
+        }
+        let page = self.list_records(
+            "management.sync",
+            "",
+            RecordOrder::OrdinalAscending,
+            8,
+            *offset,
+        )?;
+        *offset = if page.len() == 8 { *offset + 8 } else { 0 };
+        for sync in page {
+            let active = sync.value["runtime"]["activeJobId"].as_str();
+            let receipts = self.list_records(
+                "dispatch.history",
+                &format!("{}:", sync.key),
+                RecordOrder::SortDescending,
+                32,
+                self.lifecycle.job_history,
+            )?;
+            let mut batch = Vec::new();
+            for receipt in receipts {
+                let id = receipt.value["job"].as_str().ok_or("invalid job receipt")?;
+                let run = receipt.value["run"].as_str().ok_or("invalid run receipt")?;
+                if active.is_some_and(|a| id == a || id.starts_with(&format!("{a}.r"))) {
+                    continue;
+                }
+                let job = self.get_record("dispatch.job", id)?.ok_or("missing job")?;
+                let index = self.get_record("dispatch.run", run)?.ok_or("missing run")?;
+                if job.value["sync_id"] != sync.key
+                    || job.value["run_id"] != run
+                    || index.value != id
+                    || !matches!(
+                        job.value["phase"].as_str(),
+                        Some("Completed" | "Cancelled" | "Failed")
+                    )
+                {
+                    return Err("invalid terminal job".into());
+                }
+                for r in [receipt, job, index] {
+                    batch.push(RecordMutation::Delete(DeleteRecord {
+                        scope: r.scope,
+                        key: r.key,
+                        expected: ExpectedRevision::Revision(r.revision),
+                    }));
+                }
+            }
+            if !batch.is_empty() {
+                self.mutate_records(&batch).map_err(store_error)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn get_record(&self, scope: &str, key: &str) -> Result<Option<Record>, String> {
@@ -599,6 +708,37 @@ impl SharedBackend {
         mutations: &[flowra_store::RecordMutation],
     ) -> Result<Vec<Option<Record>>, StoreError> {
         self.blocking(|runtime| runtime.block_on(self.metadata.mutate_records(mutations)))
+    }
+
+    pub(crate) fn stage_snapshot(&self, token: &str, bytes: &[u8]) -> Result<(), String> {
+        let Some(raw) = &self.raw else {
+            return self.put_object(ObjectKind::Snapshot, bytes);
+        };
+        self.blocking(|rt| rt.block_on(raw.staged(token)?.put(ObjectKind::Snapshot, bytes)))
+            .map(|_| ())
+            .map_err(store_error)
+    }
+
+    pub(crate) fn read_snapshot(
+        &self,
+        token: Option<&str>,
+        digest: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let (Some(raw), Some(token)) = (&self.raw, token) else {
+            return self.get_object(ObjectKind::Snapshot, digest);
+        };
+        match self.blocking(|rt| rt.block_on(raw.staged(token)?.get(ObjectKind::Snapshot, digest)))
+        {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(StoreError::NotFound(_)) => Ok(None),
+            Err(e) => Err(store_error(e)),
+        }
+    }
+
+    pub(crate) fn retire_snapshot(&self, token: &str, digest: &str) -> Result<(), String> {
+        let raw = self.raw.as_ref().ok_or("object storage unavailable")?;
+        self.blocking(|rt| rt.block_on(raw.retire_staged(token, ObjectKind::Snapshot, digest)))
+            .map_err(store_error)
     }
 
     pub fn put_object(&self, kind: ObjectKind, bytes: &[u8]) -> Result<(), String> {
@@ -654,6 +794,7 @@ mod tests {
             cache_dir: None,
             cache_max_bytes: DEFAULT_CACHE_BYTES,
             sync_checkpoint_history: default_sync_history(),
+            lifecycle: Default::default(),
             migrate: false,
         }
     }
@@ -942,6 +1083,288 @@ pub(crate) mod test_support {
                     schema_version: flowra_store::OBJECT_SCHEMA_VERSION,
                 }))
         }
+    }
+
+    #[test]
+    fn lifecycle_validates_limits_and_rechecks_before_reclaiming() {
+        use flowra_store::lifecycle::{Policy, Stage, USAGE, location, sweep};
+        use serde_json::json;
+        let policy = Policy {
+            max_items: 1,
+            max_bytes: 10,
+            grace_seconds: 2,
+            ..Default::default()
+        };
+        for field in [
+            "max_items",
+            "max_bytes",
+            "grace_seconds",
+            "generation_history",
+            "job_history",
+        ] {
+            let mut config = json!(policy);
+            config[field] = json!(0);
+            assert!(
+                serde_json::from_value::<Policy>(config)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
+        assert!(serde_json::from_value::<Policy>(json!({"maxItems":10})).is_err());
+        let db = MemoryRecords::default();
+        let store = S3ObjectStore::new(flowra_store::S3Config::new(
+            "https://objects.example.test",
+            "us-east-1",
+            "test-bucket",
+            "fixture",
+            "fixture",
+        ))
+        .unwrap();
+        let row = |scope: &str, key: &str, value| RecordWrite {
+            scope: scope.into(),
+            key: key.into(),
+            expected: ExpectedRevision::Any,
+            value,
+            sort_key: 0,
+        };
+        let mut sync = json!({"id":"orders","status":"running","runtime":{
+            "generation":1,"attempt":1,"activeJobId":"j1",
+            "checkpoint":{"runId":"sync-orders-g1","checkpointId":0,"pendingOutput":false}}});
+        let stage = Stage::current(&sync, location(&store)).unwrap();
+        let digest = "a".repeat(64);
+        let handle = row(
+            "test.handles",
+            &digest,
+            json!({"stage":stage.token(),"body":{"handle":digest}}),
+        );
+        let write_sync =
+            |v: &Value| RecordMutation::Write(row("management.sync", "orders", v.clone()));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                db.mutate_records(&[write_sync(&sync)]).await.unwrap();
+                stage
+                    .reserve(&db, policy, "handle", &digest, 10, Some(handle))
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(stage.reserve(&db,policy,"snapshot",&digest,1,None).await,
+                Err(StoreError::Unavailable(code)) if code=="staging_quota_exceeded")
+                );
+                let usage = db.get_record(USAGE, "orders").await.unwrap().unwrap().value;
+                assert_eq!(usage["items"], 1);
+                assert_eq!(usage["bytes"], 10);
+                assert_eq!(usage["denied"], true);
+                let mut offset = 0;
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut offset, 1000)
+                        .await
+                        .unwrap()
+                        .eligible,
+                    0
+                );
+                sync["runtime"]["attempt"] = json!(2);
+                sync["ranges"] = json!({"stageAttempt":1});
+                db.mutate_records(&[write_sync(&sync)]).await.unwrap();
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut offset, 2000)
+                        .await
+                        .unwrap()
+                        .eligible,
+                    0
+                );
+                sync["ranges"] = Value::Null;
+                db.mutate_records(&[write_sync(&sync)]).await.unwrap();
+                assert!(matches!(
+                    stage
+                        .reserve(&db, policy, "snapshot", &digest, 1, None)
+                        .await,
+                    Err(StoreError::Fenced(_))
+                ));
+                let dry = Policy {
+                    dry_run: true,
+                    ..policy
+                };
+                assert_eq!(
+                    sweep(&db, &store, dry, &mut offset, 3000)
+                        .await
+                        .unwrap()
+                        .eligible,
+                    1
+                );
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut offset, 6000)
+                        .await
+                        .unwrap()
+                        .removed,
+                    0
+                );
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut offset, 7999)
+                        .await
+                        .unwrap()
+                        .removed,
+                    0
+                );
+                assert_eq!(
+                    sweep(&db, &store, dry, &mut offset, 8100)
+                        .await
+                        .unwrap()
+                        .removed,
+                    0
+                );
+                assert!(
+                    db.get_record("test.handles", &digest)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut offset, 8200)
+                        .await
+                        .unwrap()
+                        .released_bytes,
+                    10
+                );
+                assert!(
+                    db.get_record("test.handles", &digest)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(
+                    db.get_record(USAGE, "orders").await.unwrap().unwrap().value["items"],
+                    0
+                );
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut offset, 9000)
+                        .await
+                        .unwrap()
+                        .removed,
+                    0
+                );
+            });
+    }
+
+    #[test]
+    fn archive_waits_for_acknowledgement_and_two_separate_grace_periods() {
+        use flowra_store::lifecycle::{Policy, Stage, location, sweep};
+        use serde_json::json;
+        let db = MemoryRecords::default();
+        let store = S3ObjectStore::new(flowra_store::S3Config::new(
+            "https://objects.example.test",
+            "us-east-1",
+            "test-bucket",
+            "fixture",
+            "fixture",
+        ))
+        .unwrap();
+        let policy = Policy {
+            grace_seconds: 2,
+            ..Default::default()
+        };
+        let row = |scope: &str, key: &str, value| RecordWrite {
+            scope: scope.into(),
+            key: key.into(),
+            expected: ExpectedRevision::Any,
+            value,
+            sort_key: 0,
+        };
+        let sync = |generation: u64, pending: bool| {
+            json!({"id":"orders","runtime":{
+            "generation":generation,"attempt":generation,"activeJobId":"j1",
+            "checkpoint":{"runId":format!("sync-orders-g{generation}"),"checkpointId":u64::from(generation>1),"pendingOutput":pending}}})
+        };
+        let write_sync = |g, p| RecordMutation::Write(row("management.sync", "orders", sync(g, p)));
+        let history = json!({"sync_managed":true,"run":{"task_id":"orders","run_id":"sync-orders-g1",
+            "current_generation":1,"last_committed_checkpoint":1},"handles":{"sink":{"state":"committed"}},
+            "checkpoints":{"1":{"state":"committed"}}});
+        let stage = Stage::current(&sync(1, false), location(&store)).unwrap();
+        let digest = "b".repeat(32);
+        let handle = row(
+            "test.handles",
+            &digest,
+            json!({"stage":stage.token(),"body":{"handle":digest}}),
+        );
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                db.mutate_records(&[write_sync(1, false)]).await.unwrap();
+                stage
+                    .reserve(&db, policy, "handle", &digest, 10, Some(handle))
+                    .await
+                    .unwrap();
+                db.mutate_records(&[
+                    write_sync(2, false),
+                    RecordMutation::Write(row("checkpoint.run", "sync-orders-g1", history.clone())),
+                ])
+                .await
+                .unwrap();
+                let mut cursor = 0;
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut cursor, 10000)
+                        .await
+                        .unwrap()
+                        .eligible,
+                    0
+                );
+                db.mutate_records(&[write_sync(3, true)]).await.unwrap();
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut cursor, 13000)
+                        .await
+                        .unwrap()
+                        .eligible,
+                    0
+                );
+                db.mutate_records(&[write_sync(3, false)]).await.unwrap();
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut cursor, 16000)
+                        .await
+                        .unwrap()
+                        .eligible,
+                    0
+                );
+                assert!(
+                    db.get_record("checkpoint.run", "sync-orders-g1")
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut cursor, 18000)
+                        .await
+                        .unwrap()
+                        .removed,
+                    0
+                );
+                let archive = db
+                    .get_record("lifecycle.archive", "orders")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    archive.value["digest"],
+                    flowra_store::canonical_json_sha256_hex(&history).unwrap()
+                );
+                assert!(
+                    db.get_record("checkpoint.run", "sync-orders-g1")
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(
+                    sweep(&db, &store, policy, &mut cursor, 20000)
+                        .await
+                        .unwrap()
+                        .removed,
+                    1
+                );
+            });
     }
 
     pub(crate) fn memory_backend() -> Arc<SharedBackend> {

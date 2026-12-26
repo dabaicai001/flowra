@@ -4,6 +4,12 @@ use super::*;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Progress {
+    #[serde(
+        default,
+        rename = "stageAttempt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    stage_attempt: Option<u64>,
     plan: Value,
     parts: Vec<Option<String>>,
 }
@@ -39,6 +45,7 @@ pub(super) fn accept_plan(record: &mut SyncRecord, result: &Value) -> Result<(),
         return Err("invalid_range_plan".into());
     }
     record.ranges = Some(Progress {
+        stage_attempt: Some(record.runtime.attempt),
         plan: plan.clone(),
         parts: vec![None; count as usize],
     });

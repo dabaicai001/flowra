@@ -1,5 +1,7 @@
 # AI 对 Flowra 全部功能的查看与操作
 
+[P10](p10.md) 通过 `resources get sync ID` 读取 `lifecycle`、`members[].lifecycle`、`retirement`、`scopeDigest`。`resources get snapshot DIGEST` 返回共享快照引用计数和 `capacity`。排空后向 `syncs.stop`、`syncs.delete` 或 `syncs.takeover` 传 `syncId` 与最新 `scopeDigest`，先 `--dry-run` 核对 `affected`，再以同一输入 `--confirm TOKEN`。响应丢失时按原请求 ID 重试，修订冲突须重新预览。接管保留原写者身份，另行调用 `syncs.resume` 恢复。见[自动化核对](../scripts/test_p10_cluster.py)。
+
 ## P07–P09 覆盖清单
 
 通过 `capabilities describe` 和既有身份查询下列操作。Studio 与 CLI 共用管理接口、授权、修订冲突检查和审计。

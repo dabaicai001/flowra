@@ -1848,7 +1848,7 @@ const SYNC_MANAGED_SOURCE_FIELDS = new Set(["table", "cdc", "follow_seconds"]);
 function syncStatusLabel(status) {
   return {
     draft: "草稿", running: "运行中", pausing: "正在暂停", paused: "已暂停",
-    completed: "已完成", failed: "失败",
+    completed: "已完成", failed: "失败", stopped: "已停止", deleted: "已删除",
   }[status] || status || "未知";
 }
 
@@ -2053,6 +2053,7 @@ function scheduleSyncPoll() {
         const sameDashboard = state.sync
           && state.sync.id === fresh.id
           && state.sync.status === fresh.status
+          && state.sync.retirement === fresh.retirement
           && Boolean(state.sync.progress?.checkpoint?.pendingOutput) === Boolean(fresh.progress?.checkpoint?.pendingOutput)
           && fresh.status !== "draft";
         state.sync = fresh;
@@ -2547,13 +2548,15 @@ async function createSyncDraft() {
 }
 
 const syncFilters = {
-  all: ["全部", () => true],
+  all: ["全部", (task) => task.retirement !== "deleted"],
+  stopped: ["已停止", (task) => task.retirement === "stopped"],
+  deleted: ["回收站", (task) => task.retirement === "deleted"],
   pending: ["待确认", (task) => task.pendingOutput || task.group?.tables?.some((table) => table.pendingOutput)],
   running: ["运行中", (task) => task.status === "running"],
-  paused: ["已暂停", (task) => task.status === "paused"],
-  failed: ["失败", (task) => task.status === "failed"],
+  paused: ["已暂停", (task) => !task.retirement && task.status === "paused"],
+  failed: ["失败", (task) => !task.retirement && task.status === "failed"],
   draft: ["草稿", (task) => task.status === "draft"],
-  completed: ["已完成", (task) => task.status === "completed"],
+  completed: ["已完成", (task) => !task.retirement && task.status === "completed"],
   pausing: ["正在暂停", (task) => task.status === "pausing"],
 };
 
@@ -2681,7 +2684,7 @@ function updateSyncsListDom(items) {
     setSyncText(key + "-source", scope + " · " + syncModeLabel(item.mode));
     setSyncText(key + "-worker", item.group ? "动态调度" : item.workerId || "未选 Worker");
     setSyncText(key + "-phase", item.group ? "逐表进度" : syncPhaseLabel(item.phase));
-    setSyncText(`sync-card-${item.id}-status`, syncStatusLabel(item.status));
+    setSyncText(`sync-card-${item.id}-status`, syncStatusLabel(item.retirement || item.status));
     const statusBadge = document.querySelector(`[data-testid="sync-card-${item.id}-status"]`);
     if (statusBadge) {
       const className = `badge ${syncStatusTone(item.status)}`;
@@ -3213,7 +3216,7 @@ function syncDiagnosticIssuesNodes(record, diagnostics) {
       && (record.status === "paused" || (record.status === "failed" && pendingOutput));
     const mayCalibrate = canCalibrate
       && (item.code === "paused" || item.code === "binlog_gap" || item.code === "schema_change_blocked");
-    if (canWrite() && (mayResume || mayCalibrate)) {
+    if (canWrite() && !record.retirement && (mayResume || mayCalibrate)) {
       const quick = h("div", { class: "row" });
       if (mayResume) {
         quick.appendChild(h("button", { class: "btn small primary", type: "button", "data-testid": "sync-issue-resume", disabled: state.syncBusy, onClick: syncResume },
@@ -3269,7 +3272,67 @@ function syncCheckpointIdText(checkpoint) {
   return checkpoint.checkpointId ? `#${checkpoint.checkpointId}` : "#0（尚无决议）";
 }
 
+function capacityText(record) {
+  const data = record.lifecycle;
+  if (!data) return "未取得共享存储用量";
+  const { policy, usage } = data;
+  return [data.warning ? "容量预警" : "共享暂存", usage.items + " / " + (usage.maxItems ?? policy.max_items) + " 项",
+    usage.bytes.toLocaleString() + " / " + (usage.maxBytes ?? policy.max_bytes).toLocaleString() + " 字节",
+    "检查点保留 " + data.checkpointHistory + " 批",
+    policy.dry_run ? "仅预演回收" : "回收宽限 " + policy.grace_seconds + " 秒"].join(" · ");
+}
+
+const retirementLabels = { stop: "停止", delete: "移入回收站", takeover: "接管" };
+async function retirementAction(action, confirmation) {
+  const record = state.sync;
+  await runSyncBusy(async () => {
+    const body = confirmation
+      ? { requestId: confirmation.requestId, confirm: confirmation.token, scopeDigest: confirmation.preview.scopeDigest }
+      : { dryRun: true, scopeDigest: record.scopeDigest };
+    const response = await api.syncAction(record.id, action, body);
+    if (!confirmation) {
+      state.syncCalibration = { action, preview: response.result.preview, ...response.result.confirmation, requestId: syncRequestId(action) };
+    } else {
+      state.sync = response.result;
+      state.syncCalibration = null;
+      state.syncDiagnosis = null;
+    }
+  });
+}
+
+function retirementControls(record, actions) {
+  if (!record.lifecycle || record.groupParent || !canWrite()
+      || !["paused", "completed", "failed"].includes(record.status)
+      || record.progress?.checkpoint?.pendingOutput || record.members?.some((m) => m.pendingOutput)) return;
+  if (record.retirement) actions.replaceChildren();
+  const choices = record.retirement === "deleted" ? ["takeover"]
+    : record.retirement === "stopped" ? ["takeover", "delete"] : ["stop"];
+  for (const action of choices) {
+    actions.append(h("button", { class: "btn outlined", type: "button", "data-testid": "sync-" + action,
+      disabled: state.syncBusy, onClick: () => retirementAction(action), text: retirementLabels[action] + "…" }));
+  }
+}
+
+function retirementPanel(record) {
+  const scope = state.syncCalibration;
+  if (!scope?.action) return;
+  const label = retirementLabels[scope.action];
+  const card = h("section", { class: "card card-pad stack", "aria-label": label + "范围", "data-testid": "retirement-preview" },
+    h("h2", { text: label + " · " + record.name }),
+    h("p", { text: "保留目标数据、账本、写入栅栏、检查点和审计记录。接管沿用原任务身份，确认后仍需手动恢复。" }),
+    h("ul", {}, scope.preview.affected.map((m) => h("li", {
+      text: [m.id, m.table || "任务组", "代次 " + m.generation, "目标序号 " + m.seq,
+        m.checkpoint && "检查点 #" + m.checkpoint.checkpointId].filter(Boolean).join(" · ") }))),
+    h("p", { class: "small muted", text: "确认有效期至 " + formatTime(scope.expiresAtMs) }),
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "btn danger", "data-testid": "retirement-confirm", disabled: state.syncBusy,
+        onClick: () => retirementAction(scope.action, scope), text: "确认" + label }),
+      h("button", { type: "button", class: "btn ghost", disabled: state.syncBusy, onClick: cancelSyncCalibration, text: "取消" })));
+  viewEl.append(card);
+}
+
 function updateSyncDashboardDom(record) {
+  setSyncText("sync-capacity", capacityText(record));
   if (!document.querySelector('[data-testid="sync-progress"]')) return false;
   const progress = record.progress || {};
   const base = progress.base || {};
@@ -3279,7 +3342,7 @@ function updateSyncDashboardDom(record) {
   const lag = progress.lag || {};
   const checkpoint = progress.checkpoint || null;
   const baseNote = base.state === "done" ? "精确测量值（基线提交后）" : base.state === "pending" ? "尚未开始" : base.state === "failed" ? "基线失败" : "读取/写入中（提交后给出精确值）";
-  setSyncBadge("sync-status", syncStatusLabel(record.status), syncStatusTone(record.status));
+  setSyncBadge("sync-status", syncStatusLabel(record.retirement || record.status), syncStatusTone(record.status));
   setSyncText("sync-summary-line", `${record.id} · ${syncModeLabel(record.mode)} · ${record.table || "未选表"} · Worker ${record.workerId || "—"} · 代次 ${progress.generation ?? "—"}`);
   setSyncBadge("sync-phase", syncPhaseLabel(progress.phase), "info");
   setSyncText("sync-active-job", `阶段：${syncPhaseLabel(progress.phase)}${progress.activeJobId ? ` · 子作业 ${progress.activeJobId}` : ""}`);
@@ -3347,21 +3410,23 @@ function renderGroupDashboard(record) {
     actions.append(h("button", { class: "btn primary", type: "button", "data-testid": "sync-resume",
       disabled: state.syncBusy, onClick: syncResume }, icon("play"), record.status === "failed" ? "修复后重试" : "恢复全部"));
   }
+  retirementControls(record, actions);
   viewEl.append(h("div", { class: "page-head sync-head" },
     h("div", {},
       h("div", { class: "row" },
         h("a", { class: "btn ghost small", href: "#/syncs", "data-testid": "sync-back", text: "← 同步任务" }),
-        h("span", { class: "badge " + syncStatusTone(record.status), "data-testid": "sync-status", text: syncStatusLabel(record.status) })),
+        h("span", { class: "badge " + syncStatusTone(record.status), "data-testid": "sync-status", text: syncStatusLabel(record.retirement || record.status) })),
       h("h1", { text: record.name }),
       h("p", { class: "small muted", text: [record.id, record.group.total + " 张表", syncModeLabel(record.mode)].join(" · ") })),
     actions));
+  retirementPanel(record);
   const dashboard = h("section", { class: "stack", "data-testid": "group-progress", "aria-label": "各表进度" });
   viewEl.append(dashboard);
   for (const error of [state.syncError, record.progress?.lastError].filter(Boolean)) {
     dashboard.append(h("div", { class: "notice error", role: "alert" }, icon("warning"),
       h("div", {}, h("strong", { text: [error.code, error.path].filter(Boolean).join(" · ") }), h("p", { text: error.message || "请打开对应成员排查。" }))));
   }
-  if (record.status === "failed") dashboard.append(h("p", { class: "notice warn",
+  if (record.status === "failed" && !record.retirement) dashboard.append(h("p", { class: "notice warn",
     text: "请打开失败成员查看诊断。目标提交待确认时，恢复会重试原决议。若自动纳表预检失败，请先修复目标空表及字段，再重试。" }));
   dashboard.append(h("div", { class: "sync-metric-grid" }, ["running", "paused", "completed", "failed"].map((key) =>
     syncMetric(syncStatusLabel(key), record.group[key], "group-" + key))),
@@ -3379,7 +3444,8 @@ function renderGroupDashboard(record) {
         h("div", {}, h("span", { "data-testid": prefix + "base" }),
           h("div", { class: "small muted", "data-testid": prefix + "lag" })),
         h("div", {}, h("span", { "data-testid": prefix + "checkpoint" }),
-          h("div", { class: "small muted", "data-testid": prefix + "applied" })),
+          h("div", { class: "small muted", "data-testid": prefix + "applied" }),
+          h("div", { class: "small muted", "data-testid": prefix + "capacity" })),
         h("div", { class: "notice error", hidden: true, "data-testid": prefix + "error" }));
     }))),
   h("details", { class: "card card-pad sync-detail" },
@@ -3400,7 +3466,11 @@ function updateGroupDashboard(record) {
     error.hidden = !problem;
     if (problem) setSyncText(prefix + "error", [problem.code, problem.path, problem.message].filter(Boolean).join(" · "));
     setSyncText(prefix + "phase", syncPhaseLabel(member.phase));
-    setSyncBadge(prefix + "status", syncStatusLabel(member.status), syncStatusTone(member.status));
+    setSyncBadge(prefix + "status", syncStatusLabel(member.retirement || member.status), syncStatusTone(member.status));
+    const usage = member.lifecycle?.usage;
+    setSyncText(prefix + "capacity", usage
+      ? (member.lifecycle.warning ? "容量预警 " : "共享暂存 ") + usage.items + " / " + (usage.maxItems ?? member.lifecycle.policy.max_items) + " 项"
+      : "未取得共享存储用量");
     setSyncText(prefix + "worker", live?.assignments?.map((a) => a.worker).join("、") || live?.reason || "动态调度");
     setSyncText(prefix + "base", "基线 " + (member.progress?.base?.rowsRead ?? 0) + " 行 · " + (member.progress?.base?.shards ?? 0) + " 分片");
     setSyncText(prefix + "lag", member.lag?.endToEndLagMs == null ? syncLagLabel(member.lag?.state) : "延迟 " + formatDuration(member.lag.endToEndLagMs));
@@ -3435,10 +3505,15 @@ function renderSyncDashboard(record) {
     headerActions.appendChild(h("button", { class: "btn primary", type: "button", "data-testid": "sync-retry-pending", disabled: state.syncBusy, onClick: syncResume },
       icon("replay", 18), state.syncBusy ? "正在重试原决议…" : "按原决议重试"));
   }
-  if (canWrite() && canCalibrate) {
+  if (canWrite() && !record.retirement && record.status === "failed" && !pendingOutput && checkpoint) {
+    headerActions.append(h("button", { class: "btn primary", type: "button", disabled: state.syncBusy, onClick: syncResume, text: "修复后重试" }));
+  }
+  if (canWrite() && !record.retirement && canCalibrate) {
     headerActions.appendChild(h("button", { class: "btn outlined", type: "button", "data-testid": "sync-calibrate-open", disabled: state.syncBusy, onClick: openSyncCalibration },
       icon("heal", 18), "校准…"));
   }
+  if (record.retirement) headerActions.replaceChildren();
+  retirementControls(record, headerActions);
   headerActions.appendChild(h("button", { class: "btn ghost", type: "button", "data-testid": "sync-diagnose-refresh", disabled: state.syncBusy, onClick: syncDiagnose },
     icon("bug", 18), "诊断"));
   viewEl.appendChild(h("div", { class: "page-head sync-head" },
@@ -3447,7 +3522,7 @@ function renderSyncDashboard(record) {
         h("a", { class: "btn ghost small", href: "#/syncs", "data-testid": "sync-back", text: "← 同步任务" }),
         h("span", { class: `badge ${syncStatusTone(record.status)}`, "data-testid": "sync-status" },
           icon(record.status === "running" ? "sync" : record.status === "completed" ? "check" : record.status === "failed" ? "warning" : "pause", 14),
-          h("span", { text: syncStatusLabel(record.status) }))),
+          h("span", { text: syncStatusLabel(record.retirement || record.status) }))),
       h("h1", { text: record.name || record.id }),
       h("p", { class: "muted small mono", "data-testid": "sync-summary-line", text: `${record.id} · ${syncModeLabel(record.mode)} · ${record.table || "未选表"} · Worker ${record.workerId || "—"} · 代次 ${progress.generation ?? "—"}` })),
     headerActions));
@@ -3465,7 +3540,7 @@ function renderSyncDashboard(record) {
         error.path ? h("div", { class: "small mono", text: error.path }) : null,
         hint ? h("div", { class: "small", "data-testid": "sync-error-hint", text: hint }) : null)));
   }
-  if (record.status === "paused") {
+  if (record.status === "paused" && !record.retirement) {
     viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-paused-notice" },
       icon("pause", 18), h("div", {}, h("strong", { text: "已暂停 · " }), "已在批次边界停止轮询；恢复会从最后已提交的源句柄继续，不会跳过源变更。")));
   }
@@ -3475,7 +3550,8 @@ function renderSyncDashboard(record) {
       h("div", {}, h("strong", { text: `目标提交待确认 · 检查点 ${syncCheckpointIdText(checkpoint)} ` }),
         "原提交决议已持久化，但目标事务结果尚未确认。保留原批次句柄、目标表与目标账本；请核对共享批次、目标结构与权限，修复后按原决议重试同一批次，待确认期间禁止校准。")));
   }
-  if (state.syncCalibration) viewEl.appendChild(renderCalibrationPanel());
+  if (state.syncCalibration?.action) retirementPanel(record);
+  else if (state.syncCalibration) viewEl.appendChild(renderCalibrationPanel());
   const dashboard = h("div", { class: "sync-dashboard" });
   const checkpointTone = !checkpoint ? "muted" : pendingOutput ? "warn" : checkpoint.checkpointId ? "ok" : "info";
   const checkpointCard = h("section", { class: "card card-pad stack sync-checkpoint", "data-testid": "sync-checkpoint" });
@@ -3483,6 +3559,7 @@ function renderSyncDashboard(record) {
     h("h2", {}, icon("check", 22), "检查点决议"),
     h("span", { class: `badge ${checkpointTone}`, "data-testid": "sync-checkpoint-pending", text: syncCheckpointLabel(checkpoint) })));
   if (checkpoint) {
+    if (record.lifecycle) checkpointCard.append(h("p", { class: "small", "data-testid": "sync-capacity", text: capacityText(record) }));
     checkpointCard.appendChild(h("dl", { class: "kv sync-checkpoint-kv" },
       h("dt", { text: "运行 ID" }), h("dd", { class: "mono", "data-testid": "sync-checkpoint-run", text: checkpoint.runId || "—" }),
       h("dt", { text: "检查点编号" }), h("dd", { class: "mono", "data-testid": "sync-checkpoint-id", text: syncCheckpointIdText(checkpoint) }),

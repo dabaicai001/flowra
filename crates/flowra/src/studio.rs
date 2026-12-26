@@ -824,7 +824,16 @@ fn serve_api(
                 &rid,
             )
         }
-        ("POST", ["api", "v1", "syncs", id, "calibrate"]) => {
+        (
+            "POST",
+            [
+                "api",
+                "v1",
+                "syncs",
+                id,
+                action @ ("calibrate" | "stop" | "delete" | "takeover"),
+            ],
+        ) => {
             let mut body = match parse_object_body(request) {
                 Ok(body) => body,
                 Err(error) => return json_response(stream, 400, &error),
@@ -844,11 +853,12 @@ fn serve_api(
             } else {
                 Some(request_id.unwrap_or_else(|| random_id("studio")))
             };
-            let mut params = invoke_params(
-                "syncs.calibrate",
-                idempotency.as_deref(),
-                json!({"syncId": id}),
-            );
+            let mut input = json!({"syncId":id});
+            if *action != "calibrate" {
+                input["scopeDigest"] = body.remove("scopeDigest").unwrap_or(Value::Null);
+            }
+            let mut params =
+                invoke_params(&format!("syncs.{action}"), idempotency.as_deref(), input);
             if dry_run {
                 params["dryRun"] = json!(true);
             }
