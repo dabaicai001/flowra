@@ -252,6 +252,26 @@ async function main() {
       if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, name), fullPage: true });
     };
 
+    // P08: exercise both the retry bound and recovery on an explicit reconnect.
+    const busyPage = await context.newPage();
+    let attempts = 0;
+    await busyPage.route("**/api/v1/studio", async (route) => {
+      attempts++;
+      if (attempts > 5) return route.continue();
+      await route.fulfill({
+        status: 503,
+        json: { ok: false, error: { code: "server_busy", retryable: true, message: "queue full" } },
+      });
+    });
+    await busyPage.goto(base);
+    const reconnect = busyPage.getByRole("button", { name: "重新连接" });
+    await reconnect.waitFor({ state: "visible", timeout: 12000 });
+    assert(attempts === 4, `expected three retries, got ${attempts} attempts`);
+    await reconnect.click();
+    await busyPage.getByTestId("plugin-card-org.flowra.example.normalize@0.1.0").waitFor({ timeout: 12000 });
+    assert(attempts === 6, `expected one retry after reconnect, got ${attempts} total attempts`);
+    await busyPage.close();
+
     await page.goto(base, { waitUntil: "domcontentloaded" });
     const pluginCard = page.getByTestId("plugin-card-org.flowra.example.normalize@0.1.0");
     await pluginCard.waitFor({ state: "visible", timeout: 12000 });

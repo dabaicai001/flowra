@@ -38,7 +38,7 @@ def load_fixture():
 p04 = load_fixture()
 
 
-def with_services(scenario, *, expose_test_sql=False) -> None:
+def with_services(scenario, *, expose_test_sql=False, topology=None) -> None:
     if os.name == "nt":
         raise SystemExit("run this script in WSL/Linux where Docker is available")
     if p04.BIN != BIN:
@@ -111,10 +111,14 @@ def with_services(scenario, *, expose_test_sql=False) -> None:
         s3_secret = "p05-secret-" + secrets.token_hex(16)
         bucket = "flowrap05"
 
-        rustfs, s3_port = p04.start_rustfs(s3_access, s3_secret, bucket)
-        services.append(rustfs)
-        postgres, pg_port = p04.start_postgres(pg_password)
-        services.append(postgres)
+        if topology:
+            postgres, pg_port, s3_port = topology.storage(
+                workspace, pki, pg_password, s3_access, s3_secret, bucket)
+        else:
+            rustfs, s3_port = p04.start_rustfs(s3_access, s3_secret, bucket)
+            services.append(rustfs)
+            postgres, pg_port = p04.start_postgres(pg_password)
+            services.append(postgres)
         source_mysql, source_port = p04.start_mysql(
             "flowra-p05-source-" + secrets.token_hex(4), tls, root_password
         )
@@ -214,6 +218,8 @@ def with_services(scenario, *, expose_test_sql=False) -> None:
                 "target_wrong_ca": profile(target_port, ca="wrong-ca.pem"),
             }
         }
+        if topology:
+            topology.connect(profiles["profiles"], source_mysql, target_mysql, tls)
         profiles_path = workspace / "profiles.json"
         profiles_path.write_text(json.dumps(profiles, indent=2))
         os.chmod(profiles_path, 0o600)

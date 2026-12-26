@@ -1438,6 +1438,49 @@ impl Store {
         Ok(records)
     }
 
+    /// Publish a parent and its changed children under one CAS boundary.
+    /// An interrupted or stale discovery must never leave orphan members.
+    pub fn save_sync_group(
+        &self,
+        records: &[(Value, Option<u64>)],
+    ) -> Result<Option<u64>, &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            let mut mutations = Vec::with_capacity(records.len());
+            for (record, revision) in records {
+                let id = record["id"].as_str().ok_or("sync_encode_error")?;
+                let mut write = Self::record_write(
+                    SYNC,
+                    id,
+                    record.clone(),
+                    record["updatedAtMs"].as_i64().unwrap_or(0),
+                );
+                write.expected =
+                    revision.map_or(ExpectedRevision::Missing, ExpectedRevision::Revision);
+                mutations.push(RecordMutation::Write(write));
+            }
+            return shared
+                .mutate_records(&mutations)
+                .map_err(|error| match error {
+                    flowra_store::StoreError::Fenced(_) => SYNC_STALE_REVISION,
+                    _ => "sync_store_error",
+                })?
+                .into_iter()
+                .next()
+                .flatten()
+                .map(|record| Some(record.revision))
+                .ok_or("sync_store_error");
+        }
+        let transaction = self
+            .local()?
+            .unchecked_transaction()
+            .map_err(|_| "sync_store_error")?;
+        for (record, revision) in records {
+            self.save_sync_record(record, *revision, None)?;
+        }
+        transaction.commit().map_err(|_| "sync_store_error")?;
+        Ok(None)
+    }
+
     pub fn save_sync_record(
         &self,
         record: &Value,
@@ -1621,6 +1664,24 @@ mod tests {
         // Persist the directory for the duration of the process test.
         let path = tmp.keep().join("management.sqlite");
         Store::open(&path).unwrap()
+    }
+
+    #[test]
+    fn interrupted_group_write_rolls_back_the_whole_catalog() {
+        let db = store();
+        let parent = json!({"id":"g","groupTables":["*"]});
+        db.save_sync_record(&parent, None, None).unwrap();
+        let writes = [
+            (json!({"id":"g","groupTables":["a","b"]}), None),
+            (json!({"id":"g.t0","table":"a"}), None),
+            (json!({"table":"b"}), None),
+        ];
+        assert_eq!(
+            db.save_sync_group(&writes).unwrap_err(),
+            "sync_encode_error"
+        );
+        assert_eq!(db.sync_record("g").unwrap().unwrap().0, parent);
+        assert!(db.sync_record("g.t0").unwrap().is_none());
     }
 
     #[test]

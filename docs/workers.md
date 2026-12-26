@@ -1,5 +1,7 @@
 # Coordinator 与 Worker 通信设计
 
+[P07](p07-transfer.md) 为托管原生插件增加独立的 FRT1 数据块通道。通过 `control.transfer` 指定本节点数据身份、对端信任和缓存、在途、超时配额。未命中、超时或身份校验失败时仅允许从共享存储按摘要复核。分片计划与句柄沿用控制协议 v8，Worker 对作业、分配代次和计划槽位分别验证。
+
 [项目首页](../README.md) · [系统架构](architecture.md) · [检查点与恢复](streaming-cdc.md)
 
 **每个 Worker 独立运行，主动建立控制连接。** Coordinator 管理分配、租约与恢复，业务记录直接在 Worker 间交换。没有匹配节点时任务等待资源，协调端不接管计算。

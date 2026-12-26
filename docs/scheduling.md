@@ -1,5 +1,7 @@
 # 作业调度设计
 
+[P07](p07.md) 的群组按表管理独立提交单元，每张表在 `rangeShards > 1` 时提交计划、独立范围读取和合并作业。每个作业使用父配置的资源池、分配策略、标签、优先级、资源和时限，单元数为 1。未完成范围可重分配到合格节点。已持久化的片、执行代次和待确认输出由 Worker 复核。严格范围没有可用节点时等待。
+
 [P06d](p06d.md) 将托管同步的 `sync_id` 固定到作业并参与幂等比较。原生插件 Worker 在启动前比对持久化的运行、代次、单元、会话、节点、资源、超时及请求内容，仅允许 `Starting/Reserved` 或已报告异步启动的 `Running/Running`。恢复中、取消中和终态均拒绝。协议与历史键上限见 [Worker](workers.md#原生插件订单-v8)。
 
 [项目首页](../README.md) · [Studio](studio.md) · [Worker 通信](workers.md) · [开发排期](development-plan.md)

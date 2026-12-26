@@ -945,6 +945,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
  "rcgen",
+ "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",

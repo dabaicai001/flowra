@@ -115,13 +115,13 @@ fn run(
                 Ok(()) => {
                     // Coalesce an API burst into one round. The channel has
                     // capacity one, so this loop drains at most one extra wake.
-                    while wake.try_recv().is_ok() {}
+                    let _ = wake.try_recv();
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         } else {
-            while wake.try_recv().is_ok() {}
+            let _ = wake.try_recv();
         }
         if stop.load(Ordering::Acquire) {
             break;

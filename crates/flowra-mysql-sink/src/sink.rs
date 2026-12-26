@@ -87,6 +87,7 @@ struct TxFail {
 struct ApplyOptions {
     policy: SchemaPolicy,
     rebaseline: bool,
+    require_empty: bool,
     retention: Option<u64>,
     fence: Option<TargetFence>,
 }
@@ -539,11 +540,20 @@ async fn claim_fence(
     verify_fence_row(&row, fence)
 }
 
-async fn load_state(conn: &mut Conn, sink_id: &str) -> Result<Option<LedgerState>, PluginError> {
+async fn load_state(
+    conn: &mut Conn,
+    sink_id: &str,
+    lock: bool,
+) -> Result<Option<LedgerState>, PluginError> {
+    let sql = "SELECT seq, head, schema_version, schema_digest, schema_json \
+               FROM _flowra_sink_state WHERE sink_id = ?";
     let row = conn
         .exec_first::<Row, _, _>(
-            "SELECT seq, head, schema_version, schema_digest, schema_json \
-             FROM _flowra_sink_state WHERE sink_id = ? FOR UPDATE",
+            if lock {
+                format!("{sql} FOR UPDATE")
+            } else {
+                sql.to_owned()
+            },
             (sink_id,),
         )
         .await
@@ -801,12 +811,28 @@ impl MysqlSink {
         ledger_retention_batches: Option<u64>,
         fence: Option<&TargetFence>,
     ) -> Result<Json, PluginError> {
+        self.apply_guarded(batch, policy, ledger_retention_batches, fence, false)
+            .await
+    }
+
+    /// Auto-enrolled tables are never reconciled against pre-existing data.
+    pub async fn apply_guarded(
+        &self,
+        batch: &str,
+        policy: SchemaPolicy,
+        ledger_retention_batches: Option<u64>,
+        fence: Option<&TargetFence>,
+        require_empty: bool,
+    ) -> Result<Json, PluginError> {
         self.apply_inner(
             batch,
-            policy,
-            false,
-            ledger_retention_batches,
-            fence.cloned(),
+            ApplyOptions {
+                policy,
+                rebaseline: false,
+                require_empty,
+                retention: ledger_retention_batches,
+                fence: fence.cloned(),
+            },
         )
         .await
     }
@@ -821,19 +847,24 @@ impl MysqlSink {
         policy: SchemaPolicy,
         fence: Option<&TargetFence>,
     ) -> Result<Json, PluginError> {
-        self.apply_inner(batch, policy, true, None, fence.cloned())
-            .await
+        self.apply_inner(
+            batch,
+            ApplyOptions {
+                policy,
+                rebaseline: true,
+                require_empty: false,
+                retention: None,
+                fence: fence.cloned(),
+            },
+        )
+        .await
     }
 
-    async fn apply_inner(
-        &self,
-        batch: &str,
-        policy: SchemaPolicy,
-        rebaseline: bool,
-        ledger_retention_batches: Option<u64>,
-        fence: Option<TargetFence>,
-    ) -> Result<Json, PluginError> {
+    async fn apply_inner(&self, batch: &str, options: ApplyOptions) -> Result<Json, PluginError> {
         let meta = self.read_batch_handle(batch).await?;
+        if options.require_empty && (meta.handle.parent.is_some() || options.fence.is_none()) {
+            return Err(at("guarded_base_required", "/input/requireEmpty"));
+        }
         let mut conn = self.pool.get_conn().await.map_err(mysql_error)?;
         check_version(&mut conn).await?;
         let database = self.profile.mysql.database.clone();
@@ -851,18 +882,7 @@ impl MysqlSink {
             return Err(err("lock_timeout"));
         }
         let outcome = self
-            .apply_locked(
-                &mut conn,
-                &meta,
-                &sink_id,
-                &database,
-                ApplyOptions {
-                    policy,
-                    rebaseline,
-                    retention: ledger_retention_batches,
-                    fence,
-                },
-            )
+            .apply_locked(&mut conn, &meta, &sink_id, &database, options)
             .await;
         let settled = match outcome {
             Ok(TxDone::Commit(value)) => conn
@@ -905,6 +925,7 @@ impl MysqlSink {
         let ApplyOptions {
             policy,
             rebaseline,
+            require_empty,
             retention: ledger_retention_batches,
             fence,
         } = options;
@@ -916,20 +937,31 @@ impl MysqlSink {
             return Err(TxFail::rollback(err("target_schema_unsupported")));
         }
         ensure_ledger_serialized(conn, database).await?;
-        if let Some(fence) = &fence {
+        if !require_empty && let Some(fence) = &fence {
             claim_fence(conn, sink_id, fence).await?;
         }
         // Different target tables share the per-database ledger tables.
         // READ COMMITTED avoids REPEATABLE READ gap locks between unrelated
         // sink_ids when both transactions initialize their ledger rows; the
         // per-sink GET_LOCK still serializes one table's applies and rebases.
-        conn.query_drop("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .await
-            .map_err(mysql_error)?;
+        // Only the guarded baseline needs InnoDB next-key locking. GET_LOCK
+        // serializes this sink_id, so avoid locking missing ledger rows under
+        // REPEATABLE READ (concurrent enrollments may share the same gap).
+        conn.query_drop(if require_empty {
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+        } else {
+            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+        })
+        .await
+        .map_err(mysql_error)?;
         conn.query_drop("START TRANSACTION")
             .await
             .map_err(mysql_error)?;
         if let Some(fence) = &fence {
+            if require_empty {
+                // A rejected first enrollment must not reserve the table.
+                claim_fence(conn, sink_id, fence).await?;
+            }
             let row = conn
                 .exec_first::<Row, _, _>(
                     format!(
@@ -944,9 +976,8 @@ impl MysqlSink {
             verify_fence_row(&row, fence)?;
         }
 
-        let state = load_state(conn, sink_id).await?;
+        let state = load_state(conn, sink_id, !require_empty).await?;
         let existing = load_batch_row(conn, sink_id, &meta.handle.handle).await?;
-        let target = introspect(conn, database, table).await?;
         let handle_id = meta.handle.handle.as_str();
         let parent = meta.handle.parent.as_deref();
         if let Some(existing) = &existing {
@@ -985,6 +1016,30 @@ impl MysqlSink {
                 "batch was already applied before the current ledger head",
             )));
         }
+        if require_empty {
+            if state.is_some() {
+                return Err(TxFail::rollback(at(
+                    "target_ledger_exists",
+                    "/input/requireEmpty",
+                )));
+            }
+            // Empty primary index -> lock the supremum gap until COMMIT,
+            // including inserts racing the read-only preflight.
+            if conn
+                .query_first::<Row, _>(format!(
+                    "SELECT 1 FROM {table_sql} FORCE INDEX (PRIMARY) LIMIT 1 FOR UPDATE"
+                ))
+                .await
+                .map_err(mysql_error)?
+                .is_some()
+            {
+                return Err(TxFail::rollback(at(
+                    "target_not_empty",
+                    "/input/requireEmpty",
+                )));
+            }
+        }
+        let target = introspect(conn, database, table).await?;
         let (next_seq, contract, before_digest) = match &state {
             None => {
                 if parent.is_some() {
@@ -1144,6 +1199,12 @@ impl MysqlSink {
                 .map_err(mysql_error)?
                 .ok_or_else(|| err("target_catalog_malformed"))?;
             let reconcile = u64_col(&existing, 0)? != 0;
+            if require_empty && reconcile {
+                return Err(TxFail::rollback(at(
+                    "target_not_empty",
+                    "/input/requireEmpty",
+                )));
+            }
             if reconcile {
                 conn.query_drop("DROP TEMPORARY TABLE IF EXISTS `_flowra_sink_keys`")
                     .await
@@ -1218,17 +1279,20 @@ impl MysqlSink {
                     }
                     Some(_) => {}
                 }
-                let image = change
-                    .after
-                    .as_ref()
-                    .or(change.before.as_ref())
-                    .ok_or_else(|| batch_corrupt("row change has no row image"))?;
-                let key = key_decimal(image, key_name)?;
-                pending_rows.insert(key, change.after.clone());
-                if change.before.is_some() {
+                // Fold both sides in event order. A primary-key update moves
+                // a row, and its old key may be re-used in this transaction.
+                if let Some(before) = &change.before {
+                    if change
+                        .after
+                        .as_ref()
+                        .is_none_or(|after| before[key_name] != after[key_name])
+                    {
+                        pending_rows.insert(key_decimal(before, key_name)?, None);
+                    }
                     deleted += 1;
                 }
-                if change.after.is_some() {
+                if let Some(after) = &change.after {
+                    pending_rows.insert(key_decimal(after, key_name)?, Some(after.clone()));
                     written += 1;
                 }
                 pending_seen += 1;
@@ -1383,7 +1447,7 @@ impl MysqlSink {
         let has_state = table_exists(&mut conn, &database, STATE_TABLE).await?;
         let has_batches = table_exists(&mut conn, &database, BATCH_TABLE).await?;
         let (state, existing) = if has_state {
-            let state = load_state(&mut conn, &sink_id).await?;
+            let state = load_state(&mut conn, &sink_id, false).await?;
             let existing = if has_batches {
                 load_batch_row(&mut conn, &sink_id, &meta.handle.handle).await?
             } else {
@@ -1512,7 +1576,8 @@ impl MysqlSink {
                     .ok_or_else(|| err("target_catalog_malformed"))?;
                 has_rows = u64_col(&row, 0)? != 0;
                 if table_exists(&mut conn, &database, STATE_TABLE).await? {
-                    let state = load_state(&mut conn, &format!("{database}.{table}")).await?;
+                    let state =
+                        load_state(&mut conn, &format!("{database}.{table}"), false).await?;
                     if let Some(state) = state {
                         ledger = json!({
                             "seq": state.seq,
@@ -1526,6 +1591,7 @@ impl MysqlSink {
         }
         Ok(json!({"sink": {
             "connected": true,
+            "requireEmptyVersion": 1,
             "serverVersion": server_version,
             "database": database,
             "table": table,

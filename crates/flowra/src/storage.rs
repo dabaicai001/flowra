@@ -72,6 +72,8 @@ pub(crate) enum ObjectsSettings {
         session_token_secret: Option<String>,
         #[serde(default)]
         allow_insecure_http: bool,
+        #[serde(default)]
+        extra_ca_cert: Option<PathBuf>,
         #[serde(default = "default_max_object")]
         max_object_bytes: u64,
         #[serde(default = "default_multipart")]
@@ -205,6 +207,7 @@ impl Settings {
                 secret_key_secret,
                 session_token_secret,
                 allow_insecure_http,
+                extra_ca_cert,
                 max_object_bytes,
                 multipart_threshold,
                 part_size,
@@ -227,6 +230,9 @@ impl Settings {
                 validate_secret_name(secret_key_secret)?;
                 if let Some(name) = session_token_secret {
                     validate_secret_name(name)?;
+                }
+                if let Some(path) = extra_ca_cert {
+                    bounded_relative(path, "objects.extra_ca_cert")?;
                 }
                 if *allow_insecure_http && mode.is_production() {
                     return Err("production object storage requires HTTPS".into());
@@ -457,6 +463,7 @@ impl SharedBackend {
                 secret_key_secret,
                 session_token_secret,
                 allow_insecure_http,
+                extra_ca_cert,
                 max_object_bytes,
                 multipart_threshold,
                 part_size,
@@ -478,6 +485,12 @@ impl SharedBackend {
                 config.prefix = prefix.clone();
                 config.session_token = session_token;
                 config.allow_insecure_http = *allow_insecure_http;
+                if let Some(path) = extra_ca_cert {
+                    config.extra_ca_pem = Some(
+                        fs::read_to_string(base.join(path))
+                            .map_err(|_| "cannot read storage object CA".to_owned())?,
+                    );
+                }
                 config.max_object_bytes = *max_object_bytes;
                 config.multipart_threshold = *multipart_threshold as usize;
                 config.part_size = *part_size as usize;
@@ -610,6 +623,7 @@ mod tests {
                 access_key_secret: "s3-access".into(),
                 secret_key_secret: "s3-secret".into(),
                 session_token_secret: None,
+                extra_ca_cert: None,
                 allow_insecure_http: true,
                 max_object_bytes: DEFAULT_MAX_OBJECT_BYTES,
                 multipart_threshold: DEFAULT_MULTIPART_THRESHOLD,
@@ -653,6 +667,7 @@ mod tests {
             access_key_secret: "s3-access".into(),
             secret_key_secret: "s3-secret".into(),
             session_token_secret: None,
+            extra_ca_cert: None,
             allow_insecure_http: false,
             max_object_bytes: DEFAULT_MAX_OBJECT_BYTES,
             multipart_threshold: DEFAULT_MULTIPART_THRESHOLD,

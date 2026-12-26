@@ -24,6 +24,12 @@ impl Cursor {
             }),
             &mut text,
         );
+        if record.range_shards > 1 || record.require_empty {
+            text.push_str(&format!(
+                ":ranges-v1:{}:{}",
+                record.range_shards, record.require_empty
+            ));
+        }
         Self {
             run_id: format!("sync-{}", record.runtime.snapshot_id),
             plan_digest: sha256_hex(&text),
@@ -97,6 +103,7 @@ pub(crate) async fn verify_sync_order(
         .ok_or_else(stale)?;
     let record = decode_record((stored.value, Some(stored.revision))).map_err(|_| stale())?;
     let state = &record.runtime;
+    let slot = ranges::slot(&record, job_id).ok_or_else(stale)?;
     let step = state.active_step.ok_or_else(stale)?;
     let cursor = state.checkpoint.as_ref().ok_or_else(stale)?;
     let expected = Cursor::new(&record);
@@ -112,8 +119,7 @@ pub(crate) async fn verify_sync_order(
             .worker_id
             .as_deref()
             .is_some_and(|pinned| pinned != worker)
-        || state.active_job_id.as_deref() != Some(job_id)
-        || job_id_for(&record, state.attempt, step) != job_id
+        || state.active_job_id != Some(job_id_for(&record, state.attempt, step))
         || state.snapshot_id != format!("{id}-g{}", state.generation)
         || cursor.run_id != expected.run_id
         || cursor.plan_digest != expected.plan_digest
@@ -137,7 +143,7 @@ pub(crate) async fn verify_sync_order(
         if state.pending.is_some()
             || cursor.pending_output
             || run.operation != "snapshot"
-            || run.input != json!({"snapshotId": state.snapshot_id})
+            || run.input != ranges::input(&record, step, slot)
         {
             return Err(stale());
         }
@@ -152,7 +158,7 @@ pub(crate) async fn verify_sync_order(
     if step != expected_step
         || !cursor.pending_output
         || run.operation != operation
-        || run.input != json!({"batch": pending.handle})
+        || run.input != sink_input(&record, pending)
     {
         return Err(stale());
     }
@@ -202,6 +208,15 @@ pub(super) fn complete(
     let mut next = record.clone();
     let commit = if step.is_source() {
         let snapshot = &result["snapshot"];
+        if step == ActiveStep::SourceBase
+            && next.range_shards > 1
+            && !next
+                .ranges
+                .as_ref()
+                .is_some_and(|progress| progress.matches_merge(snapshot))
+        {
+            return Err("range_merge_mismatch".into());
+        }
         if next.runtime.pending.is_some()
             || snapshot["snapshotId"] != next.runtime.snapshot_id
             || snapshot["table"].as_str() != next.table.as_deref()

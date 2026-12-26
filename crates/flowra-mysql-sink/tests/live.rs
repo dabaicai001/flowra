@@ -162,6 +162,283 @@ fn assert_output(value: &Json) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires scripts/test_p05_mysql_sink.py real services"]
+async fn live_07_range_barrier_replays_full_window_and_enforces_empty_target() {
+    use serde_json::json;
+    let planner = source().await;
+    let merger = source().await;
+    let sink = sink().await;
+    let mut writer = writer_pool(&planner).get_conn().await.unwrap();
+    let mut target = build_mysql_pool(sink.profile(), 2)
+        .unwrap()
+        .get_conn()
+        .await
+        .unwrap();
+    for conn in [&mut writer, &mut target] {
+        fresh(
+            conn,
+            "CREATE TABLE split_keys(id BIGINT PRIMARY KEY,v INT NOT NULL) ENGINE=InnoDB",
+        )
+        .await;
+    }
+    fresh(
+        &mut writer,
+        "INSERT INTO split_keys VALUES(-20,1),(-10,2),(0,3),(10,4),(20,5),(30,6),(40,7),(50,8)",
+    )
+    .await;
+    let limits = Limits {
+        binlog_batch_changes: 1,
+        binlog_batch_bytes: 1,
+        ..Limits::default()
+    };
+    let table = "split_keys";
+    let id = "p07-split";
+    let plan = planner
+        .range_snapshot(
+            table,
+            id,
+            &json!({"version":1,"stage":"plan","count":4}),
+            &limits,
+        )
+        .await
+        .unwrap()["snapshot"]["plan"]
+        .clone();
+    assert_eq!(plan["cuts"], json!(["0", "20", "40"]));
+    let mut parts = Vec::new();
+    for index in 0..4 {
+        let read = json!({"version":1,"stage":"read","index":index,"plan":plan});
+        let worker = source().await;
+        let result = worker
+            .range_snapshot(table, id, &read, &limits)
+            .await
+            .unwrap();
+        let part = result["snapshot"]["part"].as_str().unwrap();
+        assert!(planner.store().get_handle(part).await.is_err());
+        assert!(sink.apply(part, SchemaPolicy::Block).await.is_err());
+        parts.push(part.to_owned());
+        if index == 0 {
+            fresh(
+                &mut writer,
+                "UPDATE split_keys SET id=99, v=11 WHERE id=-20",
+            )
+            .await;
+            fresh(&mut writer, "INSERT INTO split_keys VALUES(-11,22)").await;
+            fresh(&mut writer, "DELETE FROM split_keys WHERE id=10").await;
+            fresh(&mut writer, "UPDATE split_keys SET id=-100 WHERE id=20").await;
+        }
+        if index == 1 {
+            fresh(&mut writer, "UPDATE split_keys SET v=33 WHERE id=0").await;
+            fresh(&mut writer, "DELETE FROM split_keys WHERE id=-10").await;
+        }
+    }
+    let merge = json!({"version":1,"stage":"merge","plan":plan,"parts":parts});
+    let mut duplicate = merge.clone();
+    duplicate["parts"][1] = duplicate["parts"][0].clone();
+    assert_eq!(
+        merger
+            .range_snapshot(table, id, &duplicate, &limits)
+            .await
+            .unwrap_err()
+            .code,
+        "range_part_mismatch"
+    );
+    assert_eq!(
+        merger
+            .range_snapshot(table, "wrong", &merge, &limits)
+            .await
+            .unwrap_err()
+            .code,
+        "range_plan_mismatch"
+    );
+    let mut changed = merge.clone();
+    changed["plan"]["cuts"][1] = json!("18");
+    assert_eq!(
+        merger
+            .range_snapshot(table, id, &changed, &limits)
+            .await
+            .unwrap_err()
+            .code,
+        "range_plan_mismatch"
+    );
+    let mut incomplete = merge.clone();
+    incomplete["parts"].as_array_mut().unwrap().pop();
+    assert_eq!(
+        merger
+            .range_snapshot(table, id, &incomplete, &limits)
+            .await
+            .unwrap_err()
+            .code,
+        "snapshot_incomplete"
+    );
+    let result = merger
+        .range_snapshot(table, id, &merge, &limits)
+        .await
+        .unwrap();
+    let snapshot = &result["snapshot"];
+    assert_eq!(snapshot["transactions"], 6);
+    assert_eq!(snapshot["shardCount"], 4);
+    assert_eq!(snapshot["planDigest"], plan["digest"]);
+    let batch = snapshot["handle"].as_str().unwrap();
+    let fence = TargetFence {
+        sync_id: id.into(),
+        generation: 1,
+        attempt: 1,
+    };
+    let status = sink.test(Some(table)).await.unwrap();
+    assert_eq!(status["sink"]["requireEmptyVersion"], 1);
+    assert_eq!(status["sink"]["hasExistingRows"], false);
+    fresh(&mut target, "START TRANSACTION").await;
+    fresh(&mut target, "INSERT INTO split_keys VALUES (222,444)").await;
+    let (guarded, _) = tokio::join!(
+        sink.apply_guarded(batch, SchemaPolicy::Block, None, Some(&fence), true),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            fresh(&mut target, "COMMIT").await;
+        },
+    );
+    assert_eq!(guarded.unwrap_err().code, "target_not_empty");
+    assert_eq!(
+        scalar_i64(&mut target, "SELECT v FROM split_keys WHERE id=222").await,
+        444
+    );
+    assert!(sink.test(Some(table)).await.unwrap()["sink"]["ledger"].is_null());
+    fresh(&mut target, "DELETE FROM split_keys WHERE id=222").await;
+    let success = sink
+        .apply_guarded(batch, SchemaPolicy::Block, None, Some(&fence), true)
+        .await
+        .unwrap();
+    assert_eq!(success["sink"]["seq"], 1);
+    let retry = sink
+        .apply_guarded(batch, SchemaPolicy::Block, None, Some(&fence), true)
+        .await
+        .unwrap();
+    assert_eq!(retry["sink"]["alreadyApplied"], true);
+    let foreign = TargetFence {
+        sync_id: "foreign".into(),
+        ..fence.clone()
+    };
+    assert_eq!(
+        sink.apply_guarded(batch, SchemaPolicy::Block, None, Some(&foreign), true)
+            .await
+            .unwrap_err()
+            .code,
+        "sink_fence_owner_mismatch"
+    );
+    let expected: Vec<(i64, i32)> = writer
+        .query("SELECT id,v FROM split_keys ORDER BY id")
+        .await
+        .unwrap();
+    let actual: Vec<(i64, i32)> = target
+        .query("SELECT id,v FROM split_keys ORDER BY id")
+        .await
+        .unwrap();
+    assert_eq!(actual, expected);
+    fresh(&mut writer, "UPDATE split_keys SET id=777 WHERE id=-100").await;
+    let delta = planner
+        .snapshot(table, id, Some(batch), &limits)
+        .await
+        .unwrap();
+    assert_eq!(delta.handle.changes, 1);
+    assert_eq!(
+        sink.apply_guarded(
+            &delta.handle.handle,
+            SchemaPolicy::Block,
+            None,
+            Some(&fence),
+            true
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "guarded_base_required"
+    );
+    let next = TargetFence {
+        attempt: 2,
+        ..fence
+    };
+    sink.apply_with_fence(&delta.handle.handle, SchemaPolicy::Block, None, Some(&next))
+        .await
+        .unwrap();
+    let expected: Vec<(i64, i32)> = writer
+        .query("SELECT id,v FROM split_keys ORDER BY id")
+        .await
+        .unwrap();
+    let actual: Vec<(i64, i32)> = target
+        .query("SELECT id,v FROM split_keys ORDER BY id")
+        .await
+        .unwrap();
+    assert_eq!(actual, expected);
+    fresh(&mut writer, "TRUNCATE TABLE split_keys").await;
+    assert_eq!(
+        merger
+            .range_snapshot(table, id, &merge, &limits)
+            .await
+            .unwrap_err()
+            .code,
+        "range_ddl_detected"
+    );
+    assert_eq!(
+        planner
+            .snapshot(table, id, Some(&delta.handle.handle), &limits)
+            .await
+            .expect_err("TRUNCATE must not produce an empty successful delta")
+            .code,
+        "schema_changed"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/test_p05_mysql_sink.py real services"]
+async fn live_06_update_across_primary_key_ranges_removes_old_key() {
+    let source = source().await;
+    let sink = sink().await;
+    let mut writer = writer_pool(&source).get_conn().await.unwrap();
+    let mut target = build_mysql_pool(sink.profile(), 2)
+        .unwrap()
+        .get_conn()
+        .await
+        .unwrap();
+    for conn in [&mut writer, &mut target] {
+        fresh(
+            conn,
+            "CREATE TABLE move_keys(id BIGINT PRIMARY KEY,v INT NOT NULL) ENGINE=InnoDB",
+        )
+        .await;
+    }
+    fresh(&mut writer, "INSERT INTO move_keys VALUES(-1,11),(2,22)").await;
+    let limits = Limits {
+        shard_rows: 1,
+        ..Limits::default()
+    };
+    let baseline = source
+        .snapshot("move_keys", "move", Some("start"), &limits)
+        .await
+        .unwrap();
+    sink.apply(&baseline.handle.handle, SchemaPolicy::Block)
+        .await
+        .unwrap();
+    fresh(&mut writer, "START TRANSACTION").await;
+    fresh(&mut writer, "UPDATE move_keys SET id=99, v=33 WHERE id=-1").await;
+    fresh(&mut writer, "UPDATE move_keys SET id=-2 WHERE id=2").await;
+    fresh(&mut writer, "INSERT INTO move_keys VALUES(2,44)").await;
+    fresh(&mut writer, "COMMIT").await;
+    let delta = source
+        .snapshot("move_keys", "move", Some(&baseline.handle.handle), &limits)
+        .await
+        .unwrap();
+    let result = sink
+        .apply(&delta.handle.handle, SchemaPolicy::Block)
+        .await
+        .unwrap();
+    assert_eq!(result["sink"]["seq"], 2);
+    let actual: Vec<(i64, i32)> = target
+        .query("SELECT id,v FROM move_keys ORDER BY id")
+        .await
+        .unwrap();
+    assert_eq!(actual, vec![(-2, 22), (2, 44), (99, 33)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p05_mysql_sink.py real services"]
 async fn live_01_apply_base_incremental_idempotency_and_order_checks() {
     let source = source().await;
     let sink = sink().await;

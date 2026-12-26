@@ -28,6 +28,7 @@ pub mod mysql;
 pub mod object;
 pub mod records;
 pub mod s3;
+pub mod transfer;
 
 pub use cache::{CacheConfig, CachedObjectStore};
 pub use error::StoreError;

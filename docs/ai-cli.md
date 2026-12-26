@@ -1,5 +1,18 @@
 # AI 对 Flowra 全部功能的查看与操作
 
+## P07、P08 覆盖清单
+
+通过 `capabilities describe` 和既有身份查询下列操作。Studio 与 CLI 共用管理接口、授权、修订冲突检查和审计。
+
+| 入口 | 字段与核对方法 |
+| --- | --- |
+| 多表向导与整库发现 | `syncs.save` 传 `tables`、`rangeShards`、`autoIncludeTables`、`scheduling`。整库传 `["*"]`，执行 `syncs.test` 后等待 `group.discovering=false`。检查 `checks.source.error`，拒绝截断结果。再次测试成员，读取 `members[].wizard`，按 `expectedRevision` 确认映射后启动。 |
+| 群组和成员进度 | `resources list sync` 返回父项，`resources get sync ID` 或 `syncs.diagnose` 查看 `group.tables`、`members` 和成员的 `progress.ranges`、`progress.checkpoint`。通过 `resources get job ID` 核对分片作业分配。 |
+| 操作和恢复 | 对父项调用 `syncs.start/pause/resume`。自动新增表只允许空目标和匹配映射。先修正结构或权限再恢复，禁止删除已有数据来绕过保护。校准针对单个成员，仍需预览与确认，待确认输出先重试。 |
+| Worker 和管理服务 | 在对应 Worker 调用 `process.health` 检查 `transfer` 的命中、在途字节和背压。版本响应 `server.api` 提供并发、队满、时限与控制器指标。网络超时后先按原请求核对状态。 |
+
+见 [Docker CLI 验证](../scripts/p07_scenarios.py)、[浏览器验证](../studio-e2e/p06.mjs) 与 [P08 时限回归](p08-deadlines.md)。
+
 [P01a](p01.md) 增加 `plugin.native` 可读项与动作映射（合计 63/40）。用 `resources get plugin` 查权限、版本与摘要，`jobs.validate` 试算，`jobs.submit` 提交，`runs status` 或 `resources get job` 查看分页记录、目标结果或拒绝原因。沿用原有身份、权限和审计。Worker 私有授权由部署方设置，不能通过插件包或作业自授权。
 
 [排期](development-plan.md) · [架构](architecture.md) · [插件契约](plugins.md) · [Studio](studio.md)

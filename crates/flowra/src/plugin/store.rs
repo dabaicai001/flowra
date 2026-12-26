@@ -57,6 +57,7 @@ pub(crate) struct PluginStore {
     shared: Option<Arc<SharedBackend>>,
     production: bool,
     native_policy: Option<PathBuf>,
+    transfer: Option<(PathBuf, flowra_security::Mode)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +160,7 @@ impl PluginStore {
             shared: None,
             production: false,
             native_policy: None,
+            transfer: None,
         })
     }
 
@@ -177,6 +179,7 @@ impl PluginStore {
             shared: Some(shared),
             production: false,
             native_policy: None,
+            transfer: None,
         })
     }
 
@@ -269,6 +272,10 @@ impl PluginStore {
 
     pub fn set_native_policy(&mut self, path: PathBuf) {
         self.native_policy = Some(path);
+    }
+
+    pub fn set_transfer(&mut self, path: PathBuf, mode: flowra_security::Mode) {
+        self.transfer = Some((path, mode));
     }
 
     fn native_grant(&self, record: &PluginRecord) -> Result<super::native::Grant, PluginError> {
@@ -988,7 +995,8 @@ impl PluginStore {
         }
         if format == ArtifactFormat::Native {
             super::native::validate_read(&request.operation, &request.input)?;
-            let grant = self.native_grant(&record)?;
+            let mut grant = self.native_grant(&record)?;
+            grant.transfer = self.transfer.clone();
             if self.production && (assignment.is_none() || self.shared.is_none()) {
                 return Err(PluginError::new("shared_storage_required"));
             }

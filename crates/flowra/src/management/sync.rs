@@ -19,6 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod checkpoint;
+mod discovery;
+mod ranges;
 pub(crate) use checkpoint::verify_sync_order;
 
 const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
@@ -30,6 +32,9 @@ const MAX_SYNC_ID_LEN: usize = 32;
 const MAX_GROUP_TABLES: usize = 32;
 const MAX_GROUP_SYNC_ID_LEN: usize = 27;
 const DISCOVER_ALL_TABLES: &str = "*";
+fn one_shard() -> u8 {
+    1
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -422,6 +427,14 @@ struct SyncRecord {
     /// Group parent: tables to synchronize as independent per-table children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group_tables: Option<Vec<String>>,
+    #[serde(default)]
+    auto_include_tables: bool,
+    #[serde(default = "one_shard")]
+    range_shards: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ranges: Option<ranges::Progress>,
+    #[serde(default)]
+    require_empty: bool,
     /// Child unit: parent group id. Children are hidden from `syncs.list` but
     /// remain real single-table syncs with their own checkpoints and ledgers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -457,6 +470,10 @@ impl SyncRecord {
             history: Vec::new(),
             history_seq: 0,
             group_tables: None,
+            auto_include_tables: false,
+            range_shards: 1,
+            ranges: None,
+            require_empty: false,
             group_parent: None,
             auto_placement: false,
         };
@@ -510,6 +527,25 @@ fn load_all(store: &Store) -> Result<Vec<SyncRecord>, &'static str> {
 
 fn store_record(store: &Store, record: &SyncRecord) -> Result<(), &'static str> {
     store_transition(store, record, None)
+}
+
+fn store_group(
+    store: &Store,
+    parent: &SyncRecord,
+    children: &[SyncRecord],
+) -> Result<(), &'static str> {
+    let records = std::iter::once(parent)
+        .chain(children)
+        .map(|record| {
+            serde_json::to_value(record)
+                .map(|value| (value, record.storage_revision.get()))
+                .map_err(|_| "sync_encode_error")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    parent
+        .storage_revision
+        .set(store.save_sync_group(&records)?);
+    Ok(())
 }
 
 fn store_transition(
@@ -1203,6 +1239,7 @@ fn progress_view(record: &SyncRecord) -> Value {
         "phase": phase_of(record),
         "checkpoint": run.checkpoint,
         "activeStep": run.active_step,
+        "ranges": record.ranges,
         "activeJobId": run.active_job_id,
         "generation": run.generation,
         "base": {
@@ -1786,6 +1823,10 @@ struct SaveInput {
     #[serde(default)]
     tables: Option<Vec<String>>,
     #[serde(default)]
+    auto_include_tables: Option<bool>,
+    #[serde(default)]
+    range_shards: Option<u8>,
+    #[serde(default)]
     mode: Option<SyncMode>,
     #[serde(default)]
     mapping: Option<MappingInput>,
@@ -2020,6 +2061,18 @@ fn save_group(
     let old_conn = connection_key(&record);
     let old_scope = scope_key(&record);
     let existed = record.revision > 0;
+    if let Some(count) = params.range_shards {
+        if !(1..=16).contains(&count) {
+            return Err(invalid("invalid_range_shards", "/rangeShards"));
+        }
+        record.range_shards = count;
+    }
+    if let Some(enabled) = params.auto_include_tables {
+        if enabled && !record.auto_include_tables && tables != [DISCOVER_ALL_TABLES] {
+            return Err(invalid("wildcard_required", "/autoIncludeTables"));
+        }
+        record.auto_include_tables = enabled;
+    }
     if let Some(name) = params.name {
         let trimmed = name.trim();
         if trimmed.is_empty() || trimmed.chars().count() > 120 {
@@ -2068,22 +2121,21 @@ fn save_group(
         record.mapping.confirmed = confirmed;
     }
     record.group_tables = Some(tables.clone());
+    if record.auto_include_tables && !record.mode.includes_incremental() {
+        return Err(invalid("incremental_required", "/autoIncludeTables"));
+    }
     record.group_parent = None;
     record.auto_placement = true;
     record.table = None;
     record.worker_id = None;
 
-    // Persist children first. Their deterministic IDs and CAS revision make
-    // a crash during save retryable: the parent revision only advances once
-    // every child definition is durable.
+    let mut children = Vec::with_capacity(tables.len());
     let wildcard = tables.len() == 1 && tables[0] == DISCOVER_ALL_TABLES;
     if !wildcard {
         for (index, table) in tables.iter().enumerate() {
             let child_id = group_child_id(&record.id, index);
-            let existing_child = load_record(store, &child_id)
-                .map_err(|_| store_error())?
-                .filter(|child| child.group_parent.as_deref() == Some(record.id.as_str()));
-            if let Some(old) = load_record(store, &child_id).map_err(|_| store_error())?
+            let existing_child = load_record(store, &child_id).map_err(|_| store_error())?;
+            if let Some(old) = &existing_child
                 && old.group_parent.as_deref() != Some(record.id.as_str())
             {
                 return Err(ApiError::conflict("sync_child_id_conflict")
@@ -2098,6 +2150,7 @@ fn save_group(
             }
             let mut child = SyncRecord::new(&child_id, identity, now);
             child.group_parent = Some(record.id.clone());
+            child.range_shards = record.range_shards;
             child.auto_placement = true;
             child.worker_id = None;
             child.name = format!("{} · {table}", record.name);
@@ -2145,7 +2198,7 @@ fn save_group(
                 Some(format!("群组成员配置修订 {}", child.revision)),
                 None,
             );
-            store_record(store, &child).map_err(|_| store_error())?;
+            children.push(child);
         }
     }
     record.revision = if existed {
@@ -2164,7 +2217,7 @@ fn save_group(
         )),
         None,
     );
-    store_record(store, &record).map_err(|_| store_error())?;
+    store_group(store, &record, &children).map_err(|_| store_error())?;
     runtime.wake_sync_controller();
     attach_group_value(runtime, store, &record)
 }
@@ -2194,6 +2247,9 @@ pub(crate) fn save(
             .is_some_and(|record| record.group_tables.is_some())
     {
         return save_group(runtime, store, identity, params, existing, now);
+    }
+    if params.range_shards.is_some() || params.auto_include_tables.is_some() {
+        return Err(invalid("group_required", "/tables"));
     }
     let mut record = match existing {
         Some(record) => {
@@ -2318,6 +2374,14 @@ fn check_plugin(
     if !record.enabled {
         return Err(ApiError::invalid("plugin_disabled").path(path));
     }
+    if endpoint
+        .plugin
+        .digest
+        .as_ref()
+        .is_some_and(|digest| digest != &record.artifact.digest)
+    {
+        return Err(ApiError::conflict("artifact_mismatch").path(path));
+    }
     let valid = if source {
         record.manifest.process_source() || record.manifest.native_source()
     } else {
@@ -2408,7 +2472,7 @@ fn submit_run(
             .runtime
             .checkpoint
             .as_ref()
-            .filter(|_| record.runtime.active_job_id.as_deref() == Some(submit_id))
+            .filter(|_| ranges::slot(record, submit_id).is_some())
             .map(|_| record.id.clone()),
     };
     let response = runtime.execute(Command::Submit(submit))?;
@@ -2593,6 +2657,13 @@ pub(crate) fn test_connections(
         let Ok(Some(mut latest)) = load_record(store, &params.sync_id) else {
             return Err(store_error());
         };
+        if latest.revision != record.revision
+            || latest.status != record.status
+            || latest.checks.generation >= record.checks.generation
+        {
+            return Err(ApiError::conflict("sync_revision_conflict"));
+        }
+        latest.mapping.confirmed = false;
         latest.checks = record.checks.clone();
         latest.updated_at_ms = record.updated_at_ms;
         record = latest;
@@ -2633,7 +2704,7 @@ fn test_group_discovery(
             &RunPayload {
                 operation: Some("discover".into()),
                 config: source_base_config(record, src.manifest.native_source()),
-                input: json!({}),
+                input: json!({"groupDiscovery": true}),
             },
         )
         .map_err(|error| plugin_error_at(error, "source"))?;
@@ -2679,6 +2750,13 @@ fn test_group_discovery(
         let Ok(Some(mut latest)) = load_record(store, &record.id) else {
             break;
         };
+        if latest.revision != record.revision
+            || latest.status != record.status
+            || latest.checks.generation >= record.checks.generation
+        {
+            return Err(ApiError::conflict("sync_revision_conflict"));
+        }
+        latest.mapping.confirmed = false;
         latest.checks = record.checks.clone();
         latest.updated_at_ms = record.updated_at_ms;
         record = latest;
@@ -2701,34 +2779,19 @@ fn resolve_group_discovery(
         return Ok(false);
     }
     let discovery_job = check.job_id.clone();
-    let discovered: Vec<String> = check
-        .result
-        .as_ref()
-        .and_then(|result| result.get("tables"))
-        .and_then(Value::as_array)
-        .map(|items| {
-            let mut names: Vec<String> = items
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|name| valid_identifier_name(name) && !is_ledger_table_name(name))
-                .map(str::to_owned)
-                .collect();
-            names.sort();
-            names.dedup();
-            names
-        })
-        .unwrap_or_default();
-    if discovered.is_empty() {
-        return Ok(false);
-    }
-    if discovered.len() > MAX_GROUP_TABLES {
-        return Err("group_too_many_tables");
-    }
+    let discovered = match discovery::catalog(check, record.auto_include_tables) {
+        Ok(names) => names,
+        Err(code) => {
+            discovery::reject(record, code, now);
+            return Ok(true);
+        }
+    };
     let mut children = Vec::with_capacity(discovered.len());
     for (index, table) in discovered.iter().enumerate() {
         let child_id = group_child_id(&record.id, index);
         if load_record(store, &child_id)?.is_some() {
-            return Err("sync_group_corrupt");
+            discovery::reject(record, "sync_child_id_conflict", now);
+            return Ok(true);
         }
         let mut child = SyncRecord::new(&child_id, &record.created_by, now);
         child.group_parent = Some(record.id.clone());
@@ -2741,7 +2804,7 @@ fn resolve_group_discovery(
         child.mode = record.mode;
         child.scheduling = record.scheduling.clone();
         child.poll_interval_ms = record.poll_interval_ms;
-        child.mapping.confirmed = record.mapping.confirmed;
+        child.range_shards = record.range_shards;
         child.revision = 1;
         child.history_push(
             now,
@@ -2751,9 +2814,8 @@ fn resolve_group_discovery(
         );
         children.push(child);
     }
-    for child in &children {
-        store_record(store, child)?;
-    }
+    record.mapping.confirmed = false;
+    record.revision = record.revision.saturating_add(1);
     record.group_tables = Some(discovered.clone());
     record.updated_at_ms = now;
     record.history_push(
@@ -2762,6 +2824,7 @@ fn resolve_group_discovery(
         Some(format!("整库发现 {} 张表", discovered.len())),
         Some(discovery_job.as_str()),
     );
+    store_group(store, record, &children)?;
     Ok(true)
 }
 
@@ -2939,6 +3002,19 @@ fn prepare_start(
         source_record.manifest.native_source(),
         target_record.manifest.native_sink(),
     )?;
+    if record.group_parent.is_some() && !native {
+        return Err(invalid("native_group_required", "/source/plugin"));
+    }
+    if record.range_shards > 1
+        && !record
+            .checks
+            .source
+            .as_ref()
+            .and_then(|c| c.result.as_ref())
+            .is_some_and(|r| r["rangeVersion"] == 1)
+    {
+        return Err(invalid("range_plan_unsupported", "/rangeShards"));
+    }
     Ok(PreparedStart {
         source_id: source.plugin.id,
         source_version: source.plugin.version,
@@ -2991,7 +3067,12 @@ fn start_group(
         return Err(ApiError::conflict("sync_already_started")
             .message("该同步已经启动过；暂停后请使用恢复。"));
     }
-    let children = load_group_children(store, &parent).map_err(|_| store_error())?;
+    let mut children = load_group_children(store, &parent).map_err(|_| store_error())?;
+    if children.is_empty() {
+        return Err(ApiError::conflict("group_discovery_required")
+            .path("/tables")
+            .message("请先完成整库发现和成员预检。"));
+    }
     let mut prepared = Vec::with_capacity(children.len());
     for child in &children {
         match child.status {
@@ -3003,11 +3084,14 @@ fn start_group(
             }
         }
     }
-    for (mut child, prepared) in children.into_iter().zip(prepared) {
+    for (child, prepared) in children.iter_mut().zip(prepared) {
         if let Some(prepared) = prepared {
-            apply_start(&mut child, &prepared, now);
-            store_record(store, &child).map_err(|_| store_error())?;
+            apply_start(child, &prepared, now);
         }
+    }
+    if let Some(first) = children.first() {
+        parent.source.clone_from(&first.source);
+        parent.target.clone_from(&first.target);
     }
     parent.status = SyncStatus::Running;
     parent.runtime = SyncRun::initial(&parent.id);
@@ -3022,7 +3106,7 @@ fn start_group(
         )),
         None,
     );
-    store_record(store, &parent).map_err(|_| store_error())?;
+    store_group(store, &parent, &children).map_err(|_| store_error())?;
     runtime.wake_sync_controller();
     attach_group_value(runtime, store, &parent)
 }
@@ -3065,12 +3149,18 @@ pub(crate) fn pause(
     let record = load_record(store, &params.sync_id)
         .map_err(|_| store_error())?
         .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
-    if record.group_tables.is_some() && record.status == SyncStatus::Running {
-        for child in load_group_children(store, &record).map_err(|_| store_error())? {
-            request_pause(store, child, true)?;
+    let group = record.group_tables.is_some();
+    request_pause(store, record, false)?;
+    if group {
+        let latest = load_record(store, &params.sync_id)
+            .map_err(|_| store_error())?
+            .ok_or_else(store_error)?;
+        for child in load_group_children(store, &latest).map_err(|_| store_error())? {
+            if child.status == SyncStatus::Running {
+                request_pause(store, child, true)?;
+            }
         }
     }
-    request_pause(store, record, false)?;
     runtime.wake_sync_controller();
     let record = load_record(store, &params.sync_id)
         .map_err(|_| store_error())?
@@ -3143,6 +3233,7 @@ fn resume_group(
 ) -> Result<Value, ApiError> {
     match parent.status {
         SyncStatus::Paused | SyncStatus::Pausing | SyncStatus::Failed => {
+            let mut changes = Vec::new();
             for mut child in load_group_children(store, &parent).map_err(|_| store_error())? {
                 match child.status {
                     SyncStatus::Failed if child.runtime.checkpoint.is_none() => {
@@ -3158,7 +3249,14 @@ fn resume_group(
                         child.runtime.next_poll_at_ms = Some(now);
                         child.updated_at_ms = now;
                         child.history_push(now, "resumed", None, None);
-                        store_record(store, &child).map_err(|_| store_error())?;
+                        changes.push(child);
+                    }
+                    SyncStatus::Draft if child.require_empty => {
+                        child.checks = Checks {
+                            generation: child.checks.generation,
+                            ..Checks::default()
+                        };
+                        changes.push(child);
                     }
                     SyncStatus::Running | SyncStatus::Completed | SyncStatus::Draft => {}
                 }
@@ -3169,7 +3267,7 @@ fn resume_group(
             parent.runtime.next_poll_at_ms = Some(now);
             parent.updated_at_ms = now;
             parent.history_push(now, "resumed", None, None);
-            store_record(store, &parent).map_err(|_| store_error())?;
+            store_group(store, &parent, &changes).map_err(|_| store_error())?;
             runtime.wake_sync_controller();
         }
         SyncStatus::Running => {}
@@ -3347,6 +3445,7 @@ pub(crate) fn calibrate(
         list
     };
     let native = record.runtime.checkpoint.is_some();
+    record.ranges = None;
     record.runtime = SyncRun {
         checkpoint: None,
         generation: next_generation,
@@ -3462,11 +3561,19 @@ fn build_source_submit(
     let payload = RunPayload {
         operation: Some("snapshot".into()),
         config,
-        input: json!({"snapshotId": record.runtime.snapshot_id}),
+        input: ranges::input(record, step, 0),
     };
     runtime
         .prepare_run(&source.plugin.id, &source.plugin.version, &payload)
         .map_err(|error| plugin_error_at(error, "source"))
+}
+
+fn sink_input(record: &SyncRecord, pending: &PendingBatch) -> Value {
+    let mut input = json!({"batch": pending.handle});
+    if record.require_empty && pending.kind == BatchKind::Base {
+        input["requireEmpty"] = json!(true);
+    }
+    input
 }
 
 fn build_sink_submit(
@@ -3485,7 +3592,7 @@ fn build_sink_submit(
     let payload = RunPayload {
         operation: Some(operation.into()),
         config: target_config(record),
-        input: json!({"batch": pending.handle}),
+        input: sink_input(record, pending),
     };
     runtime
         .prepare_run(&target.plugin.id, &target.plugin.version, &payload)
@@ -3587,7 +3694,7 @@ fn submit_next(
     record.updated_at_ms = now;
     record.history_push(now, "job_submitted", None, Some(&job_id));
     store_record(store, record).map_err(|_| store_error())?;
-    match submit_run(runtime, record, &job_id, run) {
+    match ranges::dispatch(runtime, record, &job_id, run) {
         Ok(_) => Ok(()),
         Err(reason) => {
             let error = SyncError {
@@ -3879,7 +3986,32 @@ fn tick_running(
     }
     let mut dirty = false;
     let mut checkpoint_write = None;
-    if let Some(active_step) = record.runtime.active_step
+    if record.runtime.active_step == Some(ActiveStep::SourceBase)
+        && record
+            .ranges
+            .as_ref()
+            .is_some_and(ranges::Progress::reading)
+        && let Some(base) = record.runtime.active_job_id.clone()
+    {
+        dirty = match ranges::poll(runtime, record, &base, now) {
+            Ok(changed) => changed,
+            Err(code) => {
+                fail_record(
+                    record,
+                    SyncError {
+                        code,
+                        path: Some("/rangeShards".into()),
+                        message: Some("分片读取失败，尚未提交目标。".into()),
+                        job_id: Some(base),
+                        step: Some("srcbase".into()),
+                        at_ms: now,
+                    },
+                    now,
+                );
+                true
+            }
+        };
+    } else if let Some(active_step) = record.runtime.active_step
         && let Some(job_id) = record.runtime.active_job_id.clone()
     {
         let event = runtime
@@ -3901,7 +4033,19 @@ fn tick_running(
                     let result = event.get("result").cloned().unwrap_or(Value::Null);
                     record.runtime.active_job_id = None;
                     record.runtime.active_step = None;
-                    let outcome = if record.runtime.checkpoint.is_some() {
+                    let outcome = if record.range_shards > 1
+                        && active_step == ActiveStep::SourceBase
+                        && record.ranges.is_none()
+                    {
+                        ranges::accept_plan(record, &result).map_err(|code| SyncError {
+                            code,
+                            path: Some("/rangeShards".into()),
+                            message: Some("源端分片计划无效。".into()),
+                            job_id: Some(job_id.clone()),
+                            step: Some("srcbase".into()),
+                            at_ms: now,
+                        })
+                    } else if record.runtime.checkpoint.is_some() {
                         checkpoint::complete(store, record, active_step, &result, now)
                             .map(|commit| checkpoint_write = Some(commit.mutation))
                             .map_err(|code| SyncError {
@@ -4003,6 +4147,11 @@ fn tick_group(store: &Store, record: &mut SyncRecord, now: u64) -> bool {
     let Ok(children) = load_group_children(store, record) else {
         return false;
     };
+    if record.status == SyncStatus::Pausing {
+        for child in children.iter().filter(|c| c.status == SyncStatus::Running) {
+            let _ = request_pause(store, child.clone(), true);
+        }
+    }
     if let Some(failed) = children
         .iter()
         .find(|child| child.status == SyncStatus::Failed)
@@ -4075,32 +4224,60 @@ pub(crate) fn tick_until(
     }
     let records = load_all(store)?;
     let now = unix_ms();
+    let mut failed = false;
     for mut record in records {
         if stop.load(Ordering::Acquire) {
             break;
         }
         let changed = if record.group_tables.is_some() {
-            if record.status == SyncStatus::Draft {
+            if record.status == SyncStatus::Failed {
+                // A failed group drains the remaining members at their own
+                // safe boundaries. Retry on the next tick after CAS conflicts.
+                for child in load_group_children(store, &record)? {
+                    if child.status == SyncStatus::Running {
+                        failed |= request_pause(store, child, true).is_err();
+                    }
+                }
+                false
+            } else if record.status == SyncStatus::Draft {
                 let polled = tick_checks(runtime, &mut record, now);
-                let resolved = resolve_group_discovery(store, &mut record, now).unwrap_or(false);
-                polled || resolved
+                match resolve_group_discovery(store, &mut record, now) {
+                    Ok(true) => record
+                        .checks
+                        .source
+                        .as_ref()
+                        .is_some_and(|c| c.state == CheckStatus::Error),
+                    Ok(false) => polled,
+                    Err(_) => {
+                        failed = true;
+                        continue;
+                    }
+                }
+            } else if tick_group(store, &mut record, now) {
+                true
             } else {
-                tick_group(store, &mut record, now)
+                if record.auto_include_tables && record.status == SyncStatus::Running {
+                    failed |= discovery::refresh(runtime, store, &mut record, now).is_err();
+                }
+                false
             }
         } else {
             match record.status {
                 SyncStatus::Draft => tick_checks(runtime, &mut record, now),
                 // tick_running persists its own transitions.
                 SyncStatus::Running | SyncStatus::Pausing => {
-                    let _ = tick_running(runtime, store, &mut record, now);
+                    failed |= tick_running(runtime, store, &mut record, now).is_err();
                     false
                 }
                 _ => false,
             }
         };
         if changed {
-            let _ = store_record(store, &record);
+            failed |= store_record(store, &record).is_err();
         }
+    }
+    if failed {
+        return Err("sync_tick_conflict_or_storage_failure");
     }
     Ok(())
 }
@@ -4929,6 +5106,94 @@ mod tests {
             parent.runtime.last_error.as_ref().unwrap().code,
             "worker_lost"
         );
+    }
+
+    #[test]
+    fn group_policy_requires_explicit_opt_in_and_bounded_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("groups.sqlite")).unwrap();
+        let runtime = test_runtime();
+        let mut input = json!({
+            "syncId":"g","tables":["orders"],"rangeShards":17,
+            "source":{"plugin":{"id":"org.example.src","version":"1.0.0"},"config":{}},
+            "target":{"plugin":{"id":"org.example.dst","version":"1.0.0"},"config":{}}
+        });
+        let perform = |v: &Value| save(&runtime, &store, "admin", v);
+        assert_eq!(perform(&input).unwrap_err().code, "invalid_range_shards");
+        input["rangeShards"] = json!(4);
+        input["autoIncludeTables"] = json!(true);
+        assert_eq!(perform(&input).unwrap_err().code, "wildcard_required");
+        input["tables"] = json!(["*"]);
+        input["mode"] = json!("snapshot_only");
+        assert_eq!(perform(&input).unwrap_err().code, "incremental_required");
+        input["mode"] = json!("full_and_incremental");
+        let saved = perform(&input).unwrap();
+        assert_eq!(saved["autoIncludeTables"], true);
+        assert_eq!(saved["rangeShards"], 4);
+        let mut parent = load_record(&store, "g").unwrap().unwrap();
+        parent.checks.source = Some(CheckState {
+            state: CheckStatus::Ok,
+            job_id: "probe".into(),
+            wait_reason: None,
+            checked_at_ms: Some(1),
+            result: Some(json!({"tables":["one"]})),
+            error: None,
+        });
+        resolve_group_discovery(&store, &mut parent, 2).unwrap();
+        let check = parent.checks.source.as_mut().unwrap();
+        assert_eq!(
+            check.error.take().unwrap().code,
+            "group_discovery_unsupported"
+        );
+        check.state = CheckStatus::Ok;
+        check.result = Some(json!({"groupVersion":1,"tables":["one","two"]}));
+        resolve_group_discovery(&store, &mut parent, 3).unwrap();
+        let restored = load_record(&store, "g").unwrap().unwrap();
+        assert_eq!(restored.group_tables.as_ref().unwrap(), &["one", "two"]);
+        assert!(
+            load_group_children(&store, &restored)
+                .unwrap()
+                .iter()
+                .all(|c| c.range_shards == 4 && !c.mapping.confirmed)
+        );
+    }
+
+    #[test]
+    fn wildcard_group_never_starts_without_a_complete_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("partial.sqlite")).unwrap();
+        let runtime = test_runtime();
+        let mut parent = SyncRecord::new("partial", "admin", 1);
+        parent.group_tables = Some(vec!["*".into()]);
+        store_record(&store, &parent).unwrap();
+        assert!(start_group(&runtime, &store, parent.clone(), 2).is_err());
+        for (result, code) in [
+            (
+                json!({"tables":["orders"],"next":"orders"}),
+                "group_discovery_incomplete",
+            ),
+            (json!({"tables":[]}), "group_no_tables"),
+            (json!({"tables":["orders",42]}), "group_invalid_catalog"),
+            (
+                json!({"tables":(0..33).map(|i|format!("t{i}")).collect::<Vec<_>>()}),
+                "group_too_many_tables",
+            ),
+        ] {
+            parent.checks.source = Some(CheckState {
+                state: CheckStatus::Ok,
+                job_id: "probe".into(),
+                wait_reason: None,
+                checked_at_ms: Some(2),
+                result: Some(result),
+                error: None,
+            });
+            assert!(resolve_group_discovery(&store, &mut parent, 3).unwrap());
+            let check = parent.checks.source.as_ref().unwrap();
+            assert_eq!(check.state, CheckStatus::Error);
+            assert_eq!(check.error.as_ref().unwrap().code, code);
+            assert!(load_group_children(&store, &parent).unwrap().is_empty());
+            assert!(load_record(&store, "partial.t0").unwrap().is_none());
+        }
     }
 
     #[test]
