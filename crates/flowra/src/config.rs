@@ -25,6 +25,8 @@ pub(crate) struct Config {
     #[serde(default, deserialize_with = "explicit_value")]
     pub max_pending: Option<usize>,
     #[serde(default, deserialize_with = "explicit_value")]
+    pub coordinator_lease_ms: Option<u64>,
+    #[serde(default, deserialize_with = "explicit_value")]
     pub control: Option<Settings>,
     #[serde(default, deserialize_with = "explicit_value")]
     pub management: Option<crate::management::Settings>,
@@ -65,6 +67,7 @@ impl Config {
                 .into(),
                 mode: Mode::default(),
                 max_pending: None,
+                coordinator_lease_ms: None,
                 control: None,
                 management: None,
                 storage: None,
@@ -84,6 +87,17 @@ impl Config {
         }
         if let Some(management) = &config.management {
             management.validate(config.mode)?;
+        }
+        if let Some(ms) = config.coordinator_lease_ms
+            && (role != Role::Coordinator
+                || !(6000..=15000).contains(&ms)
+                || !config.storage.as_ref().is_some_and(|s| {
+                    s.metadata.backend == crate::storage::MetadataBackend::Postgres
+                }))
+        {
+            return Err(
+                "coordinator_lease_ms requires PostgreSQL Coordinator and 6000..=15000".into(),
+            );
         }
         match role {
             Role::Coordinator => {

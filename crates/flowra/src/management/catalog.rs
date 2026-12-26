@@ -136,12 +136,12 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "process.health",
         title: "读取进程健康",
-        description: "返回当前进程的配置摘要、租约或在线 Worker 以及本地作业队列快照。",
+        description: "返回进程健康、租约或在线 Worker 与作业队列。PostgreSQL 主协调者提供 leadership 代次和租期。",
         mutating: false,
         confirmation_required: false,
         dry_run: false,
         input: empty_object,
-        output: process_schema,
+        output: health_schema,
     },
     OperationSpec {
         id: "jobs.queue",
@@ -636,6 +636,20 @@ fn validate_schema() -> Value {
     })
 }
 
+fn health_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":true,
+        "properties":{"leadership":{
+            "type":"object","required":["role","epoch","leaseMs"],
+            "properties":{
+                "role":{"const":"leader"},
+                "epoch":{"type":"integer","minimum":1},
+                "leaseMs":{"type":"integer","minimum":6000,"maximum":15000}
+            }
+        }}
+    })
+}
+
 fn process_schema() -> Value {
     json!({
         "type":"object","additionalProperties":false,
@@ -648,7 +662,7 @@ fn process_schema() -> Value {
             "version":{"type":"string"},
             "pid":{"type":"integer"},
             "config":{"type":"object","description":"脱敏配置摘要；不包含令牌。"},
-            "health":{"type":"object","additionalProperties":true,"description":"等价于进程 health 事件的相关字段。"}
+            "health":health_schema()
         }
     })
 }

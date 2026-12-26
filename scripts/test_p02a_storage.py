@@ -230,7 +230,8 @@ def provision_rustfs(
         raise
 
 
-def run_suite(env: dict[str, str], secrets_to_hide: list[str]) -> int:
+def run_suite(env: dict[str, str], secrets_to_hide: list[str], *, election=False) -> int:
+    expected = 1 if election else EXPECTED_TESTS
     command = [
         "cargo",
         "test",
@@ -238,7 +239,8 @@ def run_suite(env: dict[str, str], secrets_to_hide: list[str]) -> int:
         "-p",
         "flowra-store",
         "--test",
-        "p02a_live",
+        "runtime_records_live" if election else "p02a_live",
+        *(["postgres_coordinator_takeover_fences_old_writes_and_release"] if election else []),
         "--",
         "--ignored",
         "--test-threads=1",
@@ -264,10 +266,10 @@ def run_suite(env: dict[str, str], secrets_to_hide: list[str]) -> int:
     code = process.wait()
     output = "".join(lines)
     if code == 0:
-        marker = f"test result: ok. {EXPECTED_TESTS} passed; 0 failed; 0 ignored;"
+        marker = f"test result: ok. {expected} passed; 0 failed; 0 ignored;"
         if marker not in output:
             sys.stderr.write(
-                f"\nERROR: expected exactly {EXPECTED_TESTS} live tests to pass; "
+                f"\nERROR: expected exactly {expected} live tests to pass; "
                 "refusing to report success when scenarios were skipped or added.\n"
             )
             return 1
@@ -384,7 +386,7 @@ def main() -> int:
             "on loopback disposable ports; credentials are fixture-only and redacted from output",
             flush=True,
         )
-        return run_suite(env, secrets_to_hide)
+        return run_suite(env, secrets_to_hide) or run_suite(env, secrets_to_hide, election=True)
     finally:
         if s3_process is not None:
             s3_process.terminate()

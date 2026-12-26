@@ -14,6 +14,7 @@ pub(super) async fn serve(
     assets: ServerAssets,
     state: Shared,
     dispatch: Option<Dispatch>,
+    leadership: Option<crate::leadership::Deadline>,
 ) {
     let slots = Arc::new(Semaphore::new(64));
     let assets = Arc::new(assets);
@@ -28,9 +29,10 @@ pub(super) async fn serve(
         };
         let (assets, state) = (assets.clone(), state.clone());
         let dispatcher = dispatch.clone();
+        let leader = leadership.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(reason) = handle(socket, &assets, state.clone(), dispatcher).await {
+            if let Err(reason) = handle(socket, &assets, state.clone(), dispatcher, leader).await {
                 state.lock().unwrap().last_error = Some(reason);
             }
         });
@@ -53,6 +55,7 @@ async fn handle(
     assets: &ServerAssets,
     state: Shared,
     dispatch: Option<Dispatch>,
+    leadership: Option<crate::leadership::Deadline>,
 ) -> Result<()> {
     socket.set_nodelay(true).map_err(|_| "socket_error")?;
     let deadline = Instant::now() + HANDSHAKE;
@@ -101,6 +104,9 @@ async fn handle(
             reject(&mut stream, Rejection::IncompatibleVersion),
         )
         .await;
+    }
+    if let Some(leader) = &leadership {
+        leader.check()?;
     }
     let session = identifier()?;
     let mut expires = Instant::now() + LEASE;
@@ -163,6 +169,9 @@ async fn handle(
                 seq,
             }
         };
+        if let Some(leader) = &leadership {
+            leader.check()?;
+        }
         before(expires, write(&mut stream, &reply)).await?;
     }
 }

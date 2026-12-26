@@ -66,6 +66,9 @@ impl Runtime {
                     if let Some(connection) = &self.control {
                         connection.health(self.role, &mut response);
                     }
+                    if let Some(leadership) = self.config_summary.get("leadership") {
+                        response["leadership"] = leadership.clone();
+                    }
                     return Ok(response);
                 }
                 other => dispatch.command(&other).map_err(str::to_owned)?,
@@ -107,10 +110,13 @@ impl Runtime {
             _ => json!({"event":"rejected","reason":"invalid_command"}),
         };
         drop(jobs);
-        if response["event"] == "health"
-            && let Some(connection) = &self.control
-        {
-            connection.health(self.role, &mut response);
+        if response["event"] == "health" {
+            if let Some(connection) = &self.control {
+                connection.health(self.role, &mut response);
+            }
+            if let Some(leadership) = self.config_summary.get("leadership") {
+                response["leadership"] = leadership.clone();
+            }
         }
         Ok(response)
     }

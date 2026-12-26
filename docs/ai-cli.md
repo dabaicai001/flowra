@@ -1,6 +1,6 @@
 # AI 对 Flowra 全部功能的查看与操作
 
-## P07、P08 覆盖清单
+## P07–P09 覆盖清单
 
 通过 `capabilities describe` 和既有身份查询下列操作。Studio 与 CLI 共用管理接口、授权、修订冲突检查和审计。
 
@@ -10,6 +10,7 @@
 | 群组和成员进度 | `resources list sync` 返回父项，`resources get sync ID` 或 `syncs.diagnose` 查看 `group.tables`、`members` 和成员的 `progress.ranges`、`progress.checkpoint`。通过 `resources get job ID` 核对分片作业分配。 |
 | 操作和恢复 | 对父项调用 `syncs.start/pause/resume`。自动新增表只允许空目标和匹配映射。先修正结构或权限再恢复，禁止删除已有数据来绕过保护。校准针对单个成员，仍需预览与确认，待确认输出先重试。 |
 | Worker 和管理服务 | 在对应 Worker 调用 `process.health` 检查 `transfer` 的命中、在途字节和背压。版本响应 `server.api` 提供并发、队满、时限与控制器指标。网络超时后先按原请求核对状态。 |
+| [P09 主协调者](p09.md) | 按候选配置调用 `process.health`，检查 `leadership.role/epoch/leaseMs` 和 `workers`。备用不监听，连接失败不证明其它节点持租。沿用管理员 `process.shutdown` 的预览、确认和审计流程主动让主，再核对新主代次递增、Worker 重连和待确认输出。禁止向其它候选盲重放变更。见 [CLI 故障测试](../scripts/test_p09_cluster.py)。 |
 
 见 [Docker CLI 验证](../scripts/p07_scenarios.py)、[浏览器验证](../studio-e2e/p06.mjs) 与 [P08 时限回归](p08-deadlines.md)。
 

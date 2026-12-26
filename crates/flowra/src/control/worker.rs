@@ -11,10 +11,8 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep, sleep_until};
 pub(super) struct WorkerConnection {
-    pub address: SocketAddr,
+    pub endpoints: Vec<super::Endpoint>,
     pub tls: Credentials,
-    pub server_name: String,
-    pub server_id: String,
     pub id: String,
     pub instance: String,
     pub state: Shared,
@@ -26,10 +24,8 @@ pub(super) struct WorkerConnection {
 
 pub(super) async fn connect(setup: WorkerConnection) {
     let WorkerConnection {
-        address,
+        endpoints,
         tls,
-        server_name,
-        server_id,
         id,
         instance,
         state,
@@ -39,7 +35,7 @@ pub(super) async fn connect(setup: WorkerConnection) {
         reload,
     } = setup;
     let mut backoff = 100_u64;
-    loop {
+    for endpoint in endpoints.iter().cycle() {
         if let (Some(store), Some(resources)) = (&plugins, &mut resources)
             && let Ok(store) = store.lock()
             && let Ok(artifacts) = store.advertised_artifacts()
@@ -48,10 +44,10 @@ pub(super) async fn connect(setup: WorkerConnection) {
         }
         let result = session(
             SessionContext {
-                address,
+                address: endpoint.address,
                 tls: &tls,
-                server_name: &server_name,
-                server_id: &server_id,
+                server_name: &endpoint.server_name,
+                server_id: &endpoint.server_id,
                 id: &id,
                 instance: &instance,
                 state: &state,
@@ -66,7 +62,7 @@ pub(super) async fn connect(setup: WorkerConnection) {
         state.lock().unwrap().last_error = result.err();
         let jitter = getrandom::u64().unwrap_or_default() % (backoff / 2);
         sleep(Duration::from_millis(backoff + jitter)).await;
-        backoff = (backoff * 2).min(3200);
+        backoff = (backoff * 2).min(if endpoints.len() > 1 { 400 } else { 3200 });
     }
 }
 
