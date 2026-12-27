@@ -1439,15 +1439,17 @@ impl Store {
                 .map_err(|_| "sync_store_error");
         }
         let db = self.local()?;
-        let text: Option<String> = db
-            .query_row("SELECT record FROM sync_tasks WHERE id=?1", [id], |row| {
-                row.get(0)
-            })
+        let row: Option<(String, u64)> = db
+            .query_row(
+                "SELECT record, revision FROM sync_tasks WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()
             .map_err(|_| "sync_store_error")?;
-        text.map(|text| {
+        row.map(|(text, revision)| {
             serde_json::from_str(&text)
-                .map(|v| (v, None))
+                .map(|v| (v, Some(revision)))
                 .map_err(|_| "sync_store_corrupt")
         })
         .transpose()
@@ -1476,17 +1478,19 @@ impl Store {
         }
         let db = self.local()?;
         let mut statement = db
-            .prepare("SELECT record FROM sync_tasks ORDER BY updated_at_ms DESC, id")
+            .prepare("SELECT record, revision FROM sync_tasks ORDER BY updated_at_ms DESC, id")
             .map_err(|_| "sync_store_error")?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+            })
             .map_err(|_| "sync_store_error")?;
         let mut records = Vec::new();
         for row in rows {
-            let text = row.map_err(|_| "sync_store_error")?;
+            let (text, revision) = row.map_err(|_| "sync_store_error")?;
             records.push((
                 serde_json::from_str(&text).map_err(|_| "sync_store_corrupt")?,
-                None,
+                Some(revision),
             ));
         }
         Ok(records)
@@ -1528,11 +1532,15 @@ impl Store {
             .local()?
             .unchecked_transaction()
             .map_err(|_| "sync_store_error")?;
-        for (record, revision) in records {
-            self.save_sync_record(record, *revision, None)?;
+        let mut parent = None;
+        for (index, (record, revision)) in records.iter().enumerate() {
+            let saved = self.save_sync_record(record, *revision, None)?;
+            if index == 0 {
+                parent = saved;
+            }
         }
         transaction.commit().map_err(|_| "sync_store_error")?;
-        Ok(None)
+        Ok(parent)
     }
 
     pub fn save_sync_record(
@@ -1568,24 +1576,32 @@ impl Store {
         }
         let db = self.local()?;
         let text = serde_json::to_string(record).map_err(|_| "sync_encode_error")?;
-        db.execute(
-            "INSERT INTO sync_tasks(id, revision, status, updated_at_ms, record)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET
-                revision=excluded.revision,
-                status=excluded.status,
-                updated_at_ms=excluded.updated_at_ms,
-                record=excluded.record",
-            params![
-                record["id"].as_str().ok_or("sync_encode_error")?,
-                record["revision"].as_i64().unwrap_or(0),
-                record["status"].as_str().unwrap_or("draft"),
-                record["updatedAtMs"].as_i64().unwrap_or(0),
-                text
-            ],
-        )
+        // The JSON revision tracks configuration edits only. Use the existing
+        // SQL column as a write counter, seeded by the value on older rows.
+        let id = record["id"].as_str().ok_or("sync_encode_error")?;
+        let status = record["status"].as_str().unwrap_or("draft");
+        let updated = record["updatedAtMs"].as_i64().unwrap_or(0);
+        let next = revision
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("sync_store_error")?;
+        let changed = match revision {
+            Some(expected) => db.execute(
+                "UPDATE sync_tasks SET revision=?2, status=?3, updated_at_ms=?4, record=?5
+                 WHERE id=?1 AND revision=?6",
+                params![id, next, status, updated, text, expected],
+            ),
+            None => db.execute(
+                "INSERT INTO sync_tasks(id, revision, status, updated_at_ms, record)
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO NOTHING",
+                params![id, next, status, updated, text],
+            ),
+        }
         .map_err(|_| "sync_store_error")?;
-        Ok(None)
+        if changed == 0 {
+            return Err(SYNC_STALE_REVISION);
+        }
+        Ok(Some(next))
     }
 }
 
@@ -1721,12 +1737,37 @@ mod tests {
     }
 
     #[test]
+    fn local_sync_upgrade_uses_legacy_revision_without_changing_the_draft() {
+        let db = store();
+        let value = json!({"id":"orders","revision":7,"pollIntervalMs":500});
+        db.local()
+            .unwrap()
+            .execute(
+                "INSERT INTO sync_tasks VALUES ('orders', 7, 'draft', 11, ?1)",
+                [value.to_string()],
+            )
+            .unwrap();
+        let (draft, version) = db.sync_record("orders").unwrap().unwrap();
+        assert_eq!(version, Some(7));
+        assert_eq!(db.save_sync_record(&draft, version, None), Ok(Some(8)));
+        assert_eq!(
+            db.save_sync_record(&draft, None, None),
+            Err(SYNC_STALE_REVISION)
+        );
+        assert_eq!(
+            db.save_sync_record(&draft, version, None),
+            Err(SYNC_STALE_REVISION)
+        );
+        assert_eq!(db.sync_records().unwrap(), vec![(value, Some(8))]);
+    }
+
+    #[test]
     fn interrupted_group_write_rolls_back_the_whole_catalog() {
         let db = store();
         let parent = json!({"id":"g","groupTables":["*"]});
-        db.save_sync_record(&parent, None, None).unwrap();
+        let revision = db.save_sync_record(&parent, None, None).unwrap();
         let writes = [
-            (json!({"id":"g","groupTables":["a","b"]}), None),
+            (json!({"id":"g","groupTables":["a","b"]}), revision),
             (json!({"id":"g.t0","table":"a"}), None),
             (json!({"table":"b"}), None),
         ];

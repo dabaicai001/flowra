@@ -4632,6 +4632,27 @@ mod tests {
     }
 
     #[test]
+    fn local_controller_snapshot_cannot_undo_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pause.sqlite");
+        let controller = Store::open(&path).unwrap();
+        let api = Store::open(&path).unwrap();
+        let mut record = SyncRecord::new("orders", "admin", 100);
+        record.status = SyncStatus::Running;
+        store_record(&controller, &record).unwrap();
+        let stale = load_all(&controller).unwrap().pop().unwrap();
+        request_pause(&api, load_record(&api, "orders").unwrap().unwrap(), false).unwrap();
+        assert_eq!(
+            store_record(&controller, &stale),
+            Err(super::super::store::SYNC_STALE_REVISION)
+        );
+        let current = load_record(&controller, "orders").unwrap().unwrap();
+        assert_eq!(current.status, SyncStatus::Pausing);
+        assert!(current.runtime.pause_requested);
+        assert_eq!(current.revision, record.revision);
+    }
+
+    #[test]
     fn pause_preserves_concurrent_checkpoint_and_stops_after_ack() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_shared(
