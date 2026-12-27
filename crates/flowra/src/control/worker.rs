@@ -2,7 +2,7 @@ use super::exchange::Network;
 use super::tls::Credentials;
 use super::wire::{Message, Rejection, VERSION, read, write};
 use super::{HANDSHAKE, LEASE, Lease, Result, Shared, before};
-use crate::dispatch::{Executor, Resources};
+use crate::dispatch::{Action, Executor, Outcome, PLUGIN, Resources};
 use crate::plugin::PluginStore;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -175,11 +175,24 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
         LEASE / 3
     };
     let mut results = vec![];
+    let mut expedite = false;
     for seq in 1..=u64::MAX {
         if reload.swap(false, Ordering::Acquire) {
             return Err("reload_requested");
         }
-        sleep_until(sent + interval).await;
+        if let Some(worker) = executor.as_mut() {
+            // Keep the ordinary idle poll and lease. A reservation, terminal
+            // receipt or task completion can advance a poll, never overlap it.
+            if !expedite {
+                let _ = tokio::time::timeout_at(sent + interval, worker.plugin_finished()).await;
+            }
+            let earliest = sent + Duration::from_millis(5);
+            if Instant::now() < earliest {
+                sleep_until(earliest).await;
+            }
+        } else {
+            sleep_until(sent + interval).await;
+        }
         sent = Instant::now();
         if sent >= expires {
             return Err("expired");
@@ -212,7 +225,17 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
             } if ack == session && n == seq => {
                 let worker = executor.as_mut().ok_or("unexpected_batch")?;
                 worker.renew(expires);
+                let reserving_plugin = orders.iter().any(|order| {
+                    matches!(&order.action, Action::Reserve { capability, .. } if capability == PLUGIN)
+                });
                 results = worker.apply_for(id, &session, orders)?;
+                expedite = reserving_plugin
+                    || results.iter().any(|receipt| {
+                        matches!(
+                            receipt.outcome,
+                            Outcome::Completed { .. } | Outcome::PluginFailed { .. }
+                        )
+                    });
                 let mut status = state.lock().unwrap();
                 let online = status.online.get_mut(id).ok_or("expired")?;
                 online.execution = Some(worker.health());

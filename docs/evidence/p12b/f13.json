@@ -1,0 +1,144 @@
+{
+  "kind": "f13",
+  "rows": 12000,
+  "pollMs": 300,
+  "windows": [
+    {
+      "rows": 1,
+      "burst": 1,
+      "latencyMs": [
+        2767.23,
+        2072.2,
+        2111.58,
+        1809.68,
+        2106.93
+      ],
+      "p50": 2106.93,
+      "p95": 2767.23,
+      "p99": 2767.23,
+      "seconds": 10.867685939010698,
+      "rowsPerSecond": 0.46,
+      "cpuMs": 190,
+      "peakKiB": 28088,
+      "effects": 5,
+      "triggerCounts": "D\t5\nI\t5",
+      "differences": 0
+    },
+    {
+      "rows": 1,
+      "burst": 1,
+      "latencyMs": [
+        1453.03,
+        2092.5,
+        2087.03,
+        1786.2,
+        2091.21
+      ],
+      "p50": 2087.03,
+      "p95": 2092.5,
+      "p99": 2092.5,
+      "seconds": 9.51003073200991,
+      "rowsPerSecond": 0.526,
+      "cpuMs": 180,
+      "peakKiB": 28148,
+      "effects": 10,
+      "triggerCounts": "D\t10\nI\t10",
+      "differences": 0
+    },
+    {
+      "rows": 1,
+      "burst": 1,
+      "latencyMs": [
+        1786.85,
+        1768.38,
+        2129.54,
+        1818.46,
+        2076.97
+      ],
+      "p50": 1818.46,
+      "p95": 2129.54,
+      "p99": 2129.54,
+      "seconds": 9.580262386996765,
+      "rowsPerSecond": 0.522,
+      "cpuMs": 180,
+      "peakKiB": 28176,
+      "effects": 15,
+      "triggerCounts": "D\t15\nI\t15",
+      "differences": 0
+    },
+    {
+      "rows": 1,
+      "burst": 1,
+      "latencyMs": [
+        1832.26,
+        1815.09,
+        2107.75,
+        2074.99,
+        2110.58
+      ],
+      "p50": 2074.99,
+      "p95": 2110.58,
+      "p99": 2110.58,
+      "seconds": 9.940730623988202,
+      "rowsPerSecond": 0.503,
+      "cpuMs": 170,
+      "peakKiB": 28196,
+      "effects": 20,
+      "triggerCounts": "D\t20\nI\t20",
+      "differences": 0
+    },
+    {
+      "rows": 10000,
+      "burst": 1,
+      "latencyMs": [
+        7690.39,
+        6972.84,
+        8023.43,
+        7274.11,
+        7613.96
+      ],
+      "p50": 7613.96,
+      "p95": 8023.43,
+      "p99": 8023.43,
+      "seconds": 37.57480392699654,
+      "rowsPerSecond": 1330.679,
+      "cpuMs": 510,
+      "peakKiB": 28232,
+      "effects": 50020,
+      "triggerCounts": "D\t50020\nI\t50020",
+      "differences": 0
+    },
+    {
+      "rows": 10000,
+      "burst": 3,
+      "latencyMs": [
+        17162.88,
+        18095.79,
+        17435.97,
+        17744.88,
+        17121.78
+      ],
+      "p50": 17435.97,
+      "p95": 18095.79,
+      "p99": 18095.79,
+      "seconds": 87.56135817899485,
+      "rowsPerSecond": 1713.084,
+      "cpuMs": 1050,
+      "peakKiB": 28296,
+      "effects": 200020,
+      "triggerCounts": "D\t200020\nI\t200020",
+      "differences": 0
+    }
+  ],
+  "rowsPerSecond": [
+    0.526,
+    0.522,
+    0.503
+  ],
+  "p99Ms": [
+    2092.5,
+    2129.54,
+    2110.58
+  ],
+  "baseline": "07140f8655a4fde3e01b26cec281a6cb7dd12e97"
+}

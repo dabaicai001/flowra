@@ -3291,7 +3291,22 @@ fn request_pause(store: &Store, mut record: SyncRecord, member: bool) -> Result<
         record.runtime.pause_requested = true;
         record.updated_at_ms = now;
         record.history_push(now, "pause_requested", None, None);
-        match store_record(store, &record) {
+        // A failed/pausing group may have resumed between the controller's
+        // scan and the child read. Resume need not rewrite running children.
+        // Fence the parent and member together on every attempt, including
+        // retries after a concurrent checkpoint.
+        let write = if member && let Some(id) = &record.group_parent {
+            let parent = load_record(store, id)
+                .map_err(|_| store_error())?
+                .ok_or_else(store_error)?;
+            if !matches!(parent.status, SyncStatus::Pausing | SyncStatus::Failed) {
+                return Ok(());
+            }
+            store_group(store, &parent, std::slice::from_ref(&record))
+        } else {
+            store_record(store, &record)
+        };
+        match write {
             Ok(()) => return Ok(()),
             Err(super::store::SYNC_STALE_REVISION) if attempt < MAX_ATTEMPTS => {
                 let latest = load_record(store, &record.id)
@@ -4659,6 +4674,36 @@ mod tests {
         assert_eq!(paused.status, SyncStatus::Paused);
         assert_eq!(paused.runtime.applied.seq, 1);
         assert!(paused.runtime.pending.is_none());
+    }
+
+    #[test]
+    fn stale_group_drain_must_not_pause_a_resumed_member() {
+        let store =
+            Store::open_shared(crate::storage::test_support::memory_backend(), None).unwrap();
+        let mut parent = draft();
+        parent.id = "fanout".into();
+        parent.group_tables = Some(vec!["orders".into()]);
+        parent.status = SyncStatus::Failed;
+        let mut member = draft();
+        member.id = "fanout.t0".into();
+        member.group_parent = Some(parent.id.clone());
+        member.table = Some("orders".into());
+        member.status = SyncStatus::Running;
+        store_group(&store, &parent, &[member]).unwrap();
+        let stale = load_record(&store, "fanout.t0").unwrap().unwrap();
+        // Resume has committed since the controller observed the failed group.
+        parent.status = SyncStatus::Running;
+        store_group(&store, &parent, &[]).unwrap();
+        request_pause(&store, stale, true).unwrap();
+        let current = load_record(&store, "fanout.t0").unwrap().unwrap();
+        assert_eq!(current.status, SyncStatus::Running);
+        assert!(!current.runtime.pause_requested);
+        parent.status = SyncStatus::Failed;
+        store_record(&store, &parent).unwrap();
+        request_pause(&store, current, true).unwrap();
+        let paused = load_record(&store, "fanout.t0").unwrap().unwrap();
+        assert_eq!(paused.status, SyncStatus::Pausing);
+        assert!(paused.runtime.pause_requested);
     }
 
     #[test]
