@@ -22,6 +22,9 @@ def gap_reason(progress):
                        "dump_1236", "dump_1094"}:
             return message
         if message.startswith("early_eof "):
+            for kind in ("budget", "partial_tx", "wrong_range"):
+                if message.startswith("early_eof " + kind + " "):
+                    return "early_eof_" + kind
             return "early_eof"
         return "unknown"
     return None

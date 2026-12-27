@@ -4,7 +4,7 @@
 //! The connector keeps a strict byte-accounting rule: every event must start
 //! exactly where the previous event ended, in the requested file/range, with
 //! a valid CRC32 checksum. Only a clean early EOF at a transaction boundary
-//! permits a single verified reopen. No partial transaction is ever exposed.
+//! permits bounded verified reopens. No partial transaction is ever exposed.
 
 use std::collections::HashMap;
 
@@ -138,6 +138,32 @@ struct TxState {
     changes: u64,
     bytes: u64,
     seq: u64,
+}
+
+// An active log can report its end to SHOW MASTER STATUS before a dump
+// observes all committed events. Bound the budget across the entire window,
+// including file rotations. Each reopen revalidates the server and catalog.
+fn reopen_delay(
+    tx: &TxState,
+    range: &Range,
+    file: &str,
+    expected: u64,
+    attempt: usize,
+) -> Result<std::time::Duration, PluginError> {
+    let reason = if tx.in_tx || tx.pending_gtid {
+        "partial_tx"
+    } else if file != range.file || expected < range.start || expected >= range.end {
+        "wrong_range"
+    } else if let Some(ms) = [25, 100, 400].get(attempt) {
+        return Ok(std::time::Duration::from_millis(*ms));
+    } else {
+        "budget"
+    };
+    Err(PluginError::detail(
+        "binlog_gap",
+        None,
+        format!("early_eof {reason} {expected} {}", range.end),
+    ))
 }
 
 fn position_error(code: &str) -> PluginError {
@@ -511,6 +537,7 @@ pub(crate) async fn replay_window(
     let mut target_reached = false;
 
     let mut unread = batch.window_bytes;
+    let mut reopens = 0;
     'ranges: for (file, range_start, range_end) in ranges {
         unread = unread.and_then(|bytes| bytes.checked_sub(range_end - range_start));
         let range = Range {
@@ -523,7 +550,6 @@ pub(crate) async fn replay_window(
             continue;
         }
         let mut stream = open_dump(pool, &range, range.start, None).await?;
-        let mut reopened = false;
         let mut expected = range.start;
         let mut current_file = range.file.clone();
         let mut tables: HashMap<u64, mysql_async::binlog::events::TableMapEvent<'static>> =
@@ -534,16 +560,11 @@ pub(crate) async fn replay_window(
                 if expected == range.end {
                     break;
                 }
-                if reopened || state.in_tx || state.pending_gtid || current_file != range.file {
-                    return Err(PluginError::detail(
-                        "binlog_gap",
-                        None,
-                        format!("early_eof {expected} {}", range.end),
-                    ));
-                }
+                let delay = reopen_delay(&state, &range, &current_file, expected, reopens)?;
                 stream.close().await.map_err(dump_error)?;
+                tokio::time::sleep(delay).await;
                 stream = open_dump(pool, &range, expected, Some(&mut control)).await?;
-                reopened = true;
+                reopens += 1;
                 tables.clear();
                 continue;
             };
@@ -895,7 +916,30 @@ pub fn stats(batch: &ChangeBatch) -> ChangeStats {
 
 #[cfg(test)]
 mod tests {
-    use super::may_replace_rows;
+    use super::{Range, TxState, may_replace_rows, reopen_delay};
+
+    #[test]
+    fn early_eof_at_verified_boundary_is_bounded_and_never_skips_a_partial_tx() {
+        let range = Range {
+            file: "mysql-bin.000003".into(),
+            start: 2_976_694,
+            end: 2_977_053,
+        };
+        let mut state = TxState::default();
+        let retry = |tx: &TxState, index| reopen_delay(tx, &range, &range.file, range.start, index);
+        for (i, ms) in [25, 100, 400].into_iter().enumerate() {
+            assert_eq!(retry(&state, i).unwrap().as_millis(), ms);
+        }
+        assert_eq!(retry(&state, 3).unwrap_err().code, "binlog_gap");
+        assert!(reopen_delay(&state, &range, "other", range.start, 0).is_err());
+        assert!(reopen_delay(&state, &range, &range.file, range.start - 1, 0).is_err());
+        assert!(reopen_delay(&state, &range, &range.file, range.end, 0).is_err());
+        state.pending_gtid = true;
+        assert!(retry(&state, 0).is_err());
+        state.pending_gtid = false;
+        state.in_tx = true;
+        assert!(retry(&state, 0).is_err());
+    }
 
     #[test]
     fn schema_preserving_ddl_never_silently_advances_over_row_removal() {

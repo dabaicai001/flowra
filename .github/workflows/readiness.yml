@@ -25,6 +25,7 @@ jobs:
           node-version: "22"
       - run: |
           bash -n ops/collect.sh
+          python3 -B scripts/test_bench_p01b.py
           node --test scripts/p12-gate.test.mjs
           node scripts/p12-gate.mjs replay
       - name: Validate Prometheus rules without starting a service

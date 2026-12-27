@@ -70,36 +70,6 @@ fn decode_chunk(
     }
 }
 
-#[cfg(test)]
-mod codec_tests {
-    use super::*;
-
-    #[test]
-    fn legacy_log_and_bounded_zstd_decode() {
-        let old = json!({"digest":"0".repeat(64),"bytes":8192,"rows":1});
-        let mut reference: ObjectRef = serde_json::from_value(old.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&reference).unwrap(), old);
-        let plain = vec![b'a'; 8192];
-        let log = ObjectKind::LogShard;
-        assert_eq!(decode_chunk(log, &reference, plain.clone()).unwrap(), plain);
-        let compressed = zstd::bulk::compress(&plain, 1).unwrap();
-        reference.codec = Some(LogCodec::ZstdV1);
-        assert_eq!(
-            decode_chunk(log, &reference, compressed.clone()).unwrap(),
-            plain
-        );
-        assert!(decode_chunk(ObjectKind::Checkpoint, &reference, compressed.clone()).is_err());
-        assert!(decode_chunk(log, &reference, vec![0; 32]).is_err());
-        for size in [0, 8191, 8193, MAX_COMPRESSED_INPUT + 1] {
-            reference.bytes = size as u64;
-            assert!(decode_chunk(log, &reference, compressed.clone()).is_err());
-        }
-        let mut invalid = old;
-        invalid["codec"] = json!("unknown");
-        assert!(serde_json::from_value::<ObjectRef>(invalid).is_err());
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShardManifest {
     pub index: u32,
@@ -541,5 +511,35 @@ impl HandleStore {
             transfer.remember(&handle, &record.value);
         }
         Ok(handle)
+    }
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_log_and_bounded_zstd_decode() {
+        let old = json!({"digest":"0".repeat(64),"bytes":8192,"rows":1});
+        let mut reference: ObjectRef = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&reference).unwrap(), old);
+        let plain = vec![b'a'; 8192];
+        let log = ObjectKind::LogShard;
+        assert_eq!(decode_chunk(log, &reference, plain.clone()).unwrap(), plain);
+        let compressed = zstd::bulk::compress(&plain, 1).unwrap();
+        reference.codec = Some(LogCodec::ZstdV1);
+        assert_eq!(
+            decode_chunk(log, &reference, compressed.clone()).unwrap(),
+            plain
+        );
+        assert!(decode_chunk(ObjectKind::Checkpoint, &reference, compressed.clone()).is_err());
+        assert!(decode_chunk(log, &reference, vec![0; 32]).is_err());
+        for size in [0, 8191, 8193, MAX_COMPRESSED_INPUT + 1] {
+            reference.bytes = size as u64;
+            assert!(decode_chunk(log, &reference, compressed.clone()).is_err());
+        }
+        let mut invalid = old;
+        invalid["codec"] = json!("unknown");
+        assert!(serde_json::from_value::<ObjectRef>(invalid).is_err());
     }
 }

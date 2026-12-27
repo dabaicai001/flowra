@@ -1,5 +1,7 @@
 # 插件契约与扩展设计
 
+Rust MySQL 源 1.3.1 兼容目标 1.3.0，保持对象格式不变。活跃日志完整事务边界提前结束时，整个窗口最多重连三次，每次核验实例身份和原区间。未完成事务、待处理 GTID、文件变化或次数耗尽返回 binlog_gap。参见 [P12b](p12b.md)。
+
 [P12b](p12b.md) Rust MySQL 1.3.0 源和目标成对升级。仅 LogShard 的 ObjectRef 可增加 `codec: zstd-v1`，摘要覆盖存储字节，`bytes` 为解压后长度，上限 8 MiB。省略 codec 沿用原编码。新目标可读旧引用，旧目标不支持压缩，不得与新源配对。已发布任务不自动升级。
 
 [P11](p11.md) Rust MySQL 源 1.2.1 在增量 `snapshot` 中可选返回 `sourceObservation`。`windowBytes` 为采样头与父位点间的日志字节，`remainingBytes` 为新批次末尾至该头的字节。空闲可为零。`lastCommitUs` 为最后一笔相关 GTID 事务的 immediate commit 时间，缺失或零视为未知。仅用作观测，不参与游标、摘要、提交或栅栏判断。沿用原控制协议、句柄和检查点格式，旧版读取无新增字段时保留未知。目标 1.2.0 不变，禁止替换已发布任务制品。

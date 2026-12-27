@@ -7,6 +7,10 @@ export FLOWRA_CGROUP_ROOT="/sys/fs/cgroup$relative"
 mkdir "$FLOWRA_CGROUP_ROOT/harness"
 echo "$$" > "$FLOWRA_CGROUP_ROOT/harness/cgroup.procs"
 echo "+cpu +memory +io" > "$FLOWRA_CGROUP_ROOT/cgroup.subtree_control"
+if [[ "${1:-}" == "p01b" ]]; then
+    export FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1
+    exec python3 -Bu scripts/bench_p01b.py rust
+fi
 if [[ "${1:-}" == "p11" || "${1:-}" == "p12" ]]; then
     export FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1
     exec python3 -Bu "scripts/test_${1}_cluster.py"
