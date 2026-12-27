@@ -17,6 +17,8 @@ groups:
         expr: flowra_sync_failed == 1
       - alert: FlowraLogGap
         expr: flowra_sync_gap == 1
+      - alert: FlowraAuditCapacity
+        expr: flowra_audit_warning == 1
       - alert: FlowraCapacity
         expr: flowra_sync_capacity_warning == 1
       - alert: FlowraResources

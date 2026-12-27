@@ -11,6 +11,22 @@ from test_p07_cluster import WORKERS, cli
 from test_p09_cluster import Failover
 
 
+def gap_reason(progress):
+    # Limit fixture diagnostics to reasons defined by the native connector.
+    error = progress.get("lastError") or {}
+    if error.get("code") == "binlog_gap":
+        message = (error.get("message") or "").removeprefix("binlog_gap: ")
+        if message in {"head_regressed", "catalog_name", "catalog_size", "catalog_suffix",
+                       "catalog_number", "catalog_sequence", "catalog_bounds", "file_missing",
+                       "synthetic_position", "event_position", "rotate_position", "range_incomplete",
+                       "dump_1236", "dump_1094"}:
+            return message
+        if message.startswith("early_eof "):
+            return "early_eof"
+        return "unknown"
+    return None
+
+
 class Lifecycle(Failover):
     def configure(self):
         super().configure()
@@ -64,8 +80,20 @@ class Lifecycle(Failover):
         self.wait("ha", lambda r: r["status"] == "failed")
         self.renew_workers(128)
         self.invoke("ha", "resume")
-        cli.wait_for(lambda: self.sql("target", "SELECT label FROM orders WHERE id=17") == "quota",
-                     30, "quota recovery")
+        try:
+            cli.wait_for(lambda: self.sql("target", "SELECT label FROM orders WHERE id=17") == "quota",
+                         30, "quota recovery")
+        except AssertionError:
+            for name in ("ha", "ha.t0"):
+                current = self.get(name)
+                p = current.get("progress") or {}
+                print(dict(quotaRecovery=name, status=current["status"],
+                           error=(p.get("lastError") or {}).get("code"),
+                           applied=(p.get("applied") or {}).get("seq"),
+                           pending=(p.get("checkpoint") or {}).get("pendingOutput"),
+                           gap=gap_reason(p), lifecycle=current.get("lifecycle"),
+                           exits={k: node.poll() for k, node in self.nodes.items()}))
+            raise
         self.compare(["orders"])
         return dict(code=err, previousSeq=before["applied"]["seq"], warning=True, differences=0)
 
@@ -183,7 +211,7 @@ class Lifecycle(Failover):
                     progress = self.get("ha.t0")["progress"]
                     print(dict(step=progress["activeStep"], applied=progress["applied"]["seq"],
                                pending=progress["checkpoint"]["pendingOutput"],
-                               error=(progress["lastError"] or {}).get("code")))
+                               gap=gap_reason(progress), error=(progress["lastError"] or {}).get("code")))
                     # Only numeric offsets, file indices, counts and wait durations.
                     # Never log SQL text, GTIDs, credentials or arbitrary error messages.
                     pos = progress["source"]["position"] or {}

@@ -446,6 +446,7 @@ mod tests {
                 rows: 2,
                 bytes: 16,
                 chunks: vec![ObjectRef {
+                    codec: None,
                     stage: None,
                     digest: "a".repeat(64),
                     rows: 2,

@@ -1,5 +1,7 @@
 # Flowra
 
+[P11b and P12b](docs/p12b.md) add shared audit archives and capacity alerts. Rust MySQL source and sink 1.3.0 support compressed log shards as a pair. Published jobs retain their pinned plugins. Concurrent recovery and matched performance checks remain open. F14 stays on hold.
+
 [P11](docs/p11.md) adds the read-only `process.observe` API, Prometheus rules, separate latency measurements in Studio and an isolated restore drill. Rust MySQL source 1.2.1 reports log distance and source commit time. The sink stays at 1.2.0. Published jobs retain their pinned versions. Three restored data volumes reconciled across 12,000 rows in 55.24 seconds. [P12](docs/p12.md) adds evidence replay and independent admission checks. Catch-up and management connectivity failures under contention remain open. F14 stays paused. The 72-hour product run belongs to F24. No release is authorized.
 
 [P10](docs/p10.md) adds staging quotas, capacity warnings, idle deduplication and deferred collection to managed Rust MySQL 1.2.0 syncs. Studio can drain and stop a sync, move it to the recycle bin and reclaim its original identity. Published jobs keep their pinned versions. In a 600-second Docker simulation with three Coordinators and four Workers, all 600 updates matched in order across two leader crashes. P11, P12 and F24 still have open gates. F14 remains paused and no release is authorized.

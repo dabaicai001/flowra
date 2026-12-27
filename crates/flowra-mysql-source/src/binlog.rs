@@ -21,7 +21,10 @@ use serde_json::Value as Json;
 use crate::limits::Limits;
 use crate::profile::ResolvedProfile;
 use crate::schema::{TableSchema, describe};
-use crate::state::{ChangeStats, DdlEvent, HandleStore, ObjectRef, TransactionManifest};
+use crate::state::{
+    ChangeStats, DdlEvent, HandleStore, LogCodec, MAX_COMPRESSED_INPUT, ObjectRef,
+    TransactionManifest,
+};
 use crate::value::{encode_binlog_row, row_key};
 use crate::{bounded_message, err};
 
@@ -81,7 +84,18 @@ struct Range {
 
 fn dump_error(error: mysql_async::Error) -> PluginError {
     // Driver diagnostics can include raw packets. Expose only the error code.
+    if let mysql_async::Error::Server(server) = &error {
+        match server.code {
+            1236 => return gap("dump_1236"),
+            1094 => return gap("dump_1094"),
+            _ => {}
+        }
+    }
     err(&mysql_error(error).code)
+}
+
+fn gap(reason: &'static str) -> PluginError {
+    PluginError::detail("binlog_gap", None, reason)
 }
 
 async fn open_dump(
@@ -124,7 +138,6 @@ struct TxState {
     changes: u64,
     bytes: u64,
     seq: u64,
-    pending_chunks: Vec<ObjectRef>,
 }
 
 fn position_error(code: &str) -> PluginError {
@@ -248,7 +261,7 @@ pub async fn log_ranges(
     max_files: usize,
 ) -> Result<Vec<(String, u64, u64)>, PluginError> {
     if low.file == high.file && low.offset > high.offset {
-        return Err(position_error("binlog_gap"));
+        return Err(gap("head_regressed"));
     }
     let mut rows = conn
         .query_iter("SHOW BINARY LOGS")
@@ -260,9 +273,9 @@ pub async fn log_ranges(
             Some(mysql_async::Value::Bytes(bytes)) => {
                 String::from_utf8(bytes.clone()).map_err(|_| err("invalid_binlog_catalog"))?
             }
-            _ => return Err(position_error("binlog_gap")),
+            _ => return Err(gap("catalog_name")),
         };
-        let size: u64 = row.get(1).ok_or_else(|| position_error("binlog_gap"))?;
+        let size: u64 = row.get(1).ok_or_else(|| gap("catalog_size"))?;
         if let Some(value) = row.as_ref(2)
             && !matches!(value, mysql_async::Value::NULL)
         {
@@ -288,20 +301,20 @@ pub async fn log_ranges(
             let (prefix, number) = last
                 .0
                 .rsplit_once('.')
-                .ok_or_else(|| position_error("binlog_gap"))?;
+                .ok_or_else(|| gap("catalog_suffix"))?;
             let next = number
                 .parse::<u64>()
                 .ok()
                 .and_then(|value| value.checked_add(1))
-                .ok_or_else(|| position_error("binlog_gap"))?;
+                .ok_or_else(|| gap("catalog_number"))?;
             if name != format!("{prefix}.{next:06}") {
-                return Err(position_error("binlog_gap"));
+                return Err(gap("catalog_sequence"));
             }
         }
         let start = if ranges.is_empty() { low.offset } else { 4 };
         let end = if name == high.file { high.offset } else { size };
         if start < 4 || start > end || end > size {
-            return Err(position_error("binlog_gap"));
+            return Err(gap("catalog_bounds"));
         }
         ranges.push((name.clone(), start, end));
         if name == high.file {
@@ -311,7 +324,7 @@ pub async fn log_ranges(
             return Err(position_error("binlog_limit_exceeded"));
         }
     }
-    Err(position_error("binlog_gap"))
+    Err(gap("file_missing"))
 }
 
 fn checksum_valid(event: &mysql_async::binlog::events::Event) -> Result<(), PluginError> {
@@ -353,26 +366,95 @@ fn encoded_row(
     encode_binlog_row(&row, &schema.columns)
 }
 
-async fn flush_tx_buffer(
-    store: &HandleStore,
-    buffer: &mut Vec<u8>,
-    rows: &mut u64,
-    pending: &mut Vec<ObjectRef>,
-    limits: &Limits,
-    force: bool,
-) -> Result<(), PluginError> {
-    if buffer.is_empty() || (!force && buffer.len() < limits.batch_bytes) {
-        return Ok(());
+struct Payload {
+    data: Vec<u8>,
+    codec: Option<LogCodec>,
+    bytes: u64,
+    rows: u64,
+}
+
+impl Payload {
+    fn encode(buffer: &mut Vec<u8>, rows: u64) -> Result<Self, PluginError> {
+        let bytes = buffer.len() as u64;
+        if (4096..=MAX_COMPRESSED_INPUT).contains(&buffer.len()) {
+            let data =
+                zstd::bulk::compress(buffer, 1).map_err(|_| err("chunk_compression_failed"))?;
+            if data.len() < buffer.len() {
+                buffer.clear();
+                return Ok(Self {
+                    data,
+                    codec: Some(LogCodec::ZstdV1),
+                    bytes,
+                    rows,
+                });
+            }
+        }
+        Ok(Self {
+            data: std::mem::take(buffer),
+            codec: None,
+            bytes,
+            rows,
+        })
     }
-    let mut reference = store.put_object(ObjectKind::LogShard, buffer).await?;
-    reference.rows = *rows;
-    if pending.len() >= limits.max_manifest_objects {
-        return Err(err("manifest_object_limit_exceeded"));
+}
+
+#[derive(Default)]
+struct UploadWindow {
+    pending: Vec<Payload>,
+    bytes: usize,
+    completed: Vec<ObjectRef>,
+}
+
+impl UploadWindow {
+    async fn drain(&mut self, store: &HandleStore) -> Result<(), PluginError> {
+        // Wait for every admitted PUT, including on error. No detached writer
+        // may outlive its attempt. join_all returns results in insertion order.
+        let results =
+            futures_util::future::join_all(self.pending.drain(..).map(|item| async move {
+                let mut reference = store.put_object(ObjectKind::LogShard, &item.data).await?;
+                reference.rows = item.rows;
+                reference.bytes = item.bytes;
+                reference.codec = item.codec;
+                Ok::<_, PluginError>(reference)
+            }))
+            .await;
+        for result in results {
+            self.completed.push(result?);
+        }
+        self.bytes = 0;
+        Ok(())
     }
-    pending.push(reference);
-    buffer.clear();
-    *rows = 0;
-    Ok(())
+
+    async fn push(
+        &mut self,
+        store: &HandleStore,
+        buffer: &mut Vec<u8>,
+        rows: &mut u64,
+        limits: &Limits,
+        first_tx: bool,
+    ) -> Result<(), PluginError> {
+        if buffer.is_empty() {
+            return Ok(());
+        }
+        if self.completed.len() + self.pending.len() >= limits.max_manifest_objects {
+            return Err(err("manifest_object_limit_exceeded"));
+        }
+        let item = Payload::encode(buffer, std::mem::take(rows))?;
+        if self.bytes.saturating_add(item.data.len()) > limits.batch_bytes {
+            self.drain(store).await?;
+        }
+        self.bytes += item.data.len();
+        self.pending.push(item);
+        // Probe storage serially for the first transaction. Once it succeeds
+        // a backlog can use parallel PUTs within one chunk's wire budget.
+        if first_tx
+            || self.pending.len() >= limits.parallelism.min(8) as usize
+            || self.bytes >= limits.batch_bytes
+        {
+            self.drain(store).await?;
+        }
+        Ok(())
+    }
 }
 
 /// Replay committed transactions from `start` up to `end`, returning at most
@@ -425,7 +507,7 @@ pub(crate) async fn replay_window(
     let mut committed_changes: u64 = 0;
     let mut rows_buffer: Vec<u8> = Vec::new();
     let mut buffered_rows: u64 = 0;
-    let mut seen_chunks: usize = 0;
+    let mut uploads = UploadWindow::default();
     let mut target_reached = false;
 
     let mut unread = batch.window_bytes;
@@ -456,7 +538,7 @@ pub(crate) async fn replay_window(
                     return Err(PluginError::detail(
                         "binlog_gap",
                         None,
-                        format!("early EOF at {expected}, expected end {}", range.end),
+                        format!("early_eof {expected} {}", range.end),
                     ));
                 }
                 stream.close().await.map_err(dump_error)?;
@@ -485,12 +567,12 @@ pub(crate) async fn replay_window(
                     data,
                     EventData::RotateEvent(_) | EventData::FormatDescriptionEvent(_)
                 ) {
-                    return Err(position_error("binlog_gap"));
+                    return Err(gap("synthetic_position"));
                 }
                 continue;
             }
             if log_pos != expected.saturating_add(event_size) || log_pos > range.end {
-                return Err(position_error("binlog_gap"));
+                return Err(gap("event_position"));
             }
             checksum_valid(&event)?;
             expected = log_pos;
@@ -510,7 +592,7 @@ pub(crate) async fn replay_window(
                         break;
                     }
                     if next < 4 {
-                        return Err(position_error("binlog_gap"));
+                        return Err(gap("rotate_position"));
                     }
                     expected = next;
                 }
@@ -702,30 +784,32 @@ pub(crate) async fn replay_window(
                         }
                         rows_buffer.extend_from_slice(&line);
                         buffered_rows += 1;
-                        flush_tx_buffer(
-                            store,
-                            &mut rows_buffer,
-                            &mut buffered_rows,
-                            &mut state.pending_chunks,
-                            limits,
-                            false,
-                        )
-                        .await?;
+                        if rows_buffer.len() >= limits.batch_bytes {
+                            uploads
+                                .push(
+                                    store,
+                                    &mut rows_buffer,
+                                    &mut buffered_rows,
+                                    limits,
+                                    batch.transactions.is_empty(),
+                                )
+                                .await?;
+                        }
                     }
                 }
                 EventData::XidEvent(xid) => {
                     if !state.in_tx {
                         return Err(err("invalid_transaction"));
                     }
-                    flush_tx_buffer(
-                        store,
-                        &mut rows_buffer,
-                        &mut buffered_rows,
-                        &mut state.pending_chunks,
-                        limits,
-                        true,
-                    )
-                    .await?;
+                    uploads
+                        .push(
+                            store,
+                            &mut rows_buffer,
+                            &mut buffered_rows,
+                            limits,
+                            batch.transactions.is_empty(),
+                        )
+                        .await?;
                     let commit = BinlogPosition {
                         file: current_file.clone(),
                         offset: log_pos,
@@ -734,13 +818,6 @@ pub(crate) async fn replay_window(
                     if state.changes > 0 {
                         batch.source_commit_us = state.source_commit_us;
                         let index = batch.transactions.len() as u64;
-                        for chunk in state.pending_chunks.drain(..) {
-                            seen_chunks += 1;
-                            if seen_chunks > limits.max_manifest_objects {
-                                return Err(err("manifest_object_limit_exceeded"));
-                            }
-                            batch.chunks.push(chunk);
-                        }
                         batch.transactions.push(TransactionManifest {
                             index,
                             xid: xid.xid.to_string(),
@@ -795,7 +872,7 @@ pub(crate) async fn replay_window(
             break 'ranges;
         }
         if expected != range.end {
-            return Err(position_error("binlog_gap"));
+            return Err(gap("range_incomplete"));
         }
         last_position = BinlogPosition::plain(range.file, range.end);
     }
@@ -803,6 +880,8 @@ pub(crate) async fn replay_window(
     if state.in_tx || state.pending_gtid {
         return Err(err("incomplete_transaction"));
     }
+    uploads.drain(store).await?;
+    batch.chunks = uploads.completed;
     batch.position = Some(last_position);
     Ok(batch)
 }

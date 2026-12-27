@@ -147,6 +147,20 @@ pub(super) fn snapshot(
         lines: String::new(),
     };
     s.gauge("sample_timestamp_seconds", now / 1000);
+    if let Some(stats) = store.audit_stats().map_err(ApiError::failed)? {
+        s.fields(
+            &stats,
+            &[
+                ("events", "audit_events"),
+                ("archived", "audit_archived"),
+                ("hot", "audit_hot"),
+                ("capacity", "audit_capacity"),
+                ("eligible", "audit_eligible"),
+                ("dryRun", "audit_dry_run"),
+                ("warning", "audit_warning"),
+            ],
+        );
+    }
     s.fields(
         api,
         &[

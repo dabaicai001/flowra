@@ -31,6 +31,7 @@ class Operations(Lifecycle):
                      stdin=(self.marker+"\n").encode())
         for path in self.configs.values():
             config = json.loads(path.read_text())
+            config["storage"]["audit"] = dict(hot_events=100, max_events=10000, dry_run=False)
             config["management"]["identities"]["monitor"] = dict(role="viewer", tokenSecret="monitor-token")
             path.write_text(json.dumps(config))
 
@@ -149,6 +150,18 @@ class Operations(Lifecycle):
         for worker in WORKERS:
             sample = cli.ok_invoke(self.configs[worker], "process.observe", {})
             assert sample["ready"] and "flowra_transfer_in_flight_bytes" in sample["prometheus"]
+        def oldest():
+            return cli.ok_call(self.config, ["events", "list", "--limit", "1"])["items"][0]
+        first = oldest()
+        assert first["seq"] == 1
+        for _ in range(200):
+            cli.ok_invoke(self.config, "process.observe", {})
+        def archived():
+            return int(self.pg("SELECT count(*) FROM flowra_runtime_records "
+                               "WHERE scope='management.audit.archive'"))
+        cli.wait_for(lambda: archived() > 0, 20, "audit archive index")
+        assert oldest() == first
+        print("audit archive verified", archived())
         with self.monitoring() as processes:
             quota = self.quota()
             self.collect()
@@ -168,11 +181,13 @@ class Operations(Lifecycle):
             print("monitor outage reconciled")
         restored = restore(self)
         print("restored", restored)
+        assert oldest() == first and archived() > 0
         with self.monitoring():
             self.gap()
         assert self.sql("target", "SELECT COUNT(*) FROM effects") == "3"
         assert all(self.marker not in path.read_text() for path in self.logs.values())
         summary = dict(alerts=self.events, restore=restored, switches=self.samples, quota=quota,
+                       audit=dict(archives=archived(), firstReconciled=True),
                        pendingBytes=self.pending_bytes, sourceToAckMs=self.ack["sourceToAckMs"],
                        batchAckMs=self.ack["endToEndLagMs"], plugins=self.plugins,
                        externalUpdates=3, monitorOutageReconciled=True, gapStopped=True, rows=12000)

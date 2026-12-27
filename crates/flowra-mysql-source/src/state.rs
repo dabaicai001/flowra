@@ -23,13 +23,81 @@ use crate::{HANDLE_SCOPE, PROTOCOL, bounded_message, err};
 
 const MAX_HANDLE_RECORD_BYTES: usize = 1024 * 1024 - 2048;
 
+// Only compress reasonably sized objects. Larger single rows retain the
+// original streaming path. Never size a decoder from an unbounded manifest.
+pub(crate) const MAX_COMPRESSED_INPUT: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum LogCodec {
+    #[serde(rename = "zstd-v1")]
+    ZstdV1,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ObjectRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec: Option<LogCodec>,
+    // SHA-256 of the stored bytes. 'bytes' counts decoded, newline-delimited bytes.
     pub digest: String,
     pub bytes: u64,
     pub rows: u64,
+}
+
+fn decode_chunk(
+    kind: ObjectKind,
+    reference: &ObjectRef,
+    stored: Vec<u8>,
+) -> Result<Vec<u8>, PluginError> {
+    match reference.codec {
+        None => Ok(stored),
+        Some(LogCodec::ZstdV1) => {
+            if kind != ObjectKind::LogShard
+                || reference.bytes > MAX_COMPRESSED_INPUT as u64
+                || reference.bytes <= stored.len() as u64
+            {
+                return Err(err("source_object_size_mismatch"));
+            }
+            let expected = reference.bytes as usize;
+            let decoded = zstd::bulk::decompress(&stored, expected)
+                .map_err(|_| err("source_object_corrupt"))?;
+            if decoded.len() != expected {
+                return Err(err("source_object_size_mismatch"));
+            }
+            Ok(decoded)
+        }
+    }
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_log_and_bounded_zstd_decode() {
+        let old = json!({"digest":"0".repeat(64),"bytes":8192,"rows":1});
+        let mut reference: ObjectRef = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&reference).unwrap(), old);
+        let plain = vec![b'a'; 8192];
+        let log = ObjectKind::LogShard;
+        assert_eq!(decode_chunk(log, &reference, plain.clone()).unwrap(), plain);
+        let compressed = zstd::bulk::compress(&plain, 1).unwrap();
+        reference.codec = Some(LogCodec::ZstdV1);
+        assert_eq!(
+            decode_chunk(log, &reference, compressed.clone()).unwrap(),
+            plain
+        );
+        assert!(decode_chunk(ObjectKind::Checkpoint, &reference, compressed.clone()).is_err());
+        assert!(decode_chunk(log, &reference, vec![0; 32]).is_err());
+        for size in [0, 8191, 8193, MAX_COMPRESSED_INPUT + 1] {
+            reference.bytes = size as u64;
+            assert!(decode_chunk(log, &reference, compressed.clone()).is_err());
+        }
+        let mut invalid = old;
+        invalid["codec"] = json!("unknown");
+        assert!(serde_json::from_value::<ObjectRef>(invalid).is_err());
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -299,6 +367,7 @@ impl HandleStore {
                 .await;
         }
         Ok(ObjectRef {
+            codec: None,
             stage: self.staging.as_ref().map(|(s, _)| s.token()),
             digest: outcome.info.digest,
             bytes: outcome.info.size,
@@ -315,8 +384,10 @@ impl HandleStore {
         kind: ObjectKind,
         reference: &ObjectRef,
     ) -> Result<Vec<u8>, PluginError> {
-        self.read_scoped(kind, &reference.digest, reference.stage.as_deref())
-            .await
+        let stored = self
+            .read_scoped(kind, &reference.digest, reference.stage.as_deref())
+            .await?;
+        decode_chunk(kind, reference, stored)
     }
 
     async fn read_scoped(

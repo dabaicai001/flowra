@@ -9,9 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const APPLICATION_ID: i64 = 1_179_406_170;
+mod audit;
+pub(super) use audit::archive_events;
 
 pub(crate) struct Store {
     backend: Backend,
+    reserved_event: Option<u64>,
     checkpoints: Option<CheckpointCoordinator>,
 }
 
@@ -135,6 +138,7 @@ impl Store {
         };
         Ok(Self {
             backend: Backend::Shared(shared),
+            reserved_event: None,
             checkpoints,
         })
     }
@@ -341,6 +345,7 @@ impl Store {
         };
         Ok(Self {
             backend: Backend::Local(db),
+            reserved_event: None,
             checkpoints,
         })
     }
@@ -634,27 +639,32 @@ impl Store {
 
     pub fn record_event(&mut self, event: &EventRecord) -> Result<u64, &'static str> {
         if let Backend::Shared(shared) = &self.backend {
+            if let Some(seq) = self.reserved_event.take() {
+                let mut write = Self::record_write(
+                    EVENT,
+                    format!("{seq:020}"),
+                    audit::value(seq, event),
+                    seq as i64,
+                );
+                write.expected = ExpectedRevision::Revision(1);
+                shared
+                    .mutate_records(&[RecordMutation::Write(write)])
+                    .map_err(|_| "audit_result_unconfirmed")?;
+                return Ok(seq);
+            }
             for _ in 0..32 {
                 let counter = shared
                     .get_record(META, "event_seq")
                     .map_err(|_| "cannot read event sequence")?;
-                let current = counter
-                    .as_ref()
-                    .and_then(|record| record.value.as_u64())
-                    .unwrap_or(0);
-                let next = current.checked_add(1).ok_or("event sequence exhausted")?;
-                let value = serde_json::json!({
-                    "seq": next,
-                    "timestampMs": event.timestamp_ms,
-                    "identity": event.identity,
-                    "operation": event.operation,
-                    "requestId": event.request_id,
-                    "resourceType": event.resource_type,
-                    "resourceId": event.resource_id,
-                    "outcome": event.outcome,
-                    "detail": event.detail,
-                    "dryRun": event.dry_run,
-                });
+                let current = audit::sequence(counter.as_ref())?;
+                if shared.audit.is_some_and(|p| current >= p.max_events) {
+                    return Err("audit_capacity_exhausted");
+                }
+                let next = current
+                    .checked_add(1)
+                    .filter(|n| *n <= i64::MAX as u64)
+                    .ok_or("event sequence exhausted")?;
+                let value = audit::value(next, event);
                 let writes = vec![
                     RecordMutation::Write(RecordWrite {
                         scope: META.into(),
@@ -666,12 +676,13 @@ impl Store {
                         sort_key: 0,
                         value: Value::from(next),
                     }),
-                    RecordMutation::Write(Self::record_write(
-                        EVENT,
-                        format!("{next:020}"),
+                    RecordMutation::Write(RecordWrite {
+                        scope: EVENT.into(),
+                        key: format!("{next:020}"),
+                        expected: ExpectedRevision::Missing,
+                        sort_key: next as i64,
                         value,
-                        next as i64,
-                    )),
+                    }),
                 ];
                 match shared.mutate_records(&writes) {
                     Ok(_) => return Ok(next),
@@ -705,10 +716,7 @@ impl Store {
 
     pub fn get_event(&self, seq: u64) -> Result<Option<Value>, &'static str> {
         if let Backend::Shared(shared) = &self.backend {
-            return shared
-                .get_record(EVENT, &format!("{seq:020}"))
-                .map(|record| record.map(|record| record.value))
-                .map_err(|_| "cannot read events");
+            return audit::event(shared, seq);
         }
         let db = self.local()?;
         let mut statement = db
@@ -737,21 +745,38 @@ impl Store {
         limit: usize,
     ) -> Result<(Vec<Value>, bool), &'static str> {
         if let Backend::Shared(shared) = &self.backend {
-            let records = list_all(shared, EVENT, "")?;
-            let mut items: Vec<Value> = records
-                .into_iter()
-                .map(|record| record.value)
-                .filter(|value| {
-                    value["seq"].as_u64().is_some_and(|seq| seq > after_seq)
-                        && identity.is_none_or(|v| value["identity"] == v)
+            let mut items = Vec::new();
+            let high = self
+                .reserved_event
+                .map(|seq| seq - 1)
+                .map_or_else(|| audit::head(shared), Ok)?;
+            let mut cursor = after_seq;
+            while cursor < high {
+                let page = audit::page(shared, cursor + 1)?;
+                for value in page {
+                    let seq = value["seq"].as_u64().ok_or("audit_gap")?;
+                    if seq <= cursor || seq > high {
+                        continue;
+                    }
+                    if seq != cursor + 1 {
+                        return Err("audit_gap");
+                    }
+                    cursor = seq;
+                    if identity.is_none_or(|v| value["identity"] == v)
                         && operation.is_none_or(|v| value["operation"] == v)
                         && outcome.is_none_or(|v| value["outcome"] == v)
-                })
-                .take(limit + 1)
-                .collect();
-            let has_more = items.len() > limit;
-            items.truncate(limit);
-            return Ok((items, has_more));
+                    {
+                        if items.len() == limit {
+                            return Ok((items, true));
+                        }
+                        items.push(value);
+                    }
+                }
+                if cursor < high && cursor % 100 != 99 {
+                    return Err("audit_gap");
+                }
+            }
+            return Ok((items, false));
         }
         let db = self.local()?;
         let mut statement = db

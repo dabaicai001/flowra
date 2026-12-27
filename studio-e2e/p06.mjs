@@ -97,8 +97,8 @@ try {
     assert.equal(await field("sync-worker").inputValue(), "worker-a");
     // Native Rust plugins are the preferred default pair and the dynamic
     // forms come from their manifests.
-    assert.equal(await field("sync-source-plugin").inputValue(), "org.flowra.mysql.source@1.2.1");
-    assert.equal(await field("sync-target-plugin").inputValue(), "org.flowra.mysql.sink@1.2.0");
+    assert.equal(await field("sync-source-plugin").inputValue(), "org.flowra.mysql.source@1.3.0");
+    assert.equal(await field("sync-target-plugin").inputValue(), "org.flowra.mysql.sink@1.3.0");
     assert.match(await field("sync-runtime-hint").innerText(), /Rust 原生/);
     const targetOptions = await field("sync-target-plugin").innerText();
     assert.match(targetOptions, /Rust 原生/);
@@ -146,8 +146,8 @@ try {
     await field("sync-step-body-5").waitFor({ state: "visible", timeout: 15000 });
     const summary = await field("sync-step-body-5").innerText();
     assert.match(summary, /Rust 原生/);
-    assert.match(summary, /org\.flowra\.mysql\.source@1\.2\.1/);
-    assert.match(summary, /org\.flowra\.mysql\.sink@1\.2\.0/);
+    assert.match(summary, /org\.flowra\.mysql\.source@1\.3\.0/);
+    assert.match(summary, /org\.flowra\.mysql\.sink@1\.3\.0/);
     assert.match(summary, /end_to_end_exactly_once/);
     assert.match(summary, /单次插件时限 60000 ms/);
     await enabled("sync-start-button").click();

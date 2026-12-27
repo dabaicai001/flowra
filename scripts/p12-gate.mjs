@@ -55,7 +55,7 @@ export function verifyDrill(d) {
     assert.match(c.runtime.binaries["flowra-"+name], /^[0-9a-f]{64}$/);
   }
   verifyContinuous(c);
-  assert(c.heavy.tests === 12 && c.pressure.disconnects === 4 && positive(c.pressure.caught_up_ms)
+  assert(c.heavy.tests === 13 && c.pressure.disconnects === 4 && positive(c.pressure.caught_up_ms)
     && c.pressure.caught_up_ms < 4000 && c.pressure.changes === 41634
     && c.pressure.transactions === 81 && c.pressure.span_ms >= 20000);
   return { steadyRowsPerSecond: median(d.windows.slice(1,4).map(w => w.rowsPerSecond)),
@@ -179,13 +179,17 @@ export function rejectedPressure(name) {
     measuredMs:d.failure.caught_up_ms, putWaitUs};
 }
 
-// External, independently reviewed artifacts must identify the exact candidate.
+// Both review paths must identify the exact candidate. The CLI caller must
+// explicitly opt in to self-review, never infer consent from a report.
 // This command never publishes or changes F14 status.
-export function admission(review, commit, load) {
+export function admission(review, commit, load, mode = "admission") {
+  assert(["admission", "self-review"].includes(mode));
+  const self = mode === "self-review";
+  assert.equal(review.reviewMode ?? "independent", self ? "self" : "independent");
   assert.match(commit, /^[a-f0-9]{40}$/);
   assert.equal(review.commit, commit);
   const required = ["P01a","P01b","P02a","P02b", ...Array.from({length:9},(_,i)=>"P"+String(i+3).padStart(2,"0")),
-    ...Array.from({length:25},(_,i)=>"R"+String(i+1).padStart(2,"0")), "P12"];
+    ...Array.from({length:26},(_,i)=>"R"+String(i+1).padStart(2,"0")), "P12"];
   const reports = {};
   for (const id of required) {
     const entry = review.reports[id];
@@ -196,14 +200,20 @@ export function admission(review, commit, load) {
     assert(report.commit === commit && report.task === id && report.status === "passed", id);
     assert(typeof report.reviewer === "string" && report.reviewer.trim()
       && typeof report.author === "string" && report.author.trim()
-      && report.author.trim().toLowerCase() !== report.reviewer.trim().toLowerCase(), id+" independent review");
+      && (report.author.trim().toLowerCase() === report.reviewer.trim().toLowerCase()) === self,
+      id+" review identity");
+    assert.equal(report.reviewMode ?? "independent", self ? "self" : "independent", id);
     assert(Array.isArray(report.evidence) && report.evidence.length > 0 && report.evidence.every(
       link => typeof link === "string" && URL.canParse(link) && new URL(link).protocol === "https:"
         && !new URL(link).username && !new URL(link).password), id+" missing evidence");
     reports[id] = report;
   }
   verifyRecovery(reports.P11.drill);
+  assert(reports.P11.drill.audit?.archives >= 1 && reports.P11.drill.audit.firstReconciled === true);
   verifyDrill(reports.P12.drill);
+  for (const s of reports.P12.drill.continuous.samples) {
+    assert(counter(s.auditHot) && counter(s.auditArchived) && s.auditHot+s.auditArchived <= 10000);
+  }
   assert.deepEqual(reports.P11.drill.plugins, reports.P12.drill.plugins);
   const b = reports.P01b;
   assert(median(b.rust.rowsPerSecond) >= 3*median(b.f13.rowsPerSecond));
@@ -226,11 +236,11 @@ function run(mode, dir) {
     verifyRecovery(evidence("p11/ops-recheck"));
     const failures = ["unbounded", "bounded"].map(rejectedPressure);
     console.log(JSON.stringify({mode, ...history(), failures, candidatePassed:false, releaseAuthorized:false}));
-  } else if (mode === "admission" && dir) {
+  } else if (["admission", "self-review"].includes(mode) && dir) {
     admission(read(dir+"/review.json"),execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),
-      id=>readFileSync(dir+"/"+id+".json"));
+      id=>readFileSync(dir+"/"+id+".json"), mode);
     console.log(JSON.stringify({mode, checksPassed:true, releaseAuthorized:false}));
-  } else throw Error("expected replay or admission REVIEW_DIRECTORY");
+  } else throw Error("expected replay, admission REVIEW_DIRECTORY or self-review REVIEW_DIRECTORY");
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

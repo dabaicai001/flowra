@@ -28,8 +28,9 @@ def load(heavy):
     out = subprocess.check_output([sys.executable, "-Bu", "scripts/test_p04_mysql_source.py"],
                                   env=env, text=True, timeout=1200)
     if heavy:
-        assert "12 passed" in out and "million_rows_and_256mib" in out
-        return {"tests": 12, "writeMiBps": {"mysql": 8, "rustfs": 4} if device else None}
+        assert "13 passed" in out and "million_rows_and_256mib" in out
+        assert "live_03_large_update_during_poll_preserves_every_boundary ... ok" in out
+        return {"tests": 13, "writeMiBps": {"mysql": 8, "rustfs": 4} if device else None}
     report = json.loads(next(line.split(" ", 1)[1] for line in out.splitlines()
                              if line.startswith("P04_PRESSURE ")))
     assert report["caught_up_ms"] < 4000 and report["disconnects"] == 4
@@ -37,6 +38,13 @@ def load(heavy):
 
 
 class Contention(Lifecycle):
+    def configure(self):
+        super().configure()
+        for path in self.configs.values():
+            config = json.loads(path.read_text())
+            config["storage"]["audit"] = dict(hot_events=100, max_events=10000, dry_run=False)
+            path.write_text(json.dumps(config))
+
     def lease_failure(self, node):
         for line in reversed(self.logs[node].read_text().splitlines()):
             if "coordinator_lease_lost" in line and line.startswith("{"):
@@ -117,6 +125,9 @@ class Contention(Lifecycle):
                  for line in observed["prometheus"].splitlines()}
         assert stats["flowra_leader_epoch"] == self.epoch and stats["flowra_workers"] == 4
         assert stats["flowra_sync_applied_sequence"] >= record["progress"]["applied"]["seq"]
+        assert stats["flowra_audit_capacity"] == 10000 and stats["flowra_audit_dry_run"] == 0
+        assert stats["flowra_audit_hot"] + stats["flowra_audit_archived"] == stats["flowra_audit_events"]
+        sample.update(auditHot=int(stats["flowra_audit_hot"]), auditArchived=int(stats["flowra_audit_archived"]))
         for node in self.hosts:
             exe = Path(f"/proc/{self.nodes[node].pid}/exe").resolve(strict=True)
             assert exe == BIN / ("flowra-worker" if node in WORKERS else "flowra-coordinator")

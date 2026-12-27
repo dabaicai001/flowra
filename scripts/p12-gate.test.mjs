@@ -10,13 +10,14 @@ function drill() {
   const d = JSON.parse(readFileSync("docs/evidence/p10/recheck.json", "utf8"));
   d.plugins = recovery().plugins;
   const c = d.continuous;
-  c.heavy = {tests:12};
+  c.heavy = {tests:13};
   c.pressure = {caught_up_ms:1000,changes:41634,disconnects:4,transactions:81,span_ms:20000};
   c.runtime = {periodMs:500, sampledChildren:["flowra-mysql-sink","flowra-mysql-source"],
     binaries:Object.fromEntries(["worker","coordinator","mysql-source","mysql-sink"].map(
       name=>["flowra-"+name,createHash("sha256").update(name).digest("hex")]))};
   for (const s of c.samples) {
-    Object.assign(s, {epoch:1+Number(s.seconds>=120)+Number(s.seconds>=420),deadlines:0,scanUs:50,pending:false});
+    Object.assign(s, {epoch:1+Number(s.seconds>=120)+Number(s.seconds>=420),deadlines:0,scanUs:50,
+      auditHot:100,auditArchived:99,pending:false});
   }
   return d;
 }
@@ -87,7 +88,7 @@ function candidate() {
     data[id] = Buffer.from(JSON.stringify(record));
     reports[id] = { status:"passed", sha256:createHash("sha256").update(data[id]).digest("hex") };
   }
-  for (let n=1; n<=25; n++) set("R"+String(n).padStart(2,"0"));
+  for (let n=1; n<=26; n++) set("R"+String(n).padStart(2,"0"));
   for (const id of ["P01a","P02a","P02b","P03","P06","P09","P10"]) set(id);
   const samples = n => [n,n,n];
   for (const id of ["P01b","P04","P05"]) set(id, {
@@ -96,17 +97,32 @@ function candidate() {
   });
   set("P07",{oneWorker:samples(2),fourWorkers:samples(5)});
   set("P08",{loadedMs:samples(11),idleMs:samples(10)});
-  set("P11",{drill:recovery()});
+  set("P11",{drill:{...recovery(),audit:{archives:1,firstReconciled:true}}});
   set("P12",{drill:drill(), checks:{sourceExit:true,sinkExit:true,workerExit:true,coordinatorExit:true,
     partition:true,storageFailure:true,diskFull:true,clockSkew:true,tlsRotation:true,noPythonRuntime:true,
     saturation:true,backupRestore:true}});
-  return {check:()=>admission({commit,reports},commit,id=>data[id]), set, data, reports};
+  return {check:()=>admission({commit,reports},commit,id=>data[id]),
+    self:()=>admission({commit,reports,reviewMode:"self"},commit,id=>data[id],"self-review"),
+    set, data, reports};
 }
+
+test("self-review requires explicit attribution and identical quantitative gates", () => {
+  const c = candidate();
+  assert.throws(c.self);
+  for (const id of Object.keys(c.reports)) {
+    c.set(id,{...JSON.parse(c.data[id]), reviewer:"author", reviewMode:"self"});
+  }
+  assert.throws(c.check);
+  c.self();
+  c.set("P11",{...JSON.parse(c.data.P11), drill:recovery()});
+  assert.throws(c.self);
+});
 
 test("admission refuses stale artifacts, missing review, altered digests and below-threshold ratios", () => {
   candidate().check();
   for (const mutate of [
     c => delete c.reports.P01b,
+    c => delete c.reports.R26,
     c => c.set("R23",{reviewer:"author"}),
     c => c.set("R24",{reviewer:" Author "}),
     c => c.set("R25",{evidence:["https://"]}),
