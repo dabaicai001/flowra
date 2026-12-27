@@ -46,6 +46,33 @@ TARGET = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target"))
 BIN = Path(os.environ.get("FLOWRA_P04_BIN_DIR", TARGET / PROFILE)).resolve()
 
 
+def io_limits(mib_per_second):
+    """Only the P12 noisy neighbor has an explicit backing device budget."""
+    device = os.getenv("FLOWRA_P04_HEAVY_DEVICE")
+    if not device:
+        return []
+    if os.getenv("FLOWRA_P04_HEAVY") != "1" or not Path(device).is_block_device():
+        raise ValueError("expected a block device for P12 heavy services")
+    return ["--device-write-bps", f"{device}:{mib_per_second}mb"]
+
+
+def verify_io(service, mib_per_second):
+    device = os.getenv("FLOWRA_P04_HEAVY_DEVICE")
+    if not device:
+        return
+    dev = Path(device).stat().st_rdev
+    key = f"{os.major(dev)}:{os.minor(dev)}"
+    pid = int(run(["docker", "inspect", "-f", "{{.State.Pid}}", service.name]).stdout)
+    group = Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::/")
+    root = Path("/sys/fs/cgroup") / group
+    entries = [line.split() for line in (root / "io.max").read_text().splitlines()]
+    if not any(row[0] == key and f"wbps={mib_per_second << 20}" in row for row in entries):
+        raise RuntimeError("P12 neighbor write cap missing")
+    if not any(line.startswith(key + " ") and "wbytes=0 " not in line
+               for line in (root / "io.stat").read_text().splitlines()):
+        raise RuntimeError("P12 neighbor writes not attributed to capped device")
+
+
 def run(command, *, input_data=None, check=True, timeout=120, env=None, cwd=None):
     result = subprocess.run(
         command,
@@ -130,6 +157,7 @@ def start_rustfs(access: str, secret: str, bucket: str) -> tuple[Docker, int]:
                 "run",
                 "-d",
                 "--rm",
+                *io_limits(4),
                 "--name",
                 service.name,
                 "-e",
@@ -170,6 +198,7 @@ def start_rustfs(access: str, secret: str, bucket: str) -> tuple[Docker, int]:
             return probe.stdout.decode().strip().startswith("2")
 
         wait_until(create_bucket, 40, "RustFS bucket")
+        verify_io(service, 4)
     except Exception:
         service.remove()
         raise
@@ -192,6 +221,7 @@ def start_mysql(
                 "docker",
                 "run",
                 "-d",
+                *io_limits(8),
                 "--name",
                 name,
                 "-e",
@@ -244,6 +274,7 @@ def start_mysql(
             return ping.returncode == 0
 
         wait_until(ready, 120, "MySQL readiness")
+        verify_io(service, 8)
     except Exception:
         logs = run(["docker", "logs", name], check=False, timeout=20)
         print(logs.stderr.decode(errors="replace")[-3000:], file=sys.stderr)

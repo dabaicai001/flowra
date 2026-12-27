@@ -181,6 +181,7 @@ fn capabilities_resources_and_permissions_cover_the_running_process() {
         .collect();
     for id in [
         "process.health",
+        "process.observe",
         "jobs.validate",
         "runs.status",
         "jobs.submit",
@@ -266,6 +267,30 @@ fn capabilities_resources_and_permissions_cover_the_running_process() {
         .find(|operation| operation["id"] == "jobs.validate")
         .unwrap();
     assert_eq!(viewer_read["available"], true);
+    let observed = ok_cli(
+        &dir,
+        "coordinator.json",
+        Some("viewer"),
+        &["invoke", "process.observe"],
+        Some(&json!({})),
+    );
+    assert_eq!(observed["result"]["live"], true);
+    assert!(
+        observed["result"]["prometheus"]
+            .as_str()
+            .unwrap()
+            .contains("flowra_api_requests_total")
+    );
+    assert!(observed["result"]["traces"].as_array().unwrap().is_empty());
+    let (code, rejected) = run_cli(
+        &dir,
+        "coordinator.json",
+        Some("viewer"),
+        &["invoke", "process.observe"],
+        Some(&json!({"syncIds":["a","a"]})),
+    );
+    assert_eq!(code, 2);
+    assert_eq!(rejected["error"]["code"], "invalid_sync_ids");
 
     let process = ok_cli(
         &dir,

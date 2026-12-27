@@ -1,0 +1,94 @@
+{
+  "alerts": [
+    {
+      "alerts": [
+        "FlowraCapacity",
+        "FlowraResources",
+        "FlowraSyncFailed"
+      ],
+      "cleared": false
+    },
+    {
+      "alerts": [
+        "FlowraCapacity",
+        "FlowraResources",
+        "FlowraSyncFailed"
+      ],
+      "cleared": true
+    },
+    {
+      "alerts": [
+        "FlowraCommitFailed",
+        "FlowraPendingChanges"
+      ],
+      "cleared": false
+    },
+    {
+      "alerts": [
+        "FlowraCommitFailed",
+        "FlowraPendingChanges",
+        "FlowraSyncFailed"
+      ],
+      "cleared": true
+    },
+    {
+      "alerts": [
+        "FlowraLeadershipChange"
+      ],
+      "cleared": false
+    },
+    {
+      "alerts": [
+        "FlowraLogGap",
+        "FlowraSyncFailed"
+      ],
+      "cleared": false
+    }
+  ],
+  "restore": {
+    "rtoSeconds": 23.922,
+    "rpoConfirmedBatches": 0,
+    "differences": 0,
+    "archiveBytes": [
+      42282496,
+      45646336,
+      208258560
+    ],
+    "rejectedCorruption": true,
+    "ledgerSeq": 4,
+    "recoveredWrites": 1
+  },
+  "switches": [
+    {
+      "stage": "monitor",
+      "fault": "kill",
+      "old": "coordinator",
+      "new": "coord-c",
+      "epoch": 2,
+      "seconds": 10.176
+    }
+  ],
+  "quota": {
+    "code": "staging_quota_exceeded",
+    "previousSeq": 1,
+    "warning": true,
+    "differences": 0
+  },
+  "pendingBytes": 353,
+  "sourceToAckMs": 8542,
+  "batchAckMs": 8061,
+  "plugins": {
+    "source": {
+      "id": "org.flowra.mysql.source",
+      "version": "1.2.1"
+    },
+    "sink": {
+      "id": "org.flowra.mysql.sink",
+      "version": "1.2.0"
+    }
+  },
+  "externalUpdates": 3,
+  "monitorOutageReconciled": true,
+  "gapStopped": true,
+  "rows": 12000
+}

@@ -1,0 +1,531 @@
+{
+  "title": "Flowra · 同步与集群",
+  "uid": "flowra-p11",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "metrics",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Prometheus"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "就绪状态",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_ready",
+          "legendFormat": "ready · {{node}} {{sync}}"
+        },
+        {
+          "refId": "B",
+          "expr": "flowra_live",
+          "legendFormat": "live · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "源变更吞吐",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra:changes_per_second:5m",
+          "legendFormat": "flowra:changes_per_second:5m · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "批次确认耗时 · 五分钟采样分位",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra:batch_ack_ms:p50",
+          "legendFormat": "flowra:batch_ack_ms:p50 · {{node}} {{sync}}"
+        },
+        {
+          "refId": "B",
+          "expr": "flowra:batch_ack_ms:p95",
+          "legendFormat": "flowra:batch_ack_ms:p95 · {{node}} {{sync}}"
+        },
+        {
+          "refId": "C",
+          "expr": "flowra:batch_ack_ms:p99",
+          "legendFormat": "flowra:batch_ack_ms:p99 · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "最近一笔源提交至目标确认",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_sync_source_to_ack_milliseconds",
+          "legendFormat": "sync_source_to_ack_milliseconds · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "源日志位点差",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_sync_source_gap_bytes",
+          "legendFormat": "sync_source_gap_bytes · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "待应用变更",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_sync_pending_changes",
+          "legendFormat": "sync_pending_changes · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "暂存占用与配额",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_sync_staging_bytes",
+          "legendFormat": "sync_staging_bytes · {{node}} {{sync}}"
+        },
+        {
+          "refId": "B",
+          "expr": "flowra_sync_staging_limit_bytes",
+          "legendFormat": "sync_staging_limit_bytes · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "暂存对象数与配额",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_sync_staging_items",
+          "legendFormat": "sync_staging_items · {{node}} {{sync}}"
+        },
+        {
+          "refId": "B",
+          "expr": "flowra_sync_staging_limit_items",
+          "legendFormat": "sync_staging_limit_items · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "检查点与已提交批次",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_sync_checkpoint",
+          "legendFormat": "sync_checkpoint · {{node}} {{sync}}"
+        },
+        {
+          "refId": "B",
+          "expr": "flowra_sync_applied_sequence",
+          "legendFormat": "sync_applied_sequence · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "失败与待确认输出",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_sync_failed",
+          "legendFormat": "sync_failed · {{node}} {{sync}}"
+        },
+        {
+          "refId": "B",
+          "expr": "flowra_sync_pending_output",
+          "legendFormat": "sync_pending_output · {{node}} {{sync}}"
+        },
+        {
+          "refId": "C",
+          "expr": "flowra_sync_commit_failed",
+          "legendFormat": "sync_commit_failed · {{node}} {{sync}}"
+        },
+        {
+          "refId": "D",
+          "expr": "flowra_sync_checkpoint_failed",
+          "legendFormat": "sync_checkpoint_failed · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "主节点代次",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_leader_epoch",
+          "legendFormat": "leader_epoch · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "元数据扫描耗时",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "µs"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_metadata_scan_microseconds",
+          "legendFormat": "metadata_scan_microseconds · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "管理面超时与队满 · 一分钟",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(flowra_api_timeouts_total[1m])",
+          "legendFormat": "increase(api_timeouts_total[1m]) · {{node}} {{sync}}"
+        },
+        {
+          "refId": "B",
+          "expr": "increase(flowra_api_rejected_total[1m])",
+          "legendFormat": "increase(api_rejected_total[1m]) · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Worker 在途字节",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_transfer_in_flight_bytes",
+          "legendFormat": "transfer_in_flight_bytes · {{node}} {{sync}}"
+        },
+        {
+          "refId": "B",
+          "expr": "flowra_transfer_peak_in_flight_bytes",
+          "legendFormat": "transfer_peak_in_flight_bytes · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Worker 背压 · 一分钟",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(flowra_transfer_backpressure_total[1m])",
+          "legendFormat": "increase(transfer_backpressure_total[1m]) · {{node}} {{sync}}"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "调度内存预留与容量",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$metrics"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "mbytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "flowra_reserved_memory_mib",
+          "legendFormat": "reserved_memory_mib · {{node}} {{sync}}"
+        },
+        {
+          "refId": "B",
+          "expr": "flowra_capacity_memory_mib",
+          "legendFormat": "capacity_memory_mib · {{node}} {{sync}}"
+        }
+      ]
+    }
+  ]
+}

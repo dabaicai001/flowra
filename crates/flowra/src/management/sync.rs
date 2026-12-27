@@ -282,6 +282,16 @@ struct IncrementalStats {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LagStats {
+    #[serde(default)]
+    source_commit_ms: Option<u64>,
+    #[serde(default)]
+    source_to_ack_ms: Option<u64>,
+    #[serde(default)]
+    source_gap_bytes: Option<u64>,
+    #[serde(default)]
+    after_ack_gap_bytes: Option<u64>,
+    #[serde(default)]
+    clock_invalid: bool,
     state: String,
     #[serde(default)]
     backlog_batches: u64,
@@ -299,6 +309,11 @@ struct LagStats {
 impl Default for LagStats {
     fn default() -> Self {
         Self {
+            source_commit_ms: None,
+            source_to_ack_ms: None,
+            source_gap_bytes: None,
+            after_ack_gap_bytes: None,
+            clock_invalid: false,
             state: "unknown".into(),
             backlog_batches: 0,
             backlog_changes: 0,
@@ -307,6 +322,25 @@ impl Default for LagStats {
             measured_at_ms: None,
             method: "source_batch_finish_to_target_commit".into(),
         }
+    }
+}
+
+impl LagStats {
+    fn observe_source(&mut self, snapshot: &Value, now: u64) {
+        let sample = &snapshot["sourceObservation"];
+        self.source_commit_ms = sample["lastCommitUs"]
+            .as_u64()
+            .filter(|&t| t > 0)
+            .map(|t| t / 1000);
+        self.clock_invalid = self.source_commit_ms.is_some_and(|t| t > now);
+        self.source_to_ack_ms = None;
+        let gap = sample["windowBytes"]
+            .as_u64()
+            .zip(sample["remainingBytes"].as_u64())
+            .filter(|(before, after)| before >= after);
+        self.source_gap_bytes = gap.map(|(before, _)| before);
+        self.after_ack_gap_bytes = gap.map(|(_, after)| after);
+        self.measured_at_ms = Some(now);
     }
 }
 
@@ -1756,6 +1790,17 @@ pub(crate) fn list(
     let page = items[start..end].to_vec();
     let next = (end < total).then(|| (offset + limit).to_string());
     Ok(json!({"items": page, "nextCursor": next, "hasMore": next.is_some()}))
+}
+
+pub(super) fn observation(store: &Store, id: &str) -> Result<Value, ApiError> {
+    let record = load_record(store, id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| ApiError::failed("resource_not_found"))?;
+    if record.group_tables.is_some() {
+        return Err(ApiError::invalid("sync_member_required"));
+    }
+    Ok(json!({"revision":record.revision, "status":record.status,
+        "progress":progress_view(&record), "lifecycle":store.lifecycle(id).map_err(|_| store_error())?}))
 }
 
 pub(crate) fn detail(runtime: &Runtime, store: &Store, id: &str) -> Result<Value, ApiError> {
@@ -3825,7 +3870,7 @@ fn accept_idle(record: &mut SyncRecord, result: &Value, now: u64) -> Result<(), 
     run.source_finished_at_ms = Some(now);
     run.next_poll_at_ms = Some(now.saturating_add(record.poll_interval_ms));
     run.lag.state = "idle".into();
-    run.lag.measured_at_ms = Some(now);
+    run.lag.observe_source(s, now);
     run.lag.end_to_end_lag_ms = None;
     Ok(())
 }
@@ -3914,6 +3959,7 @@ fn process_source_result(
                 source_finished_at_ms: now,
             });
             run.lag.state = "catching_up".into();
+            run.lag.observe_source(snapshot, now);
             run.lag.backlog_batches = 1;
             run.lag.backlog_changes = changes;
             run.lag.end_to_end_lag_ms = None;
@@ -4038,9 +4084,20 @@ fn process_sink_result(
             run.lag.backlog_batches = 0;
             run.lag.backlog_changes = 0;
             run.lag.measured_at_ms = Some(now);
+            run.lag.source_gap_bytes = run.lag.after_ack_gap_bytes.take();
             if pending.changes > 0 {
-                run.lag.state = "healthy".into();
-                run.lag.end_to_end_lag_ms = Some(now.saturating_sub(pending.source_finished_at_ms));
+                run.lag.end_to_end_lag_ms = now.checked_sub(pending.source_finished_at_ms);
+                run.lag.clock_invalid |= run.lag.end_to_end_lag_ms.is_none();
+                if !run.lag.clock_invalid {
+                    run.lag.source_to_ack_ms =
+                        run.lag.source_commit_ms.and_then(|t| now.checked_sub(t));
+                }
+                run.lag.state = if run.lag.end_to_end_lag_ms.is_some() {
+                    "healthy"
+                } else {
+                    "unknown"
+                }
+                .into();
                 run.lag.last_end_to_end_lag_ms = run.lag.end_to_end_lag_ms;
             } else {
                 run.lag.state = "idle".into();
@@ -4319,11 +4376,15 @@ pub(crate) fn tick_until(
     runtime: &Runtime,
     store: &mut Store,
     stop: &AtomicBool,
+    metrics: &super::controller::ControllerMetrics,
 ) -> Result<(), &'static str> {
     if runtime.role != crate::Role::Coordinator || !runtime.has_dispatch() {
         return Ok(());
     }
-    let records = load_all(store)?;
+    let started = std::time::Instant::now();
+    let records = load_all(store);
+    metrics.scan(started.elapsed(), records.is_err());
+    let records = records?;
     let now = unix_ms();
     let mut failed = false;
     for mut record in records {
@@ -5109,6 +5170,55 @@ mod tests {
         assert_eq!(effective.placement.worker_ids, vec!["worker-a".to_owned()]);
         assert_eq!(effective.priority, Priority::High);
         assert!(effective.per_unit.valid());
+    }
+
+    #[test]
+    fn source_observations_follow_confirmation_and_reject_clock_skew() {
+        for (timestamp, expected, invalid) in [
+            (490000, Some(20), false),
+            (501000, None, true),
+            (0, None, false),
+        ] {
+            let mut record = draft();
+            let mut batch = snapshot(1);
+            batch["snapshot"]["sourceObservation"] = json!({
+                "lastCommitUs":timestamp,"windowBytes":1024,"remainingBytes":17
+            });
+            process_source_result(&mut record, ActiveStep::SourceIncremental, &batch, 500).unwrap();
+            assert_eq!(record.runtime.lag.source_gap_bytes, Some(1024));
+            assert_eq!(record.runtime.lag.source_to_ack_ms, None);
+            let pending = record.runtime.pending.clone().unwrap();
+            process_sink_result(&mut record, pending, &receipt(1), 510).unwrap();
+            let lag = &mut record.runtime.lag;
+            assert_eq!(lag.source_gap_bytes, Some(17));
+            assert_eq!(lag.source_to_ack_ms, expected);
+            assert_eq!(lag.end_to_end_lag_ms, Some(10));
+            assert_eq!(lag.clock_invalid, invalid);
+            lag.observe_source(
+                &json!({"sourceObservation":{"windowBytes":1,"remainingBytes":2}}),
+                511,
+            );
+            assert_eq!(lag.source_gap_bytes, None);
+            lag.observe_source(&json!({}), 512);
+            assert_eq!(lag.source_to_ack_ms, None);
+            assert_eq!(lag.source_gap_bytes, None);
+        }
+    }
+
+    #[test]
+    fn reversed_batch_clock_is_unknown() {
+        let mut record = draft();
+        process_source_result(
+            &mut record,
+            ActiveStep::SourceIncremental,
+            &snapshot(1),
+            501,
+        )
+        .unwrap();
+        let pending = record.runtime.pending.clone().unwrap();
+        process_sink_result(&mut record, pending, &receipt(1), 500).unwrap();
+        assert_eq!(record.runtime.lag.end_to_end_lag_ms, None);
+        assert_eq!(record.runtime.lag.state, "unknown");
     }
 
     #[test]

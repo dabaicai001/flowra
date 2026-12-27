@@ -68,22 +68,30 @@ impl Candidate<'_> {
         let writer = Arc::new(store);
         let client = writer.clone();
         let limit = deadline.clone();
+        let node = self.node.to_owned();
         let renewal = runtime.spawn(async move {
             loop {
                 sleep(ttl / 6).await;
                 let start = Instant::now();
-                if limit.check().is_err()
-                    || !matches!(
-                        timeout(ttl / 4, client.renew_leadership()).await,
-                        Ok(Ok(()))
-                    )
-                    || limit.check().is_err()
-                {
+                let reason = if limit.check().is_err() {
+                    Some("deadline_before_renewal")
+                } else {
+                    match timeout(ttl / 4, client.renew_leadership()).await {
+                        Err(_) => Some("renewal_timeout"),
+                        Ok(Err(flowra_store::StoreError::Fenced(_))) => Some("fenced"),
+                        Ok(Err(_)) => Some("storage_error"),
+                        Ok(Ok(())) if limit.check().is_err() => Some("deadline_after_renewal"),
+                        Ok(Ok(())) => None,
+                    }
+                };
+                if let Some(reason) = reason {
                     // Do not queue a graceful shutdown behind blocked work.
                     // The supervisor starts a clean standby, never an old scheduler.
                     eprintln!(
                         "{}",
-                        json!({"event":"coordinator_lease_lost","epoch":epoch})
+                        json!({"event":"coordinator_lease_lost","epoch":epoch,"node":node,
+                            "reason":reason,"renewalMs":start.elapsed().as_millis(),
+                            "timeoutMs":(ttl/4).as_millis()})
                     );
                     std::process::exit(1);
                 }

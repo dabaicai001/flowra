@@ -134,6 +134,36 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
 
 pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
+        id: "process.observe",
+        title: "采集运行指标与就绪状态",
+        description: "返回 Prometheus 文本、进程健康与就绪状态。协调者可指定最多 16 个单表或成员同步 ID。独立采集各 Worker 可获得直传指标。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: || {
+            object(
+                json!({"syncIds":{"type":"array","maxItems":16,"uniqueItems":true,
+            "items":{"type":"string","pattern":"^[a-zA-Z0-9_.-]{1,64}$"}}}),
+                &[],
+            )
+        },
+        output: || {
+            object(
+                json!({"live":{"type":"boolean"},"ready":{"type":"boolean"},
+            "nodeId":{"type":"string"},"sampledAtMs":{"type":"integer"},"prometheus":{"type":"string"},
+            "traces":{"type":"array","items":{"type":"object"}}}),
+                &[
+                    "live",
+                    "ready",
+                    "nodeId",
+                    "sampledAtMs",
+                    "prometheus",
+                    "traces",
+                ],
+            )
+        },
+    },
+    OperationSpec {
         id: "process.health",
         title: "读取进程健康",
         description: "返回进程健康、租约或在线 Worker 与作业队列。PostgreSQL 主协调者提供 leadership 代次和租期。",
@@ -1312,6 +1342,11 @@ fn sync_schema() -> Value {
                             "state":{"type":"string","enum":["unknown","rebaselining","catching_up","idle","healthy","disabled"]},
                             "backlogBatches":{"type":"integer"},
                             "backlogChanges":{"type":"integer"},
+                            "sourceCommitMs":{"type":["integer","null"],"description":"本批最后一笔相关事务的源提交时间。"},
+                            "sourceToAckMs":{"type":["integer","null"],"description":"源提交至协调者确认目标提交，缺时间戳或时钟倒退为 null。"},
+                            "sourceGapBytes":{"type":["integer","null"],"description":"采样时日志头与已确认位点间的日志字节，包含其它表。"},
+                            "afterAckGapBytes":{"type":["integer","null"]},
+                            "clockInvalid":{"type":"boolean"},
                             "endToEndLagMs":{"type":["integer","null"]},
                             "lastEndToEndLagMs":{"type":["integer","null"],"description":"最近一次包含新事件的增量批次从源批次完成到目标提交的耗时；空闲轮询不会刷新它。"},
                             "measuredAtMs":{"type":["integer","null"]},

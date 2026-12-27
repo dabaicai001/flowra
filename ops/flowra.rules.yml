@@ -1,0 +1,41 @@
+groups:
+  - name: flowra
+    rules:
+      - record: flowra:changes_per_second:5m
+        expr: rate(flowra_sync_changes_total[5m])
+      - record: flowra:batch_ack_ms:p50
+        expr: quantile_over_time(0.50, flowra_sync_batch_ack_milliseconds[5m])
+      - record: flowra:batch_ack_ms:p95
+        expr: quantile_over_time(0.95, flowra_sync_batch_ack_milliseconds[5m])
+      - record: flowra:batch_ack_ms:p99
+        expr: quantile_over_time(0.99, flowra_sync_batch_ack_milliseconds[5m])
+      - alert: FlowraScrapeLost
+        expr: time() - flowra_sample_timestamp_seconds > 60 or absent(up{job="flowra"}) or up{job="flowra"} == 0 or (up{job="flowra"} unless on(job,instance,cluster) flowra_sample_timestamp_seconds)
+      - alert: FlowraNotReady
+        expr: flowra_ready == 0
+      - alert: FlowraSyncFailed
+        expr: flowra_sync_failed == 1
+      - alert: FlowraLogGap
+        expr: flowra_sync_gap == 1
+      - alert: FlowraCapacity
+        expr: flowra_sync_capacity_warning == 1
+      - alert: FlowraResources
+        expr: flowra_sync_resource_exhausted == 1
+      - alert: FlowraCommitFailed
+        expr: flowra_sync_commit_failed == 1 or flowra_sync_checkpoint_failed == 1
+      - alert: FlowraPendingChanges
+        expr: flowra_sync_pending_changes > 0
+        for: 5s
+      - alert: FlowraPollStalled
+        expr: (flowra_sync_poll_age_seconds > 60) and (flowra_sync_running == 1)
+      - alert: FlowraSourceBacklog
+        expr: flowra_sync_source_gap_bytes > 0
+        for: 1m
+      - alert: FlowraClock
+        expr: flowra_sync_clock_invalid == 1 or flowra_sample_timestamp_seconds - time() > 5
+      - alert: FlowraLeadershipChange
+        expr: changes((max without (node) (flowra_leader_epoch))[1m:1s]) > 0
+      - alert: FlowraManagementPressure
+        expr: increase(flowra_api_timeouts_total[1m]) > 0 or increase(flowra_api_rejected_total[1m]) > 0 or increase(flowra_metadata_scan_errors_total[1m]) > 0
+      - alert: FlowraBackpressure
+        expr: increase(flowra_transfer_backpressure_total[1m]) > 0

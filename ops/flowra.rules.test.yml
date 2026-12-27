@@ -1,0 +1,48 @@
+rule_files:
+  - flowra.rules.yml
+evaluation_interval: 1s
+tests:
+  - interval: 1s
+    input_series:
+      - series: 'flowra_sync_pending_changes{node="a",sync="orders"}'
+        values: '0 5+0x6 0'
+      - series: 'flowra_sync_clock_invalid{node="a",sync="orders"}'
+        values: '0 1 0'
+      - series: 'up{job="flowra",instance="missing"}'
+        values: '1+0x62'
+      - series: 'up{job="flowra",instance="present"}'
+        values: '1+0x62'
+      - series: 'flowra_sample_timestamp_seconds{node="a",job="flowra",instance="present"}'
+        values: '0+0x62'
+      - series: 'flowra_sync_source_gap_bytes{node="a",sync="orders"}'
+        values: '0 50+0x60 0'
+    alert_rule_test:
+      - eval_time: 5s
+        alertname: FlowraPendingChanges
+        exp_alerts: []
+      - eval_time: 6s
+        alertname: FlowraPendingChanges
+        exp_alerts:
+          - exp_labels: {node: a, sync: orders}
+      - eval_time: 8s
+        alertname: FlowraPendingChanges
+        exp_alerts: []
+      - eval_time: 1s
+        alertname: FlowraClock
+        exp_alerts:
+          - exp_labels: {node: a, sync: orders}
+      - eval_time: 2s
+        alertname: FlowraClock
+        exp_alerts: []
+      - eval_time: 61s
+        alertname: FlowraSourceBacklog
+        exp_alerts:
+          - exp_labels: {node: a, sync: orders}
+      - eval_time: 62s
+        alertname: FlowraSourceBacklog
+        exp_alerts: []
+      - eval_time: 61s
+        alertname: FlowraScrapeLost
+        exp_alerts:
+          - exp_labels: {node: a, job: flowra, instance: present}
+          - exp_labels: {job: flowra, instance: missing}

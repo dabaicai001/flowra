@@ -2638,7 +2638,7 @@ function renderSyncs() {
   viewEl.append(filters,
     h("section", { class: "sync-list", "aria-label": "同步任务列表", "data-testid": "sync-list" },
       h("div", { class: "sync-columns", "aria-hidden": "true" },
-        ["任务名称", "状态", "执行节点", "延迟", "阶段与进度"].map((text) => h("span", { text }))),
+        ["任务名称", "状态", "执行节点", "批次确认耗时", "阶段与进度"].map((text) => h("span", { text }))),
       state.syncs.map(syncListRow),
       h("p", { class: "empty-state", id: "sync-no-match", text: "当前筛选下没有任务" })),
     h("p", { id: "sync-total", class: "small muted", role: "status" }));
@@ -3372,6 +3372,8 @@ function updateSyncDashboardDom(record) {
   setSyncText("sync-lag-backlog-changes", String(lag.backlogChanges ?? 0));
   setSyncText("sync-lag-current-ms", formatDuration(lag.endToEndLagMs));
   setSyncText("sync-lag-last-ms", formatDuration(lag.lastEndToEndLagMs));
+  setSyncText("sync-source-ack", lag.clockInvalid ? "时钟异常" : formatDuration(lag.sourceToAckMs));
+  setSyncText("sync-source-gap", lag.sourceGapBytes == null ? "—" : lag.sourceGapBytes.toLocaleString() + " B");
   setSyncText("sync-lag-meta", `测量方法：${lag.method || "source_batch_finish_to_target_commit"} · 来源快照 ${source.snapshotId || "—"} · 最近源句柄 ${source.handle || "—"}`);
   setSyncText("sync-source-position", formatPosition(source.position));
   setSyncText("sync-poll-interval", `${source.pollIntervalMs ?? record.pollIntervalMs} ms`);
@@ -3473,7 +3475,7 @@ function updateGroupDashboard(record) {
       : "未取得共享存储用量");
     setSyncText(prefix + "worker", live?.assignments?.map((a) => a.worker).join("、") || live?.reason || "动态调度");
     setSyncText(prefix + "base", "基线 " + (member.progress?.base?.rowsRead ?? 0) + " 行 · " + (member.progress?.base?.shards ?? 0) + " 分片");
-    setSyncText(prefix + "lag", member.lag?.endToEndLagMs == null ? syncLagLabel(member.lag?.state) : "延迟 " + formatDuration(member.lag.endToEndLagMs));
+    setSyncText(prefix + "lag", member.lag?.endToEndLagMs == null ? syncLagLabel(member.lag?.state) : "批次确认 " + formatDuration(member.lag.endToEndLagMs));
     setSyncBadge(prefix + "checkpoint", syncCheckpointLabel(member.progress?.checkpoint), member.pendingOutput ? "warn" : "muted");
     setSyncText(prefix + "applied", "已应用 #" + member.appliedSeq + " · 增量 " + member.incrementalChanges);
   }
@@ -3605,9 +3607,11 @@ function renderSyncDashboard(record) {
     h("div", { class: "sync-metric-grid" },
       syncMetric("待应用批次数", String(lag.backlogBatches ?? 0), "sync-lag-backlog-batches"),
       syncMetric("待应用变更数", String(lag.backlogChanges ?? 0), "sync-lag-backlog-changes"),
-      syncMetric("当前端到端延迟", formatDuration(lag.endToEndLagMs), "sync-lag-current-ms"),
-      syncMetric("最近非空批次延迟", formatDuration(lag.lastEndToEndLagMs), "sync-lag-last-ms")),
-    h("p", { class: "small muted", text: "延迟 = 源批次完成到目标事务提交的耗时（本机协调端时钟），空闲轮询不更新延迟，也不会把空闲时长累积成积压。" }),
+      syncMetric("当前批次确认耗时", formatDuration(lag.endToEndLagMs), "sync-lag-current-ms"),
+      syncMetric("最近非空批次耗时", formatDuration(lag.lastEndToEndLagMs), "sync-lag-last-ms"),
+      syncMetric("源提交至确认", lag.clockInvalid ? "时钟异常" : formatDuration(lag.sourceToAckMs), "sync-source-ack"),
+      syncMetric("日志位点差", lag.sourceGapBytes == null ? "—" : lag.sourceGapBytes.toLocaleString() + " B", "sync-source-gap")),
+    h("p", { class: "small muted", text: "批次耗时从协调者收到源批次开始，源提交耗时从本批最后一笔相关事务提交开始，均计至目标确认。日志位点差按最近源采样与已确认位点计算，包含其他表。缺少测量时显示横线。" }),
     h("div", { class: "small muted", "data-testid": "sync-lag-meta", text: `测量方法：${lag.method || "source_batch_finish_to_target_commit"} · 来源快照 ${source.snapshotId || "—"} · 最近源句柄 ${source.handle || "—"}` })));
   progressCard.appendChild(h("dl", { class: "kv sync-source-kv" },
     h("dt", { text: "源位置" }), h("dd", { class: "mono", "data-testid": "sync-source-position", text: formatPosition(source.position) }),

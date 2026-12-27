@@ -742,6 +742,7 @@ fn handle_line(
                 &caller,
                 &correlation,
                 &envelope.params,
+                metrics,
             );
         }
         _ => simple_outcome(
@@ -2487,6 +2488,7 @@ fn handle_invoke_request(
     caller: &Caller,
     envelope_request_id: &str,
     raw_params: &Value,
+    metrics: &ServerMetrics,
 ) -> (Value, Option<PostAction>) {
     let parsed: Result<InvokeParams, _> = serde_json::from_value(raw_params.clone());
     let params = match parsed {
@@ -2698,6 +2700,30 @@ fn handle_invoke_request(
                 invoke_finish(runtime, store, caller, audit, response, None)
             }
         }
+    } else if spec.id == "process.observe" {
+        // Audit the read without writing a second copy of every scrape to operation history.
+        let result = super::observe::snapshot(runtime, store, &metrics.snapshot(), &params.input);
+        let (response, outcome, code) = match result {
+            Ok(value) => (
+                success_response(&display_request_id, value, None, false),
+                "ok",
+                None,
+            ),
+            Err(error) => (
+                error_response(&display_request_id, &error, None),
+                "error",
+                Some(error.code),
+            ),
+        };
+        let audit = invoke_audit(
+            spec.id,
+            Some(display_request_id),
+            target,
+            outcome,
+            code,
+            false,
+        );
+        invoke_finish(runtime, store, caller, audit, response, None)
     } else if !spec.mutating {
         let op_id = match new_op_id() {
             Ok(id) => id,

@@ -1,5 +1,7 @@
 # Flowra 0.1 排障手册
 
+[P11](p11.md) 先核对采样时间、当前主和 Worker 注册，关联任务、修订、运行、作业及检查点。遇到 `service_unavailable` 保留原响应、节点进程状态、租约退出原因、数据库等待及宿主 I/O 压力。不明提交保持停写，禁止重发未核对的变更。`FlowraLogGap` 须找回连续日志或授权校准。压力复验和阻塞记录见 [P12](p12.md)。
+
 [P10 排障与回退](p10.md) 中，`staging_quota_exceeded` 或 `snapshot_quota_exceeded` 要先查用量、活动恢复点、GC 失败和存储余量。扩容或等待安全回收后按原位点重试。`snapshot_lock_timeout` 时检查旧 SELECT 和长事务，等待释放。`sync_revision_conflict` 时重新读取范围并预览，`outputs_pending` 时按原决议完成确认。禁止清账本、删除对象或跳过位点。
 
 ## 活跃源日志提前结束

@@ -1,0 +1,59 @@
+name: Isolated operations drill
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "Disposable Docker topology, no deployment"
+        type: choice
+        options: [p11, p12]
+        required: true
+
+permissions:
+  contents: read
+jobs:
+  drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Prepare disposable services and monitoring tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y jq iproute2 openssl
+          (cd "$RUNNER_TEMP" && apt-get download prometheus prometheus-node-exporter &&
+            for pkg in prometheus*.deb; do dpkg-deb -x "$pkg" tools; done)
+          echo "$RUNNER_TEMP/tools/usr/bin" >> "$GITHUB_PATH"
+          for image in postgres:16-alpine rustfs/rustfs:latest mysql:8.0; do docker pull "$image"; done
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --locked -p flowra -p flowra-mysql-source -p flowra-mysql-sink --bins
+          cargo +stable test --release --locked -p flowra-mysql-source --test live --test pressure --no-run
+      - name: Run the selected drill with delegated cgroups
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          set -euo pipefail
+          [[ "$SCENARIO" == p11 || "$SCENARIO" == p12 ]]
+          mkdir -p "$RUNNER_TEMP/results"
+          sudo systemd-run --wait --pipe --collect -p Delegate=yes --working-directory="$PWD" \
+            -E PATH="$PATH" -E HOME="$HOME" -E RUSTUP_TOOLCHAIN=stable -E CARGO_TARGET_DIR="$PWD/target" \
+            -E FLOWRA_FIXTURE_SUMMARY="$RUNNER_TEMP/results/$SCENARIO.json" \
+            bash scripts/test-delegated.sh "$SCENARIO"
+          node --input-type=module <<'JS'
+          import { readFileSync } from "node:fs";
+          import { verifyDrill, verifyRecovery } from "./scripts/p12-gate.mjs";
+          const { RUNNER_TEMP, SCENARIO } = process.env;
+          const result = JSON.parse(readFileSync(RUNNER_TEMP+"/results/"+SCENARIO+".json","utf8"));
+          (SCENARIO === "p11" ? verifyRecovery : verifyDrill)(result);
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flowra-${{ inputs.scenario }}-${{ github.sha }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: error

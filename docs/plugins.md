@@ -1,5 +1,7 @@
 # 插件契约与扩展设计
 
+[P11](p11.md) Rust MySQL 源 1.2.1 在增量 `snapshot` 中可选返回 `sourceObservation`。`windowBytes` 为采样头与父位点间的日志字节，`remainingBytes` 为新批次末尾至该头的字节。空闲可为零。`lastCommitUs` 为最后一笔相关 GTID 事务的 immediate commit 时间，缺失或零视为未知。仅用作观测，不参与游标、摘要、提交或栅栏判断。沿用原控制协议、句柄和检查点格式，旧版读取无新增字段时保留未知。目标 1.2.0 不变，禁止替换已发布任务制品。
+
 [P10](p10.md) 的 Rust MySQL 源和目标均为 1.2.0。源检查结果声明 `stageVersion=1`，目标声明 `sink.stageVersion=1`，不匹配时禁止启动。托管源由 Worker 注入 `FLOWRA_SYNC_STAGE`，块引用增加可选 `stage`，缺省沿用旧对象键。托管目标 `ledger_retention_batches=0` 或未传时保留 128 批，独立调用保留旧含义。既有任务不自动升级，两端均须固定制品。
 
 ## MySQL 源 1.1.1

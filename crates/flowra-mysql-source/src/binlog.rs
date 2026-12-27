@@ -56,6 +56,10 @@ pub struct RowChange {
 
 #[derive(Clone, Debug, Default)]
 pub struct ChangeBatch {
+    /// Optional telemetry for incremental polling, never used to advance a cursor.
+    pub source_commit_us: Option<u64>,
+    pub window_bytes: Option<u64>,
+    pub remaining_bytes: Option<u64>,
     pub chunks: Vec<ObjectRef>,
     pub transactions: Vec<TransactionManifest>,
     pub changes: u64,
@@ -114,6 +118,7 @@ async fn open_dump(
 #[derive(Default)]
 struct TxState {
     gtid: Option<String>,
+    source_commit_us: Option<u64>,
     in_tx: bool,
     pending_gtid: bool,
     changes: u64,
@@ -398,6 +403,8 @@ pub(crate) async fn replay_window(
 ) -> Result<ChangeBatch, PluginError> {
     let mut batch = ChangeBatch {
         position: Some(start.clone()),
+        window_bytes: Some(0),
+        remaining_bytes: Some(0),
         ..Default::default()
     };
     if start.file == end.file && start.offset == end.offset {
@@ -405,6 +412,9 @@ pub(crate) async fn replay_window(
     }
     let mut control = pool.get_conn().await.map_err(mysql_error)?;
     let ranges = log_ranges(&mut control, start, end, limits.max_binlog_files).await?;
+    batch.window_bytes = ranges
+        .iter()
+        .try_fold(0_u64, |sum, (_, low, high)| sum.checked_add(high - low));
     if ranges.is_empty() {
         return Ok(batch);
     }
@@ -418,7 +428,9 @@ pub(crate) async fn replay_window(
     let mut seen_chunks: usize = 0;
     let mut target_reached = false;
 
+    let mut unread = batch.window_bytes;
     'ranges: for (file, range_start, range_end) in ranges {
+        unread = unread.and_then(|bytes| bytes.checked_sub(range_end - range_start));
         let range = Range {
             file: file.clone(),
             start: range_start,
@@ -512,6 +524,8 @@ pub(crate) async fn replay_window(
                     }
                     state.pending_gtid = true;
                     state.gtid = Some(gtid_text(&gtid));
+                    let timestamp = gtid.immediate_commit_timestamp();
+                    state.source_commit_us = (timestamp > 0).then_some(timestamp);
                 }
                 EventData::AnonymousGtidEvent(_) => {
                     if state.in_tx || state.pending_gtid {
@@ -718,6 +732,7 @@ pub(crate) async fn replay_window(
                         gtid: state.gtid.clone(),
                     };
                     if state.changes > 0 {
+                        batch.source_commit_us = state.source_commit_us;
                         let index = batch.transactions.len() as u64;
                         for chunk in state.pending_chunks.drain(..) {
                             seen_chunks += 1;
@@ -747,6 +762,8 @@ pub(crate) async fn replay_window(
                                 && committed_changes >= limits.binlog_batch_changes)
                     {
                         target_reached = true;
+                        batch.remaining_bytes = unread
+                            .and_then(|bytes| bytes.checked_add(range.end.checked_sub(log_pos)?));
                         break;
                     }
                     if log_pos == range.end {
