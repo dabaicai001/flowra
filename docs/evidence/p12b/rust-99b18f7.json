@@ -1,0 +1,217 @@
+{
+  "kind": "rust",
+  "rows": 12000,
+  "pollMs": 300,
+  "windows": [
+    {
+      "rows": 1,
+      "burst": 1,
+      "latencyMs": [
+        1356.82,
+        1311.75,
+        882.88,
+        949.6,
+        1369.54
+      ],
+      "p50": 1311.75,
+      "p95": 1369.54,
+      "p99": 1369.54,
+      "seconds": 5.870656103012152,
+      "rowsPerSecond": 0.852,
+      "cpuMs": 1170,
+      "peakKiB": 394180,
+      "effects": 5,
+      "triggerCounts": "U\t5",
+      "differences": 0
+    },
+    {
+      "rows": 1,
+      "burst": 1,
+      "latencyMs": [
+        893.75,
+        883.89,
+        882.62,
+        912.1,
+        888.27
+      ],
+      "p50": 888.27,
+      "p95": 912.1,
+      "p99": 912.1,
+      "seconds": 4.460700365001685,
+      "rowsPerSecond": 1.121,
+      "cpuMs": 1000,
+      "peakKiB": 394272,
+      "effects": 10,
+      "triggerCounts": "U\t10",
+      "differences": 0
+    },
+    {
+      "rows": 1,
+      "burst": 1,
+      "latencyMs": [
+        1354.44,
+        1348.67,
+        896.87,
+        931.33,
+        931.48
+      ],
+      "p50": 931.48,
+      "p95": 1354.44,
+      "p99": 1354.44,
+      "seconds": 5.462853046992677,
+      "rowsPerSecond": 0.915,
+      "cpuMs": 1220,
+      "peakKiB": 394320,
+      "effects": 15,
+      "triggerCounts": "U\t15",
+      "differences": 0
+    },
+    {
+      "rows": 1,
+      "burst": 1,
+      "latencyMs": [
+        871.91,
+        895.64,
+        908.2,
+        896.58,
+        891.47
+      ],
+      "p50": 895.64,
+      "p95": 908.2,
+      "p99": 908.2,
+      "seconds": 4.463872667009127,
+      "rowsPerSecond": 1.12,
+      "cpuMs": 1020,
+      "peakKiB": 394340,
+      "effects": 20,
+      "triggerCounts": "U\t20",
+      "differences": 0
+    },
+    {
+      "rows": 10000,
+      "burst": 1,
+      "latencyMs": [
+        1490.81,
+        1402.37,
+        1371.91,
+        1371.14,
+        1387.4
+      ],
+      "p50": 1387.4,
+      "p95": 1490.81,
+      "p99": 1490.81,
+      "seconds": 7.023701554004219,
+      "rowsPerSecond": 7118.753,
+      "cpuMs": 1500,
+      "peakKiB": 394588,
+      "effects": 50020,
+      "triggerCounts": "U\t50020",
+      "differences": 0
+    },
+    {
+      "rows": 10000,
+      "burst": 3,
+      "latencyMs": [
+        1918.26,
+        1948.21,
+        1964.59,
+        1905.61,
+        2340.74
+      ],
+      "p50": 1948.21,
+      "p95": 2340.74,
+      "p99": 2340.74,
+      "seconds": 10.077475928002968,
+      "rowsPerSecond": 14884.68,
+      "cpuMs": 1940,
+      "peakKiB": 395228,
+      "effects": 200020,
+      "triggerCounts": "U\t200020",
+      "differences": 0
+    }
+  ],
+  "rowsPerSecond": [
+    1.121,
+    0.915,
+    1.12
+  ],
+  "p99Ms": [
+    912.1,
+    1354.44,
+    908.2
+  ],
+  "plugins": {
+    "source": {
+      "id": "org.flowra.mysql.source",
+      "version": "1.3.1"
+    },
+    "sink": {
+      "id": "org.flowra.mysql.sink",
+      "version": "1.3.0"
+    }
+  },
+  "transfer": {
+    "worker-a": {
+      "backpressure": 0,
+      "cacheBytes": 1056734,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 41,
+      "misses": 0,
+      "peakInFlightBytes": 240786,
+      "protocol": "FRT1",
+      "publishedBytes": 1056734,
+      "remoteBytes": 0,
+      "remoteHits": 0
+    },
+    "worker-b": {
+      "backpressure": 0,
+      "cacheBytes": 243000,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 243000,
+      "protocol": "FRT1",
+      "publishedBytes": 243000,
+      "remoteBytes": 243000,
+      "remoteHits": 1
+    },
+    "worker-c": {
+      "backpressure": 0,
+      "cacheBytes": 243000,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 243000,
+      "protocol": "FRT1",
+      "publishedBytes": 243000,
+      "remoteBytes": 243000,
+      "remoteHits": 1
+    },
+    "worker-d": {
+      "backpressure": 0,
+      "cacheBytes": 247002,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 247002,
+      "protocol": "FRT1",
+      "publishedBytes": 247002,
+      "remoteBytes": 247002,
+      "remoteHits": 1
+    }
+  },
+  "binaries": {
+    "flowra-worker": "d39746b1a0b285ec82def24398a783cadb6efd89166428f2fd7f9b32d6d2a4da",
+    "flowra-coordinator": "baa7c982935cd217c38501e0876a02c1869117cd8eb3c38c830f18d65cbd69d0",
+    "flowra-mysql-source": "c238d45757a97f1454cabee4136b45d7dfa86a7132b55f935e143f161fe647f5",
+    "flowra-mysql-sink": "821c91c54bbf4f6ac107e6ea4469b898995c179f8bd7118039e0e27a88c9ada2"
+  }
+}

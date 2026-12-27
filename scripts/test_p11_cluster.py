@@ -116,9 +116,16 @@ class Operations(Lifecycle):
         assert self.sql("target", "SELECT COUNT(*) FROM effects") == "0"
         self.sql("target", "DROP TRIGGER block_update")
         self.invoke("ha", "resume")
+        # Capture the confirming snapshot before the full-table comparison.
+        # An idle source poll deliberately clears the current batch latency.
+        confirmed = self.wait("ha.t0", lambda r: not r["progress"]["checkpoint"]["pendingOutput"], 30)
+        progress = confirmed["progress"]
+        assert progress["checkpoint"]["checkpointId"] == before["checkpointId"]
+        self.ack = progress["lag"]
+        assert self.ack["sourceCommitMs"] == lag["sourceCommitMs"] and not self.ack["clockInvalid"], self.ack
+        assert self.ack["sourceGapBytes"] == 0 and self.ack["sourceToAckMs"] is not None, self.ack
+        assert self.ack["sourceToAckMs"] >= 5000, self.ack
         self.caught_up("blocked")
-        self.ack = self.get("ha.t0")["progress"]["lag"]
-        assert self.ack["sourceGapBytes"] == 0 and self.ack["sourceToAckMs"] >= 5000, self.ack
         after = self.collect()
         assert not after["pendingOutput"] and after["checkpointId"] == before["checkpointId"]
         self.expect("FlowraCommitFailed", "FlowraPendingChanges", "FlowraSyncFailed", cleared=True)

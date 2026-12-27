@@ -117,6 +117,7 @@ async fn handle(
         session.clone(),
         expires,
         resources,
+        None,
     ) else {
         return before(deadline, reject(&mut stream, Rejection::AlreadyOnline)).await;
     };

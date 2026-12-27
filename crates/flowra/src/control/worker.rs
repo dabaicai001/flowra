@@ -166,6 +166,7 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
         session.clone(),
         expires,
         resources.cloned(),
+        executor.as_ref().map(Executor::health),
     )
     .ok_or("expired")?;
     state.lock().unwrap().last_error = None;

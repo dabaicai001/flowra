@@ -186,6 +186,7 @@ impl Lease {
         session: String,
         expires: Instant,
         resources: Option<Resources>,
+        execution: Option<Value>,
     ) -> Option<Self> {
         {
             let mut status = state.lock().unwrap();
@@ -200,7 +201,7 @@ impl Lease {
                     session: session.clone(),
                     seq: 0,
                     resources,
-                    execution: None,
+                    execution,
                     expires,
                 },
             );
@@ -574,6 +575,35 @@ mod tests {
     }
 
     #[test]
+    fn worker_registration_includes_free_slots_before_first_poll() {
+        let state = Shared::default();
+        let resources = Resources {
+            slots: 2,
+            capabilities: vec![PLUGIN.into()],
+            exchange_peers: vec![],
+            plugins: vec![],
+            pool: "default".into(),
+            labels: BTreeMap::new(),
+            cpu_millis: 2000,
+            memory_mib: 2048,
+        };
+        let executor = crate::dispatch::Executor::new(resources.clone(), None, None);
+        let _lease = Lease::register(
+            state.clone(),
+            "worker".into(),
+            "instance".into(),
+            "session".into(),
+            Instant::now() + LEASE,
+            Some(resources),
+            Some(executor.health()),
+        )
+        .unwrap();
+        let worker = json!(state.lock().unwrap().online["worker"]);
+        assert_eq!(worker["seq"], 0);
+        assert_eq!(worker["execution"]["free"]["slots"], 2);
+    }
+
+    #[test]
     fn old_session_cannot_renew_or_remove_replacement() {
         let state = Shared::default();
         let register = |session: &str| {
@@ -583,6 +613,7 @@ mod tests {
                 "i".into(),
                 session.into(),
                 Instant::now() + LEASE,
+                None,
                 None,
             )
         };
