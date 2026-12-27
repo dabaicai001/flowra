@@ -25,6 +25,8 @@ const MAX_HANDLE_RECORD_BYTES: usize = 1024 * 1024 - 2048;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ObjectRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     pub digest: String,
     pub bytes: u64,
     pub rows: u64,
@@ -106,6 +108,11 @@ pub struct HandleStore {
     records: Arc<dyn RuntimeRecordsStore>,
     objects: Arc<dyn ObjectStore>,
     transfer: Option<Arc<Transfer>>,
+    raw: Option<Arc<S3ObjectStore>>,
+    staging: Option<(
+        flowra_store::lifecycle::Stage,
+        flowra_store::lifecycle::Policy,
+    )>,
 }
 
 struct Transfer {
@@ -160,6 +167,9 @@ impl std::fmt::Debug for HandleStore {
 
 fn store_error(error: StoreError) -> PluginError {
     let code = match &error {
+        StoreError::Unavailable(reason) if reason == "staging_quota_exceeded" => {
+            "staging_quota_exceeded"
+        }
         StoreError::Unavailable(_) => "shared_storage_unavailable",
         StoreError::Conflict(_) | StoreError::Fenced(_) => "shared_storage_conflict",
         StoreError::Corrupt(_) | StoreError::UnsupportedVersion(_) => "shared_storage_corrupt",
@@ -169,6 +179,9 @@ fn store_error(error: StoreError) -> PluginError {
 }
 
 impl HandleStore {
+    pub(crate) fn managed(&self) -> bool {
+        self.staging.is_some()
+    }
     /// Construct from already-open authoritative adapters (used by
     /// downstream consumers and deterministic tests).
     pub fn from_parts(
@@ -178,6 +191,8 @@ impl HandleStore {
         Self {
             records,
             objects,
+            raw: None,
+            staging: None,
             transfer: None,
         }
     }
@@ -223,9 +238,21 @@ impl HandleStore {
                 Arc::new(store)
             }
         };
-        let objects: Arc<dyn ObjectStore> =
-            Arc::new(S3ObjectStore::new(profile.objects.clone()).map_err(store_error)?);
-        let store = Self::from_parts(records, objects);
+        let raw = Arc::new(S3ObjectStore::new(profile.objects.clone()).map_err(store_error)?);
+        let mut store = Self::from_parts(records, raw.clone());
+        if let Some(payload) = std::env::var_os("FLOWRA_SYNC_STAGE") {
+            let (stage, policy): (
+                flowra_store::lifecycle::Stage,
+                flowra_store::lifecycle::Policy,
+            ) = serde_json::from_str(payload.to_str().ok_or_else(|| err("invalid_stage"))?)
+                .map_err(|_| err("invalid_stage"))?;
+            if stage.location != flowra_store::lifecycle::location(&raw) {
+                return Err(err("stage_location_mismatch"));
+            }
+            store.objects = Arc::new(raw.staged(&stage.token()).map_err(store_error)?);
+            store.staging = Some((stage, policy));
+        }
+        store.raw = Some(raw);
         Ok(match Transfer::config() {
             Some(config) => store.with_transfer(config),
             None => store,
@@ -251,6 +278,19 @@ impl HandleStore {
         kind: ObjectKind,
         bytes: &[u8],
     ) -> Result<ObjectRef, PluginError> {
+        if let Some((stage, policy)) = &self.staging {
+            stage
+                .reserve(
+                    self.records.as_ref(),
+                    *policy,
+                    kind.as_str(),
+                    &flowra_store::sha256_hex(bytes),
+                    bytes.len() as u64,
+                    None,
+                )
+                .await
+                .map_err(store_error)?;
+        }
         let outcome = self.objects.put(kind, bytes).await.map_err(store_error)?;
         if let Some(transfer) = &self.transfer {
             transfer
@@ -259,6 +299,7 @@ impl HandleStore {
                 .await;
         }
         Ok(ObjectRef {
+            stage: self.staging.as_ref().map(|(s, _)| s.token()),
             digest: outcome.info.digest,
             bytes: outcome.info.size,
             rows: 0,
@@ -266,6 +307,24 @@ impl HandleStore {
     }
 
     pub async fn get_object(&self, kind: ObjectKind, digest: &str) -> Result<Vec<u8>, PluginError> {
+        self.read_scoped(kind, digest, None).await
+    }
+
+    pub async fn read_chunk(
+        &self,
+        kind: ObjectKind,
+        reference: &ObjectRef,
+    ) -> Result<Vec<u8>, PluginError> {
+        self.read_scoped(kind, &reference.digest, reference.stage.as_deref())
+            .await
+    }
+
+    async fn read_scoped(
+        &self,
+        kind: ObjectKind,
+        digest: &str,
+        stage: Option<&str>,
+    ) -> Result<Vec<u8>, PluginError> {
         if let Some(transfer) = &self.transfer {
             let node = transfer
                 .routes
@@ -277,6 +336,18 @@ impl HandleStore {
             {
                 return Ok(bytes);
             }
+        }
+        if let Some(token) = stage {
+            let raw = self
+                .raw
+                .as_ref()
+                .ok_or_else(|| err("stage_location_mismatch"))?;
+            return raw
+                .staged(token)
+                .map_err(store_error)?
+                .get(kind, digest)
+                .await
+                .map_err(store_error);
         }
         self.objects.get(kind, digest).await.map_err(store_error)
     }
@@ -322,6 +393,9 @@ impl HandleStore {
                     wrapper["shardProducers"] = json!(producers);
                 }
             }
+            if let Some((s, _)) = &self.staging {
+                wrapper["stage"] = json!(s.token());
+            }
             let write = RecordWrite {
                 scope: HANDLE_SCOPE.to_owned(),
                 key: handle.handle.clone(),
@@ -329,6 +403,23 @@ impl HandleStore {
                 sort_key: 0,
                 value: wrapper,
             };
+            if let Some((stage, policy)) = &self.staging {
+                let size = serde_json::to_vec(&write.value)
+                    .map_err(|_| err("invalid_handle"))?
+                    .len() as u64;
+                stage
+                    .reserve(
+                        self.records.as_ref(),
+                        *policy,
+                        "handle",
+                        &handle.handle,
+                        size,
+                        Some(write),
+                    )
+                    .await
+                    .map_err(store_error)?;
+                return Ok(handle);
+            }
             match self.records.write_records(&[write]).await {
                 Ok(_) => return Ok(handle),
                 Err(StoreError::Conflict(_)) => continue,

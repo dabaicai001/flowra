@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod checkpoint;
 mod discovery;
 mod ranges;
+pub(super) mod retirement;
 pub(crate) use checkpoint::verify_sync_order;
 
 const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
@@ -402,6 +403,8 @@ struct HistoryEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SyncRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retirement: Option<retirement::State>,
     #[serde(skip)]
     storage_revision: std::cell::Cell<Option<u64>>,
     id: String,
@@ -450,6 +453,7 @@ impl SyncRecord {
     fn new(id: &str, identity: &str, now_ms: u64) -> Self {
         let mut record = Self {
             storage_revision: Default::default(),
+            retirement: None,
             id: id.to_owned(),
             name: id.to_owned(),
             revision: 0,
@@ -1363,6 +1367,13 @@ fn last_valid(record: &SyncRecord) -> Value {
 
 fn diagnostics_view(runtime: &Runtime, record: &SyncRecord) -> Value {
     let now = unix_ms();
+    if let Some(state) = record.retirement {
+        return json!({
+            "syncId":record.id, "generatedAtMs":now,"status":state,
+            "summary":"写入已停止。恢复前请在主任务上预览并确认接管，原目标和恢复点仍保留。",
+            "issues":[],"live":null,"lastValid":last_valid(record)
+        });
+    }
     let live = active_job_view(runtime, record);
     let mut issues: Vec<Value> = Vec::new();
     let mut status = "ok";
@@ -1509,6 +1520,16 @@ fn diagnostics_view(runtime: &Runtime, record: &SyncRecord) -> Value {
                         {"id":"resume","title":"修复后按原决议重试"}
                     ]),
                 ),
+                "staging_quota_exceeded" => (
+                    format!(
+                        "共享暂存配额已满。已保留 {position}，请检查回收日志、恢复点与保留窗口，释放容量或扩容后重试。"
+                    ),
+                    json!([{"id":"resume","title":"扩容后从原位点重试"}]),
+                ),
+                "snapshot_lock_timeout" => (
+                    "快照等待全局读锁超过 5 秒。请检查旧读会话和长事务，等待释放后重试。".into(),
+                    json!([{"id":"resume","title":"从原确认状态重试"}]),
+                ),
                 "stale_assignment"
                 | "stale_sync_assignment"
                 | "stale_generation"
@@ -1648,6 +1669,7 @@ fn summary_value(runtime: &Runtime, record: &SyncRecord) -> Value {
         "name": record.name,
         "revision": record.revision,
         "status": record.status,
+        "retirement":record.retirement,
         "mode": record.mode,
         "workerId": record.worker_id,
         "table": record.table,
@@ -1953,8 +1975,11 @@ fn attach_group_value(
     record: &SyncRecord,
 ) -> Result<Value, ApiError> {
     let mut value = record_value(runtime, record);
+    value["lifecycle"] = store.lifecycle(&record.id).map_err(|_| store_error())?;
+    value["scopeDigest"] = json!(retirement::digest(record, &[]));
     if record.group_tables.is_some() {
         let children = load_group_children(store, record).map_err(|_| store_error())?;
+        value["scopeDigest"] = json!(retirement::digest(record, &children));
         let refs: Vec<&SyncRecord> = children.iter().collect();
         let members: Vec<Value> = children
             .iter()
@@ -1968,10 +1993,11 @@ fn attach_group_value(
                 member["mapping"] = analyze_mapping(child).value;
                 member["wizard"] = wizard_view(child);
                 member["progress"] = progress_view(child);
+                member["lifecycle"] = store.lifecycle(&child.id).map_err(|_| store_error())?;
                 member["diagnostics"] = diagnostics_view(runtime, child);
-                member
+                Ok(member)
             })
-            .collect();
+            .collect::<Result<_, ApiError>>()?;
         value["group"] = group_summary_value(&refs);
         value["members"] = json!(members);
     }
@@ -2234,6 +2260,9 @@ pub(crate) fn save(
     }
     let now = unix_ms();
     let existing = load_record(store, &params.sync_id).map_err(|_| store_error())?;
+    if existing.as_ref().is_some_and(|r| r.retirement.is_some()) {
+        return Err(ApiError::conflict("sync_retired"));
+    }
     if existing
         .as_ref()
         .is_some_and(|record| record.group_parent.is_some())
@@ -3005,6 +3034,21 @@ fn prepare_start(
     if record.group_parent.is_some() && !native {
         return Err(invalid("native_group_required", "/source/plugin"));
     }
+    if record
+        .checks
+        .source
+        .as_ref()
+        .and_then(|c| c.result.as_ref())
+        .is_some_and(|r| r["stageVersion"] == 1)
+        && !record
+            .checks
+            .target
+            .as_ref()
+            .and_then(|c| c.result.as_ref())
+            .is_some_and(|r| r["sink"]["stageVersion"] == 1)
+    {
+        return Err(invalid("stage_version_mismatch", "/target/plugin"));
+    }
     if record.range_shards > 1
         && !record
             .checks
@@ -3293,6 +3337,9 @@ pub(crate) fn resume(
     let mut record = load_record(store, &params.sync_id)
         .map_err(|_| store_error())?
         .ok_or_else(|| ApiError::failed("sync_not_found").path("/syncId"))?;
+    if record.retirement.is_some() {
+        return Err(ApiError::conflict("sync_retired"));
+    }
     if record.group_tables.is_some() {
         return resume_group(runtime, store, record, unix_ms());
     }
@@ -3327,6 +3374,9 @@ pub(crate) fn resume(
 }
 
 fn calibratable(record: &SyncRecord) -> Result<(), ApiError> {
+    if record.retirement.is_some() {
+        return Err(ApiError::conflict("sync_retired"));
+    }
     if record.runtime.checkpoint.is_some() && record.runtime.pending.is_some() {
         return Err(
             ApiError::conflict("outputs_pending").message("必须先按原决议完成目标提交并确认。")
@@ -3423,7 +3473,11 @@ pub(crate) fn calibrate(
     let previous_source_handle = record.runtime.source_handle.clone();
     let previous_sink_seq = record.runtime.applied.seq;
     let previous_head = record.runtime.applied.last_handle.clone();
-    let next_generation = record.runtime.generation.saturating_add(1);
+    let next_generation = record
+        .runtime
+        .generation
+        .checked_add(1)
+        .ok_or_else(|| ApiError::failed("generation_exhausted"))?;
     // Keep cumulative target statistics, but start a fresh source chain.
     let applied = record.runtime.applied.clone();
     let calibrations = {
@@ -3686,7 +3740,11 @@ fn submit_next(
     if plugin.manifest.native_plugin() != record.runtime.checkpoint.is_some() {
         return Err(ApiError::conflict("sync_checkpoint_mismatch"));
     }
-    record.runtime.attempt = record.runtime.attempt.saturating_add(1);
+    record.runtime.attempt = record
+        .runtime
+        .attempt
+        .checked_add(1)
+        .ok_or_else(|| ApiError::failed("attempt_exhausted"))?;
     let attempt = record.runtime.attempt;
     let job_id = job_id_for(record, attempt, step);
     record.runtime.active_job_id = Some(job_id.clone());
@@ -3738,6 +3796,38 @@ fn parse_handle(value: &Value, key: &str) -> Option<String> {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
     .then(|| handle.to_owned())
+}
+
+fn accept_idle(record: &mut SyncRecord, result: &Value, now: u64) -> Result<(), String> {
+    let s = &result["snapshot"];
+    let run = &mut record.runtime;
+    if run.pending.is_some()
+        || run.source_handle.is_none()
+        || run.source_handle != run.applied.last_handle
+        || run.checkpoint.as_ref().is_none_or(|c| c.pending_output)
+        || s["parent"].as_str() != run.source_handle.as_deref()
+        || s["snapshotId"] != run.snapshot_id
+        || s["table"].as_str() != record.table.as_deref()
+        || s["idle"] != true
+        || !s["position"].is_object()
+        || run.source_position.as_ref() != s.get("position")
+        || s.get("handle").is_some()
+        || s["changes"] != 0
+        || s["transactions"] != 0
+        || s["ddlEvents"] != 0
+    {
+        return Err("invalid_idle_snapshot".into());
+    }
+    run.incremental.empty_batches = run.incremental.empty_batches.saturating_add(1);
+    run.incremental.last_batch_changes = 0;
+    run.incremental.last_batch_transactions = 0;
+    run.incremental.last_batch_at_ms = Some(now);
+    run.source_finished_at_ms = Some(now);
+    run.next_poll_at_ms = Some(now.saturating_add(record.poll_interval_ms));
+    run.lag.state = "idle".into();
+    run.lag.measured_at_ms = Some(now);
+    run.lag.end_to_end_lag_ms = None;
+    Ok(())
 }
 
 fn process_source_result(
@@ -4045,6 +4135,17 @@ fn tick_running(
                             step: Some("srcbase".into()),
                             at_ms: now,
                         })
+                    } else if active_step == ActiveStep::SourceIncremental
+                        && result["snapshot"]["idle"] == true
+                    {
+                        accept_idle(record, &result, now).map_err(|code| SyncError {
+                            code,
+                            path: None,
+                            message: Some("空闲响应与已确认位点不一致，已停写。".into()),
+                            job_id: Some(job_id.clone()),
+                            step: Some(active_step.code().into()),
+                            at_ms: now,
+                        })
                     } else if record.runtime.checkpoint.is_some() {
                         checkpoint::complete(store, record, active_step, &result, now)
                             .map(|commit| checkpoint_write = Some(commit.mutation))
@@ -4226,6 +4327,9 @@ pub(crate) fn tick_until(
     let now = unix_ms();
     let mut failed = false;
     for mut record in records {
+        if record.retirement.is_some() {
+            continue;
+        }
         if stop.load(Ordering::Acquire) {
             break;
         }
@@ -4380,6 +4484,74 @@ mod tests {
             shutdown,
             config_summary: json!({}),
             sync_wake: std::sync::Mutex::new(None),
+        }
+    }
+
+    #[test]
+    fn idle_requires_an_unchanged_confirmed_cursor_and_no_side_effects() {
+        let mut r = draft();
+        r.runtime.checkpoint = Some(checkpoint::Cursor::new(&r));
+        r.runtime.source_handle = Some("a".repeat(32));
+        r.runtime.applied.last_handle = r.runtime.source_handle.clone();
+        r.runtime.source_position = Some(json!({"file":"b.1","offset":12}));
+        let idle = json!({"snapshot":{"idle":true,"position":r.runtime.source_position,"snapshotId":r.runtime.snapshot_id,
+            "parent":r.runtime.source_handle,"table":r.table,"transactions":0,"changes":0,"ddlEvents":0}});
+        for key in [
+            "position",
+            "parent",
+            "snapshotId",
+            "table",
+            "transactions",
+            "changes",
+            "ddlEvents",
+            "handle",
+        ] {
+            let mut bad = idle.clone();
+            bad["snapshot"][key] = json!(1);
+            assert!(accept_idle(&mut r, &bad, 3).is_err());
+        }
+        assert_eq!(r.runtime.incremental.empty_batches, 0);
+        accept_idle(&mut r, &idle, 4).unwrap();
+        assert_eq!(r.runtime.incremental.empty_batches, 1);
+        assert!(r.runtime.pending.is_none());
+        assert_eq!(r.runtime.next_poll_at_ms, Some(4 + r.poll_interval_ms));
+        r.runtime.checkpoint.as_mut().unwrap().pending_output = true;
+        assert!(accept_idle(&mut r, &idle, 5).is_err());
+    }
+
+    #[test]
+    fn retirement_binds_revision_and_cannot_discard_a_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open_shared(
+            crate::storage::test_support::memory_backend(),
+            Some(dir.path()),
+        )
+        .unwrap();
+        let runtime = test_runtime();
+        let mut r = native_record(&store);
+        r.status = SyncStatus::Paused;
+        store_record(&store, &r).unwrap();
+        let scope = json!({"syncId":r.id,"scopeDigest":retirement::digest(&r,&[])});
+        assert!(retirement::change(&runtime, &store, "syncs.stop", &scope, true).is_ok());
+        r.runtime.checkpoint.as_mut().unwrap().pending_output = true;
+        store_record(&store, &r).unwrap();
+        assert!(retirement::change(&runtime, &store, "syncs.stop", &scope, false).is_err());
+        let pending = json!({"syncId":r.id,"scopeDigest":retirement::digest(&r,&[])});
+        assert_eq!(
+            retirement::change(&runtime, &store, "syncs.stop", &pending, false)
+                .unwrap_err()
+                .code,
+            "outputs_pending"
+        );
+        r.runtime.checkpoint.as_mut().unwrap().pending_output = false;
+        store_record(&store, &r).unwrap();
+        for op in ["syncs.stop", "syncs.delete", "syncs.takeover"] {
+            let scope = json!({"syncId":r.id,"scopeDigest":detail(&runtime,&store,&r.id).unwrap()["scopeDigest"]});
+            retirement::change(&runtime, &store, op, &scope, false).unwrap();
+            assert!(retirement::change(&runtime, &store, op, &scope, false).is_err());
+            if op != "syncs.takeover" {
+                assert!(resume(&runtime, &mut store, &json!({"syncId":r.id})).is_err());
+            }
         }
     }
 

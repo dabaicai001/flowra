@@ -190,8 +190,10 @@ impl fmt::Debug for Endpoint {
     }
 }
 
+#[derive(Clone)]
 pub struct S3ObjectStore {
     config: S3Config,
+    stage: Option<String>,
     endpoint: Endpoint,
     client: reqwest::Client,
 }
@@ -237,6 +239,7 @@ impl S3ObjectStore {
             .map_err(|error| StoreError::Config(format!("cannot build HTTP client: {error}")))?;
         Ok(Self {
             config,
+            stage: None,
             endpoint,
             client,
         })
@@ -246,7 +249,48 @@ impl S3ObjectStore {
         &self.config
     }
 
+    /// Give each managed attempt a distinct immutable key space. An old
+    /// DELETE retry can never target a newer copy of the same digest.
+    pub fn staged(&self, token: &str) -> Result<Self, StoreError> {
+        validate_digest_sha256(token)?;
+        let mut store = self.clone();
+        store.stage = Some(token.to_owned());
+        Ok(store)
+    }
+
+    pub async fn retire_staged(
+        &self,
+        token: &str,
+        kind: ObjectKind,
+        digest: &str,
+    ) -> Result<(), StoreError> {
+        if kind == ObjectKind::PluginPackage {
+            return Err(StoreError::InvalidInput("cannot retire plugin".into()));
+        }
+        let key = self.staged(token)?.object_key(kind, digest)?;
+        let response = self
+            .execute(true, || {
+                self.prepare(Method::DELETE, &key, &[], &[], None, EMPTY_SHA256)
+            })
+            .await?;
+        if response.status().is_success() || response.status() == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(self.failure("retire staged object", response).await)
+    }
+
     fn object_key(&self, kind: ObjectKind, digest: &str) -> Result<String, StoreError> {
+        if let Some(token) = &self.stage {
+            let prefix = self
+                .config
+                .prefix
+                .as_deref()
+                .map_or_else(String::new, |s| format!("{s}/"));
+            return Ok(format!(
+                "{prefix}p10/{token}/{}",
+                object_key(None, kind, digest)?
+            ));
+        }
         object_key(self.config.prefix.as_deref(), kind, digest)
     }
 

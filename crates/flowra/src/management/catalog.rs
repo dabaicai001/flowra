@@ -424,6 +424,36 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         output: sync_schema,
     },
     OperationSpec {
+        id: "syncs.stop",
+        title: "停止同步",
+        description: "排空后停止并保留任务身份。先读取任务 scopeDigest，预览并确认。组任务按全体成员原子处理。",
+        mutating: true,
+        confirmation_required: true,
+        dry_run: true,
+        input: sync_scope_schema,
+        output: sync_schema,
+    },
+    OperationSpec {
+        id: "syncs.delete",
+        title: "软删除同步",
+        description: "软删除已停止任务并保留账本、恢复点和审计。先读取任务 scopeDigest，预览并确认。组任务按全体成员原子处理。",
+        mutating: true,
+        confirmation_required: true,
+        dry_run: true,
+        input: sync_scope_schema,
+        output: sync_schema,
+    },
+    OperationSpec {
+        id: "syncs.takeover",
+        title: "接管同步",
+        description: "按原同步 ID 接管已停止或软删除的任务，保留代次与目标栅栏，需另行恢复。先读取任务 scopeDigest，预览并确认。组任务按全体成员原子处理。",
+        mutating: true,
+        confirmation_required: true,
+        dry_run: true,
+        input: sync_scope_schema,
+        output: sync_schema,
+    },
+    OperationSpec {
         id: "syncs.calibrate",
         title: "重新校准同步",
         description: "仅对 paused/failed 同步可用且必须先用 --dry-run 预览修改范围并取得确认令牌。确认后在单代次内重建源基线并由目标端 rebase 对账：覆盖全部源键、删除目标多余行、旧句柄保持失效。危险结构变化仍被阻止。",
@@ -1139,6 +1169,12 @@ fn output_handle_schema() -> Value {
     })
 }
 
+fn sync_scope_schema() -> Value {
+    object(
+        json!({"syncId":{"type":"string","maxLength":32},"scopeDigest":{"type":"string","description":"从 sync 详情读取的当前任务与成员范围摘要。","minLength":64,"maxLength":64}}),
+        &["syncId", "scopeDigest"],
+    )
+}
 fn sync_id_input_schema() -> Value {
     object(
         json!({
@@ -1196,6 +1232,9 @@ fn sync_schema() -> Value {
             "updatedAtMs":{"type":"integer"},
             "createdBy":{"type":"string"},
             "status":{"type":"string","enum":["draft","running","pausing","paused","completed","failed"]},
+            "retirement":{"type":["string","null"],"enum":["stopped","deleted",null]},
+            "lifecycle":{"type":["object","null"]},
+            "scopeDigest":{"type":"string"},
             "mode":{"type":"string","enum":["snapshot_only","full_and_incremental"]},
             "workerId":{"type":["string","null"]},
             "source":{"type":["object","null"],"description":"源插件固定引用与配置（不含密码）。"},
@@ -1310,7 +1349,7 @@ fn sync_diagnostic_schema() -> Value {
         json!({
             "syncId":{"type":"string"},
             "generatedAtMs":{"type":"integer"},
-            "status":{"type":"string","enum":["ok","waiting","pausing","paused","incomplete","error"]},
+            "status":{"type":"string","enum":["ok","waiting","pausing","paused","incomplete","error","stopped","deleted"]},
             "summary":{"type":"string"},
             "issues":{"type":"array","items":{"type":"object"},"description":"每项含 code/severity/message/path/actions；错误带受影响表与修复动作。"},
             "live":{"type":["object","null"],"description":"当前子作业的 jobId/state/wait reason/waitedMs/assignments。"},
@@ -1422,6 +1461,7 @@ fn snapshot_schema() -> Value {
             "stateEncoding":{"type":"string","const":"flowra-state@1"},
             "createdAtMs":{"type":"integer"},
             "referenceCount":{"type":"integer","minimum":0,"description":"引用该内容寻址快照的上传关联数（跨运行/检查点共享）。"},
+            "capacity":{"type":"object","description":"共享快照详情中的全库用量、上限和 80% 预警，含待回收对象。"},
             "state":{"type":"object","additionalProperties":true,"description":"仅 resources get snapshot：严格校验后的完整状态快照（键控/算子状态、水位线与定时器）。"},
             "created":{"type":"boolean","description":"仅 checkpoints.snapshot：true 表示本次写入了新的上传关联，false 为幂等重放。"}
         }

@@ -8,12 +8,11 @@
 
 use super::*;
 use crate::storage::SharedBackend;
-use flowra_store::{
-    ExpectedRevision, ObjectKind, Record, RecordMutation, RecordOrder, RecordWrite,
-};
+use flowra_store::{ExpectedRevision, Record, RecordMutation, RecordOrder, RecordWrite};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub(super) mod retention;
 pub(super) mod sync;
 
 const RUN_SCOPE: &str = "checkpoint.run";
@@ -165,7 +164,15 @@ impl SharedCheckpoint {
         if !is_digest(digest) {
             return Err(error("snapshot_corrupt", "snapshot digest is malformed"));
         }
-        let bytes = match self.backend.get_object(ObjectKind::Snapshot, digest) {
+        let meta = self
+            .backend
+            .get_record(BLOB_SCOPE, digest)
+            .map_err(|_| storage_error("cannot read snapshot location"))?
+            .ok_or_else(|| error("snapshot_missing", "snapshot metadata missing"))?;
+        let bytes = match self
+            .backend
+            .read_snapshot(meta.value["token"].as_str(), digest)
+        {
             Ok(Some(bytes)) => bytes,
             Ok(None) => {
                 return Err(error(
@@ -464,7 +471,14 @@ impl SharedCheckpoint {
                 ),
             ));
         }
-        let checkpoint_id = state.checkpoints.keys().next_back().copied().unwrap_or(0) + 1;
+        let checkpoint_id = state
+            .checkpoints
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| error("checkpoint_exhausted", "checkpoint ID exhausted"))?;
         state.checkpoints.insert(
             checkpoint_id,
             CheckpointRow {
@@ -480,7 +494,7 @@ impl SharedCheckpoint {
             },
         );
         state.run.updated_at_ms = now_ms;
-        self.save_state(run_id, Some(revision), &state)?;
+        self.save_compacted(&mut state, revision, now_ms)?;
         self.checkpoint_detail_from(&state, checkpoint_id)
     }
 
@@ -504,16 +518,6 @@ impl SharedCheckpoint {
         )?;
         let digest = sha256_hex(&bytes);
         let size_bytes = bytes.len() as u64;
-        if self
-            .backend
-            .get_object(ObjectKind::Snapshot, &digest)
-            .map_err(|_| storage_error("cannot read shared snapshot storage"))?
-            .is_none()
-        {
-            self.backend
-                .put_object(ObjectKind::Snapshot, &bytes)
-                .map_err(|_| storage_error("cannot write shared snapshot"))?;
-        }
         for _ in 0..8 {
             let (mut state, revision) = self.load_state(&upload.run_id)?.ok_or_else(|| {
                 error(
@@ -551,34 +555,7 @@ impl SharedCheckpoint {
                     false,
                 ));
             }
-            let existing_blob = self.get_blob_meta(&digest)?;
-            let mut mutations = Vec::new();
-            match &existing_blob {
-                Some(blob) => {
-                    if blob.size_bytes != size_bytes || blob.state_encoding != STATE_ENCODING {
-                        return Err(error(
-                            "snapshot_corrupt",
-                            "stored snapshot metadata does not match its digest",
-                        ));
-                    }
-                }
-                None => {
-                    let blob = BlobRow {
-                        digest: digest.clone(),
-                        size_bytes,
-                        state_encoding: STATE_ENCODING.to_owned(),
-                        created_at_ms: now_ms,
-                    };
-                    mutations.push(RecordMutation::Write(RecordWrite {
-                        scope: BLOB_SCOPE.into(),
-                        key: digest.clone(),
-                        expected: ExpectedRevision::Missing,
-                        sort_key: now_ms as i64,
-                        value: serde_json::to_value(blob)
-                            .map_err(|_| storage_error("cannot encode snapshot metadata"))?,
-                    }));
-                }
-            }
+            let mut mutations = self.reference_snapshot(&digest, &bytes, now_ms)?;
             state.uploads.insert(
                 key,
                 UploadRow {
@@ -1516,17 +1493,21 @@ impl SharedCheckpoint {
     }
 
     fn blob_meta_value(&self, blob: &BlobRow, created: bool) -> Result<Value, EngineError> {
-        let reference_count: usize = self
-            .all_states()?
-            .iter()
-            .map(|state| {
-                state
-                    .uploads
-                    .values()
-                    .filter(|upload| upload.digest == blob.digest)
-                    .count()
-            })
-            .sum();
+        let reference_count = match blob.references {
+            Some(count) => count,
+            // Only legacy digests predate the atomic reference index.
+            None => self
+                .all_states()?
+                .iter()
+                .map(|state| {
+                    state
+                        .uploads
+                        .values()
+                        .filter(|upload| upload.digest == blob.digest)
+                        .count() as u64
+                })
+                .sum(),
+        };
         Ok(json!({
             "snapshotId": blob.digest,
             "digest": blob.digest,
@@ -1580,6 +1561,7 @@ impl SharedCheckpoint {
         let state: Value = serde_json::from_slice(&bytes)
             .map_err(|_| error("snapshot_corrupt", "stored snapshot is not valid JSON"))?;
         let mut value = self.blob_meta_value(&blob, false)?;
+        value["capacity"] = self.snapshot_capacity()?;
         value["state"] = state;
         Ok(value)
     }

@@ -153,7 +153,7 @@ impl Connector {
         let mut result = json!({
             "schema": schema.schema_json(),
             "schemaDigest": schema.digest,
-            "rangeVersion": 1,
+            "rangeVersion": 1, "stageVersion":1,
             "preflight": preflight_json,
         });
         if let Some(cursor) = cdc.filter(|value| !value.is_empty() && *value != "start") {
@@ -397,6 +397,19 @@ impl Connector {
                 )
                 .await?;
                 let position = batch.position.clone().unwrap_or_else(|| high.clone());
+                if self.store.managed()
+                    && position == parent.position
+                    && batch.changes == 0
+                    && batch.transactions.is_empty()
+                    && batch.chunks.is_empty()
+                    && batch.ddl.is_empty()
+                {
+                    let result = json!({"snapshot":{"idle":true,"parent":parent.handle,"snapshotId":snapshot_id,"position":position,"table":table,"changes":0,"transactions":0,"ddlEvents":0}});
+                    return Ok(SnapshotResult {
+                        handle: parent,
+                        result,
+                    });
+                }
                 let handle = self
                     .store
                     .put_handle(SnapshotHandle {
@@ -447,10 +460,7 @@ impl Connector {
         // Establish one common MVCC snapshot across all reader connections:
         // FLUSH TABLES WITH READ LOCK prevents commits only while each reader
         // opens its consistent snapshot transaction, then writes resume.
-        lock_conn
-            .query_drop("FLUSH TABLES WITH READ LOCK")
-            .await
-            .map_err(mysql_error)?;
+        snapshot_lock(&mut lock_conn).await?;
         let low_result = get_position(&mut lock_conn).await;
         let low = match low_result {
             Ok(low) => low,
@@ -694,6 +704,13 @@ pub(crate) fn snapshot_result(handle: &SnapshotHandle, include_base: bool) -> Js
     json!({"snapshot": snapshot})
 }
 
+async fn snapshot_lock(conn: &mut Conn) -> Result<(), PluginError> {
+    conn.query_drop("FLUSH TABLES WITH READ LOCK").await.map_err(|error|match error{
+        mysql_async::Error::Server(ref s) if s.code==1205=> PluginError::detail("snapshot_lock_timeout",None,"MySQL 1205: inspect previous readers and long transactions before retrying the original snapshot"),
+        e=>mysql_error(e)
+    })
+}
+
 /// Probe at most one boundary per reader, then stream the remaining keys
 /// in one query. Both phases share a repeatable-read planning view.
 async fn plan_cuts(
@@ -788,7 +805,7 @@ async fn flush_row_chunk(
 
 #[allow(clippy::too_many_arguments)]
 async fn read_shard(
-    conn: &mut Conn,
+    conn: &mut impl Queryable,
     store: &HandleStore,
     quoted_table: &str,
     schema: &TableSchema,
@@ -804,30 +821,18 @@ async fn read_shard(
         cuts.get(index as usize - 1).copied()
     };
     let end = cuts.get(index as usize).copied();
-    let mut clauses = Vec::new();
-    let mut params = Vec::new();
-    if let Some(start) = start {
-        clauses.push(format!("`{}` >= ?", schema.key.name));
-        params.push(start.to_mysql());
-    }
-    if let Some(end) = end {
-        clauses.push(format!("`{}` < ?", schema.key.name));
-        params.push(end.to_mysql());
-    }
-    let where_clause = if clauses.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", clauses.join(" AND "))
-    };
-    let sql = format!(
-        "SELECT {} FROM {quoted_table}{where_clause} ORDER BY `{}`",
-        columns_sql(&schema.columns),
-        schema.key.name
+    let key_sql = format!("`{}`", schema.key.name);
+    let select = format!(
+        "SELECT {} FROM {quoted_table}",
+        columns_sql(&schema.columns)
     );
-    let mut rows = conn
-        .exec_iter(sql, Params::Positional(params))
-        .await
-        .map_err(mysql_error)?;
+    // Keep the MVCC transaction, but bound each server result. A killed client
+    // no longer leaves MySQL streaming the rest of a multi-GiB shard.
+    let mut page_rows = if schema.columns.iter().any(|c| c.native.ends_with("text")) {
+        32u64
+    } else {
+        1024
+    };
     let mut chunks = Vec::new();
     let mut buffer = Vec::new();
     let mut line = Vec::new();
@@ -836,53 +841,84 @@ async fn read_shard(
     let mut bytes_in_shard = 0_u64;
     let mut first_key = None;
     let mut last_key: Option<Pk> = None;
-    while let Some(row) = rows.next().await.map_err(mysql_error)? {
-        let record = encode_snapshot_row(&row, &schema.columns)?;
-        let key = row_key(&record, &schema.key)?;
-        if start.is_some_and(|start| key < start) || end.is_some_and(|end| key >= end) {
-            return Err(err("snapshot_range_violation"));
+    loop {
+        let mut clauses = Vec::new();
+        let mut params = Vec::new();
+        if let Some(lower) = last_key.or(start) {
+            let op = if last_key.is_some() { ">" } else { ">=" };
+            clauses.push(format!("{key_sql} {op} ?"));
+            params.push(lower.to_mysql());
         }
-        if let Some(previous) = last_key
-            && key <= previous
-        {
-            return Err(err("snapshot_order_violation"));
+        if let Some(end) = end {
+            clauses.push(format!("{key_sql} < ?"));
+            params.push(end.to_mysql());
         }
-        if limits.snapshot_max_rows > 0
-            && total_rows.fetch_add(1, Ordering::Relaxed) >= limits.snapshot_max_rows
-        {
-            return Err(err("snapshot_quota_exceeded"));
+        let filter = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+        let sql = format!("{select}{filter} ORDER BY {key_sql} LIMIT ?");
+        params.push(page_rows.into());
+        let mut rows = conn
+            .exec_iter(sql, Params::Positional(params))
+            .await
+            .map_err(mysql_error)?;
+        let before = rows_in_shard;
+        let page_start = bytes_in_shard;
+        while let Some(row) = rows.next().await.map_err(mysql_error)? {
+            let record = encode_snapshot_row(&row, &schema.columns)?;
+            let key = row_key(&record, &schema.key)?;
+            if start.is_some_and(|start| key < start) || end.is_some_and(|end| key >= end) {
+                return Err(err("snapshot_range_violation"));
+            }
+            if let Some(previous) = last_key
+                && key <= previous
+            {
+                return Err(err("snapshot_order_violation"));
+            }
+            if limits.snapshot_max_rows > 0
+                && total_rows.fetch_add(1, Ordering::Relaxed) >= limits.snapshot_max_rows
+            {
+                return Err(err("snapshot_quota_exceeded"));
+            }
+            line.clear();
+            serde_json::to_writer(&mut line, &record).map_err(|_| err("invalid_source_data"))?;
+            if line.len() > limits.max_row_bytes {
+                return Err(err("row_too_large"));
+            }
+            line.push(b'\n');
+            if limits.snapshot_max_bytes > 0
+                && total_bytes
+                    .fetch_add(line.len() as u64, Ordering::Relaxed)
+                    .saturating_add(line.len() as u64)
+                    > limits.snapshot_max_bytes
+            {
+                return Err(err("snapshot_quota_exceeded"));
+            }
+            if chunk_rows > 0 && buffer.len().saturating_add(line.len()) > limits.batch_bytes {
+                flush_row_chunk(
+                    store,
+                    &mut buffer,
+                    &mut chunk_rows,
+                    &mut chunks,
+                    limits,
+                    true,
+                )
+                .await?;
+            }
+            buffer.extend_from_slice(&line);
+            chunk_rows += 1;
+            rows_in_shard += 1;
+            bytes_in_shard = bytes_in_shard.saturating_add(line.len() as u64);
+            first_key.get_or_insert(key);
+            last_key = Some(key);
         }
-        line.clear();
-        serde_json::to_writer(&mut line, &record).map_err(|_| err("invalid_source_data"))?;
-        if line.len() > limits.max_row_bytes {
-            return Err(err("row_too_large"));
+        if rows_in_shard - before < page_rows {
+            break;
         }
-        line.push(b'\n');
-        if limits.snapshot_max_bytes > 0
-            && total_bytes
-                .fetch_add(line.len() as u64, Ordering::Relaxed)
-                .saturating_add(line.len() as u64)
-                > limits.snapshot_max_bytes
-        {
-            return Err(err("snapshot_quota_exceeded"));
-        }
-        if chunk_rows > 0 && buffer.len().saturating_add(line.len()) > limits.batch_bytes {
-            flush_row_chunk(
-                store,
-                &mut buffer,
-                &mut chunk_rows,
-                &mut chunks,
-                limits,
-                true,
-            )
-            .await?;
-        }
-        buffer.extend_from_slice(&line);
-        chunk_rows += 1;
-        rows_in_shard += 1;
-        bytes_in_shard = bytes_in_shard.saturating_add(line.len() as u64);
-        first_key.get_or_insert(key);
-        last_key = Some(key);
+        let average = (bytes_in_shard - page_start).div_ceil(page_rows);
+        page_rows = (limits.batch_bytes as u64 / average).clamp(1, 4096);
     }
     flush_row_chunk(
         store,
@@ -910,7 +946,7 @@ async fn decode_lines<T: DeserializeOwned>(
 ) -> Result<Vec<T>, PluginError> {
     let mut output = Vec::new();
     for reference in refs {
-        let bytes = store.get_object(kind, &reference.digest).await?;
+        let bytes = store.read_chunk(kind, reference).await?;
         if bytes.len() as u64 != reference.bytes {
             return Err(err("source_object_size_mismatch"));
         }

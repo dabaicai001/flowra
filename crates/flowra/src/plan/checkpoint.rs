@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod shared;
+pub(crate) use shared::retention::collect_snapshots;
 pub(crate) use shared::sync::{SyncBatch, SyncCommit};
 
 pub const CHECKPOINT_FORMAT: &str = "flowra-checkpoint@1";
@@ -162,6 +163,8 @@ struct HandleRow {
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct BlobRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    references: Option<u64>,
     digest: String,
     size_bytes: u64,
     state_encoding: String,
@@ -399,6 +402,7 @@ fn load_blob(conn: &Connection, digest: &str) -> Result<Option<BlobRow>, EngineE
         [digest],
         |row| {
             Ok(BlobRow {
+                references: None,
                 digest: row.get(0)?,
                 size_bytes: row.get::<_, i64>(1)?.max(0) as u64,
                 state_encoding: row.get(2)?,
@@ -2466,6 +2470,7 @@ impl CheckpointCoordinator {
         let rows = statement
             .query_map(params![(limit + 1) as i64, offset as i64], |row| {
                 Ok(BlobRow {
+                    references: None,
                     digest: row.get(0)?,
                     size_bytes: row.get::<_, i64>(1)?.max(0) as u64,
                     state_encoding: row.get(2)?,

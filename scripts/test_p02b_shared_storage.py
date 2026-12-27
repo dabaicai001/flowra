@@ -286,6 +286,8 @@ def main() -> int:
                 },
                 "vault": "vault.json", "vault_key_file": "master.key",
                 "cache_dir": "storage-cache", "cache_max_bytes": 64 * 1024 * 1024,
+                "sync_checkpoint_history": 2,
+                "lifecycle": {"grace_seconds": 2, "max_items": 8},
                 "migrate": True,
             }
 
@@ -507,6 +509,52 @@ def main() -> int:
         # were actually used, then kill every runtime process abruptly.
         env_pg = dict(os.environ)
         env_pg["PGPASSWORD"] = pg_password
+        # P10: share the committed blob, then age it out of a different
+        # run. One unique aborted snapshot must be physically collected.
+        gc_run = "p10-state"
+        ok_invoke(coordinator_path, "checkpoints.open", {
+            "runId": gc_run, "planId": plan_id,
+            "participants": [{"id": "src", "kind": "source"}, {"id": "agg", "kind": "operator"},
+                             {"id": "out", "kind": "sink"}],
+        }, "p10-open")
+
+        def query_gc(sql):
+            return run([docker, "exec", "-e", "PGPASSWORD", pg_a.name, "psql", "-U", "flowra",
+                        "-h", "127.0.0.1", "-d", "postgres", "-tAc", sql],
+                       env=env_pg).stdout.decode().strip()
+
+        def snapshot_status(token, digest):
+            return run(["curl", "--silent", "--head", "--output", "/dev/null", "--write-out", "%{http_code}",
+                        "--aws-sigv4", "aws:amz:us-east-1:s3", "--config", "-",
+                        f"http://127.0.0.1:{rustfs.port}/{bucket}/p10/{token}/flowra/objects/v1/snapshot/{digest}"],
+                       input_data=f'user = "{s3_access}:{s3_secret}"\n'.encode()).stdout
+
+        for n in range(1, 5):
+            base = {"runId": gc_run, "generation": n}
+            ok_invoke(coordinator_path, "checkpoints.start", base, f"p10-start-{n}")
+            item = ok_invoke(coordinator_path, "checkpoints.snapshot", dict(
+                base, checkpointId=n, participantId="agg",
+                state=dict(snapshot_state, watermark=None if n == 1 else n)), f"p10-upload-{n}")
+            if n == 1:
+                require(item["digest"] == snapshot_digest)
+            elif n == 2:
+                expired = item["digest"]
+                token = query_gc("SELECT value->>'token' FROM flowra_runtime_records "
+                                 f"WHERE scope='checkpoint.blob' AND key='{expired}'")
+                require(len(token) == 64)
+                require(snapshot_status(token, expired) == b"200")
+            recovery = ok_invoke(coordinator_path, "checkpoints.recover", {"runId": gc_run}, f"p10-recover-{n}")
+            require(recovery["abortedCheckpointId"] == n, recovery)
+        wait_for(lambda: query_gc("SELECT value->>'items' FROM flowra_runtime_records "
+                                  "WHERE scope='checkpoint.capacity'") == "3", 15, "snapshot collection")
+        require(query_gc("SELECT value->>'references' FROM flowra_runtime_records "
+                         f"WHERE scope='checkpoint.blob' AND key='{snapshot_digest}'") == "1")
+        require(query_gc("SELECT count(*) FROM flowra_runtime_records WHERE scope='checkpoint.retired'") == "0")
+        require(query_gc("SELECT count(*) FROM flowra_runtime_records WHERE scope='checkpoint.blob' "
+                         f"AND key='{expired}'") == "0")
+        status = snapshot_status(token, expired)
+        require(status == b"404", status)
+        checks += 5
         scope_counts = run([docker, "exec", "-e", "PGPASSWORD", pg_a.name, "psql", "-U", "flowra",
                             "-h", "127.0.0.1", "-d", "postgres", "-tAc",
                             "SELECT scope || '=' || count(*) FROM flowra_runtime_records "
@@ -625,6 +673,9 @@ def main() -> int:
         require(cp_read["resource"]["manifestDigest"] == manifest_digest, cp_read)
         snap_read = ok_call(standby_config, ["resources", "get", "snapshot", snapshot_digest])
         require(snap_read["resource"]["digest"] == snapshot_digest, snap_read)
+        require(snap_read["resource"]["referenceCount"] == 1, snap_read)
+        require(snap_read["resource"]["capacity"]["items"] == 3, snap_read)
+        require(snap_read["resource"]["capacity"]["warning"] is False, snap_read)
         require(snap_read["resource"]["state"]["encoding"] == "flowra-state@1", snap_read)
         checks += 4
 

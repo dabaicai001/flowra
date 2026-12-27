@@ -22,9 +22,18 @@
     "P06a",
     "P06b",
     "P06c",
-    "P06d"
+    "P06d",
+    "P10"
   ],
   "readables": [
+    {
+      "id": "sync.lifecycle",
+      "tasks": ["P10"],
+      "surface": "resources get sync; Studio 同步详情",
+      "resourceType": "sync",
+      "fields": ["retirement", "scopeDigest", "lifecycle", "members[].lifecycle"],
+      "test": "scripts/test_p10_cluster.py"
+    },
     {
       "id": "process.identity",
       "tasks": [
@@ -994,7 +1003,8 @@
     {
       "id": "checkpoint.snapshot-detail",
       "tasks": [
-        "F09"
+        "F09",
+        "P10"
       ],
       "surface": "management:resources.list snapshot; resources.get snapshot DIGEST",
       "resourceType": "snapshot",
@@ -1005,6 +1015,7 @@
         "stateEncoding",
         "createdAtMs",
         "referenceCount",
+        "capacity",
         "state",
         "state.encoding",
         "state.keyedValues",
@@ -1790,6 +1801,36 @@
       "mutating": true,
       "confirmation": false,
       "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py"
+    },
+    {
+      "id": "syncs.stop",
+      "tasks": ["P10"],
+      "surface": "flowra invoke syncs.stop --dry-run/--confirm; POST /api/v1/syncs/{id}/stop; Studio 停止",
+      "operation": "syncs.stop",
+      "resourceType": "sync",
+      "mutating": true,
+      "confirmation": true,
+      "test": "scripts/test_p10_cluster.py"
+    },
+    {
+      "id": "syncs.delete",
+      "tasks": ["P10"],
+      "surface": "flowra invoke syncs.delete --dry-run/--confirm; POST /api/v1/syncs/{id}/delete; Studio 软删除",
+      "operation": "syncs.delete",
+      "resourceType": "sync",
+      "mutating": true,
+      "confirmation": true,
+      "test": "scripts/test_p10_cluster.py"
+    },
+    {
+      "id": "syncs.takeover",
+      "tasks": ["P10"],
+      "surface": "flowra invoke syncs.takeover --dry-run/--confirm; POST /api/v1/syncs/{id}/takeover; Studio 接管",
+      "operation": "syncs.takeover",
+      "resourceType": "sync",
+      "mutating": true,
+      "confirmation": true,
+      "test": "scripts/test_p10_cluster.py"
     },
     {
       "id": "syncs.calibrate",

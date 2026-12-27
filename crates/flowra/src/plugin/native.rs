@@ -276,6 +276,17 @@ pub(super) fn start(
                         .push(("FLOWRA_TRANSFER_CONFIG".to_owned(), path.as_os_str().into()));
                     environment.push(("FLOWRA_TRANSFER_MODE".to_owned(), mode.as_str().into()));
                 }
+                if let Some(id) = &fence.sync_id
+                    && fence.run.operation == "snapshot"
+                {
+                    let encoded = shared
+                        .as_ref()
+                        .ok_or_else(|| PluginError::new("shared_storage_required"))?
+                        .stage_context(id, &fence.job_id)
+                        .await
+                        .map_err(|_| PluginError::new("stale_sync_assignment"))?;
+                    environment.push(("FLOWRA_SYNC_STAGE".to_owned(), encoded.into()));
+                }
                 if let Some(context) = context {
                     let encoded = serde_json::to_string(&context)
                         .map_err(|_| PluginError::new("invalid_sync_fence"))?;

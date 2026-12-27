@@ -1,0 +1,252 @@
+{
+  "windows": [
+    {
+      "rowsPerTx": 1,
+      "latencyMs": [
+        1381.27,
+        1698.86,
+        1725.67,
+        1742.18,
+        2035.47
+      ],
+      "p50": 1725.67,
+      "p95": 2035.47,
+      "p99": 2035.47,
+      "rowsPerSecond": 0.583,
+      "cpuMs": 1270,
+      "peakKiB": 407464,
+      "counts": {
+        "management.meta": 1,
+        "\u0001flowra.coordinator.v1": 1,
+        "dispatch.job": 19,
+        "plugin.meta": 1,
+        "dispatch.run": 19,
+        "management.sync": 2,
+        "checkpoint.run": 1,
+        "plugin.catalog": 2,
+        "management.request": 6,
+        "management.operation": 6,
+        "management.event": 38,
+        "mysql-source.handles": 6
+      }
+    },
+    {
+      "rowsPerTx": 1,
+      "latencyMs": [
+        1693.52,
+        1697.31,
+        1650.44,
+        2031.34,
+        1697.58
+      ],
+      "p50": 1697.31,
+      "p95": 2031.34,
+      "p99": 2031.34,
+      "rowsPerSecond": 0.57,
+      "cpuMs": 1330,
+      "peakKiB": 407580,
+      "counts": {
+        "management.meta": 1,
+        "\u0001flowra.coordinator.v1": 1,
+        "dispatch.job": 29,
+        "plugin.meta": 1,
+        "dispatch.run": 29,
+        "management.sync": 2,
+        "checkpoint.run": 1,
+        "plugin.catalog": 2,
+        "management.request": 6,
+        "management.operation": 6,
+        "management.event": 38,
+        "mysql-source.handles": 11
+      }
+    },
+    {
+      "rowsPerTx": 1,
+      "latencyMs": [
+        1669.35,
+        1665.6,
+        2035.62,
+        1702.71,
+        1722.12
+      ],
+      "p50": 1702.71,
+      "p95": 2035.62,
+      "p99": 2035.62,
+      "rowsPerSecond": 0.568,
+      "cpuMs": 1320,
+      "peakKiB": 407624,
+      "counts": {
+        "management.meta": 1,
+        "\u0001flowra.coordinator.v1": 1,
+        "dispatch.job": 39,
+        "plugin.meta": 1,
+        "dispatch.run": 39,
+        "management.sync": 2,
+        "checkpoint.run": 1,
+        "plugin.catalog": 2,
+        "management.request": 6,
+        "management.operation": 6,
+        "management.event": 38,
+        "mysql-source.handles": 16
+      }
+    },
+    {
+      "rowsPerTx": 1,
+      "latencyMs": [
+        1732.2,
+        1673.96,
+        2207.6,
+        2064.09,
+        1811.1
+      ],
+      "p50": 1811.1,
+      "p95": 2207.6,
+      "p99": 2207.6,
+      "rowsPerSecond": 0.527,
+      "cpuMs": 1490,
+      "peakKiB": 407652,
+      "counts": {
+        "\u0001flowra.coordinator.v1": 1,
+        "checkpoint.run": 1,
+        "dispatch.job": 49,
+        "dispatch.run": 49,
+        "management.event": 38,
+        "management.meta": 1,
+        "management.operation": 6,
+        "management.request": 6,
+        "management.sync": 2,
+        "mysql-source.handles": 21,
+        "plugin.catalog": 2,
+        "plugin.meta": 1
+      }
+    },
+    {
+      "rowsPerTx": 10000,
+      "latencyMs": [
+        2084.5,
+        2407.09,
+        2860.81,
+        2343.74,
+        2392.06
+      ],
+      "p50": 2392.06,
+      "p95": 2860.81,
+      "p99": 2860.81,
+      "rowsPerSecond": 4136.248,
+      "cpuMs": 2030,
+      "peakKiB": 414704,
+      "counts": {
+        "\u0001flowra.coordinator.v1": 1,
+        "checkpoint.run": 1,
+        "dispatch.job": 59,
+        "dispatch.run": 59,
+        "management.event": 38,
+        "management.meta": 1,
+        "management.operation": 6,
+        "management.request": 6,
+        "management.sync": 2,
+        "mysql-source.handles": 26,
+        "plugin.catalog": 2,
+        "plugin.meta": 1
+      }
+    }
+  ],
+  "transfer": {
+    "worker-a": {
+      "backpressure": 0,
+      "cacheBytes": 7409960,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 26,
+      "misses": 0,
+      "peakInFlightBytes": 1864415,
+      "protocol": "FRT1",
+      "publishedBytes": 7409960,
+      "remoteBytes": 0,
+      "remoteHits": 0
+    },
+    "worker-b": {
+      "backpressure": 0,
+      "cacheBytes": 243000,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 243000,
+      "protocol": "FRT1",
+      "publishedBytes": 243000,
+      "remoteBytes": 243000,
+      "remoteHits": 1
+    },
+    "worker-c": {
+      "backpressure": 0,
+      "cacheBytes": 243000,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 243000,
+      "protocol": "FRT1",
+      "publishedBytes": 243000,
+      "remoteBytes": 243000,
+      "remoteHits": 1
+    },
+    "worker-d": {
+      "backpressure": 0,
+      "cacheBytes": 247002,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 247002,
+      "protocol": "FRT1",
+      "publishedBytes": 247002,
+      "remoteBytes": 247002,
+      "remoteHits": 1
+    }
+  },
+  "plugins": {
+    "source": {
+      "id": "org.flowra.mysql.source",
+      "version": "1.1.1"
+    },
+    "sink": {
+      "id": "org.flowra.mysql.sink",
+      "version": "1.1.0"
+    }
+  },
+  "idleStart": {
+    "\u0001flowra.coordinator.v1": 1,
+    "checkpoint.run": 1,
+    "dispatch.active": 1,
+    "dispatch.job": 60,
+    "dispatch.run": 60,
+    "management.event": 43,
+    "management.meta": 1,
+    "management.operation": 10,
+    "management.request": 6,
+    "management.sync": 2,
+    "mysql-source.handles": 27,
+    "plugin.catalog": 2,
+    "plugin.meta": 1
+  },
+  "idleEnd": {
+    "management.event": 43,
+    "management.request": 6,
+    "plugin.catalog": 2,
+    "management.operation": 10,
+    "dispatch.active": 1,
+    "management.sync": 2,
+    "\u0001flowra.coordinator.v1": 1,
+    "plugin.meta": 1,
+    "dispatch.run": 77,
+    "dispatch.job": 77,
+    "mysql-source.handles": 35,
+    "management.meta": 1,
+    "checkpoint.run": 1
+  }
+}

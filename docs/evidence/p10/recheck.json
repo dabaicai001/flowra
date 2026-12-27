@@ -1,0 +1,545 @@
+{
+  "windows": [
+    {
+      "rowsPerTx": 1,
+      "latencyMs": [
+        1395.99,
+        2039.97,
+        1736.44,
+        1744.84,
+        2055.55
+      ],
+      "p50": 1744.84,
+      "p95": 2055.55,
+      "p99": 2055.55,
+      "rowsPerSecond": 0.557,
+      "cpuMs": 1430,
+      "peakKiB": 391432,
+      "counts": {
+        "dispatch.history": 16,
+        "management.meta": 1,
+        "\u0001flowra.coordinator.v1": 1,
+        "lifecycle.usage": 1,
+        "dispatch.active": 1,
+        "dispatch.job": 19,
+        "plugin.meta": 1,
+        "dispatch.run": 19,
+        "management.sync": 2,
+        "checkpoint.run": 1,
+        "plugin.catalog": 2,
+        "management.request": 6,
+        "management.operation": 6,
+        "lifecycle.item": 20,
+        "management.event": 47,
+        "mysql-source.handles": 6
+      }
+    },
+    {
+      "rowsPerTx": 1,
+      "latencyMs": [
+        2025.51,
+        2028.77,
+        1767.62,
+        1764.4,
+        2353.69
+      ],
+      "p50": 2025.51,
+      "p95": 2353.69,
+      "p99": 2353.69,
+      "rowsPerSecond": 0.503,
+      "cpuMs": 1660,
+      "peakKiB": 391532,
+      "counts": {
+        "dispatch.history": 27,
+        "management.meta": 1,
+        "\u0001flowra.coordinator.v1": 1,
+        "lifecycle.usage": 1,
+        "dispatch.job": 29,
+        "plugin.meta": 1,
+        "dispatch.run": 29,
+        "management.sync": 2,
+        "checkpoint.run": 1,
+        "plugin.catalog": 2,
+        "management.request": 6,
+        "management.operation": 6,
+        "lifecycle.item": 12,
+        "management.event": 47,
+        "mysql-source.handles": 6
+      }
+    },
+    {
+      "rowsPerTx": 1,
+      "latencyMs": [
+        1400.91,
+        2110.64,
+        1732.28,
+        2020.06,
+        2048.38
+      ],
+      "p50": 2020.06,
+      "p95": 2110.64,
+      "p99": 2110.64,
+      "rowsPerSecond": 0.537,
+      "cpuMs": 1580,
+      "peakKiB": 391588,
+      "counts": {
+        "dispatch.history": 32,
+        "management.meta": 1,
+        "\u0001flowra.coordinator.v1": 1,
+        "lifecycle.usage": 1,
+        "dispatch.job": 34,
+        "plugin.meta": 1,
+        "dispatch.run": 34,
+        "management.sync": 2,
+        "checkpoint.run": 1,
+        "plugin.catalog": 2,
+        "management.request": 6,
+        "management.operation": 6,
+        "lifecycle.item": 12,
+        "management.event": 47,
+        "mysql-source.handles": 6
+      }
+    },
+    {
+      "rowsPerTx": 1,
+      "latencyMs": [
+        1759.36,
+        2055.09,
+        1703.85,
+        2364.65,
+        1777.14
+      ],
+      "p50": 1777.14,
+      "p95": 2364.65,
+      "p99": 2364.65,
+      "rowsPerSecond": 0.518,
+      "cpuMs": 1620,
+      "peakKiB": 391612,
+      "counts": {
+        "dispatch.history": 32,
+        "management.meta": 1,
+        "\u0001flowra.coordinator.v1": 1,
+        "lifecycle.usage": 1,
+        "dispatch.active": 1,
+        "dispatch.job": 35,
+        "plugin.meta": 1,
+        "dispatch.run": 35,
+        "management.sync": 2,
+        "checkpoint.run": 1,
+        "plugin.catalog": 2,
+        "management.request": 6,
+        "management.operation": 6,
+        "lifecycle.item": 12,
+        "management.event": 47,
+        "mysql-source.handles": 6
+      }
+    },
+    {
+      "rowsPerTx": 10000,
+      "latencyMs": [
+        1887.08,
+        2160.3,
+        2402.68,
+        2047.44,
+        2440.69
+      ],
+      "p50": 2160.3,
+      "p95": 2440.69,
+      "p99": 2440.69,
+      "rowsPerSecond": 4571.124,
+      "cpuMs": 1800,
+      "peakKiB": 398700,
+      "counts": {
+        "dispatch.history": 33,
+        "management.meta": 1,
+        "\u0001flowra.coordinator.v1": 1,
+        "lifecycle.usage": 1,
+        "dispatch.job": 35,
+        "plugin.meta": 1,
+        "dispatch.run": 35,
+        "management.sync": 2,
+        "checkpoint.run": 1,
+        "plugin.catalog": 2,
+        "management.request": 6,
+        "management.operation": 6,
+        "lifecycle.item": 12,
+        "management.event": 47,
+        "mysql-source.handles": 6
+      }
+    }
+  ],
+  "transfer": {
+    "worker-a": {
+      "backpressure": 0,
+      "cacheBytes": 7409960,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 26,
+      "misses": 0,
+      "peakInFlightBytes": 1864415,
+      "protocol": "FRT1",
+      "publishedBytes": 7409960,
+      "remoteBytes": 0,
+      "remoteHits": 0
+    },
+    "worker-b": {
+      "backpressure": 0,
+      "cacheBytes": 243000,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 243000,
+      "protocol": "FRT1",
+      "publishedBytes": 243000,
+      "remoteBytes": 243000,
+      "remoteHits": 1
+    },
+    "worker-c": {
+      "backpressure": 0,
+      "cacheBytes": 243000,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 243000,
+      "protocol": "FRT1",
+      "publishedBytes": 243000,
+      "remoteBytes": 243000,
+      "remoteHits": 1
+    },
+    "worker-d": {
+      "backpressure": 0,
+      "cacheBytes": 247002,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 247002,
+      "protocol": "FRT1",
+      "publishedBytes": 247002,
+      "remoteBytes": 247002,
+      "remoteHits": 1
+    }
+  },
+  "plugins": {
+    "source": {
+      "id": "org.flowra.mysql.source",
+      "version": "1.2.0"
+    },
+    "sink": {
+      "id": "org.flowra.mysql.sink",
+      "version": "1.2.0"
+    }
+  },
+  "topology": {
+    "coordinators": 3,
+    "workers": 4,
+    "netNamespaces": 7
+  },
+  "idleStart": {
+    "\u0001flowra.coordinator.v1": 1,
+    "checkpoint.run": 1,
+    "dispatch.active": 1,
+    "dispatch.history": 33,
+    "dispatch.job": 36,
+    "dispatch.run": 36,
+    "lifecycle.item": 8,
+    "lifecycle.usage": 1,
+    "management.event": 52,
+    "management.meta": 1,
+    "management.operation": 10,
+    "management.request": 6,
+    "management.sync": 2,
+    "mysql-source.handles": 4,
+    "plugin.catalog": 2,
+    "plugin.meta": 1
+  },
+  "idleEnd": {
+    "\u0001flowra.coordinator.v1": 1,
+    "checkpoint.run": 1,
+    "dispatch.active": 1,
+    "dispatch.history": 32,
+    "dispatch.job": 35,
+    "dispatch.run": 35,
+    "lifecycle.item": 8,
+    "lifecycle.usage": 1,
+    "management.event": 52,
+    "management.meta": 1,
+    "management.operation": 10,
+    "management.request": 6,
+    "management.sync": 2,
+    "mysql-source.handles": 4,
+    "plugin.catalog": 2,
+    "plugin.meta": 1
+  },
+  "quota": {
+    "code": "staging_quota_exceeded",
+    "previousSeq": 26,
+    "warning": true,
+    "differences": 0
+  },
+  "retirement": [
+    "stop",
+    "delete",
+    "takeover"
+  ],
+  "continuous": {
+    "duration": 600.0,
+    "caughtUpSeconds": 1.546,
+    "switches": [
+      {
+        "stage": "continuous-gc",
+        "fault": "kill",
+        "old": "coordinator",
+        "new": "coord-b",
+        "epoch": 2,
+        "seconds": 8.185
+      },
+      {
+        "stage": "continuous-gc",
+        "fault": "kill",
+        "old": "coord-b",
+        "new": "coord-c",
+        "epoch": 3,
+        "seconds": 9.466
+      }
+    ],
+    "samples": [
+      {
+        "seconds": 30,
+        "ledger": 32,
+        "bytes": 12957,
+        "items": 19,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 36,
+        "peakKiB": 231472,
+        "updates": 29
+      },
+      {
+        "seconds": 60,
+        "ledger": 32,
+        "bytes": 12450,
+        "items": 18,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 36,
+        "peakKiB": 231512,
+        "updates": 59
+      },
+      {
+        "seconds": 90,
+        "ledger": 32,
+        "bytes": 14553,
+        "items": 21,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 7,
+        "jobs": 36,
+        "peakKiB": 231552,
+        "updates": 90
+      },
+      {
+        "seconds": 120,
+        "ledger": 32,
+        "bytes": 8332,
+        "items": 12,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 4,
+        "jobs": 35,
+        "peakKiB": 211976,
+        "updates": 119
+      },
+      {
+        "seconds": 150,
+        "ledger": 32,
+        "bytes": 14581,
+        "items": 21,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 7,
+        "jobs": 36,
+        "peakKiB": 213752,
+        "updates": 148
+      },
+      {
+        "seconds": 180,
+        "ledger": 32,
+        "bytes": 13009,
+        "items": 19,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 35,
+        "peakKiB": 213932,
+        "updates": 179
+      },
+      {
+        "seconds": 210,
+        "ledger": 32,
+        "bytes": 12498,
+        "items": 18,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 34,
+        "peakKiB": 214416,
+        "updates": 209
+      },
+      {
+        "seconds": 240,
+        "ledger": 32,
+        "bytes": 13520,
+        "items": 20,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 36,
+        "peakKiB": 214876,
+        "updates": 239
+      },
+      {
+        "seconds": 270,
+        "ledger": 32,
+        "bytes": 12255,
+        "items": 19,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 35,
+        "peakKiB": 215204,
+        "updates": 268
+      },
+      {
+        "seconds": 300,
+        "ledger": 32,
+        "bytes": 11987,
+        "items": 17,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 35,
+        "peakKiB": 215252,
+        "updates": 299
+      },
+      {
+        "seconds": 330,
+        "ledger": 32,
+        "bytes": 14070,
+        "items": 20,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 7,
+        "jobs": 36,
+        "peakKiB": 215308,
+        "updates": 328
+      },
+      {
+        "seconds": 360,
+        "ledger": 32,
+        "bytes": 12498,
+        "items": 18,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 36,
+        "peakKiB": 215352,
+        "updates": 360
+      },
+      {
+        "seconds": 390,
+        "ledger": 32,
+        "bytes": 12498,
+        "items": 18,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 35,
+        "peakKiB": 215424,
+        "updates": 389
+      },
+      {
+        "seconds": 420,
+        "ledger": 32,
+        "bytes": 8332,
+        "items": 12,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 4,
+        "jobs": 35,
+        "peakKiB": 212808,
+        "updates": 419
+      },
+      {
+        "seconds": 450,
+        "ledger": 32,
+        "bytes": 12498,
+        "items": 18,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 36,
+        "peakKiB": 214212,
+        "updates": 447
+      },
+      {
+        "seconds": 480,
+        "ledger": 32,
+        "bytes": 11998,
+        "items": 17,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 36,
+        "peakKiB": 214752,
+        "updates": 479
+      },
+      {
+        "seconds": 510,
+        "ledger": 32,
+        "bytes": 14595,
+        "items": 21,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 7,
+        "jobs": 35,
+        "peakKiB": 214876,
+        "updates": 508
+      },
+      {
+        "seconds": 540,
+        "ledger": 32,
+        "bytes": 12510,
+        "items": 18,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 36,
+        "peakKiB": 215328,
+        "updates": 539
+      },
+      {
+        "seconds": 570,
+        "ledger": 32,
+        "bytes": 12510,
+        "items": 18,
+        "maxBytes": 33554432,
+        "maxItems": 128,
+        "handles": 6,
+        "jobs": 36,
+        "peakKiB": 215360,
+        "updates": 569
+      }
+    ],
+    "updates": 600,
+    "differences": 0
+  }
+}

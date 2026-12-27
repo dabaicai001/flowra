@@ -765,7 +765,7 @@ impl MysqlSink {
     ) -> Result<Vec<T>, PluginError> {
         let bytes = self
             .store
-            .get_object(kind, &reference.digest)
+            .read_chunk(kind, reference)
             .await
             .map_err(source_error)?;
         if bytes.len() as u64 != reference.bytes {
@@ -1384,8 +1384,11 @@ impl MysqlSink {
             .await
             .map_err(mysql_error)?;
         }
-        if let Some(keep) = ledger_retention_batches
-            && keep > 0
+        if let Some(keep) = if fence.is_some() {
+            Some(ledger_retention_batches.filter(|v| *v > 0).unwrap_or(128))
+        } else {
+            ledger_retention_batches
+        } && keep > 0
             && next_seq > keep
         {
             conn.exec_drop(
@@ -1591,7 +1594,7 @@ impl MysqlSink {
         }
         Ok(json!({"sink": {
             "connected": true,
-            "requireEmptyVersion": 1,
+            "requireEmptyVersion": 1, "stageVersion":1,
             "serverVersion": server_version,
             "database": database,
             "table": table,
