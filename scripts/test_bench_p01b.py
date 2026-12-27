@@ -31,6 +31,7 @@ class Contract(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 compare([a, b])
             for mutate in (
+                lambda r: r.update(pollMs=50),
                 lambda r: r["windows"].pop(),
                 lambda r: r["windows"][2].update(differences=1),
                 lambda r: r["windows"][3].update(triggerCounts="U\t21"),

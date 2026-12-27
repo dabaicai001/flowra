@@ -150,10 +150,15 @@ try {
     assert.match(summary, /org\.flowra\.mysql\.sink@1\.3\.0/);
     assert.match(summary, /end_to_end_exactly_once/);
     assert.match(summary, /单次插件时限 60000 ms/);
+    assert.match(summary, /最短等待为 50 ms/);
+    if (process.env.FLOWRA_P06_SYNC_SCREENSHOT) {
+      await page.screenshot({ path: join(dirname(process.env.FLOWRA_P06_SYNC_SCREENSHOT), "poll-50.png"), fullPage: true });
+    }
     await enabled("sync-start-button").click();
 
     await field("sync-progress").waitFor({ state: "visible", timeout: 15000 });
     await waitText("sync-status", "运行中");
+    assert.equal(await text("sync-poll-interval"), "50 ms");
     await waitText("sync-applied-seq", "1");
     // Pause at the batch boundary first so the checkpoint cursor and ledger
     // sequence are stable while the assertions run.

@@ -3133,8 +3133,8 @@ function renderSyncWizard(record) {
     }
     if (form.mode === "full_and_incremental") {
       body.appendChild(h("div", { class: "notice info" },
-        h("div", {}, "启动后会先建立一致全量基线，再每 ", h("strong", { text: `${record.pollIntervalMs || 500} ms` }),
-          " 轮询源端增量批次。暂停会在当前批次目标提交完成后生效；日志断档时停止并给出诊断，不会跳过缺口。")));
+        h("div", {}, "建立全量基线后，增量轮询的最短等待为 ", h("strong", { text: `${record.pollIntervalMs} ms` }),
+          "。暂停会在当前批次目标提交完成后生效。日志断档时停止并给出诊断，不会跳过缺口。")));
     }
     const wizardBlockers = record.wizard?.blockers || [];
     if (wizardBlockers.length) body.appendChild(syncBlockerList(wizardBlockers));

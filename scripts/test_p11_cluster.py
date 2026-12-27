@@ -150,7 +150,9 @@ class Operations(Lifecycle):
         for node in self.coordinators[1:]:
             self.standby(node)
         self.setup_tables(["orders"], 12000)
-        self.prepare("ha", ["orders"], WORKERS, width=4, continuous=True)
+        self.prepare("ha", ["orders"], WORKERS, width=4, continuous=True, poll_ms=None)
+        poll_ms = self.get("ha.t0")["pollIntervalMs"]
+        assert poll_ms == 50
         self.invoke("ha", "start")
         self.wait("ha.t0", lambda r: r["progress"]["applied"]["seq"] > 0)
         self.compare(["orders"])
@@ -193,7 +195,7 @@ class Operations(Lifecycle):
             self.gap()
         assert self.sql("target", "SELECT COUNT(*) FROM effects") == "3"
         assert all(self.marker not in path.read_text() for path in self.logs.values())
-        summary = dict(alerts=self.events, restore=restored, switches=self.samples, quota=quota,
+        summary = dict(pollMs=poll_ms, alerts=self.events, restore=restored, switches=self.samples, quota=quota,
                        audit=dict(archives=archived(), firstReconciled=True),
                        pendingBytes=self.pending_bytes, sourceToAckMs=self.ack["sourceToAckMs"],
                        batchAckMs=self.ack["endToEndLagMs"], plugins=self.plugins,

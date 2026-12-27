@@ -1,5 +1,7 @@
 # Flowra
 
+New managed MySQL syncs wait **50 ms** by default before the next incremental poll. Existing jobs retain their settings. Set `pollIntervalMs` to 50–60000 ms via [`syncs.save`](docs/ai-cli.md). Scheduling, reads and commits add to the observed latency.
+
 The [P-series self-review](docs/p12b-review.md) remains blocked. F14 is paused and no release is authorized. Workers report free slots at registration and send plugin results sooner. Stale drain requests can no longer pause resumed group members. The [drill report](docs/p12b.md) covers backup restoration and database failover.
 
 [P12b retest](docs/p12b.md) uses Rust MySQL source 1.3.1 with sink 1.3.0. The source bounds reopens after early EOF and rechecks server identity and the original log range. A verified gap still stops synchronization.

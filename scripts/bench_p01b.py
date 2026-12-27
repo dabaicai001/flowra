@@ -67,9 +67,9 @@ def measure(cluster):
     return result
 
 
-def save(kind, windows, **extra):
+def save(kind, windows, *, poll_ms=300, **extra):
     path = Path(os.environ["FLOWRA_FIXTURE_SUMMARY"])
-    report = dict(kind=kind, rows=ROWS, pollMs=300, windows=windows,
+    report = dict(kind=kind, rows=ROWS, pollMs=poll_ms, windows=windows,
                   rowsPerSecond=[w["rowsPerSecond"] for w in windows[1:4]],
                   p99Ms=[w["p99"] for w in windows[1:4]], **extra)
     with path.open("x") as fp:
@@ -89,14 +89,20 @@ class Candidate(Lifecycle):
         for node in self.coordinators[1:]:
             self.standby(node)
         self.setup_tables(["orders"], ROWS)
-        self.prepare("ha", ["orders"], WORKERS, width=4, continuous=True)
+        # The frozen F13 comparison uses 300 ms. Exercise the product default separately.
+        requested = os.environ.get("FLOWRA_P01B_POLL_MS", "300")
+        assert requested in ("50", "300")
+        self.prepare("ha", ["orders"], WORKERS, width=4, continuous=True,
+                     poll_ms=None if requested == "50" else 300)
+        actual = self.get("ha.t0")["pollIntervalMs"]
+        assert actual == int(requested)
         self.invoke("ha", "start")
         self.wait("ha.t0", lambda r: r["progress"]["applied"]["seq"] > 0)
         windows = measure(self)
         self.invoke("ha", "pause")
         self.wait("ha", lambda r: r["status"] == "paused")
         self.compare(["orders"])
-        save("rust", windows, plugins=self.plugins, transfer=self.transfers(),
+        save("rust", windows, poll_ms=actual, plugins=self.plugins, transfer=self.transfers(),
              binaries={n: hashlib.sha256((BIN/n).read_bytes()).hexdigest() for n in
                        ("flowra-worker", "flowra-coordinator", "flowra-mysql-source", "flowra-mysql-sink")})
 

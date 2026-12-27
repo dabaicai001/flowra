@@ -24,9 +24,9 @@ mod ranges;
 pub(super) mod retirement;
 pub(crate) use checkpoint::verify_sync_order;
 
-const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
-const MIN_POLL_INTERVAL_MS: u64 = 100;
-const MAX_POLL_INTERVAL_MS: u64 = 60_000;
+pub(super) const MIN_POLL_INTERVAL_MS: u64 = 50;
+pub(super) const DEFAULT_POLL_INTERVAL_MS: u64 = MIN_POLL_INTERVAL_MS;
+pub(super) const MAX_POLL_INTERVAL_MS: u64 = 60_000;
 const MAX_HISTORY: usize = 64;
 const MAX_CALIBRATIONS: usize = 16;
 const MAX_SYNC_ID_LEN: usize = 32;
@@ -5297,6 +5297,31 @@ mod tests {
     }
 
     #[test]
+    fn incremental_poll_interval_defaults_bounds_and_draft_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("poll.sqlite")).unwrap();
+        let runtime = test_runtime();
+        let write = |input: Value| save(&runtime, &store, "admin", &input);
+        let mut draft = write(json!({"syncId":"poll"})).unwrap();
+        assert_eq!(draft["pollIntervalMs"], 50);
+        for interval in [49, 60001] {
+            let error = write(json!({"syncId":"poll","expectedRevision":draft["revision"],
+                                    "pollIntervalMs":interval}))
+            .unwrap_err();
+            assert_eq!(error.code, "invalid_poll_interval");
+        }
+        for interval in [60000, 500, 300, 100, 50] {
+            draft = write(json!({"syncId":"poll","expectedRevision":draft["revision"],
+                                 "pollIntervalMs":interval}))
+            .unwrap();
+            draft = write(json!({"syncId":"poll","expectedRevision":draft["revision"],
+                                 "name":"retained"}))
+            .unwrap();
+            assert_eq!(draft["pollIntervalMs"], interval);
+        }
+    }
+
+    #[test]
     fn multi_table_group_saves_hidden_children_and_preserves_dynamic_placement() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("group.sqlite")).unwrap();
@@ -5331,6 +5356,14 @@ mod tests {
         assert!(parent.worker_id.is_none() && parent.auto_placement);
         let child = load_record(&store, "fanout.t0").unwrap().unwrap();
         assert_eq!(child.group_parent.as_deref(), Some("fanout"));
+        assert_eq!(child.poll_interval_ms, 250);
+        let mut group = input.clone();
+        group["syncId"] = json!("fast");
+        group["pollIntervalMs"] = json!(49);
+        assert_eq!(
+            save(&runtime, &store, "admin", &group).unwrap_err().code,
+            "invalid_poll_interval"
+        );
         assert!(child.auto_placement && child.worker_id.is_none());
         assert!(child.mapping.confirmed);
         let effective = effective_scheduling(&child);
@@ -5348,6 +5381,15 @@ mod tests {
         assert_eq!(items[0]["id"], "fanout");
         assert_eq!(items[0]["group"]["total"], 2);
         assert_eq!(items[0]["group"]["draft"], 2);
+
+        group["pollIntervalMs"] = json!(50);
+        save(&runtime, &store, "admin", &group).unwrap();
+        for id in ["fast", "fast.t0", "fast.t1"] {
+            assert_eq!(
+                load_record(&store, id).unwrap().unwrap().poll_interval_ms,
+                50
+            );
+        }
 
         let mut pinned = input.clone();
         pinned["syncId"] = json!("pinned-group");

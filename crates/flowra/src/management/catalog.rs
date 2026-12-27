@@ -1246,7 +1246,9 @@ fn sync_save_schema() -> Value {
             "mode":{"type":"string","enum":["snapshot_only","full_and_incremental"],"description":"默认 full_and_incremental：先建立全量基线再持续按批次追增量；snapshot_only 写完基线后完成。"},
             "mapping":{"type":"object","additionalProperties":false,"properties":{"confirmed":{"type":"boolean"}},"required":["confirmed"],"description":"确认字段映射；表或连接变化及重新测试会清除确认。"},
             "scheduling":{"type":"object","description":"复用作业调度字段 pool/perUnit/priority/algorithm/timeoutMs；单表传 workerId 时 placement 固定为 required，多表任务按 placement（pool/节点名单/标签）动态选点与接管。"},
-            "pollIntervalMs":{"type":"integer","minimum":100,"maximum":60000,"description":"增量轮询间隔，默认 500ms。"}
+            "pollIntervalMs":{"type":"integer","minimum":super::sync::MIN_POLL_INTERVAL_MS,
+                "maximum":super::sync::MAX_POLL_INTERVAL_MS,"default":super::sync::DEFAULT_POLL_INTERVAL_MS,
+                "description":"增量批次确认或空闲后到下一次轮询的最短等待毫秒数。更新草稿时省略则保留原值。"}
         }),
         &["syncId"],
     )

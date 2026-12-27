@@ -244,11 +244,13 @@ class Lifecycle(Failover):
         for node in self.coordinators[1:]:
             self.standby(node)
         self.setup_tables(["orders"], 12000)
-        self.prepare("ha", ["orders"], WORKERS, width=4, continuous=True)
+        self.prepare("ha", ["orders"], WORKERS, width=4, continuous=True, poll_ms=None)
+        poll_ms = self.get("ha.t0")["pollIntervalMs"]
+        assert poll_ms == 50
         self.invoke("ha", "start")
         self.wait("ha.t0", lambda r: r["progress"]["applied"]["seq"] > 0)
         self.compare(["orders"])
-        result = dict(windows=self.bench(), transfer=self.transfers(), plugins=self.plugins,
+        result = dict(pollMs=poll_ms, windows=self.bench(), transfer=self.transfers(), plugins=self.plugins,
                       topology=dict(coordinators=len(self.coordinators), workers=len(WORKERS),
                                     netNamespaces=len({os.stat(f"/proc/{self.nodes[n].pid}/ns/net").st_ino
                                                        for n in self.hosts})))

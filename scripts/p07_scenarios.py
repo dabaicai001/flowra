@@ -39,7 +39,7 @@ class Scenarios:
                                       record.get("group"), record["diagnostics"]["issues"][:1]))
             time.sleep(0.07)
 
-    def group(self, key, tables, workers, width=1, auto=False, continuous=False):
+    def group(self, key, tables, workers, width=1, auto=False, continuous=False, poll_ms=300):
         scheduling = dict(pool="default", algorithm=dict(id="spread", version="1"),
                           placement=dict(mode="preferred" if auto else "required", workerIds=workers))
         return self.invoke(key, "save", tables=tables, autoIncludeTables=auto, rangeShards=width,
@@ -47,7 +47,7 @@ class Scenarios:
                            target=dict(plugin=self.plugins["sink"], config={"profile": "target",
                                                                              "ledger_retention_batches": 32}),
                            mode="full_and_incremental" if auto or continuous else "snapshot_only",
-                           scheduling=scheduling, pollIntervalMs=300)
+                           scheduling=scheduling, **({} if poll_ms is None else {"pollIntervalMs": poll_ms}))
 
     def prepare(self, key, tables, workers, **options):
         self.group(key, tables, workers, **options)
