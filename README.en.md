@@ -1,5 +1,7 @@
 # Flowra
 
+The [P-series self-review](docs/p12b-review.md) remains blocked. F14 is paused and no release is authorized. Workers report free slots at registration and send plugin results sooner. Stale drain requests can no longer pause resumed group members. The [drill report](docs/p12b.md) covers backup restoration and database failover.
+
 [P12b retest](docs/p12b.md) uses Rust MySQL source 1.3.1 with sink 1.3.0. The source bounds reopens after early EOF and rechecks server identity and the original log range. A verified gap still stops synchronization.
 
 [P11b and P12b](docs/p12b.md) add shared audit archives and capacity alerts. Rust MySQL source and sink 1.3.0 support compressed log shards as a pair. Published jobs retain their pinned plugins. Concurrent recovery and matched performance checks remain open. F14 stays on hold.
