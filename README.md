@@ -248,4 +248,6 @@ flowchart LR
 | 共享存储运行时切换：原子记录批写、管理/调度/插件/检查点切换、缓存重建与主库恢复验证（P02b） | [P02b 实现、边界与回退](docs/p02b.md) |
 | 贡献与协作规范 | [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [AI 协作规约](AGENTS.md) |
 
-[MIT License](LICENSE) · Flowra Contributors
+许可证为 [MITNC-1.1](LICENSE)（MIT + No Capture，源码可用，**不是 OSI 开源许可证**）：对非排除方保留 MIT 式使用、修改、分发与商用权利，排除条款见许可证第 2 节。
+
+[MITNC-1.1 License](LICENSE) · Flowra Contributors
