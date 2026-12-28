@@ -31,6 +31,15 @@ impl Dispatch {
     fn run<T>(&self, operation: impl FnOnce(&mut Scheduler, &Nodes) -> Result<T>) -> Result<T> {
         let mut guard = self.scheduler.lock().map_err(|_| "scheduler failed")?;
         let scheduler = guard.as_mut().ok_or("job store unavailable")?;
+        if scheduler.needs_recovery() {
+            scheduler.recover()?;
+            if let Ok(mut state) = self.state.lock()
+                && state.last_error == Some("scheduler_failed")
+            {
+                state.last_error = None;
+                eprintln!("{}", serde_json::json!({"event":"scheduler_recovered"}));
+            }
+        }
         let nodes = {
             let state = self.state.lock().unwrap();
             let now = Instant::now();
@@ -64,9 +73,21 @@ impl Dispatch {
                 result = Err(error);
             }
         }
-        if result.is_err() {
-            // No commands may leave the coordinator after a failed commit.
-            *guard = None;
+        if let Err(reason) = &result {
+            // Keep the scheduler handle, but quarantine its in-memory state.
+            // The next command rebuilds from the committed store state before
+            // doing any work, so a transient store failure cannot permanently
+            // disable dispatch and leave checks or pauses waiting forever.
+            if let Some(scheduler) = guard.as_mut() {
+                scheduler.invalidate();
+            }
+            if let Ok(mut state) = self.state.lock() {
+                state.last_error = Some("scheduler_failed");
+            }
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"scheduler_error","reason":reason})
+            );
         }
         result
     }
@@ -124,12 +145,20 @@ impl Dispatch {
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             let dispatch = self.clone();
+            // Keep the maintenance loop alive: the next round retries from
+            // the committed state instead of abandoning the queue.
             if !matches!(
                 tokio::task::spawn_blocking(move || dispatch.run(|s, n| s.tick(n, None))).await,
                 Ok(Ok(()))
-            ) {
-                self.state.lock().unwrap().last_error = Some("scheduler_failed");
-                break;
+            ) && let Ok(mut state) = self.state.lock()
+            {
+                if state.last_error != Some("scheduler_failed") {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({"event":"scheduler_maintenance_failed"})
+                    );
+                }
+                state.last_error = Some("scheduler_failed");
             }
         }
     }
@@ -140,4 +169,107 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dispatch::{AlgorithmRef, Placement, Priority, UnitResources};
+    use crate::storage::SharedBackend;
+    use crate::storage::test_support::{MemoryObjects, MemoryRecords};
+    use async_trait::async_trait;
+    use flowra_store::{Record, RecordMutation, RecordOrder, RuntimeRecordsStore, StoreError};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FlakyRecords {
+        inner: MemoryRecords,
+        fail_next_mutation: AtomicBool,
+    }
+
+    #[async_trait]
+    impl RuntimeRecordsStore for FlakyRecords {
+        async fn get_record(
+            &self,
+            scope: &str,
+            key: &str,
+        ) -> std::result::Result<Option<Record>, StoreError> {
+            self.inner.get_record(scope, key).await
+        }
+
+        async fn list_records(
+            &self,
+            scope: &str,
+            prefix: &str,
+            order: RecordOrder,
+            limit: u32,
+            offset: u64,
+        ) -> std::result::Result<Vec<Record>, StoreError> {
+            self.inner
+                .list_records(scope, prefix, order, limit, offset)
+                .await
+        }
+
+        async fn mutate_records(
+            &self,
+            mutations: &[RecordMutation],
+        ) -> std::result::Result<Vec<Option<Record>>, StoreError> {
+            if self.fail_next_mutation.swap(false, Ordering::SeqCst) {
+                return Err(StoreError::Unavailable(
+                    "injected transient scheduling store failure".into(),
+                ));
+            }
+            self.inner.mutate_records(mutations).await
+        }
+    }
+
+    fn submit(id: &str) -> Submit {
+        Submit {
+            id: id.into(),
+            units: 1,
+            capability: "probe".into(),
+            pool: "default".into(),
+            placement: Placement::default(),
+            per_unit: UnitResources::default(),
+            priority: Priority::Normal,
+            algorithm: AlgorithmRef::default(),
+            timeout_ms: crate::dispatch::DEFAULT_PLUGIN_TIMEOUT_MS,
+            plugin: None,
+            sync_id: None,
+        }
+    }
+
+    #[test]
+    fn transient_store_failure_reloads_committed_jobs_instead_of_disabling_dispatch() {
+        let records = Arc::new(FlakyRecords {
+            inner: MemoryRecords::default(),
+            fail_next_mutation: AtomicBool::new(false),
+        });
+        let backend = Arc::new(
+            SharedBackend::new(records.clone(), Arc::new(MemoryObjects::default())).unwrap(),
+        );
+        let scheduler = Scheduler::open_shared(backend, 8).unwrap();
+        let state: Shared = Arc::new(Mutex::new(super::super::State::default()));
+        let dispatch = Dispatch::new(state, scheduler, None);
+
+        let first = dispatch.command(&Command::Submit(submit("first"))).unwrap();
+        assert_eq!(first["event"], "job");
+
+        records.fail_next_mutation.store(true, Ordering::SeqCst);
+        assert!(
+            dispatch
+                .command(&Command::Submit(submit("second")))
+                .is_err()
+        );
+
+        // The failed submission is not visible, while the committed job is
+        // rebuilt from storage and dispatch continues serving commands.
+        let missing = dispatch.command(&Command::Status("second".into())).unwrap();
+        assert_eq!(missing["event"], "rejected");
+        let first = dispatch.command(&Command::Status("first".into())).unwrap();
+        assert_eq!(first["job_id"], "first");
+        let second = dispatch
+            .command(&Command::Submit(submit("second")))
+            .unwrap();
+        assert_eq!(second["event"], "job");
+    }
 }

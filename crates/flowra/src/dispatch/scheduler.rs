@@ -712,6 +712,7 @@ pub struct Scheduler {
     store: Store,
     active: Vec<Job>,
     limit: usize,
+    needs_reload: bool,
 }
 
 impl Scheduler {
@@ -727,6 +728,16 @@ impl Scheduler {
     }
 
     fn from_store(store: Store, limit: usize) -> Result<Self, &'static str> {
+        let active = Self::load_active(&store, limit)?;
+        Ok(Self {
+            store,
+            active,
+            limit,
+            needs_reload: false,
+        })
+    }
+
+    fn load_active(store: &Store, limit: usize) -> Result<Vec<Job>, &'static str> {
         if limit > 1024 {
             return Err("dispatch supports at most 1024 active jobs");
         }
@@ -749,11 +760,26 @@ impl Scheduler {
             }
         }
         store.save_many(&recovered)?;
-        Ok(Self {
-            store,
-            active,
-            limit,
-        })
+        Ok(active)
+    }
+
+    /// Mark the in-memory scheduling state untrusted after a failed commit.
+    /// The next operation must rebuild it from the last committed store state.
+    pub fn invalidate(&mut self) {
+        self.needs_reload = true;
+    }
+
+    /// Rebuild active jobs from the committed job store. A failed transaction
+    /// never becomes scheduling state, and in-flight allocations are fenced
+    /// through the normal recovery path.
+    pub fn recover(&mut self) -> Result<(), &'static str> {
+        self.active = Self::load_active(&self.store, self.limit)?;
+        self.needs_reload = false;
+        Ok(())
+    }
+
+    pub fn needs_recovery(&self) -> bool {
+        self.needs_reload
     }
 
     pub fn tick(
