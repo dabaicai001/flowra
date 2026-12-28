@@ -165,3 +165,44 @@ test("admission refuses stale artifacts, missing review, altered digests and bel
     assert.throws(c.check);
   }
 });
+
+test("baseline gaps pass only with recorded user authorization, facts and the unchanged preset", () => {
+  const gap = (measured, preset) => ({authorizedBy:"user", recordedOn:"2026-12-28", measured, preset,
+    facts:"Candidate and frozen baseline measured on the same host.", gap:"Recorded measurement is below the preset."});
+  const below = () => {
+    const c = candidate();
+    c.set("P01b", {...JSON.parse(c.data.P01b), rust:{rowsPerSecond:[2,2,2],p99Ms:[2,2,2]},
+      f13:{rowsPerSecond:[1,1,1],p99Ms:[3,3,3]}});
+    return c;
+  };
+  let c = below();
+  assert.throws(c.check);
+  c = below();
+  c.set("P01b", {...JSON.parse(c.data.P01b),
+    acceptedBaselineGaps:{steadySpeedup:gap(2,3), p99Ratio:gap(2/3,1/3)}});
+  c.check();
+  for (const mutate of [
+    g => { delete g.p99Ratio; },
+    g => { g.steadySpeedup.authorizedBy = "self"; },
+    g => { g.steadySpeedup.recordedOn = ""; },
+    g => { g.steadySpeedup.facts = "short"; },
+    g => { g.steadySpeedup.gap = ""; },
+    g => { g.steadySpeedup.measured = 2.01; },
+    g => { g.steadySpeedup.preset = 2; },
+  ]) {
+    const t = below();
+    const gaps = {steadySpeedup:gap(2,3), p99Ratio:gap(2/3,1/3)};
+    mutate(gaps);
+    t.set("P01b", {...JSON.parse(t.data.P01b), acceptedBaselineGaps:gaps});
+    assert.throws(t.check);
+  }
+  let p = candidate();
+  p.set("P08", {loadedMs:[12,12,12], idleMs:[10,10,10]});
+  assert.throws(p.check);
+  p.set("P08", {loadedMs:[12,12,12], idleMs:[10,10,10],
+    acceptedBaselineGaps:{loadedLatencyRatio:gap(1.2,1.1)}});
+  p.check();
+  p.set("P08", {loadedMs:[12,12,12], idleMs:[10,10,10],
+    acceptedBaselineGaps:{loadedLatencyRatio:{...gap(1.2,1.1), preset:1.2}}});
+  assert.throws(p.check);
+});
