@@ -259,7 +259,7 @@ class Services:
                                   ("ca.crt", 70, 0o644)]:
             os.chown(self.certs / name, owner, owner)
             os.chmod(self.certs / name, mode)
-        name = "flowra-f16-pg"
+        name = self.name + "-pg"
         self.container(name, "--ip", ip, "--hostname", "flowra-f16-pg",
                        "-e", "POSTGRES_USER=flowra", "-e", "POSTGRES_DB=flowra",
                        "-e", "POSTGRES_PASSWORD",
@@ -267,9 +267,17 @@ class Services:
                        "-c", "ssl=on", "-c", "ssl_cert_file=/tls/pg.crt",
                        "-c", "ssl_key_file=/tls/pg.key", "-c", "ssl_ca_file=/tls/ca.crt",
                        "-c", "log_statement=none", env=dict(os.environ, POSTGRES_PASSWORD=password))
-        wait_until(lambda: run(["docker", "exec", name, "pg_isready", "-U", "flowra",
-                                "-d", "flowra"], check=False).returncode == 0,
-                   60, "PostgreSQL readiness")
+        # The image's temporary init server can answer pg_isready before
+        # POSTGRES_DB exists. Require the final TCP server, trusted certificate
+        # and a successful query against the actual test database.
+        def ready():
+            result = run(["docker", "exec", "-e", "PGPASSWORD", "-e", "PGSSLMODE=verify-full",
+                          "-e", "PGSSLROOTCERT=/tls/ca.crt", name, "psql", "-X", "-w", "-h", ip,
+                          "-U", "flowra", "-d", "flowra", "-Atqc", "SELECT 1"],
+                         check=False, timeout=5, env=dict(os.environ, PGPASSWORD=password))
+            return result.returncode == 0 and result.stdout.strip() == b"1"
+
+        wait_until(ready, 60, "TLS query in the initialized PostgreSQL database")
         return name
 
     def psql(self, name, sql=None, file=None, extra=(), user="flowra", database="flowra"):
