@@ -32,19 +32,19 @@
 ```json
 {
   "jobId":"sales-g1-u0-001",
-  "plugin":{"id":"org.flowra.stream.worker","version":"0.1.0"},
+  "plugin":{"id":"org.flowra.stream.worker","version":"0.1.1"},
   "operation":"snapshot","input":{"snapshotId":"sales"},
   "placement":{"mode":"required","workerIds":["worker-a"]},
   "perUnit":{"slots":1,"cpuMillis":1000,"memoryMiB":512},"timeoutMs":60000,
   "config":{
     "profile":"orders","sql":"SELECT o.*, r.name FROM orders o LEFT JOIN LOOKUP regions r ON o.region = r.id TTL 100 TIME ts FETCH PROFILE catalog",
-    "sql_key":"","action":"run","generation":1,"units":1,"unit":0,
+    "sql_key":"","action":"run","session_mode":"continuous-v1","generation":1,"units":1,"unit":0,
     "run_ms":30000,"poll_ms":100,"page_rows":64
   }
 }
 ```
 
-`resources get job` / `runs status` 返回调度结果。流进度使用相同配置、另一个作业 ID 和 `action=status` 读取 `result.snapshot`，或授权只读视图 `flowra_io.stream_progress`。轮询 50–60000 ms。一次 Rust 会话复用连接和语句，`run_ms=0` 只执行一轮，最长 86,300,000 ms。作业时限须覆盖会话、最后一页及网络延迟，至多 86,400,000 ms。长于一次会话的任务由调用方按当前代次续提。控制作业和提前待命的分片也需可用槽位，不能在满载时假定有空位。
+`resources get job` / `runs status` 返回调度结果。流进度使用相同配置、另一个作业 ID 和 `action=status`、`session_mode=once` 读取 `result.snapshot`，或授权只读视图 `flowra_io.stream_progress`。轮询 50–60000 ms。一次 Rust 会话复用连接和语句，`run_ms=0` 只执行一轮，最长 86,300,000 ms。作业时限须覆盖会话、最后一页及网络延迟，至多 86,400,000 ms。0.1.1 的 `session_mode` 默认 once，示例显式启用 continuous-v1。只有 run 和 standby 可续跑，run_ms 至少 1000。每轮独立计时，保留同一原生进程、数据库分片锁、连接和查询语句。作业跨轮次运行，直到分片换代、排空、取消、授权失效或发生错误。其余控制动作使用 once。跨代次请提交新分片。控制作业和提前待命的分片也需可用槽位，不能在满载时假定有空位。
 
 ### 输入与查询
 
@@ -86,8 +86,12 @@ SELECT flowra_cdc.reconcile('audit.orders_copy', 1, 120);
 
 - [真实 PostgreSQL 用例](../scripts/test_stream_worker.py)使用 Ubuntu 24.04 WSL2、Docker PostgreSQL 16、TLS、临时 vault、委派 cgroup v2、1 Coordinator 和 2 Worker。开发拓扑两片分别由 Studio HTTP 与 CLI 提交。验证缓存、权限、超时、杀插件进程、配额回滚、跨页恢复、切换待命、旧代拒绝、镜像修复和旧确认拒绝。运行命令见 [CI](../.github/workflows/rust.yml) 的 studio 作业。
 - [背压用例](../scripts/test_stream_transfer.py)使用 1 Coordinator、3 Worker、共享 PostgreSQL 和 RustFS，两个数据身份通过 mTLS 直传。在 65536 字节窗口延迟 ACK，Chromium 核对 A 有背压、B 为零，确认后另一笔发送完成。初测空共享目录误报 catalog_corrupt，已修复并保留空目录断言。有插件的 Worker 协商 v9，未注册插件时无直传样本。普通浏览器用例覆盖等待调度、取消和移动布局。
-- 开发控制面和共享存储夹具不能证明生产多主机、性能或跨区容灾。尚未验证新运行器在真实 Kafka 与 Doris 全链路下的故障恢复、自动续调、任意状态格式升级、独立生产拓扑下的迁移和 F24 的 72 小时综合长稳。无新性能基线，不作吞吐或外部精确一次承诺。
+- 开发控制面和共享存储夹具不能证明生产多主机、性能或跨区容灾。尚未验证新运行器在真实 Kafka 与 Doris 全链路下的故障恢复、续跑期间主库故障、任意状态格式升级、独立生产拓扑下的迁移和 F24 的 72 小时综合长稳。无新性能基线，不作吞吐或外部精确一次承诺。
 
 Windows 上 Rust 格式、严格 Clippy、工作区构建通过。串行工作区测试 367 通过，0 失败，50 个标记忽略的用例未计入通过数。Linux TLS 与调度脚本 41 项通过（19.82 秒）。Studio 语法检查和 Chromium 21 张界面截图流程通过，慢读另测 1 张。首次浏览器用例预期运行后拒绝，实测无授权的制品未被注册，作业等待调度，已按实际状态复核原因和取消。新增 AI 任务映射时范围清单未同步、区间连接夹具使用非对称边界的两次失败均已修正，保留原严格校验。远端结果按提交另查。
 
 提交 `f487808` 启用真实共享库的 F20 七项进程测试通过（25.38 秒）。[PR 作业](https://github.com/dabaicai001/flowra/actions/runs/52323336205/job/161823373497)和[推送作业](https://github.com/dabaicai001/flowra/actions/runs/52323329406/job/161823351599)均在 PostgreSQL 容器启动前失败。远端 Docker 禁止在自动分配的子网上指定容器 IP。测试改为先取 Docker 可用地址池，再显式建网，保留证书 IP 验证。临时口令通过进程环境传入，不打印在失败命令中。
+
+在 `70d5485` 基础上追加 0.1.1 续跑验证。两个执行分片各用 1000 ms 单轮时长，先提交第 11 个输入，等待 2.3 秒后再写入，均处理到位点 12 且 sessionRounds 至少为 2。切换到第 5 代后旧分片正常退出。再次提交单分片，续跑后取消，验证 Cancelled 和数据库分片锁释放。旧宿主、控制动作误用连续模式均拒绝。本地调度回归共 44 项通过（22.07 秒）。初测取消夹具误传已返回的作业详情，服务按预期拒绝 /assignments，改回原提交配置后通过。新包需按新摘要签名、授权并重载，旧 0.1.0 与单轮配置可继续运行。
+
+可在 [stream-worker 测试](../scripts/test_stream_worker.py)的 systemd-run 命令上另加 `--setenv=FLOWRA_STREAM_SOAK=600`。该隔离场景在独立流上每秒写一个编号订单，300 秒时强杀 Worker A，通过调度取消旧作业并将新作业指定到 B。期望 600 秒后逐行比对所有 600 个源序号、输出序号、主表与维表字段，差异为零。这里检验的是人工指定接管路径，未测自动故障选点或外部目标写入。

@@ -1,6 +1,6 @@
 # Flowra
 
-The [stream job guide](docs/stream-worker.md) covers SQL on Rust Workers, PostgreSQL lookup on cache misses, shared checkpoints, online rescaling and mirror reconciliation. Submit and cancel native jobs from the Studio editor. Sessions last up to 86,300 seconds and require resubmission for longer runs.
+The [stream job guide](docs/stream-worker.md) covers SQL on Rust Workers, PostgreSQL lookup on cache misses, shared checkpoints, online rescaling and mirror reconciliation. Submit and cancel native jobs from the Studio editor. Version 0.1.1 can renew sessions on the same Worker allocation with `continuous-v1`. A single round remains the default.
 
 > **Current status (2026-12-28)**　The 0.2 MySQL sync candidate `5a1e1eb` passed the [F14 implementer's review](docs/f14.md). Independent user acceptance and release authorization remain open. [F15–F23](docs/f14-f20.md) cover specific tested scenarios outside 0.2. See [stream capacity and upgrades](docs/stream-capacity.md) for quotas, retention and recovery. The F24 72-hour soak has not run.
 >

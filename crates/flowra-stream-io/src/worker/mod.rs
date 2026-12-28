@@ -30,6 +30,7 @@ struct Command {
     #[serde(default)]
     sql_key: String,
     action: String,
+    session_mode: Option<String>,
     generation: i64,
     units: u8,
     unit: u8,
@@ -158,23 +159,41 @@ impl Run {
     }
 }
 
-pub struct StreamWorker(Runtime);
+struct Resident {
+    key: (String, i64, u8),
+    db: Client,
+    reader: Option<lookup::Reader>,
+    session: Option<Session>,
+}
+
+pub struct StreamWorker {
+    runtime: Runtime,
+    resident: Option<Resident>,
+}
 impl NativePlugin for StreamWorker {
     fn create() -> std::result::Result<Self, PluginError> {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
-            .map(Self)
+            .map(|runtime| Self {
+                runtime,
+                resident: None,
+            })
             .map_err(|_| PluginError::new("runtime_unavailable"))
     }
     fn handle(&mut self, req: NativeRequest) -> std::result::Result<Value, PluginError> {
-        self.execute(req).map_err(PluginError::new)
+        let continuous = req.config["session_mode"] == "continuous-v1";
+        let mut result = self.execute(req).map_err(PluginError::new)?;
+        if continuous {
+            result["renewSession"] = json!(self.resident.is_some());
+        }
+        Ok(result)
     }
 }
 
 impl StreamWorker {
-    fn execute(&self, req: NativeRequest) -> Result<Value> {
+    fn execute(&mut self, req: NativeRequest) -> Result<Value> {
         if req.operation != "snapshot" || req.input.get("rangePlan").is_some() {
             return Err("unsupported_operation");
         }
@@ -191,6 +210,18 @@ impl StreamWorker {
             return Err("invalid_stream_config");
         }
         engine::layout(cmd.units).check().map_err(|e| e.code)?;
+        let continuous = match cmd.session_mode.as_deref() {
+            None | Some("once") => false,
+            Some("continuous-v1")
+                if matches!(cmd.action.as_str(), "run" | "standby") && cmd.run_ms >= 1000 =>
+            {
+                if std::env::var("FLOWRA_NATIVE_RENEWAL").as_deref() != Ok("1") {
+                    return Err("renewal_host_required");
+                }
+                true
+            }
+            _ => return Err("invalid_session_mode"),
+        };
         let (p, vault) = profile::profile(&cmd.profile)?;
         let stream = &p.stream;
         if req.input["snapshotId"] != *stream {
@@ -229,13 +260,21 @@ impl StreamWorker {
                 .map_err(|_| "invalid_stream_plan")?
             )
         );
-        let rt = &self.0;
-        let mut db = rt.block_on(p.batches.connect(&vault))?;
+        let rt = &self.runtime;
+        let key = (pin.clone(), cmd.generation, cmd.unit);
+        let renewed = self.resident.is_some();
+        let (mut db, mut reader, mut session) = match self.resident.take() {
+            Some(previous) if continuous && previous.key == key => {
+                (previous.db, previous.reader, previous.session)
+            }
+            Some(_) => return Err("stream_plan_mismatch"),
+            None => (rt.block_on(p.batches.connect(&vault))?, None, None),
+        };
         let active = matches!(cmd.action.as_str(), "run" | "standby");
         if cmd.action == "standby" && (cmd.generation == 1 || cmd.run_ms == 0) {
             return Err("invalid_standby");
         }
-        if active {
+        if active && !renewed {
             if cmd.generation == 1 {
                 rt.block_on(store::initialize(
                     &db,
@@ -245,8 +284,6 @@ impl StreamWorker {
             }
             rt.block_on(store::claim(&db, stream, cmd.generation, cmd.unit))?;
         }
-        let mut reader = None;
-        let mut session = None;
         let mut seen = -1;
         let deadline = Instant::now() + Duration::from_millis(cmd.run_ms);
         let sleep = || {
@@ -257,13 +294,21 @@ impl StreamWorker {
         };
         let mut last = None;
         let mut cached: Option<(i64, Value)> = None;
-        let mut waiting = cmd.action == "standby";
+        let mut waiting = cmd.action == "standby" && !renewed;
         loop {
             if Instant::now() >= deadline {
                 if waiting {
                     return Err("standby_timeout");
                 }
                 if let Some(report) = last.take() {
+                    if continuous {
+                        self.resident = Some(Resident {
+                            key,
+                            db,
+                            session,
+                            reader,
+                        });
+                    }
                     return Ok(report);
                 }
             }
@@ -284,7 +329,7 @@ impl StreamWorker {
             }
             waiting = false;
             if state.epoch != cmd.generation {
-                if last.is_some() {
+                if renewed || last.is_some() {
                     return Ok(state.report(stream, &reader));
                 }
                 return Err("stale_generation");

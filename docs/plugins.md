@@ -1,6 +1,8 @@
 # 插件契约与扩展设计
 
-[org.flowra.stream.worker 0.1.0](stream-worker.md)是 rust-source-v1 原生包。只接受 snapshot，snapshotId 绑定共享流名。管理员通过插件配置传受限 SQL、分片与控制动作，连接策略只由 Worker 配置。禁止以预览调用写操作。
+[org.flowra.stream.worker 0.1.1](stream-worker.md)是 rust-source-v1 原生包。只接受 snapshot，snapshotId 绑定共享流名。管理员通过插件配置传受限 SQL、分片与控制动作，连接策略只由 Worker 配置。禁止以预览调用写操作。
+
+原生快照扩展 `continuous-v1` 由配置显式选择。仅限独立原生源作业，不支持托管同步、范围快照和写入端。宿主向已获分配的进程提供 `FLOWRA_NATIVE_RENEWAL=1`。每次调用按原时限返回 snapshot 和布尔值 renewSession，缺字段报 invalid_renewal。返回 true 时宿主间隔至少一秒再次调用，每轮检查授权、租约和已有共享分配，旧宿主缺少能力标志时报 renewal_host_required。返回 false 时作业结束并报告 sessionRounds。旧包和未启用的配置继续执行单次调用。
 
 [P12c](p12c.md) 在生产 Worker 强制 `flowra.native.v1` 签名授权。保留原插件协议与目录制品标识，不自动升级任务。独立部署签名和信任文件，运行中撤权时保留待确认决议。
 

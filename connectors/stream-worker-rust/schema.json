@@ -4,6 +4,7 @@
     {"key":"sql","label":"流式 SQL","component":"text","required":true},
     {"key":"sql_key","label":"撤回流主键（仅非窗口聚合）","component":"text","default":""},
     {"key":"action","label":"操作","component":"text","default":"run"},
+    {"key":"session_mode","label":"运行模式（once 单轮，continuous-v1 自动续跑）","component":"text","default":"once"},
     {"key":"generation","label":"预期代次","component":"number","default":1},
     {"key":"units","label":"并行度（扩缩容时填目标值）","component":"number","default":1},
     {"key":"unit","label":"分片编号（从 0 开始）","component":"number","default":0},

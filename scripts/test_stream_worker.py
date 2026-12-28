@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from test_f16_stream_io import BIN, ROOT, Checks, Native, Services, run
 
 
-def scheduled(work, env, config, checks):
+def scheduled(work, env, config, checks, cutover=None, has_claim=None, soak=None):
     cluster.BIN = BIN
     subprocess.run([BIN / "examples/dev_cluster"],cwd=work,check=True)
     root = work / "run/cluster"
@@ -23,7 +23,7 @@ def scheduled(work, env, config, checks):
     shutil.copytree(ROOT / "connectors/stream-worker-rust",package)
     binary = BIN / "flowra-stream-worker"
     shutil.copy2(binary,package / "plugin.bin")
-    plugin = dict(id="org.flowra.stream.worker",version="0.1.0")
+    plugin = dict(id="org.flowra.stream.worker",version="0.1.1")
     grant = dict(artifact=dict(plugin,digest=hashlib.sha256(binary.read_bytes()).hexdigest()),
                  permission="rust-source-v1",platform="linux-"+platform.machine())
     (root / "policy.json").write_text(json.dumps([grant]))
@@ -54,12 +54,15 @@ def scheduled(work, env, config, checks):
             [BIN/"flowra-studio","--development","--config",coordinator,"--listen",f"127.0.0.1:{port}"],
             cwd=root,env=env,stdout=subprocess.DEVNULL))
         cluster.wait_tcp(port,10,"studio")
+        if soak is not None:
+            soak(coordinator, plugin, processes)
+            return
         jobs=[]
         for unit in (0,1):
             job=dict(jobId="stream-"+str(unit),plugin=plugin,operation="snapshot",input={"snapshotId":"demo"},
                      placement=dict(mode="required",workerIds=["worker-a" if unit==0 else "worker-b"]),
                      perUnit=dict(slots=1,cpuMillis=1000,memoryMiB=512),
-                     config=dict(config,unit=unit,run_ms=4000),timeoutMs=30000)
+                     config=dict(config,unit=unit,run_ms=1000,session_mode='continuous-v1'),timeoutMs=30000)
             if unit == 0:
                 body=json.dumps(dict(job, requestId="studio-stream-a")).encode()
                 request=urllib.request.Request(f"http://127.0.0.1:{port}/api/v1/jobs/submit",
@@ -68,14 +71,31 @@ def scheduled(work, env, config, checks):
                     jobs.append(json.load(response)["result"])
             else:
                 jobs.append(cluster.ok_invoke(coordinator,"jobs.submit",job))
+        cutover()
         def completed(run_id):
             state=cluster.ok_call(coordinator,["runs","status","--run-id",run_id])
             if state.get("state") in ("Failed","Completed"):
                 return state
-        for job in jobs:
-            done=cluster.wait_for(lambda:completed(job["run_id"]),40,"scheduled stream worker")
-            checks.ok("scheduled "+job["job_id"],done["state"]=="Completed" and
-                      done["result"]["snapshot"]["next"]==12,done)
+        for submitted in jobs:
+            done=cluster.wait_for(lambda:completed(submitted["run_id"]),40,"scheduled stream worker")
+            checks.ok("scheduled "+submitted["job_id"],done["state"]=="Completed" and
+                      done["result"]["snapshot"]["next"]==12 and
+                      done["result"]["snapshot"]["generation"]==5 and
+                      done["result"]["sessionRounds"]>=2,done)
+        # A cancelled continuous session must lose its database claim and
+        # release the slot even if it has already renewed at least once.
+        job.update(jobId="stream-cancel", config=dict(config,generation=5,units=1,
+                   unit=0,run_ms=1000,session_mode="continuous-v1"))
+        cancelled=cluster.ok_invoke(coordinator,"jobs.submit",job)
+        cluster.wait_for(has_claim,15,"continuous assignment")
+        time.sleep(1.5)
+        cluster.ok_invoke(coordinator,"jobs.cancel",{"runId":cancelled["run_id"]})
+        cluster.wait_for(lambda:not has_claim(),15,"advisory lock release")
+        def stopped():
+            result=cluster.ok_call(coordinator,["runs","status","--run-id",cancelled["run_id"]])
+            return result.get("state")=="Cancelled"
+        checks.ok("cancellation after renewal releases the claim",
+                  cluster.wait_for(stopped,15,"cancelled stream"))
     finally:
         for proc in reversed(processes):
             proc.terminate()
@@ -186,10 +206,21 @@ def verify(work, services, workers):
     conf.update(generation=3,units=1)
     checks.ok("rollback before first new page",call(control,action="rollback")["units"]==2)
     conf.update(generation=4,units=2)
-    send(order(2),order(1))
-    if os.environ.get("FLOWRA_TEST_SCHEDULED")=="yes":
-        scheduled(work,env,conf,checks)
+    scheduled_run=os.environ.get("FLOWRA_TEST_SCHEDULED")=="yes"
+    if scheduled_run:
+        send(order(2))
+        def cutover():
+            cluster.wait_for(lambda:call(control,action="status")["next"]==11,25,"initial stream page")
+            time.sleep(2.3)
+            send(order(1))
+            cluster.wait_for(lambda:call(control,action="status")["next"]==12,15,"page after renewal")
+            call(control,action="rollback",error="rollback_unavailable")
+            checks.ok("scale back to one",call(control,action="rescale",units=1)["generation"]==5)
+        def has_claim():
+            return sql("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted")!="0"
+        scheduled(work,env,conf,checks,cutover,has_claim)
     else:
+        send(order(2),order(1))
         with ThreadPoolExecutor(max_workers=2) as pool:
             a = pool.submit(call, main,run_ms=650)
             b = pool.submit(call, second,unit=1,run_ms=650)
@@ -199,9 +230,12 @@ def verify(work, services, workers):
     expected=["east","east",None,"east","new","new","new","west","west","new"]
     actual=[(item["event"]["record"]["lookup"] or {}).get("name") for item in rows]
     checks.ok("concurrent shards and ordered output",actual==expected and [x["seq"] for x in rows]==list(range(10)),actual)
-    call(control,action="rollback",error="rollback_unavailable")
-    checks.ok("scale back to one",call(control,action="rescale",units=1)["generation"]==5)
+    if not scheduled_run:
+        call(control,action="rollback",error="rollback_unavailable")
+        checks.ok("scale back to one",call(control,action="rescale",units=1)["generation"]==5)
     conf.update(generation=5,units=1)
+    call(error="renewal_host_required",session_mode="continuous-v1",run_ms=1000)
+    call(error="invalid_session_mode",session_mode="continuous-v1",action="drain",run_ms=1000)
     sql("REVOKE SELECT ON public.regions FROM dim_reader")
     send(order(405))
     call(error="lookup_failed")
@@ -296,6 +330,49 @@ def verify(work, services, workers):
     result=json.loads(sql(f"SELECT {reconcile}) FROM flowra_cdc.status"))
     checks.ok("byte-identical mirror",result["source"]==result["mirror"] and
               all(result[k]==0 for k in ("missing","different","extra")),result)
+    if os.environ.get("FLOWRA_STREAM_SOAK") == "600":
+        # Rebase above established a new feed. Start from its current end
+        # with an independent stream ID and an empty outbox.
+        offset=int(sql("SELECT next_seq FROM flowra_cdc.status"))
+        generation=int(sql("SELECT generation FROM flowra_cdc.status"))
+        profile.update(stream="soak")
+        profile["worker"].update(source_generation=generation, offset=offset)
+        profiles.write_text(json.dumps({"streams":{"orders":profile}}))
+        conf.update(generation=1,units=1,unit=0,run_ms=5000,session_mode="continuous-v1")
+        def soak(coordinator, plugin, processes):
+            def submit(node):
+                return cluster.ok_invoke(coordinator,"jobs.submit",dict(
+                    jobId="soak-"+node, plugin=plugin, operation="snapshot",input={"snapshotId":"soak"},
+                    placement=dict(mode="required", workerIds=[node]),
+                    perUnit=dict(slots=1,cpuMillis=1000,memoryMiB=512),config=conf,timeoutMs=30000))
+            def progress():
+                return int(sql("SELECT next_offset FROM flowra_io.stream_progress WHERE stream='soak'"))-offset
+            first=submit("worker-a")
+            cluster.wait_for(lambda:progress()==0,30,"first allocation")
+            start=time.monotonic()
+            for i in range(600):
+                if i == 300:
+                    processes[1].kill()
+                    processes[1].wait(timeout=10)
+                    cluster.ok_invoke(coordinator,"jobs.cancel",{"runId":first["run_id"]})
+                    second=submit("worker-b")
+                send({"input":"orders","record":{"region":1,"n":i}})
+                if (i+1)%60 == 0:
+                    print(json.dumps({"elapsed":round(time.monotonic()-start,2),
+                                      "written":i+1,"committed":progress()}),flush=True)
+                time.sleep(max(0,start+i+1-time.monotonic()))
+            cluster.wait_for(lambda:progress()==600,30,"600 inputs committed")
+            cluster.ok_invoke(coordinator,"jobs.cancel",{"runId":second["run_id"]})
+            data=sql("""SELECT b.body FROM flowra_io.stream_outputs s
+                JOIN flowra_io.batches b USING(stream,handle)
+                WHERE s.stream='soak' ORDER BY first_seq""")
+            rows=[row for page in data.splitlines() for row in json.loads(page)]
+            expected=[{"seq":i,"event":{"sourceSeq":offset+i,"port":"output",
+                       "record":{"main":{"region":1,"n":i},"lookup":{"name":"new"}}}} for i in range(600)]
+            checks.ok("600s scheduled Worker replacement: every field, order and count",
+                      rows==expected and time.monotonic()-start>=600,len(rows))
+        (work/"soak").mkdir()
+        scheduled(work/"soak", env, conf, checks, soak=soak)
     return len(checks.passed)
 
 

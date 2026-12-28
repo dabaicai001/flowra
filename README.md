@@ -1,6 +1,6 @@
 # Flowra · 流萤
 
-[流作业使用说明](docs/stream-worker.md)涵盖 Rust Worker 持续执行受限 SQL、维表缓存未命中时查询 PostgreSQL、共享检查点、分片切换和镜像对账。Studio 编辑器支持提交和取消原生作业。单次会话最长 86,300 秒，持续运行需续提。
+[流作业使用说明](docs/stream-worker.md)涵盖 Rust Worker 持续执行受限 SQL、维表缓存未命中时查询 PostgreSQL、共享检查点、分片切换和镜像对账。Studio 编辑器支持提交和取消原生作业。0.1.1 使用 `continuous-v1` 可在同一 Worker 分配内自动续跑，默认仍为单轮。
 
 > **当前状态（2026-12-28）**　0.2 MySQL 同步候选 `5a1e1eb` 已通过 [F14 实现者自评](docs/f14.md)，独立用户验收和发布授权仍待确认。F15–F23 按[各项实测范围](docs/f14-f20.md)记录，不属 0.2。流式适配器的[容量管理与升级说明](docs/stream-capacity.md)包括配额、回收和恢复。F24 的 72 小时综合长稳未执行。
 >

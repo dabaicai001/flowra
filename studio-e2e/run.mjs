@@ -649,7 +649,7 @@ async function main() {
       assert(installed.body.ok,JSON.stringify(installed.body));
       worker.send("reload");
       await page.getByTestId("refresh-catalog").click();
-      await page.getByTestId("add-node-org.flowra.stream.worker@0.1.0").click();
+      await page.getByTestId("add-node-org.flowra.stream.worker@0.1.1").click();
       await page.getByTestId("field-profile").fill("orders");
       await page.getByTestId("field-sql").fill("SELECT region, SUM(amount) FROM orders GROUP BY region");
       const panel = page.getByTestId("native-job");

@@ -1,6 +1,6 @@
 # AI 对 Flowra 全部功能的查看与操作
 
-[流作业与维表回查](stream-worker.md)通过插件元数据、jobs.validate、jobs.submit、resources get job、runs status 和 jobs.cancel 暴露。snapshot 的 action 与 Studio 配置相同。只读节点资源的 execution.transfer 可供诊断。镜像修复是数据库维护操作，需同一数据库身份复核摘要和确认值。
+[流作业与维表回查](stream-worker.md)通过插件元数据、jobs.validate、jobs.submit、resources get job、runs status 和 jobs.cancel 暴露。snapshot 的 action 和 session_mode 与 Studio 配置相同，continuous-v1 正常结束可核对 result.sessionRounds。只读节点资源的 execution.transfer 可供诊断。镜像修复是数据库维护操作，需同一数据库身份复核摘要和确认值。
 
 [P12c](p12c.md) 起，TLS 管理入口的 viewer 仅能读取 node、process、security、algorithm，调用 `process.health`、`process.observe`、`security.status`。先用 `flowra --identity NAME capabilities --json` 核对身份、资源和可用操作。浏览器证书映射到相同身份后使用同一权限。轮换令牌后重新预演，遇到旧请求冲突先查原操作，禁止直接换 ID 重发。下文更宽的 viewer 示例限开发模式。
 

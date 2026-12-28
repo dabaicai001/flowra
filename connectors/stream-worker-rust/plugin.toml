@@ -1,9 +1,9 @@
 [plugin]
 id = "org.flowra.stream.worker"
 name = "流式计算与共享检查点"
-version = "0.1.0"
+version = "0.1.1"
 type = "source"
 category = "变更流"
-description = "按授权的变更流执行 SQL，分片状态与输出批次一起提交。用 snapshot 操作，snapshotId 填配置对应的流名。run 持续处理，standby 等待下一代，status 查询，rescale 改并行度，drain 排空，resume 恢复，abort 暂停未提交页，rollback 回退尚未处理新页的布局。"
+description = "按授权的变更流执行 SQL，分片状态与输出批次一起提交。用 snapshot 操作，snapshotId 填配置对应的流名。run 按会话处理，continuous-v1 自动续跑，standby 等待下一代，status 查询，rescale 改并行度，drain 排空，resume 恢复，abort 暂停未提交页，rollback 回退尚未处理新页的布局。"
 sdk_version = 1
 permissions = ["rust-source-v1"]
