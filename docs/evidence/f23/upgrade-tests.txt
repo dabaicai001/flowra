@@ -1,0 +1,20 @@
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra-5ace1ae116c0ef62.lib 和对象 D:\flowra\target\debug\deps\flowra-5ace1ae116c0ef62.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.74s
+     Running unittests src\lib.rs (target\debug\deps\flowra-5ace1ae116c0ef62.exe)
+
+running 9 tests
+test management::store::tests::interrupted_group_write_rolls_back_the_whole_catalog ... ok
+test management::store::tests::drafts_use_optimistic_concurrency_and_persist_raw_configuration ... ok
+test management::store::tests::events_are_ordered_and_filterable ... ok
+test management::store::tests::local_sync_upgrade_uses_legacy_revision_without_changing_the_draft ... ok
+test management::store::tests::requests_operations_and_confirmations_are_persistent ... ok
+test management::store::tests::failed_schema_upgrade_rolls_back_and_preserves_existing_data ... ok
+test management::store::tests::version_one_store_gains_the_drafts_and_plans_tables_on_open ... ok
+test management::store::tests::version_two_store_gains_plans_without_touching_drafts_or_events ... ok
+test management::store::tests::newer_or_foreign_store_versions_are_rejected_without_touching_data ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 174 filtered out; finished in 0.12s

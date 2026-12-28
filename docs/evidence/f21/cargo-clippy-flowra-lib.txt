@@ -1,0 +1,2 @@
+    Checking flowra v0.1.0-dev (D:\flowra\crates\flowra)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.49s

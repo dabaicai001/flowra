@@ -2003,4 +2003,191 @@ mod tests {
             .unwrap();
         assert_eq!(marker, 9);
     }
+
+    #[test]
+    fn failed_schema_upgrade_rolls_back_and_preserves_existing_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v3-upgrade-fails.sqlite");
+        let event = EventRecord {
+            timestamp_ms: 1,
+            identity: "admin".into(),
+            operation: "f23.upgrade".into(),
+            request_id: Some("upgrade-1".into()),
+            resource_type: None,
+            resource_id: None,
+            outcome: "ok".into(),
+            detail: None,
+            dry_run: false,
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.record_event(&event).unwrap();
+            store
+                .save_draft(
+                    "draft-keep",
+                    json!({"name": "keep", "nodes": [], "edges": []}),
+                    None,
+                    1,
+                )
+                .unwrap();
+        }
+        // A v3 store whose next migration cannot create its index because a
+        // pre-existing object already owns that name.
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "DROP TABLE sync_tasks;
+             PRAGMA user_version=3;
+             CREATE VIEW sync_tasks_updated AS SELECT 1;",
+        )
+        .unwrap();
+        drop(db);
+        for _ in 0..2 {
+            assert_eq!(
+                Store::open(&path).err().unwrap(),
+                "cannot migrate management store"
+            );
+        }
+        let db = Connection::open(&path).unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3, "a failed upgrade must not advance user_version");
+        let new_table: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema
+                 WHERE type='table' AND name='sync_tasks'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            new_table, 0,
+            "a failed upgrade must roll back its partial DDL"
+        );
+        let conflicting: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema
+                 WHERE type='view' AND name='sync_tasks_updated'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(conflicting, 1);
+        let events: i64 = db
+            .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(events, 1);
+        let draft: String = db
+            .query_row(
+                "SELECT record FROM drafts WHERE id='draft-keep'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(draft.contains("keep"));
+        drop(db);
+
+        // Removing the offending object lets the same upgrade complete, and
+        // the old rows are still readable.
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP VIEW sync_tasks_updated;").unwrap();
+        drop(db);
+        let store = Store::open(&path).unwrap();
+        let events = store.list_events(0, None, None, None, 10).unwrap().0;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["operation"], "f23.upgrade");
+        assert_eq!(store.draft("draft-keep").unwrap().unwrap()["name"], "keep");
+        let db = Connection::open(&path).unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 4);
+        let index: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema
+                 WHERE type='index' AND name='sync_tasks_updated'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
+    }
+
+    #[test]
+    fn newer_or_foreign_store_versions_are_rejected_without_touching_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("future.sqlite");
+        let event = EventRecord {
+            timestamp_ms: 1,
+            identity: "admin".into(),
+            operation: "f23.future".into(),
+            request_id: None,
+            resource_type: None,
+            resource_id: None,
+            outcome: "ok".into(),
+            detail: None,
+            dry_run: false,
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.record_event(&event).unwrap();
+        }
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE future_marker (value INTEGER);
+             INSERT INTO future_marker VALUES (7);
+             PRAGMA user_version=5;",
+        )
+        .unwrap();
+        drop(db);
+        for _ in 0..2 {
+            assert_eq!(
+                Store::open(&path).err().unwrap(),
+                "unsupported management store version"
+            );
+        }
+        let db = Connection::open(&path).unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 5, "a rejected newer store must stay untouched");
+        let marker: i64 = db
+            .query_row("SELECT value FROM future_marker", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(marker, 7);
+        let events: i64 = db
+            .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(events, 1);
+        // The rejection itself did not damage the existing rows: a compatible
+        // schema marker can read them without a re-migration.
+        db.execute_batch("PRAGMA user_version=4;").unwrap();
+        drop(db);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.list_events(0, None, None, None, 10).unwrap().0.len(),
+            1
+        );
+
+        // A foreign application id is not a management store even when the
+        // user_version looks current; opening it must not migrate or modify it.
+        let foreign = tmp.path().join("foreign.sqlite");
+        drop(Store::open(&foreign).unwrap());
+        let db = Connection::open(&foreign).unwrap();
+        db.execute_batch("PRAGMA application_id=12345;").unwrap();
+        drop(db);
+        assert_eq!(
+            Store::open(&foreign).err().unwrap(),
+            "unsupported management store version"
+        );
+        let db = Connection::open(&foreign).unwrap();
+        let app: i64 = db
+            .query_row("PRAGMA application_id", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(app, 12345);
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 4);
+    }
 }

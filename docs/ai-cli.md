@@ -104,7 +104,7 @@ flowra resources list draft --json
 
 ### F08 计划、版本与分片
 
-`capabilities` 新增 `streamOperators`（6 个内置算子的版本、接受的输入/输出变更模式、是否有状态与输入边数量）与 `planningDefaults`（状态 schema/编码/身份版本、键编码版本、默认分片与上限）。`resources list operator` / `resources get operator <id@version>` 读取只读契约，不执行算子。计划操作只在 Coordinator 可用；Worker 返回 `coordinator_only`。viewer 可以调用只读的 `plans.validate`、`plans.shards`，但不能发布。
+`capabilities` 新增 `streamOperators`（内置算子的版本、接受的输入/输出变更模式、是否有状态与输入边数量；F08 为 6 个，F19 新增区间连接与维表连接后共 8 个，见 [f19](f19.md)）与 `planningDefaults`（状态 schema/编码/身份版本、键编码版本、默认分片与上限）。`resources list operator` / `resources get operator <id@version>` 读取只读契约，不执行算子。计划操作只在 Coordinator 可用；Worker 返回 `coordinator_only`。viewer 可以调用只读的 `plans.validate`、`plans.shards`，但不能发布。
 
 ```sh
 flowra resources list operator --json

@@ -1079,8 +1079,8 @@ fn plan_request_schema() -> Value {
         "type":"object","additionalProperties":false,
         "description":"提供 draftId、taskId + nodes + edges 或 taskId + sql 三者之一。布局不进入摘要、版本或状态身份。",
         "properties":{
-            "sql":{"type":"string","maxLength":4096,"description":"SELECT region, SUM(amount) FROM orders GROUP BY region 可追加 , TUMBLE(ts, 60000)。仅编译逻辑图。"},
-            "sqlKey":{"type":"string","maxLength":64,"description":"非窗口查询的撤回流主键字段，省略表示 append。"},
+            "sql":{"type":"string","maxLength":4096,"description":"受限 SQL 降级为逻辑图（不连库、不执行查询）：聚合 SELECT region, SUM(amount) FROM orders GROUP BY region [ , TUMBLE(ts, 60000) ]；区间连接 SELECT * FROM orders o JOIN shipments s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 60000 AND o.ts + 60000 [ALLOWED LATENESS ms]；维表连接 SELECT o.*, c.name FROM orders o LEFT JOIN LOOKUP [UPSERT|RETRACT] regions c ON o.region = c.id [TTL ms TIME col]。详见 docs/f19.md。"},
+            "sqlKey":{"type":"string","maxLength":64,"description":"非窗口聚合的撤回流主键字段，省略表示 append；SQL JOIN 不可与 sqlKey 同用。"},
             "taskId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$","description":"任务稳定 ID；使用 draftId 时可省略并默认取草稿 ID。"},
             "name":{"type":"string","maxLength":120,"description":"显示名称，不进入语义摘要；使用 draftId 时由草稿提供。"},
             "draftId":{"type":"string","description":"已保存草稿 ID；不能与 nodes/edges/scheduling/name 同用。"},

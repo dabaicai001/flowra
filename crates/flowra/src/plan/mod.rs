@@ -14,6 +14,7 @@
 pub mod barrier;
 pub mod checkpoint;
 pub mod key;
+pub mod rescale;
 mod sql;
 pub mod state;
 pub mod stream;
@@ -43,6 +44,8 @@ pub(crate) const STATE_IDENTITY_VERSION: u8 = 1;
 pub(crate) const PLAN_FORMAT: &str = "flowra-plan@1";
 const STATE_IDENTITY_DOMAIN: &str = "flowra-state-identity@1\n";
 const MAX_WINDOW_SIZE_MS: i64 = 86_400_000;
+/// Upper bound for join time bounds, allowed lateness and lookup TTLs.
+pub(crate) const MAX_RETENTION_MS: i64 = 86_400_000;
 
 /// Machine-readable error for the deterministic engine primitives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +142,10 @@ pub(crate) struct BuiltinSpec {
 const ACCEPTS_APPEND: &[ChangeMode] = &[ChangeMode::Append];
 const ACCEPTS_CHANGELOG: &[ChangeMode] = &[ChangeMode::Upsert, ChangeMode::Retract];
 const ACCEPTS_SUM: &[ChangeMode] = &[ChangeMode::Append, ChangeMode::Retract];
+/// A lookup join accepts append rows on its main input and changelog rows on
+/// its lookup input; `compile_plan` enforces which side accepts which mode.
+const ACCEPTS_LOOKUP: &[ChangeMode] =
+    &[ChangeMode::Append, ChangeMode::Upsert, ChangeMode::Retract];
 const ACCEPTS_NOTHING: &[ChangeMode] = &[];
 
 /// Built-in streaming operators provided by the F08 engine. They are engine
@@ -205,6 +212,26 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         produces: None,
         stateful: false,
         inputs: 1,
+    },
+    BuiltinSpec {
+        id: "flowra.interval-join",
+        version: 1,
+        title: "事件时间区间连接",
+        description: "两个只追加输入按等值键（可多列）与事件时间区间 |left.time - right.time| <= boundMs 连接，输出 {\"left\":行,\"right\":行}。左右缓冲按事件时间保留：水位线超过记录事件时间 + boundMs + allowedLatenessMs 后清理，迟到记录进入可观察的 late 侧输出；每条新记录与对侧缓冲按到达顺序配对，结果确定且不重复。",
+        accepts: ACCEPTS_APPEND,
+        produces: Some(ChangeMode::Append),
+        stateful: true,
+        inputs: 2,
+    },
+    BuiltinSpec {
+        id: "flowra.lookup-join",
+        version: 1,
+        title: "维表查找连接",
+        description: "主输入（append）按等值键查找 upsert/retract 维表输入的当前状态，命中输出 {\"main\":主记录,\"lookup\":维表行}，未命中按 onMiss 配置 skip 或输出 lookup 为 null。维表条目按事件时间 TTL 过期，水位线推进时清理；维表删除或过期后新的主记录不再命中，已输出的连接结果不追改。",
+        accepts: ACCEPTS_LOOKUP,
+        produces: Some(ChangeMode::Append),
+        stateful: true,
+        inputs: 2,
     },
 ];
 
@@ -760,6 +787,31 @@ fn required_string(
     Ok(text.to_owned())
 }
 
+fn required_node_ref(
+    object: &Map<String, Value>,
+    base: &str,
+    key: &str,
+) -> Result<String, PlanError> {
+    let value = required_field(object, base, key)?;
+    let Some(text) = value.as_str() else {
+        return Err(PlanError::new(
+            "invalid_type",
+            format!("{base}/{key}"),
+            format!("field '{key}' must be a node id string"),
+        ));
+    };
+    if !valid_id(text) {
+        return Err(PlanError::new(
+            "invalid_config",
+            format!("{base}/{key}"),
+            format!(
+                "field '{key}' must name a node using 1-64 ASCII letters, digits, '.', '_' or '-'"
+            ),
+        ));
+    }
+    Ok(text.to_owned())
+}
+
 fn integer_in_range(
     object: &Map<String, Value>,
     base: &str,
@@ -902,6 +954,196 @@ fn builtin_config(spec: &BuiltinSpec, config: &Value, index: usize) -> Result<Va
                 "time": time,
                 "value": value,
             }))
+        }
+        "flowra.interval-join" => {
+            allowed_fields(
+                object,
+                &[
+                    "leftInput",
+                    "rightInput",
+                    "leftKey",
+                    "rightKey",
+                    "leftTime",
+                    "rightTime",
+                    "boundMs",
+                    "allowedLatenessMs",
+                ],
+                &base,
+            )?;
+            let left_input = required_node_ref(object, &base, "leftInput")?;
+            let right_input = required_node_ref(object, &base, "rightInput")?;
+            if left_input == right_input {
+                return Err(PlanError::new(
+                    "invalid_config",
+                    format!("{base}/rightInput"),
+                    "leftInput and rightInput must name two different input nodes",
+                ));
+            }
+            let left_key = field_list(
+                required_field(object, &base, "leftKey")?,
+                &base,
+                "leftKey",
+                false,
+            )?;
+            let right_key = field_list(
+                required_field(object, &base, "rightKey")?,
+                &base,
+                "rightKey",
+                false,
+            )?;
+            if left_key.len() != right_key.len() {
+                return Err(PlanError::new(
+                    "invalid_config",
+                    format!("{base}/rightKey"),
+                    "leftKey and rightKey must list the same number of fields",
+                ));
+            }
+            let left_time = required_string(object, &base, "leftTime")?;
+            let right_time = required_string(object, &base, "rightTime")?;
+            let bound_ms = integer_in_range(object, &base, "boundMs", 0, MAX_RETENTION_MS, None)?;
+            let allowed_lateness_ms = integer_in_range(
+                object,
+                &base,
+                "allowedLatenessMs",
+                0,
+                MAX_RETENTION_MS,
+                Some(0),
+            )?;
+            Ok(json!({
+                "allowedLatenessMs": allowed_lateness_ms,
+                "boundMs": bound_ms,
+                "leftInput": left_input,
+                "leftKey": left_key,
+                "leftTime": left_time,
+                "rightInput": right_input,
+                "rightKey": right_key,
+                "rightTime": right_time,
+            }))
+        }
+        "flowra.lookup-join" => {
+            allowed_fields(
+                object,
+                &[
+                    "leftInput",
+                    "rightInput",
+                    "leftKey",
+                    "rightKey",
+                    "rightTime",
+                    "ttlMs",
+                    "onMiss",
+                    "leftFields",
+                    "rightFields",
+                ],
+                &base,
+            )?;
+            let left_input = required_node_ref(object, &base, "leftInput")?;
+            let right_input = required_node_ref(object, &base, "rightInput")?;
+            if left_input == right_input {
+                return Err(PlanError::new(
+                    "invalid_config",
+                    format!("{base}/rightInput"),
+                    "leftInput and rightInput must name two different input nodes",
+                ));
+            }
+            let left_key = field_list(
+                required_field(object, &base, "leftKey")?,
+                &base,
+                "leftKey",
+                false,
+            )?;
+            let right_key = field_list(
+                required_field(object, &base, "rightKey")?,
+                &base,
+                "rightKey",
+                false,
+            )?;
+            if left_key.len() != right_key.len() {
+                return Err(PlanError::new(
+                    "invalid_config",
+                    format!("{base}/rightKey"),
+                    "leftKey and rightKey must list the same number of fields",
+                ));
+            }
+            let ttl_ms = match object.get("ttlMs") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(integer_in_range(
+                    object,
+                    &base,
+                    "ttlMs",
+                    1,
+                    MAX_RETENTION_MS,
+                    None,
+                )?),
+            };
+            let right_time = match object.get("rightTime") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(required_string(object, &base, "rightTime")?),
+            };
+            match (&ttl_ms, &right_time) {
+                (None, Some(_)) => {
+                    return Err(PlanError::new(
+                        "invalid_config",
+                        format!("{base}/rightTime"),
+                        "rightTime requires ttlMs; omit both to keep lookup entries without TTL expiry",
+                    ));
+                }
+                (Some(_), None) => {
+                    return Err(PlanError::new(
+                        "required_field",
+                        format!("{base}/rightTime"),
+                        "rightTime is required when ttlMs is set",
+                    ));
+                }
+                _ => {}
+            }
+            let on_miss = match object.get("onMiss") {
+                None | Some(Value::Null) => "skip".to_owned(),
+                Some(Value::String(text)) if matches!(text.as_str(), "skip" | "null") => {
+                    text.clone()
+                }
+                Some(Value::String(_)) => {
+                    return Err(PlanError::new(
+                        "invalid_config",
+                        format!("{base}/onMiss"),
+                        "onMiss must be 'skip' or 'null'",
+                    ));
+                }
+                Some(_) => {
+                    return Err(PlanError::new(
+                        "invalid_type",
+                        format!("{base}/onMiss"),
+                        "onMiss must be a string: 'skip' or 'null'",
+                    ));
+                }
+            };
+            let left_fields = match object.get("leftFields") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(field_list(value, &base, "leftFields", false)?),
+            };
+            let right_fields = match object.get("rightFields") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(field_list(value, &base, "rightFields", false)?),
+            };
+            let mut config = json!({
+                "leftInput": left_input,
+                "leftKey": left_key,
+                "onMiss": on_miss,
+                "rightInput": right_input,
+                "rightKey": right_key,
+            });
+            if let Some(right_time) = right_time {
+                config["rightTime"] = json!(right_time);
+            }
+            if let Some(ttl_ms) = ttl_ms {
+                config["ttlMs"] = json!(ttl_ms);
+            }
+            if let Some(fields) = left_fields {
+                config["leftFields"] = json!(fields);
+            }
+            if let Some(fields) = right_fields {
+                config["rightFields"] = json!(fields);
+            }
+            Ok(config)
         }
         _ => {
             allowed_fields(object, &[], &base)?;
@@ -1325,7 +1567,8 @@ pub(crate) fn compile_plan(
         edge_indices.push((index, from, to));
     }
     for (index, node) in compiled_nodes.iter().enumerate() {
-        if inputs[index] == 0 {
+        let expected = inputs[index];
+        if expected == 0 {
             continue;
         }
         if incoming[index] == 0 {
@@ -1335,12 +1578,22 @@ pub(crate) fn compile_plan(
                 format!("node '{}' has no input edge", node.id),
             ));
         }
-        if incoming[index] > 1 {
+        if incoming[index] > expected {
             return Err(PlanError::new(
                 "too_many_inputs",
                 format!("/nodes/{index}"),
                 format!(
-                    "node '{}' accepts one input but has {} incoming edges",
+                    "node '{}' accepts {expected} input(s) but has {} incoming edges",
+                    node.id, incoming[index]
+                ),
+            ));
+        }
+        if incoming[index] < expected {
+            return Err(PlanError::new(
+                "missing_input",
+                format!("/nodes/{index}"),
+                format!(
+                    "node '{}' requires {expected} input edges but has {}",
                     node.id, incoming[index]
                 ),
             ));
@@ -1418,6 +1671,110 @@ pub(crate) fn compile_plan(
                     accepts
                 ),
             ));
+        }
+    }
+
+    // Two-input join operators bind their left/right edges by explicit node
+    // IDs in configuration. Reject edges from undeclared nodes, missing
+    // declared inputs and change modes on the wrong side of a lookup join.
+    for (node_index, node) in compiled_nodes.iter().enumerate() {
+        let Some(operator) = &node.operator else {
+            continue;
+        };
+        let is_interval = operator.id == "flowra.interval-join";
+        let is_lookup = operator.id == "flowra.lookup-join";
+        if !is_interval && !is_lookup {
+            continue;
+        }
+        let config = node.config.as_object().ok_or_else(|| {
+            PlanError::new(
+                "invalid_operator_config",
+                format!("/nodes/{node_index}/config"),
+                "join operator configuration must be an object",
+            )
+        })?;
+        let left_input = config
+            .get("leftInput")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let right_input = config
+            .get("rightInput")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        for (key, input) in [("leftInput", left_input), ("rightInput", right_input)] {
+            if !index_of.contains_key(input) {
+                return Err(PlanError::new(
+                    "unknown_node",
+                    format!("/nodes/{node_index}/config/{key}"),
+                    format!("{key} references unknown node '{input}'"),
+                ));
+            }
+        }
+        let mut seen_left = None;
+        let mut seen_right = None;
+        for &(edge_index, from, to) in &edge_indices {
+            if to != node_index {
+                continue;
+            }
+            let source = compiled_nodes[from].id.as_str();
+            if source == left_input {
+                seen_left = Some((edge_index, from));
+            } else if source == right_input {
+                seen_right = Some((edge_index, from));
+            } else {
+                return Err(PlanError::new(
+                    "invalid_join_input",
+                    format!("/edges/{edge_index}"),
+                    format!(
+                        "join node '{}' only accepts edges from its configured leftInput '{}' and rightInput '{}', not '{}'",
+                        node.id, left_input, right_input, source
+                    ),
+                ));
+            }
+        }
+        for (key, input, seen) in [
+            ("leftInput", left_input, seen_left),
+            ("rightInput", right_input, seen_right),
+        ] {
+            if seen.is_none() {
+                return Err(PlanError::new(
+                    "missing_input",
+                    format!("/nodes/{node_index}/config/{key}"),
+                    format!("{key} '{input}' has no edge to join node '{}'", node.id),
+                ));
+            }
+        }
+        if is_lookup {
+            let (left_edge, left_from) = seen_left.expect("checked left input edge");
+            let (right_edge, right_from) = seen_right.expect("checked right input edge");
+            let left_mode = compiled_nodes[left_from].produces;
+            if left_mode != Some(ChangeMode::Append) {
+                return Err(PlanError::new(
+                    "unsupported_change_mode",
+                    format!("/edges/{left_edge}"),
+                    format!(
+                        "edge {} -> {}: lookup-join main input '{}' must produce 'append' changes but produces '{}'",
+                        compiled_nodes[left_from].id,
+                        node.id,
+                        compiled_nodes[left_from].id,
+                        left_mode.map(ChangeMode::as_str).unwrap_or("none")
+                    ),
+                ));
+            }
+            let right_mode = compiled_nodes[right_from].produces;
+            if !matches!(right_mode, Some(ChangeMode::Upsert | ChangeMode::Retract)) {
+                return Err(PlanError::new(
+                    "unsupported_change_mode",
+                    format!("/edges/{right_edge}"),
+                    format!(
+                        "edge {} -> {}: lookup-join lookup input '{}' must produce 'upsert' or 'retract' changes but produces '{}'",
+                        compiled_nodes[right_from].id,
+                        node.id,
+                        compiled_nodes[right_from].id,
+                        right_mode.map(ChangeMode::as_str).unwrap_or("none")
+                    ),
+                ));
+            }
         }
     }
 

@@ -1,0 +1,273 @@
+{
+  "ok": true,
+  "scope": "read-only F23 ops baseline: static rule/dashboard cross-check, optional promtool check/test, and validation of existing P09/P11/P12c/P02b evidence; no cluster rerun",
+  "rules": {
+    "file": "ops/flowra.rules.yml",
+    "alertCount": 15,
+    "alerts": [
+      "FlowraScrapeLost",
+      "FlowraNotReady",
+      "FlowraSyncFailed",
+      "FlowraLogGap",
+      "FlowraAuditCapacity",
+      "FlowraCapacity",
+      "FlowraResources",
+      "FlowraCommitFailed",
+      "FlowraPendingChanges",
+      "FlowraPollStalled",
+      "FlowraSourceBacklog",
+      "FlowraClock",
+      "FlowraLeadershipChange",
+      "FlowraManagementPressure",
+      "FlowraBackpressure"
+    ],
+    "recordingRuleCount": 4,
+    "recordingRules": [
+      "flowra:changes_per_second:5m",
+      "flowra:batch_ack_ms:p50",
+      "flowra:batch_ack_ms:p95",
+      "flowra:batch_ack_ms:p99"
+    ],
+    "referencedFlowraMetrics": [
+      "flowra_api_rejected_total",
+      "flowra_api_timeouts_total",
+      "flowra_audit_warning",
+      "flowra_leader_epoch",
+      "flowra_metadata_scan_errors_total",
+      "flowra_ready",
+      "flowra_sample_timestamp_seconds",
+      "flowra_sync_batch_ack_milliseconds",
+      "flowra_sync_capacity_warning",
+      "flowra_sync_changes_total",
+      "flowra_sync_checkpoint_failed",
+      "flowra_sync_clock_invalid",
+      "flowra_sync_commit_failed",
+      "flowra_sync_failed",
+      "flowra_sync_gap",
+      "flowra_sync_pending_changes",
+      "flowra_sync_poll_age_seconds",
+      "flowra_sync_resource_exhausted",
+      "flowra_sync_running",
+      "flowra_sync_source_gap_bytes",
+      "flowra_transfer_backpressure_total"
+    ],
+    "producedByProcessObserve": [
+      "flowra_api_in_flight",
+      "flowra_api_queue_capacity",
+      "flowra_api_rejected_total",
+      "flowra_api_requests_total",
+      "flowra_api_timeouts_total",
+      "flowra_audit_archived",
+      "flowra_audit_capacity",
+      "flowra_audit_dry_run",
+      "flowra_audit_eligible",
+      "flowra_audit_events",
+      "flowra_audit_hot",
+      "flowra_audit_warning",
+      "flowra_capacity_memory_mib",
+      "flowra_capacity_millicores",
+      "flowra_capacity_slots",
+      "flowra_controller_errors_total",
+      "flowra_controller_tick_milliseconds",
+      "flowra_controller_ticks_total",
+      "flowra_leader_epoch",
+      "flowra_live",
+      "flowra_metadata_scan_errors_total",
+      "flowra_metadata_scan_microseconds",
+      "flowra_ready",
+      "flowra_reserved_memory_mib",
+      "flowra_reserved_millicores",
+      "flowra_reserved_slots",
+      "flowra_sample_timestamp_seconds",
+      "flowra_sync_applied_rows_total",
+      "flowra_sync_applied_sequence",
+      "flowra_sync_batch_ack_milliseconds",
+      "flowra_sync_capacity_warning",
+      "flowra_sync_changes_total",
+      "flowra_sync_checkpoint",
+      "flowra_sync_checkpoint_failed",
+      "flowra_sync_clock_invalid",
+      "flowra_sync_commit_failed",
+      "flowra_sync_failed",
+      "flowra_sync_gap",
+      "flowra_sync_pending_changes",
+      "flowra_sync_pending_output",
+      "flowra_sync_poll_age_seconds",
+      "flowra_sync_resource_exhausted",
+      "flowra_sync_running",
+      "flowra_sync_source_gap_bytes",
+      "flowra_sync_source_to_ack_milliseconds",
+      "flowra_sync_staging_bytes",
+      "flowra_sync_staging_items",
+      "flowra_sync_staging_limit_bytes",
+      "flowra_sync_staging_limit_items",
+      "flowra_transfer_backpressure_total",
+      "flowra_transfer_failures_total",
+      "flowra_transfer_in_flight_bytes",
+      "flowra_transfer_peak_in_flight_bytes",
+      "flowra_transfer_remote_bytes_total",
+      "flowra_workers"
+    ],
+    "missingProducedMetrics": [],
+    "unitTestFile": "ops/flowra.rules.test.yml",
+    "alertsCoveredByPromtoolUnitTests": [
+      "FlowraAuditCapacity",
+      "FlowraClock",
+      "FlowraPendingChanges",
+      "FlowraScrapeLost",
+      "FlowraSourceBacklog"
+    ],
+    "alertsNotCoveredByPromtoolUnitTests": [
+      "FlowraBackpressure",
+      "FlowraCapacity",
+      "FlowraCommitFailed",
+      "FlowraLeadershipChange",
+      "FlowraLogGap",
+      "FlowraManagementPressure",
+      "FlowraNotReady",
+      "FlowraPollStalled",
+      "FlowraResources",
+      "FlowraSyncFailed"
+    ]
+  },
+  "collector": {
+    "file": "ops/collect.sh",
+    "usesProcessObserve": true,
+    "requiresIdentityAndConfig": true,
+    "atomicTextfileReplace": true
+  },
+  "dashboard": {
+    "file": "ops/flowra.dashboard.json",
+    "expressionCount": 28,
+    "referencedFlowraMetrics": [
+      "flowra_api_rejected_total",
+      "flowra_api_timeouts_total",
+      "flowra_capacity_memory_mib",
+      "flowra_leader_epoch",
+      "flowra_live",
+      "flowra_metadata_scan_microseconds",
+      "flowra_ready",
+      "flowra_reserved_memory_mib",
+      "flowra_sync_applied_sequence",
+      "flowra_sync_checkpoint",
+      "flowra_sync_checkpoint_failed",
+      "flowra_sync_commit_failed",
+      "flowra_sync_failed",
+      "flowra_sync_pending_changes",
+      "flowra_sync_pending_output",
+      "flowra_sync_source_gap_bytes",
+      "flowra_sync_source_to_ack_milliseconds",
+      "flowra_sync_staging_bytes",
+      "flowra_sync_staging_items",
+      "flowra_sync_staging_limit_bytes",
+      "flowra_sync_staging_limit_items",
+      "flowra_transfer_backpressure_total",
+      "flowra_transfer_in_flight_bytes",
+      "flowra_transfer_peak_in_flight_bytes"
+    ],
+    "missingProducedMetrics": []
+  },
+  "promtool": {
+    "ran": true,
+    "version": "promtool, version 2.45.3 (branch: HEAD, revision: a90afda1448aae879aa8bbf401cb4b27273a9723)",
+    "versionCommand": [
+      "promtool",
+      "--version"
+    ],
+    "check": {
+      "command": [
+        "promtool",
+        "check",
+        "rules",
+        "flowra.rules.yml"
+      ],
+      "returncode": 0,
+      "output": "Checking flowra.rules.yml\n  SUCCESS: 19 rules found"
+    },
+    "test": {
+      "command": [
+        "promtool",
+        "test",
+        "rules",
+        "flowra.rules.test.yml"
+      ],
+      "returncode": 0,
+      "output": "Unit Testing:  flowra.rules.test.yml\n  SUCCESS"
+    }
+  },
+  "backupRestore": {
+    "requirements": {
+      "rtoSecondsMax": 120,
+      "rpoConfirmedBatchesMax": 0,
+      "differences": 0
+    },
+    "p12cRestore": {
+      "evidence": "docs/evidence/p12c/restore.json",
+      "rtoSeconds": 23.63,
+      "rpoConfirmedBatches": 0,
+      "differences": 0,
+      "rejectedCorruption": true,
+      "recoveredWrites": 1,
+      "rows": 12000,
+      "auditArchives": 1,
+      "capacityWebhook": [
+        "firing",
+        "resolved"
+      ]
+    },
+    "p11Recheck": {
+      "evidence": "docs/evidence/p11/ops-recheck.json",
+      "rtoSeconds": 23.922,
+      "rpoConfirmedBatches": 0,
+      "differences": 0
+    },
+    "p11Initial": {
+      "evidence": "docs/evidence/p11/recovery.json",
+      "rtoSeconds": 55.24,
+      "rpoConfirmedBatches": 0,
+      "differences": 0
+    },
+    "rerunInF23": false,
+    "note": "P11/P12c restore evidence was read and validated; the Docker/namespace restore drill was not rerun in F23."
+  },
+  "upgradeRollback": {
+    "localSqlite": {
+      "file": "crates/flowra/src/management/store.rs",
+      "tests": [
+        "failed_schema_upgrade_rolls_back_and_preserves_existing_data",
+        "newer_or_foreign_store_versions_are_rejected_without_touching_data"
+      ],
+      "rerunInF23": true,
+      "evidence": "docs/evidence/f23/upgrade-tests.txt"
+    },
+    "sharedMetadata": {
+      "expectedTests": [
+        "crates/flowra-store/tests/p02a_live.rs::metadata_migrations_rollback_preserves_base_and_rebinds_object_refs",
+        "crates/flowra-store/tests/p02a_live.rs::metadata_rejects_migration_checksum_tamper_and_newer_format",
+        "crates/flowra-store/tests/mysql_live.rs::mysql_migrations_rollback_version_checks_and_tamper_rejection",
+        "crates/flowra-store/tests/mysql_live.rs::mysql_migration_resumes_and_audit_cursor_waits_for_commit",
+        "crates/flowra-store/tests/runtime_records_live.rs::postgres_runtime_records_are_atomic_versioned_and_persistent"
+      ],
+      "p02bAcceptance": "docs/evidence/p02b/acceptance.json",
+      "rerunInF23": false,
+      "note": "Live PostgreSQL/MySQL store tests need FLOWRA_P02A_* disposable services and were not rerun in F23."
+    },
+    "rolling": {
+      "evidence": "docs/evidence/p09/rolling.json",
+      "stages": [
+        "upgrade",
+        "rollback",
+        "upgrade"
+      ],
+      "switchSeconds": [
+        0.717,
+        0.356,
+        0.68
+      ],
+      "differences": 0,
+      "transactions": 600,
+      "externalUpdates": 600,
+      "rerunInF23": false
+    }
+  }
+}

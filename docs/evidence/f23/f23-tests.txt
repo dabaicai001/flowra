@@ -1,0 +1,34 @@
+   Compiling flowra v0.1.0-dev (D:\flowra\crates\flowra)
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\processes-24a856b11a62db61.lib 和对象 D:\flowra\target\debug\deps\processes-24a856b11a62db61.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (test "processes") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra.lib 和对象 D:\flowra\target\debug\deps\flowra.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_studio.lib 和对象 D:\flowra\target\debug\deps\flowra_studio.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra-studio") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_coordinator.lib 和对象 D:\flowra\target\debug\deps\flowra_coordinator.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra-coordinator") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_worker.lib 和对象 D:\flowra\target\debug\deps\flowra_worker.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra-worker") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.15s
+     Running tests\processes.rs (target\debug\deps\processes-24a856b11a62db61.exe)
+
+running 2 tests
+test control::f23::f23_sync_secret_canaries_never_reach_audit_errors_or_logs ... ok
+test control::f23::f23_tls_roles_denials_studio_and_cli_are_denied_and_audited ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 10.46s

@@ -1,0 +1,124 @@
+{
+  "task": "F23",
+  "title": "细粒度权限、合规审计增强、告警/备份恢复扩展与升级演练",
+  "date": "2026-12-28",
+  "branch": "codex/f14-f20-streaming",
+  "baselineCommit": "c4cbcaa",
+  "status": "implementer_self_test_passed_local_isolated_fixture_scope_pending_review",
+  "productionReady": false,
+  "releaseAuthorized": false,
+  "scope": "F23 four acceptance points: cross-permission denial, log/audit redaction, alert/backup-restore baseline validation, and upgrade-failure rollback. P03/P11/P12c production-monitoring, backup-restore and rotation baselines are cited; no full P11/P12c/P09 cluster drill was rerun in this round.",
+  "environment": {
+    "host": "Windows 11 Home 10.0.26300",
+    "rust": "cargo 1.98.0 / rustc 1.98.0",
+    "wsl": "Linux 6.18.58.1-microsoft-standard-WSL2, Python 3.14.4",
+    "promtool": "2.45.3 (downloaded under /root/f23-promtool, not committed)",
+    "network": "Windows F23 tests use a non-loopback interface via the same helper as the existing P03 test; Studio and management listeners are on that interface during the test and are stopped afterwards."
+  },
+  "acceptancePoints": {
+    "crossPermissionDenied": {
+      "status": "pass",
+      "summary": "Production TLS management API and Studio browser mTLS: admin allowed; viewer reads only node/process/security/algorithm and invokes process.health/process.observe/security.status; viewer denials for plugin/draft/sync/events/mutating ops; anonymous/empty/wrong token unauthorized; unbound browser certificate and anonymous browser rejected; cross-site and non-JSON Studio writes rejected. All management denials are audited.",
+      "evidence": [
+        "docs/evidence/f23/f23-tests.txt",
+        "crates/flowra/tests/control/f23.rs"
+      ]
+    },
+    "logRedaction": {
+      "status": "pass",
+      "summary": "Vault-backed admin/viewer tokens, a wrong bearer token, confirmation token/canary, invalid request-id canary, Studio Authorization-header canary and sync endpoint credential/DSN/profile canaries are absent from audit events, API/CLI error responses, Studio responses and coordinator/Studio stdout+stderr. The confirmation token is returned only in the admin dry-run response as designed. Caller-supplied sync config is still stored/returned by the success response; this is recorded as an uncovered boundary.",
+      "evidence": [
+        "docs/evidence/f23/f23-tests.txt",
+        "crates/flowra/tests/control/f23.rs"
+      ]
+    },
+    "backupRecoverable": {
+      "status": "pass_existing_evidence_not_rerun",
+      "summary": "Existing P11/P12c fixture evidence was read and validated: P12c restore RTO 23.63 s (<=120 s), confirmed-batch RPO 0, 12,000 rows with zero differences, corrupt backup rejected, post-restore write verified, audit archive reconciled and external capacity webhook firing/resolved observed. P11 recheck RTO 23.922 s; P11 initial RTO 55.24 s. Scope is a disposable same-image cold-backup fixture with stopped writers; not a whole-host, key-loss, cross-region or production SLA claim.",
+      "evidence": [
+        "docs/evidence/p12c/restore.json",
+        "docs/evidence/p11/ops-recheck.json",
+        "docs/evidence/p11/recovery.json",
+        "docs/evidence/f23/ops.json"
+      ]
+    },
+    "upgradeFailureRollback": {
+      "status": "pass_local_management_and_plugin_with_existing_shared_metadata_and_rolling_evidence_not_rerun",
+      "summary": "New local SQLite tests prove a failed v3->v4 management-store migration rolls back partial DDL and user_version, preserves events/drafts, and succeeds on retry; newer (v5) and foreign-application-id stores are rejected without modification. Existing plugin upgrade test proves old pinned artifact/digest is kept and a lost artifact fails closed then recovers. Shared metadata migration/checksum/rollback tests and P02b/P09 rolling evidence are cited but were not rerun in F23 (live database/previous binary required). Rolling evidence covers upgrade->rollback->upgrade between two fencing-capable builds, not arbitrary old versions or database downgrade.",
+      "evidence": [
+        "docs/evidence/f23/upgrade-tests.txt",
+        "docs/evidence/f23/plugin-upgrade.txt",
+        "docs/evidence/p09/rolling.json",
+        "docs/evidence/p02b/acceptance.json",
+        "crates/flowra-store/tests/p02a_live.rs",
+        "crates/flowra-store/tests/mysql_live.rs",
+        "crates/flowra-store/tests/runtime_records_live.rs"
+      ]
+    }
+  },
+  "tests": {
+    "flowraLib": {
+      "command": "cargo test --locked -p flowra --lib",
+      "result": "183 passed, 0 failed, 0 ignored",
+      "evidence": "docs/evidence/f23/lib-tests.txt"
+    },
+    "flowraProcesses": {
+      "command": "cargo test --locked -p flowra --test processes",
+      "result": "59 passed, 0 failed, 0 ignored",
+      "evidence": "docs/evidence/f23/processes-tests.txt"
+    },
+    "f23Integration": {
+      "command": "cargo test --locked -p flowra --test processes f23 -- --nocapture",
+      "result": "2 passed, 0 failed",
+      "evidence": "docs/evidence/f23/f23-tests.txt"
+    },
+    "managementStore": {
+      "command": "cargo test --locked -p flowra --lib management::store::tests -- --nocapture",
+      "result": "9 passed, 0 failed, including the two new upgrade-failure/version-rejection tests",
+      "evidence": "docs/evidence/f23/upgrade-tests.txt"
+    },
+    "pluginUpgrade": {
+      "command": "cargo test --locked -p flowra --test processes upgrade_keeps_old_pin -- --nocapture",
+      "result": "1 passed, 0 failed",
+      "evidence": "docs/evidence/f23/plugin-upgrade.txt"
+    },
+    "flowraStoreUnit": {
+      "command": "cargo test --locked -p flowra-store",
+      "result": "36 unit tests passed; 1 doc test passed; 21 live-service tests ignored (no FLOWRA_P02A_* services in this run)",
+      "evidence": "docs/evidence/f23/store-unit-tests.txt"
+    },
+    "clippy": {
+      "command": "cargo clippy --locked -p flowra --all-targets -- -D warnings",
+      "result": "passed",
+      "evidence": "docs/evidence/f23/clippy-flowra.txt"
+    },
+    "fmt": {
+      "command": "cargo fmt --all -- --check",
+      "result": "exit 0",
+      "evidence": "docs/evidence/f23/fmt-check.txt"
+    },
+    "ops": {
+      "command": "wsl python3 scripts/test_f23_ops.py --promtool /root/f23-promtool/prometheus-2.45.3.linux-amd64/promtool --output docs/evidence/f23/ops.json",
+      "result": "ok true; promtool 2.45.3 check rules SUCCESS: 19 rules found; promtool test rules SUCCESS; 15 alerts + 4 recording rules; 21 flowra_* metrics referenced by rules all produced by process.observe; dashboard 28 expressions all reference produced metrics; cited P09/P11/P12c/P02b evidence validated",
+      "evidence": "docs/evidence/f23/ops.json"
+    }
+  },
+  "changedFiles": [
+    "crates/flowra/src/management/server.rs",
+    "crates/flowra/src/management/store.rs",
+    "crates/flowra/tests/control/mod.rs",
+    "crates/flowra/tests/control/f23.rs",
+    "scripts/test_f23_ops.py",
+    "docs/f23.md",
+    "docs/evidence/f23/"
+  ],
+  "residualGaps": [
+    "No per-object ACL (per sync/draft/plan/table/column), no custom role or permission list, and no separate auditor role; authorization remains role-level plus per-operation/resource-type/runtime checks. TLS viewer allowlist is hard-coded in management/server.rs.",
+    "Development/loopback mode keeps the historical broader viewer (all resources and read-only operations); production TLS viewer is the restricted role. Local development results must not be extrapolated to production.",
+    "Sync endpoint config is arbitrary plugin JSON. A caller who puts a literal password/token/DSN into syncs.save config gets it stored in the sync record and echoed in the success response; audit/error/process-log channels do not copy it. No field-level plaintext-credential scan/rejection was added.",
+    "P11/P12c restore, P09 rolling upgrade/rollback, P02b shared-storage restore and the live PostgreSQL/MySQL migration/checksum tests were not rerun in F23; they remain existing fixture evidence from their own commits/builds.",
+    "Promtool unit tests cover 5 of 15 alert rules; the other alert rules are covered by P11/P12c live alert observations and rule existence/metric cross-checks, not by an expanded promtool unit test.",
+    "Backup restore evidence is limited to disposable same-image cold backup with stopped writers; it does not cover host loss, key loss, cross-region restore, live cutover or production SLA. Most alert rules have no on-call delivery test in F23.",
+    "F24 72-hour long-run stability is not executed; F23 does not claim production readiness or release authorization."
+  ]
+}

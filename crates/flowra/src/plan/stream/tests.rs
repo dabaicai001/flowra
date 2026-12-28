@@ -586,3 +586,1188 @@ fn same_input_partition_produces_the_same_outputs_and_state() {
     let error = limited.feed("orders", &many).unwrap_err();
     assert_eq!(error.code, "reference_limit_exceeded");
 }
+
+fn operator_list(snapshot: &Value, state_id: &str, name: &str) -> Vec<Value> {
+    snapshot["operatorLists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["stateId"] == state_id && entry["name"] == name)
+        .and_then(|entry| entry["values"].as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn interval_join_plan() -> Value {
+    json!({
+        "taskId": "orders-shipments-interval",
+        "nodes": [
+            {"id": "orders", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "append"}},
+            {"id": "shipments", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "append"}},
+            {"id": "join", "operator": {"id": "flowra.interval-join", "version": 1}, "config": {
+                "leftInput": "orders",
+                "rightInput": "shipments",
+                "leftKey": ["order_id", "region"],
+                "rightKey": ["order_id", "region"],
+                "leftTime": "ts",
+                "rightTime": "ts",
+                "boundMs": 60000,
+                "allowedLatenessMs": 5000
+            }},
+            {"id": "output", "operator": {"id": "flowra.append-sink", "version": 1}}
+        ],
+        "edges": [
+            {"from": "orders", "to": "join"},
+            {"from": "shipments", "to": "join"},
+            {"from": "join", "to": "output"}
+        ]
+    })
+}
+
+fn interval_row(order_id: i64, region: &str, ts: i64, tag: &str) -> Value {
+    json!({"order_id": order_id, "region": region, "ts": ts, "tag": tag})
+}
+
+fn pair(left: &Value, right: &Value) -> Value {
+    json!({"left": left, "right": right})
+}
+
+fn run_interval_scenario(plan: &CompiledPlan) -> ReferenceRunner {
+    let state_id = "orders-shipments-interval/join";
+    let l1 = interval_row(1, "east", 100000, "l1");
+    let l2 = interval_row(2, "east", 140000, "l2");
+    let l3 = interval_row(3, "east", 300000, "l3");
+    let r1 = interval_row(1, "east", 100000, "r1");
+    let r2 = interval_row(1, "east", 160000, "r2");
+    let r3 = interval_row(1, "east", 160001, "r3");
+    let r4 = interval_row(1, "west", 100000, "r4");
+    let r5 = interval_row(2, "east", 200000, "r5");
+    let r6 = interval_row(3, "east", 360000, "r6");
+    let r7 = interval_row(3, "east", 360001, "r7");
+    let r8 = interval_row(3, "east", 300001, "r8");
+    let mut runner = ReferenceRunner::new(plan).unwrap();
+
+    // Right side arrives first; buffered rows produce nothing until the left
+    // side arrives through a match.
+    runner
+        .feed(
+            "shipments",
+            &[r1.clone(), r2.clone(), r3.clone(), r4.clone(), r5.clone()],
+        )
+        .unwrap();
+    assert!(runner.outputs().is_empty());
+
+    runner
+        .feed("orders", &[l1.clone(), l2.clone(), l3.clone()])
+        .unwrap();
+    // L1 matches R1 (0 ms) and R2 (boundary 60000 ms) but not R3 (60001 ms),
+    // R4 (different region key) or R5 (different order id). L2 matches R5 on
+    // the inclusive 60000 ms boundary.
+    assert_eq!(
+        runner.outputs()["output"],
+        vec![pair(&l1, &r1), pair(&l1, &r2), pair(&l2, &r5),]
+    );
+
+    // Watermark 200000 expires everything with `ts + 60000 + 5000 < 200000`.
+    assert_eq!(runner.advance_watermark(200000).unwrap(), 0);
+    let snapshot = runner.state_snapshot();
+    assert_eq!(
+        operator_list(&snapshot, state_id, "left_rows"),
+        vec![
+            json!({"row": l2, "time": 140000}),
+            json!({"row": l3, "time": 300000}),
+        ]
+    );
+    assert_eq!(
+        operator_list(&snapshot, state_id, "right_rows"),
+        vec![
+            json!({"row": r2, "time": 160000}),
+            json!({"row": r3, "time": 160001}),
+            json!({"row": r5, "time": 200000}),
+        ]
+    );
+
+    // Late records on either side are observable and never re-open state.
+    let late_l1 = interval_row(1, "east", 100000, "late-l1");
+    let late_r1 = interval_row(1, "east", 100000, "late-r1");
+    runner
+        .feed("orders", std::slice::from_ref(&late_l1))
+        .unwrap();
+    runner
+        .feed("shipments", std::slice::from_ref(&late_r1))
+        .unwrap();
+    assert_eq!(runner.outputs()["output"].len(), 3);
+    assert_eq!(
+        runner.late()["join"],
+        vec![late_l1.clone(), late_r1.clone()]
+    );
+
+    // Right rows arriving after the left buffer already holds L3.
+    runner
+        .feed("shipments", &[r6.clone(), r7.clone(), r8.clone()])
+        .unwrap();
+    assert_eq!(runner.outputs()["output"].len(), 5);
+
+    // At watermark 365000 the L3 row (expiry 365000) is retained: the row is
+    // still valid exactly at its expiry instant, so a new L3-like row can
+    // still match. R2/R3/R5 and L2 have been cleaned from both buffers.
+    runner.advance_watermark(365000).unwrap();
+    let snapshot = runner.state_snapshot();
+    assert_eq!(
+        operator_list(&snapshot, state_id, "left_rows"),
+        vec![json!({"row": l3, "time": 300000})]
+    );
+    assert_eq!(
+        operator_list(&snapshot, state_id, "right_rows"),
+        vec![
+            json!({"row": r6, "time": 360000}),
+            json!({"row": r7, "time": 360001}),
+            json!({"row": r8, "time": 300001}),
+        ]
+    );
+    let l3_again = interval_row(3, "east", 300000, "l3-again");
+    runner
+        .feed("orders", std::slice::from_ref(&l3_again))
+        .unwrap();
+    assert_eq!(runner.outputs()["output"].len(), 7);
+
+    // One tick later L3 is cleaned; R8 (expiry 365001) still survives.
+    runner.advance_watermark(365001).unwrap();
+    let snapshot = runner.state_snapshot();
+    assert!(operator_list(&snapshot, state_id, "left_rows").is_empty());
+    assert_eq!(operator_list(&snapshot, state_id, "right_rows").len(), 3);
+    let l3_late = interval_row(3, "east", 300000, "l3-late");
+    runner
+        .feed("orders", std::slice::from_ref(&l3_late))
+        .unwrap();
+    assert_eq!(runner.late()["join"], vec![late_l1, late_r1, l3_late]);
+
+    runner.advance_watermark(425001).unwrap();
+    assert_eq!(
+        operator_list(&runner.state_snapshot(), state_id, "right_rows"),
+        vec![json!({"row": r7, "time": 360001})]
+    );
+    runner.advance_watermark(425002).unwrap();
+    let snapshot = runner.state_snapshot();
+    assert!(operator_list(&snapshot, state_id, "right_rows").is_empty());
+    assert!(
+        snapshot["operatorLists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["stateId"] != state_id)
+    );
+    assert_eq!(
+        runner.outputs()["output"],
+        vec![
+            pair(&l1, &r1),
+            pair(&l1, &r2),
+            pair(&l2, &r5),
+            pair(&l3, &r6),
+            pair(&l3, &r8),
+            pair(&l3_again, &r6),
+            pair(&l3_again, &r8),
+        ]
+    );
+    assert_eq!(
+        runner.advance_watermark(425001).unwrap_err().code,
+        "watermark_regression"
+    );
+    runner
+}
+
+#[test]
+fn interval_join_orders_both_sides_cleans_state_and_reports_late() {
+    let plan = compile(&interval_join_plan()).unwrap();
+    let first = run_interval_scenario(&plan);
+    let second = run_interval_scenario(&plan);
+    assert_eq!(first.outputs(), second.outputs());
+    assert_eq!(first.late(), second.late());
+    assert_eq!(first.state_snapshot(), second.state_snapshot());
+    assert_eq!(first.state_digest(), second.state_digest());
+    assert_eq!(first.outputs()["output"].len(), 7);
+    assert_eq!(first.late()["join"].len(), 3);
+}
+
+#[test]
+fn interval_join_snapshot_restore_continues_identically() {
+    let plan = compile(&interval_join_plan()).unwrap();
+    let l1 = interval_row(3, "east", 300000, "l1");
+    let r1 = interval_row(3, "east", 350000, "r1");
+    let r2 = interval_row(3, "east", 360000, "r2");
+    let late = interval_row(3, "east", 300000, "late");
+    let l4 = interval_row(3, "east", 365000, "l4");
+
+    let mut uninterrupted = ReferenceRunner::new(&plan).unwrap();
+    uninterrupted
+        .feed("orders", std::slice::from_ref(&l1))
+        .unwrap();
+    uninterrupted
+        .feed("shipments", std::slice::from_ref(&r1))
+        .unwrap();
+    assert_eq!(uninterrupted.outputs()["output"], vec![pair(&l1, &r1)]);
+    let snapshot = uninterrupted.state_snapshot();
+    let mut restored = ReferenceRunner::restore(&plan, &snapshot).unwrap();
+    assert_eq!(restored.state_snapshot(), snapshot);
+    assert!(restored.outputs().is_empty());
+    assert!(restored.late().is_empty());
+
+    for runner in [&mut uninterrupted, &mut restored] {
+        assert_eq!(runner.advance_watermark(360000).unwrap(), 0);
+        runner.feed("shipments", std::slice::from_ref(&r2)).unwrap();
+        runner.advance_watermark(365001).unwrap();
+        runner.feed("orders", std::slice::from_ref(&late)).unwrap();
+        runner.feed("orders", std::slice::from_ref(&l4)).unwrap();
+        runner.advance_watermark(430001).unwrap();
+    }
+    // The restored runner only knows outputs produced after the snapshot.
+    assert_eq!(restored.outputs()["output"].len(), 3);
+    assert_eq!(
+        restored.outputs()["output"],
+        vec![pair(&l1, &r2), pair(&l4, &r1), pair(&l4, &r2)]
+    );
+    assert_eq!(
+        restored.outputs()["output"],
+        uninterrupted.outputs()["output"][1..]
+    );
+    assert_eq!(restored.late(), uninterrupted.late());
+    assert_eq!(restored.late()["join"], vec![late]);
+    assert_eq!(restored.state_snapshot(), uninterrupted.state_snapshot());
+    assert_eq!(restored.state_digest(), uninterrupted.state_digest());
+}
+
+#[test]
+fn interval_join_invalid_records_are_rejected_without_state_changes() {
+    let plan = compile(&interval_join_plan()).unwrap();
+    let mut runner = ReferenceRunner::new(&plan).unwrap();
+    let before = runner.state_digest();
+    for bad in [
+        json!({"order_id": 1, "region": "east"}),
+        json!({"order_id": 1, "ts": 1000}),
+        json!({"order_id": 1, "region": "east", "ts": "soon"}),
+        json!({"order_id": 1, "region": "east", "ts": i64::MAX}),
+    ] {
+        let error = runner
+            .feed("orders", std::slice::from_ref(&bad))
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_record", "{bad}");
+        assert_eq!(runner.state_digest(), before, "{bad}");
+        assert!(runner.outputs().is_empty());
+    }
+    let error = runner.feed("orders", &[json!([1, 2, 3])]).unwrap_err();
+    assert_eq!(error.code, "invalid_record");
+    assert_eq!(runner.state_digest(), before);
+
+    // Valid rows change state; subsequent malformed input cannot corrupt it.
+    runner
+        .feed(
+            "orders",
+            &[json!({"order_id": 1, "region": "east", "ts": 1000})],
+        )
+        .unwrap();
+    let after_valid = runner.state_digest();
+    assert_ne!(after_valid, before);
+    let error = runner
+        .feed("shipments", &[json!({"ts": 1000})])
+        .unwrap_err();
+    assert_eq!(error.code, "invalid_record");
+    assert_eq!(runner.state_digest(), after_valid);
+    assert_eq!(
+        runner.feed("join", &[json!({})]).unwrap_err().code,
+        "invalid_source"
+    );
+}
+
+fn lookup_join_plan() -> Value {
+    json!({
+        "taskId": "orders-regions-lookup",
+        "nodes": [
+            {"id": "orders", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "append"}},
+            {"id": "regions", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "upsert", "key": ["id"]}},
+            {"id": "join", "operator": {"id": "flowra.lookup-join", "version": 1}, "config": {
+                "leftInput": "orders",
+                "rightInput": "regions",
+                "leftKey": ["region"],
+                "rightKey": ["id"],
+                "onMiss": "null",
+                "rightTime": "updatedAt",
+                "ttlMs": 10000
+            }},
+            {"id": "output", "operator": {"id": "flowra.append-sink", "version": 1}}
+        ],
+        "edges": [
+            {"from": "orders", "to": "join"},
+            {"from": "regions", "to": "join"},
+            {"from": "join", "to": "output"}
+        ]
+    })
+}
+
+fn run_lookup_ttl_scenario(plan: &CompiledPlan) -> ReferenceRunner {
+    let state_id = "orders-regions-lookup/join";
+    let east = json!({"id": "east", "name": "East", "updatedAt": 1000});
+    let east2 = json!({"id": "east", "name": "East-2", "updatedAt": 2000});
+    let west = json!({"id": "west", "name": "West", "updatedAt": 1000});
+    let south = json!({"id": "south", "name": "South", "updatedAt": 3000});
+    let upsert = |op: &str, id: &str, after: Option<&Value>| match after {
+        Some(after) => json!({"op": op, "key": {"id": id}, "after": after}),
+        None => json!({"op": op, "key": {"id": id}}),
+    };
+    let mut runner = ReferenceRunner::new(plan).unwrap();
+    runner
+        .feed(
+            "regions",
+            &[
+                upsert("insert", "east", Some(&east)),
+                upsert("insert", "west", Some(&west)),
+                upsert("insert", "south", Some(&south)),
+            ],
+        )
+        .unwrap();
+    let snapshot = runner.state_snapshot();
+    assert_eq!(
+        operator_list(&snapshot, state_id, "entries"),
+        vec![
+            json!({"key": ["east"], "row": east, "time": 1000}),
+            json!({"key": ["west"], "row": west, "time": 1000}),
+            json!({"key": ["south"], "row": south, "time": 3000}),
+        ]
+    );
+    let order = |id: i64, region: &str| json!({"order_id": id, "region": region});
+    let expected_hit = |order: &Value, lookup: &Value| json!({"main": order, "lookup": lookup});
+    let expected_miss = |order: &Value| json!({"main": order, "lookup": null});
+
+    let order1 = order(1, "east");
+    let order2 = order(2, "north");
+    runner
+        .feed("orders", std::slice::from_ref(&order1))
+        .unwrap();
+    assert_eq!(
+        runner.outputs()["output"].last().unwrap(),
+        &expected_hit(&order1, &east)
+    );
+    runner
+        .feed("orders", std::slice::from_ref(&order2))
+        .unwrap();
+    assert_eq!(
+        runner.outputs()["output"].last().unwrap(),
+        &expected_miss(&order2)
+    );
+
+    // Upsert update replaces the lookup row in place.
+    runner
+        .feed("regions", &[upsert("update", "east", Some(&east2))])
+        .unwrap();
+    let order3 = order(3, "east");
+    runner
+        .feed("orders", std::slice::from_ref(&order3))
+        .unwrap();
+    assert_eq!(
+        runner.outputs()["output"].last().unwrap(),
+        &expected_hit(&order3, &east2)
+    );
+
+    // Upsert delete removes the lookup row; new main rows miss, old outputs
+    // are not rewritten.
+    runner
+        .feed("regions", &[upsert("delete", "west", None)])
+        .unwrap();
+    let order4 = order(4, "west");
+    runner
+        .feed("orders", std::slice::from_ref(&order4))
+        .unwrap();
+    assert_eq!(
+        runner.outputs()["output"].last().unwrap(),
+        &expected_miss(&order4)
+    );
+
+    // Watermark 12999 expires east (2000 + 10000 = 12000) but not south
+    // (3000 + 10000 = 13000).
+    runner.advance_watermark(12999).unwrap();
+    let snapshot = runner.state_snapshot();
+    assert_eq!(
+        operator_list(&snapshot, state_id, "entries"),
+        vec![json!({"key": ["south"], "row": south, "time": 3000})]
+    );
+    let order5 = order(5, "east");
+    let order6 = order(6, "south");
+    runner
+        .feed("orders", std::slice::from_ref(&order5))
+        .unwrap();
+    runner
+        .feed("orders", std::slice::from_ref(&order6))
+        .unwrap();
+    assert_eq!(
+        runner.outputs()["output"][runner.outputs()["output"].len() - 2],
+        expected_miss(&order5)
+    );
+    assert_eq!(
+        runner.outputs()["output"].last().unwrap(),
+        &expected_hit(&order6, &south)
+    );
+
+    // Exactly at the TTL instant the entry is still live; one tick later it is
+    // gone from state and lookups miss.
+    runner.advance_watermark(13000).unwrap();
+    assert_eq!(
+        operator_list(&runner.state_snapshot(), state_id, "entries"),
+        vec![json!({"key": ["south"], "row": south, "time": 3000})]
+    );
+    let order7 = order(7, "south");
+    runner
+        .feed("orders", std::slice::from_ref(&order7))
+        .unwrap();
+    assert_eq!(
+        runner.outputs()["output"].last().unwrap(),
+        &expected_hit(&order7, &south)
+    );
+    runner.advance_watermark(13001).unwrap();
+    let snapshot = runner.state_snapshot();
+    assert!(operator_list(&snapshot, state_id, "entries").is_empty());
+    assert!(
+        snapshot["operatorLists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["stateId"] != state_id)
+    );
+    let order8 = order(8, "south");
+    runner
+        .feed("orders", std::slice::from_ref(&order8))
+        .unwrap();
+    assert_eq!(
+        runner.outputs()["output"].last().unwrap(),
+        &expected_miss(&order8)
+    );
+    assert_eq!(
+        runner.outputs()["output"],
+        vec![
+            expected_hit(&order1, &east),
+            expected_miss(&order2),
+            expected_hit(&order3, &east2),
+            expected_miss(&order4),
+            expected_miss(&order5),
+            expected_hit(&order6, &south),
+            expected_hit(&order7, &south),
+            expected_miss(&order8),
+        ]
+    );
+    runner
+}
+
+#[test]
+fn lookup_join_applies_upserts_deletes_ttl_and_cleans_state() {
+    let plan = compile(&lookup_join_plan()).unwrap();
+    let first = run_lookup_ttl_scenario(&plan);
+    let second = run_lookup_ttl_scenario(&plan);
+    assert_eq!(first.outputs(), second.outputs());
+    assert_eq!(first.state_snapshot(), second.state_snapshot());
+    assert_eq!(first.state_digest(), second.state_digest());
+    assert_eq!(first.outputs()["output"].len(), 8);
+}
+
+fn lookup_retract_plan() -> Value {
+    json!({
+        "taskId": "orders-regions-retract",
+        "nodes": [
+            {"id": "orders", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "append"}},
+            {"id": "regions", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "retract", "key": ["id"]}},
+            {"id": "join", "operator": {"id": "flowra.lookup-join", "version": 1}, "config": {
+                "leftInput": "orders",
+                "rightInput": "regions",
+                "leftKey": ["region"],
+                "rightKey": ["id"],
+                "leftFields": ["order_id"],
+                "rightFields": ["name"]
+            }},
+            {"id": "output", "operator": {"id": "flowra.append-sink", "version": 1}}
+        ],
+        "edges": [
+            {"from": "orders", "to": "join"},
+            {"from": "regions", "to": "join"},
+            {"from": "join", "to": "output"}
+        ]
+    })
+}
+
+#[test]
+fn lookup_join_skip_miss_retracts_and_projects() {
+    let plan = compile(&lookup_retract_plan()).unwrap();
+    let state_id = "orders-regions-retract/join";
+    let mut runner = ReferenceRunner::new(&plan).unwrap();
+    let east = json!({"id": "east", "name": "East"});
+    let east2 = json!({"id": "east", "name": "East-2"});
+    let west = json!({"id": "west", "name": "West"});
+    let west2 = json!({"id": "west-2", "name": "West moved"});
+    runner
+        .feed(
+            "regions",
+            &[
+                change(None, Some(east.clone())),
+                change(None, Some(west.clone())),
+                change(Some(east.clone()), Some(east2.clone())),
+            ],
+        )
+        .unwrap();
+    let order = |id: i64, region: &str| json!({"order_id": id, "region": region});
+    let order1 = order(1, "east");
+    let order2 = order(2, "north");
+    runner
+        .feed("orders", std::slice::from_ref(&order1))
+        .unwrap();
+    runner
+        .feed("orders", std::slice::from_ref(&order2))
+        .unwrap();
+    // The default onMiss policy is skip: north produced no row.
+    assert_eq!(
+        runner.outputs()["output"],
+        vec![json!({"main": {"order_id": 1}, "lookup": {"name": "East-2"}})]
+    );
+
+    // Retract delete withdraws east; later main rows miss, the earlier output
+    // is not retracted or rewritten.
+    runner
+        .feed("regions", &[change(Some(east2.clone()), None)])
+        .unwrap();
+    let order3 = order(3, "east");
+    runner
+        .feed("orders", std::slice::from_ref(&order3))
+        .unwrap();
+    assert_eq!(runner.outputs()["output"].len(), 1);
+
+    // A retracting update may change the key: the old key is removed and the
+    // new key is inserted in the same change record.
+    runner
+        .feed(
+            "regions",
+            &[change(Some(west.clone()), Some(west2.clone()))],
+        )
+        .unwrap();
+    let order4 = order(4, "west");
+    let order5 = order(5, "west-2");
+    runner
+        .feed("orders", std::slice::from_ref(&order4))
+        .unwrap();
+    runner
+        .feed("orders", std::slice::from_ref(&order5))
+        .unwrap();
+    assert_eq!(
+        runner.outputs()["output"],
+        vec![
+            json!({"main": {"order_id": 1}, "lookup": {"name": "East-2"}}),
+            json!({"main": {"order_id": 5}, "lookup": {"name": "West moved"}}),
+        ]
+    );
+    // Without TTL the entries carry no time field and only the live key remains.
+    let snapshot = runner.state_snapshot();
+    assert_eq!(
+        operator_list(&snapshot, state_id, "entries"),
+        vec![json!({"key": ["west-2"], "row": west2})]
+    );
+
+    // Invalid retract records are visible errors and do not mutate state.
+    let before = runner.state_digest();
+    for bad in [
+        change(None, Some(json!({"name": "No key"}))),
+        change(Some(json!({"name": "No key"})), None),
+        json!({"before": null, "after": {"id": "x", "name": "X"}, "extra": 1}),
+    ] {
+        let error = runner
+            .feed("regions", std::slice::from_ref(&bad))
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_record", "{bad}");
+        assert_eq!(runner.state_digest(), before, "{bad}");
+    }
+
+    // A lookup row that lacks a projected field fails explicitly when a main
+    // row matches it rather than silently omitting the column.
+    runner
+        .feed(
+            "regions",
+            &[change(
+                Some(west2.clone()),
+                Some(json!({"id": "west-2", "updatedAt": 1})),
+            )],
+        )
+        .unwrap();
+    let error = runner.feed("orders", &[order(6, "west-2")]).unwrap_err();
+    assert_eq!(error.code, "invalid_record");
+    assert!(error.message.contains("projected field 'name'"));
+    assert_eq!(runner.outputs()["output"].len(), 2);
+}
+
+#[test]
+fn lookup_join_snapshot_restore_and_invalid_records() {
+    let plan = compile(&lookup_join_plan()).unwrap();
+    let east = json!({"id": "east", "name": "East", "updatedAt": 1000});
+    let east2 = json!({"id": "east", "name": "East-2", "updatedAt": 4000});
+    let insert = json!({"op": "insert", "key": {"id": "east"}, "after": east});
+    let update = json!({"op": "update", "key": {"id": "east"}, "after": east2});
+    let order1 = json!({"order_id": 1, "region": "east"});
+    let order2 = json!({"order_id": 2, "region": "east"});
+    let order3 = json!({"order_id": 3, "region": "east"});
+
+    let mut uninterrupted = ReferenceRunner::new(&plan).unwrap();
+    uninterrupted
+        .feed("regions", std::slice::from_ref(&insert))
+        .unwrap();
+    uninterrupted
+        .feed("orders", std::slice::from_ref(&order1))
+        .unwrap();
+    assert_eq!(uninterrupted.outputs()["output"].len(), 1);
+    let snapshot = uninterrupted.state_snapshot();
+    let mut restored = ReferenceRunner::restore(&plan, &snapshot).unwrap();
+    assert_eq!(restored.state_snapshot(), snapshot);
+    assert!(restored.outputs().is_empty());
+
+    for runner in [&mut uninterrupted, &mut restored] {
+        runner.advance_watermark(5000).unwrap();
+        runner
+            .feed("regions", std::slice::from_ref(&update))
+            .unwrap();
+        runner
+            .feed("orders", std::slice::from_ref(&order2))
+            .unwrap();
+        // east expires at 4000 + 10000 = 14000.
+        runner.advance_watermark(14001).unwrap();
+        runner
+            .feed("orders", std::slice::from_ref(&order3))
+            .unwrap();
+        runner.advance_watermark(15000).unwrap();
+    }
+    assert_eq!(restored.outputs()["output"].len(), 2);
+    assert_eq!(
+        restored.outputs()["output"],
+        vec![
+            json!({"main": order2, "lookup": east2}),
+            json!({"main": order3, "lookup": null}),
+        ]
+    );
+    assert_eq!(
+        restored.outputs()["output"],
+        uninterrupted.outputs()["output"][1..]
+    );
+    assert_eq!(restored.state_snapshot(), uninterrupted.state_snapshot());
+    assert_eq!(restored.state_digest(), uninterrupted.state_digest());
+
+    // Invalid lookup changes are rejected before any state mutation.
+    let mut bad = ReferenceRunner::new(&plan).unwrap();
+    let before = bad.state_digest();
+    for record in [
+        json!({"op": "delete", "key": {"code": "east"}}),
+        json!({"op": "update", "key": {"id": "east"}, "after": {"id": "east-2", "name": "X", "updatedAt": 2000}}),
+        json!({"op": "insert", "key": {"id": "east"}, "after": {"id": "east", "name": "X"}}),
+    ] {
+        let error = bad
+            .feed("regions", std::slice::from_ref(&record))
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_record", "{record}");
+        assert_eq!(bad.state_digest(), before, "{record}");
+        assert!(bad.outputs().is_empty());
+    }
+    let error = bad.feed("orders", &[json!({"order_id": 9})]).unwrap_err();
+    assert_eq!(error.code, "invalid_record");
+    assert_eq!(bad.state_digest(), before);
+}
+
+fn feed_both(left: &mut ReferenceRunner, right: &mut ReferenceRunner, node: &str, record: &Value) {
+    left.feed(node, std::slice::from_ref(record)).unwrap();
+    right.feed(node, std::slice::from_ref(record)).unwrap();
+    assert_eq!(left.outputs(), right.outputs());
+    assert_eq!(left.late(), right.late());
+    assert_eq!(left.state_snapshot(), right.state_snapshot());
+    assert_eq!(left.state_digest(), right.state_digest());
+}
+
+fn watermark_both(left: &mut ReferenceRunner, right: &mut ReferenceRunner, watermark: i64) {
+    left.advance_watermark(watermark).unwrap();
+    right.advance_watermark(watermark).unwrap();
+    assert_eq!(left.outputs(), right.outputs());
+    assert_eq!(left.late(), right.late());
+    assert_eq!(left.state_snapshot(), right.state_snapshot());
+    assert_eq!(left.state_digest(), right.state_digest());
+}
+
+#[test]
+fn sql_joins_lower_to_identical_graphs_and_match_record_by_record() {
+    // Interval join SQL lowers to the exact same compiled plan as the graph.
+    let interval_sql = json!({
+        "taskId": "orders-shipments-interval",
+        "sql": "SELECT * FROM orders o JOIN shipments s ON o.order_id = s.order_id AND o.region = s.region AND s.ts BETWEEN o.ts - 60000 AND o.ts + 60000 ALLOWED LATENESS 5000;"
+    });
+    let sql_plan = compile(&interval_sql).unwrap();
+    let graph_plan = compile(&interval_join_plan()).unwrap();
+    assert_eq!(sql_plan, graph_plan);
+    assert_eq!(sql_plan.digest, graph_plan.digest);
+    assert_eq!(sql_plan.state_identity, graph_plan.state_identity);
+
+    let mut sql_runner = ReferenceRunner::new(&sql_plan).unwrap();
+    let mut graph_runner = ReferenceRunner::new(&graph_plan).unwrap();
+    for record in [
+        interval_row(1, "east", 100000, "r1"),
+        interval_row(1, "east", 160000, "r2"),
+        interval_row(1, "east", 160001, "r3"),
+        interval_row(1, "west", 100000, "r4"),
+    ] {
+        feed_both(&mut sql_runner, &mut graph_runner, "shipments", &record);
+    }
+    for record in [
+        interval_row(1, "east", 100000, "l1"),
+        interval_row(2, "east", 140000, "l2"),
+    ] {
+        feed_both(&mut sql_runner, &mut graph_runner, "orders", &record);
+    }
+    watermark_both(&mut sql_runner, &mut graph_runner, 200000);
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "orders",
+        &interval_row(1, "east", 100000, "late"),
+    );
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "shipments",
+        &interval_row(2, "east", 200000, "r5"),
+    );
+    watermark_both(&mut sql_runner, &mut graph_runner, 425002);
+    assert_eq!(sql_runner.outputs(), graph_runner.outputs());
+    assert_eq!(sql_runner.outputs()["output"].len(), 3);
+    assert_eq!(sql_runner.late()["join"].len(), 1);
+    assert_eq!(sql_runner.state_digest(), graph_runner.state_digest());
+
+    // Lookup join SQL with projection, LEFT JOIN miss policy and TTL.
+    let lookup_sql = json!({
+        "taskId": "orders-regions-lookup",
+        "sql": "SELECT o.*, c.name FROM orders o LEFT JOIN LOOKUP UPSERT regions c ON o.region = c.id TTL 10000 TIME updatedAt"
+    });
+    let lookup_plan = compile(&lookup_sql).unwrap();
+    let lookup_graph = compile(&json!({
+        "taskId": "orders-regions-lookup",
+        "nodes": [
+            {"id": "orders", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "append"}},
+            {"id": "regions", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "upsert", "key": ["id"]}},
+            {"id": "join", "operator": {"id": "flowra.lookup-join", "version": 1}, "config": {
+                "leftInput": "orders",
+                "rightInput": "regions",
+                "leftKey": ["region"],
+                "rightKey": ["id"],
+                "onMiss": "null",
+                "rightTime": "updatedAt",
+                "ttlMs": 10000,
+                "rightFields": ["name"]
+            }},
+            {"id": "output", "operator": {"id": "flowra.append-sink", "version": 1}}
+        ],
+        "edges": [
+            {"from": "orders", "to": "join"},
+            {"from": "regions", "to": "join"},
+            {"from": "join", "to": "output"}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(lookup_plan, lookup_graph);
+
+    let mut sql_runner = ReferenceRunner::new(&lookup_plan).unwrap();
+    let mut graph_runner = ReferenceRunner::new(&lookup_graph).unwrap();
+    let east = json!({"id": "east", "name": "East", "updatedAt": 1000});
+    let east2 = json!({"id": "east", "name": "East-2", "updatedAt": 4000});
+    for record in [
+        json!({"op": "insert", "key": {"id": "east"}, "after": east}),
+        json!({"op": "insert", "key": {"id": "east"}, "after": east2}),
+    ] {
+        feed_both(&mut sql_runner, &mut graph_runner, "regions", &record);
+    }
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "orders",
+        &json!({"order_id": 1, "region": "east"}),
+    );
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "orders",
+        &json!({"order_id": 2, "region": "north"}),
+    );
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "regions",
+        &json!({"op": "delete", "key": {"id": "east"}}),
+    );
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "orders",
+        &json!({"order_id": 3, "region": "east"}),
+    );
+    watermark_both(&mut sql_runner, &mut graph_runner, 15000);
+    assert_eq!(
+        sql_runner.outputs()["output"],
+        vec![
+            json!({"main": {"order_id": 1, "region": "east"}, "lookup": {"name": "East-2"}}),
+            json!({"main": {"order_id": 2, "region": "north"}, "lookup": null}),
+            json!({"main": {"order_id": 3, "region": "east"}, "lookup": null}),
+        ]
+    );
+    assert_eq!(sql_runner.outputs(), graph_runner.outputs());
+
+    // Lookup SQL variants lower to their documented graphs.
+    let variants: Vec<(Value, Value)> = vec![
+        (
+            json!({"taskId":"alias-form","sql":"SELECT * FROM orders o JOIN regions c AS LOOKUP ON o.region = c.id"}),
+            json!({
+                "taskId": "alias-form",
+                "nodes": [
+                    {"id": "orders", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "append"}},
+                    {"id": "regions", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "upsert", "key": ["id"]}},
+                    {"id": "join", "operator": {"id": "flowra.lookup-join", "version": 1}, "config": {
+                        "leftInput": "orders", "rightInput": "regions", "leftKey": ["region"], "rightKey": ["id"], "onMiss": "skip"
+                    }},
+                    {"id": "output", "operator": {"id": "flowra.append-sink", "version": 1}}
+                ],
+                "edges": [
+                    {"from": "orders", "to": "join"},
+                    {"from": "regions", "to": "join"},
+                    {"from": "join", "to": "output"}
+                ]
+            }),
+        ),
+        (
+            json!({"taskId":"retract-form","sql":"SELECT o.order_id, c.name FROM orders o JOIN LOOKUP RETRACT regions c ON c.id = o.region TTL 5000 TIME updatedAt"}),
+            json!({
+                "taskId": "retract-form",
+                "nodes": [
+                    {"id": "orders", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "append"}},
+                    {"id": "regions", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "retract", "key": ["id"]}},
+                    {"id": "join", "operator": {"id": "flowra.lookup-join", "version": 1}, "config": {
+                        "leftInput": "orders", "rightInput": "regions", "leftKey": ["region"], "rightKey": ["id"], "onMiss": "skip",
+                        "rightTime": "updatedAt", "ttlMs": 5000, "leftFields": ["order_id"], "rightFields": ["name"]
+                    }},
+                    {"id": "output", "operator": {"id": "flowra.append-sink", "version": 1}}
+                ],
+                "edges": [
+                    {"from": "orders", "to": "join"},
+                    {"from": "regions", "to": "join"},
+                    {"from": "join", "to": "output"}
+                ]
+            }),
+        ),
+        (
+            json!({"taskId":"as-upsert-form","sql":"SELECT o.*, c.* FROM orders o JOIN regions c AS UPSERT ON o.region = c.id"}),
+            json!({
+                "taskId": "as-upsert-form",
+                "nodes": [
+                    {"id": "orders", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "append"}},
+                    {"id": "regions", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "upsert", "key": ["id"]}},
+                    {"id": "join", "operator": {"id": "flowra.lookup-join", "version": 1}, "config": {
+                        "leftInput": "orders", "rightInput": "regions", "leftKey": ["region"], "rightKey": ["id"], "onMiss": "skip"
+                    }},
+                    {"id": "output", "operator": {"id": "flowra.append-sink", "version": 1}}
+                ],
+                "edges": [
+                    {"from": "orders", "to": "join"},
+                    {"from": "regions", "to": "join"},
+                    {"from": "join", "to": "output"}
+                ]
+            }),
+        ),
+    ];
+    for (sql, graph) in variants {
+        assert_eq!(compile(&sql).unwrap(), compile(&graph).unwrap(), "{sql}");
+    }
+}
+
+#[test]
+fn sql_join_errors_are_explicit_and_never_panic() {
+    let error = |sql: &str| compile(&json!({"taskId": "bad-sql", "sql": sql})).unwrap_err();
+    let cases: Vec<(&str, &str, &str)> = vec![
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.order_id = s.order_id",
+            "unsupported_sql",
+            "BETWEEN",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.region = s.region AND s.ts BETWEEN o.ts - 60000 AND o.ts + 30000",
+            "invalid_config",
+            "symmetric",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.region = s.region AND s.ts BETWEEN o.ts + 60000 AND o.ts - 60000",
+            "invalid_config",
+            "symmetric",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.region = s.region AND s.ts BETWEEN o.ts - 60000 AND o.ts + -60000",
+            "unsupported_sql",
+            "expected interval offset",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.region = s.region AND s.ts BETWEEN o.ts - 86400001 AND o.ts + 86400001",
+            "invalid_config",
+            "interval bound must be between 0 and 86400000",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.region = s.region AND s.ts BETWEEN o.ts - 10 AND o.ts + 10 ALLOWED LATENESS 86400001",
+            "invalid_config",
+            "allowedLatenessMs must be between 0 and 86400000",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.region = s.region AND s.ts BETWEEN o.ts - 10 AND o.ts + 10 ALLOWED LATENESS -1",
+            "unsupported_sql",
+            "expected allowed lateness in milliseconds",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON s.ts BETWEEN o.ts - 10 AND o.ts + 10",
+            "unsupported_sql",
+            "at least one equality key",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.order_id = o.region AND s.ts BETWEEN o.ts - 10 AND o.ts + 10",
+            "invalid_config",
+            "join equality must compare a column from the left table with a column from the right table",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 10 AND o.ts + 10 AND s.ts BETWEEN o.ts - 5 AND o.ts + 5",
+            "invalid_config",
+            "only one BETWEEN interval condition is allowed",
+        ),
+        (
+            "SELECT o.* FROM orders o JOIN shipments s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 10 AND o.ts + 10",
+            "unsupported_sql",
+            "interval join supports only SELECT *",
+        ),
+        (
+            "SELECT * FROM orders o JOIN regions c AS LOOKUP ON o.region = c.id TTL 0 TIME updatedAt",
+            "invalid_config",
+            "ttlMs must be between 1 and 86400000",
+        ),
+        (
+            "SELECT * FROM orders o JOIN regions c AS LOOKUP ON o.region = c.id TTL 86400001 TIME updatedAt",
+            "invalid_config",
+            "ttlMs must be between 1 and 86400000",
+        ),
+        (
+            "SELECT * FROM orders o JOIN regions c AS LOOKUP ON o.region = c.id TTL 1000",
+            "unsupported_sql",
+            "expected keyword time",
+        ),
+        (
+            "SELECT * FROM orders o JOIN regions c AS LOOKUP ON c.id = c.id",
+            "invalid_config",
+            "join equality must compare a column from the left table with a column from the right table",
+        ),
+        (
+            "SELECT o.*, x.name FROM orders o JOIN regions c AS LOOKUP ON o.region = c.id",
+            "unsupported_sql",
+            "unknown table qualifier 'x'",
+        ),
+        (
+            "SELECT o.* FROM orders o JOIN regions c AS LOOKUP ON o.region = c.id",
+            "unsupported_sql",
+            "at least one column from the lookup table",
+        ),
+        (
+            "SELECT name FROM orders o JOIN regions c AS LOOKUP ON o.region = c.id",
+            "unsupported_sql",
+            "SELECT list must be",
+        ),
+        (
+            "SELECT * FROM join o JOIN shipments s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 1 AND o.ts + 1",
+            "invalid_config",
+            "collides with a lowered node id",
+        ),
+        (
+            "SELECT * FROM orders o JOIN orders s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 1 AND o.ts + 1",
+            "invalid_config",
+            "must be different",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments o ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 1 AND o.ts + 1",
+            "invalid_config",
+            "aliases must differ",
+        ),
+        (
+            "SELECT * FROM orders o JOIN regions c ON o.region = c.id",
+            "unsupported_sql",
+            "BETWEEN",
+        ),
+        (
+            "SELECT g, SUM(v) FROM t",
+            "unsupported_sql",
+            "expected keyword group",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 10 AND o.ts + 10; SELECT 1",
+            "unsupported_sql",
+            "unexpected ';'",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 10 AND o.ts + 10 -- comment",
+            "unsupported_sql",
+            "unexpected '-'",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 10 AND o.ts + 10; -- 中文",
+            "unsupported_sql",
+            "",
+        ),
+        (
+            "SELECT * FROM orders o JOIN shipments s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 10 AND o.ts + 10 ALLOWED LATENESS 10 EXTRA",
+            "unsupported_sql",
+            "ALLOWED LATENESS must be the last clause",
+        ),
+        (
+            "SELECT * FROM orders o LEFT JOIN shipments s ON o.order_id = s.order_id AND s.ts BETWEEN o.ts - 10 AND o.ts + 10",
+            "unsupported_sql",
+            "LEFT JOIN is supported only for LOOKUP joins",
+        ),
+    ];
+    for (sql, code, needle) in cases {
+        let error = error(sql);
+        assert_eq!(error.code, code, "{sql}: {error:?}");
+        assert_eq!(error.path, "/sql", "{sql}: {error:?}");
+        assert!(
+            error.message.contains(needle),
+            "{sql}: message {:?} should contain {needle:?}",
+            error.message
+        );
+    }
+
+    // `sqlKey` cannot be combined with JOIN statements.
+    let error = compile(&json!({
+        "taskId": "bad-sql",
+        "sqlKey": "id",
+        "sql": "SELECT * FROM orders o JOIN LOOKUP regions c ON o.region = c.id"
+    }))
+    .unwrap_err();
+    assert_eq!(error.code, "unsupported_change_mode");
+    assert_eq!(error.path, "/sqlKey");
+    assert!(error.message.contains("JOIN"));
+
+    // A malformed sqlKey is rejected at its own pointer.
+    let error = compile(&json!({
+        "taskId": "bad-sql",
+        "sqlKey": "not a column",
+        "sql": "SELECT region, SUM(amount) FROM orders GROUP BY region"
+    }))
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_config");
+    assert_eq!(error.path, "/sqlKey");
+}
+
+#[test]
+fn sql_retract_lookup_join_matches_graph_across_retractions_and_ttl() {
+    let sql = json!({
+        "taskId": "orders-regions-retract-sql",
+        "sql": "SELECT o.order_id, c.name FROM orders o JOIN LOOKUP RETRACT regions c ON o.region = c.id TTL 5000 TIME updatedAt"
+    });
+    let graph = json!({
+        "taskId": "orders-regions-retract-sql",
+        "nodes": [
+            {"id": "orders", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "append"}},
+            {"id": "regions", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "retract", "key": ["id"]}},
+            {"id": "join", "operator": {"id": "flowra.lookup-join", "version": 1}, "config": {
+                "leftInput": "orders",
+                "rightInput": "regions",
+                "leftKey": ["region"],
+                "rightKey": ["id"],
+                "onMiss": "skip",
+                "rightTime": "updatedAt",
+                "ttlMs": 5000,
+                "leftFields": ["order_id"],
+                "rightFields": ["name"]
+            }},
+            {"id": "output", "operator": {"id": "flowra.append-sink", "version": 1}}
+        ],
+        "edges": [
+            {"from": "orders", "to": "join"},
+            {"from": "regions", "to": "join"},
+            {"from": "join", "to": "output"}
+        ]
+    });
+    let sql_plan = compile(&sql).unwrap();
+    let graph_plan = compile(&graph).unwrap();
+    assert_eq!(sql_plan, graph_plan);
+    let mut sql_runner = ReferenceRunner::new(&sql_plan).unwrap();
+    let mut graph_runner = ReferenceRunner::new(&graph_plan).unwrap();
+
+    let east = json!({"id": "east", "name": "East", "updatedAt": 1000});
+    let east2 = json!({"id": "east", "name": "East-2", "updatedAt": 2000});
+    let west = json!({"id": "west", "name": "West", "updatedAt": 1000});
+    let west2 = json!({"id": "west-2", "name": "West moved", "updatedAt": 3000});
+    for record in [
+        change(None, Some(east.clone())),
+        change(None, Some(west.clone())),
+        change(Some(east.clone()), Some(east2.clone())),
+    ] {
+        feed_both(&mut sql_runner, &mut graph_runner, "regions", &record);
+    }
+    let order = |id: i64, region: &str| json!({"order_id": id, "region": region});
+    for record in [order(1, "east"), order(2, "north")] {
+        feed_both(&mut sql_runner, &mut graph_runner, "orders", &record);
+    }
+    assert_eq!(
+        sql_runner.outputs()["output"],
+        vec![json!({"main": {"order_id": 1}, "lookup": {"name": "East-2"}})]
+    );
+    // Retract delete: later main rows miss and the old output is unchanged.
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "regions",
+        &change(Some(east2), None),
+    );
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "orders",
+        &order(3, "east"),
+    );
+    // Retract key change: old key misses, new key hits.
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "regions",
+        &change(Some(west), Some(west2)),
+    );
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "orders",
+        &order(4, "west-2"),
+    );
+    // west-2 expires at 3000 + 5000 = 8000; still live at 8000, gone at 8001.
+    watermark_both(&mut sql_runner, &mut graph_runner, 8000);
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "orders",
+        &order(5, "west-2"),
+    );
+    watermark_both(&mut sql_runner, &mut graph_runner, 8001);
+    feed_both(
+        &mut sql_runner,
+        &mut graph_runner,
+        "orders",
+        &order(6, "west-2"),
+    );
+    assert_eq!(
+        sql_runner.outputs()["output"],
+        vec![
+            json!({"main": {"order_id": 1}, "lookup": {"name": "East-2"}}),
+            json!({"main": {"order_id": 4}, "lookup": {"name": "West moved"}}),
+            json!({"main": {"order_id": 5}, "lookup": {"name": "West moved"}}),
+        ]
+    );
+    assert_eq!(sql_runner.outputs(), graph_runner.outputs());
+    assert_eq!(sql_runner.state_digest(), graph_runner.state_digest());
+    assert!(
+        operator_list(
+            &sql_runner.state_snapshot(),
+            "orders-regions-retract-sql/join",
+            "entries"
+        )
+        .is_empty()
+    );
+}

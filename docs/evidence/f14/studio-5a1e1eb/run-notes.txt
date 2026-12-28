@@ -1,0 +1,8 @@
+studio-5a1e1eb run notes (captured 2026-12-28)
+- Worktree: D:\flowra-f14base (git worktree at 5a1e1eb, detached)
+- Binaries: cargo build --locked -p flowra --bins --examples with CARGO_TARGET_DIR=D:\flowra\target (debug profile)
+- Example plugins: python scripts/build_example_plugins.py in the worktree (normalize/normalize-v2/synthetic-source)
+- Runner: node studio-e2e/run.mjs (from the 5a1e1eb worktree), F06_EVIDENCE_DIR=docs/evidence/f14/studio-5a1e1eb
+- Result: exit code 0; result.json {ok:true, screenshots:16}
+- Binaries used hashes: binaries.sha256 in this directory
+- Note: this run covers the 5a1e1eb F06a baseline pages only, not the F15-F20 worktree additions.

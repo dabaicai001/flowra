@@ -1,0 +1,23 @@
+   Compiling flowra v0.1.0-dev (D:\flowra\crates\flowra)
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra-5ace1ae116c0ef62.lib 和对象 D:\flowra\target\debug\deps\flowra-5ace1ae116c0ef62.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.70s
+     Running unittests src\lib.rs (target\debug\deps\flowra-5ace1ae116c0ef62.exe)
+
+running 11 tests
+test plan::rescale::tests::invalid_target_sharding_is_rejected_before_sources_are_read ... ok
+test plan::rescale::tests::inconsistent_source_watermarks_are_rejected ... ok
+test plan::rescale::tests::non_empty_operator_lists_are_rejected_as_unscalable ... ok
+test plan::rescale::tests::duplicate_keyed_entries_and_timers_across_sources_are_rejected ... ok
+test plan::rescale::tests::source_scope_inconsistencies_are_rejected ... ok
+test plan::rescale::tests::invalid_source_snapshots_are_rejected_instead_of_repaired ... ok
+test plan::rescale::tests::timers_follow_target_owners_and_keep_their_firing_order ... ok
+test plan::rescale::tests::tumbling_window_state_and_timers_emit_identical_outputs_after_rescale ... ok
+test plan::rescale::tests::reference_runner_window_outputs_match_after_scoped_rescale ... ok
+test plan::rescale::tests::unscoped_source_scales_to_target_units_and_legacy_shards_merge ... ok
+test plan::rescale::tests::keyed_state_is_repartitioned_without_loss_or_misplacement ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.03s
