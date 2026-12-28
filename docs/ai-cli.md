@@ -1,5 +1,11 @@
 # AI 对 Flowra 全部功能的查看与操作
 
+单表和多表 `syncs.save` 的 `pollIntervalMs` 接受 50–60000 的整数，单位为毫秒。新建省略取 50，修改草稿省略保留原值。越界返回 `invalid_poll_interval`，位置为 `/pollIntervalMs`。可用 `resources get sync` 复核任务保存值与 `progress.source.nextPollAtMs`。该间隔只影响增量轮询。
+
+[P11b](p12b.md) 启用共享审计策略时，`process.observe` 的 Prometheus 输出增加 `flowra_audit_` 指标。归档沿用 `events list` 和事件详情原权限与游标。预留失败阻止操作，容量用尽返回 `audit_capacity_exhausted`，查目标准入前先核对事件和原请求结果。
+
+[P11](p11.md) 新增 viewer 可用的 `flowra invoke process.observe`。输入 `{"syncIds":["orders.t0"]}`，节点采集可传 `{}`。输出 `live`、`ready`、`nodeId`、`sampledAtMs`、`prometheus` 和 `traces`。按 `nodeId`、`syncId`、`revision`、`runId`、`jobId` 和 `checkpointId` 回查，不缓存确认令牌。采样写审计，不留操作结果副本。同步详情 `progress.lag` 增加源时间、确认耗时、位点差和时钟异常。当前清单覆盖 15 类资源、35 个操作、69 个可读项与 47 条动作映射。
+
 [P10](p10.md) 通过 `resources get sync ID` 读取 `lifecycle`、`members[].lifecycle`、`retirement`、`scopeDigest`。`resources get snapshot DIGEST` 返回共享快照引用计数和 `capacity`。排空后向 `syncs.stop`、`syncs.delete` 或 `syncs.takeover` 传 `syncId` 与最新 `scopeDigest`，先 `--dry-run` 核对 `affected`，再以同一输入 `--confirm TOKEN`。响应丢失时按原请求 ID 重试，修订冲突须重新预览。接管保留原写者身份，另行调用 `syncs.resume` 恢复。见[自动化核对](../scripts/test_p10_cluster.py)。
 
 ## P07–P09 覆盖清单

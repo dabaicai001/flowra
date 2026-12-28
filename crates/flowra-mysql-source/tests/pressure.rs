@@ -407,7 +407,12 @@ async fn exercise(seconds: u64) {
     assert!(gap < Duration::from_secs(5));
     assert!(fault && phases[3].held_us > 0 && phases[3].max_backlog > 0);
     let recovered = caught_up.expect("did not catch up");
-    assert!(recovered < Duration::from_secs(window.min(60)));
+    assert!(
+        recovered < Duration::from_secs(window.min(60)),
+        "catch-up took {recovered:?}, limit {}s, phase backlogs {:?}",
+        window.min(60),
+        phases.each_ref().map(|phase| phase.max_backlog)
+    );
     let final_pos = get_position(&mut writer).await.unwrap();
     assert_eq!(
         (previous.file, previous.offset),

@@ -22,6 +22,7 @@ struct Slot {
     amount: UnitResources,
     ticks: Arc<AtomicU64>,
     task: Option<JoinHandle<()>>,
+    completion_notified: bool,
     channel: Option<Channel>,
     source: Option<tokio::sync::oneshot::Receiver<Result<Value, PluginError>>>,
 }
@@ -70,6 +71,26 @@ impl Executor {
 
     pub fn renew(&self, expires: Instant) {
         self.deadline.send_replace(expires);
+    }
+
+    /// Wake the control loop once per completed plugin allocation. Joining
+    /// never consumes the result or frees the slot. InspectPlugin/Cancel
+    /// still own those transitions, in the Coordinator's order.
+    pub(crate) async fn plugin_finished(&mut self) {
+        std::future::poll_fn(|cx| {
+            for slot in self.slots.values_mut() {
+                if slot.source.is_some()
+                    && !slot.completion_notified
+                    && let Some(task) = slot.task.as_mut()
+                    && std::pin::Pin::new(task).poll(cx).is_ready()
+                {
+                    slot.completion_notified = true;
+                    return std::task::Poll::Ready(());
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await
     }
 
     fn release(&mut self, id: &Allocation) {
@@ -213,6 +234,7 @@ impl Executor {
                 amount,
                 ticks: Arc::default(),
                 task: None,
+                completion_notified: false,
                 channel: None,
                 source: None,
             },
@@ -397,6 +419,51 @@ mod tests {
             cpu_millis,
             memory_mib,
         }
+    }
+
+    #[test]
+    fn plugin_notification_is_once_and_keeps_result_until_inspection() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut capacity = resources(1, 2000, 2048);
+            capacity.capabilities = vec![PLUGIN.into()];
+            let mut worker = Executor::new(capacity, None, None);
+            let id = Allocation {
+                run_id: "r".into(),
+                unit: 0,
+                generation: 1,
+            };
+            assert_eq!(
+                worker.reserve(&id, PLUGIN.into(), UnitResources::default()),
+                Outcome::Reserved
+            );
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let slot = worker.slots.get_mut(&id).unwrap();
+            slot.source = Some(rx);
+            slot.task = Some(tokio::spawn(async move {
+                tx.send(Ok(json!({"rows":1}))).unwrap();
+            }));
+            tokio::time::timeout(Duration::from_secs(1), worker.plugin_finished())
+                .await
+                .unwrap();
+            assert_eq!(worker.health()["free"]["slots"], 0);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(5), worker.plugin_finished())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                worker.inspect_plugin(&id),
+                Outcome::Completed {
+                    result: json!({"rows":1})
+                }
+            );
+            assert_eq!(worker.inspect_plugin(&id), Outcome::Failed);
+            assert_eq!(worker.health()["free"]["slots"], 1);
+        });
     }
 
     #[test]

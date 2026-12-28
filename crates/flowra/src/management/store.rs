@@ -9,9 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const APPLICATION_ID: i64 = 1_179_406_170;
+mod audit;
+pub(super) use audit::archive_events;
 
 pub(crate) struct Store {
     backend: Backend,
+    reserved_event: Option<u64>,
     checkpoints: Option<CheckpointCoordinator>,
 }
 
@@ -135,6 +138,7 @@ impl Store {
         };
         Ok(Self {
             backend: Backend::Shared(shared),
+            reserved_event: None,
             checkpoints,
         })
     }
@@ -341,6 +345,7 @@ impl Store {
         };
         Ok(Self {
             backend: Backend::Local(db),
+            reserved_event: None,
             checkpoints,
         })
     }
@@ -634,27 +639,32 @@ impl Store {
 
     pub fn record_event(&mut self, event: &EventRecord) -> Result<u64, &'static str> {
         if let Backend::Shared(shared) = &self.backend {
+            if let Some(seq) = self.reserved_event.take() {
+                let mut write = Self::record_write(
+                    EVENT,
+                    format!("{seq:020}"),
+                    audit::value(seq, event),
+                    seq as i64,
+                );
+                write.expected = ExpectedRevision::Revision(1);
+                shared
+                    .mutate_records(&[RecordMutation::Write(write)])
+                    .map_err(|_| "audit_result_unconfirmed")?;
+                return Ok(seq);
+            }
             for _ in 0..32 {
                 let counter = shared
                     .get_record(META, "event_seq")
                     .map_err(|_| "cannot read event sequence")?;
-                let current = counter
-                    .as_ref()
-                    .and_then(|record| record.value.as_u64())
-                    .unwrap_or(0);
-                let next = current.checked_add(1).ok_or("event sequence exhausted")?;
-                let value = serde_json::json!({
-                    "seq": next,
-                    "timestampMs": event.timestamp_ms,
-                    "identity": event.identity,
-                    "operation": event.operation,
-                    "requestId": event.request_id,
-                    "resourceType": event.resource_type,
-                    "resourceId": event.resource_id,
-                    "outcome": event.outcome,
-                    "detail": event.detail,
-                    "dryRun": event.dry_run,
-                });
+                let current = audit::sequence(counter.as_ref())?;
+                if shared.audit.is_some_and(|p| current >= p.max_events) {
+                    return Err("audit_capacity_exhausted");
+                }
+                let next = current
+                    .checked_add(1)
+                    .filter(|n| *n <= i64::MAX as u64)
+                    .ok_or("event sequence exhausted")?;
+                let value = audit::value(next, event);
                 let writes = vec![
                     RecordMutation::Write(RecordWrite {
                         scope: META.into(),
@@ -666,12 +676,13 @@ impl Store {
                         sort_key: 0,
                         value: Value::from(next),
                     }),
-                    RecordMutation::Write(Self::record_write(
-                        EVENT,
-                        format!("{next:020}"),
+                    RecordMutation::Write(RecordWrite {
+                        scope: EVENT.into(),
+                        key: format!("{next:020}"),
+                        expected: ExpectedRevision::Missing,
+                        sort_key: next as i64,
                         value,
-                        next as i64,
-                    )),
+                    }),
                 ];
                 match shared.mutate_records(&writes) {
                     Ok(_) => return Ok(next),
@@ -705,10 +716,7 @@ impl Store {
 
     pub fn get_event(&self, seq: u64) -> Result<Option<Value>, &'static str> {
         if let Backend::Shared(shared) = &self.backend {
-            return shared
-                .get_record(EVENT, &format!("{seq:020}"))
-                .map(|record| record.map(|record| record.value))
-                .map_err(|_| "cannot read events");
+            return audit::event(shared, seq);
         }
         let db = self.local()?;
         let mut statement = db
@@ -737,21 +745,38 @@ impl Store {
         limit: usize,
     ) -> Result<(Vec<Value>, bool), &'static str> {
         if let Backend::Shared(shared) = &self.backend {
-            let records = list_all(shared, EVENT, "")?;
-            let mut items: Vec<Value> = records
-                .into_iter()
-                .map(|record| record.value)
-                .filter(|value| {
-                    value["seq"].as_u64().is_some_and(|seq| seq > after_seq)
-                        && identity.is_none_or(|v| value["identity"] == v)
+            let mut items = Vec::new();
+            let high = self
+                .reserved_event
+                .map(|seq| seq - 1)
+                .map_or_else(|| audit::head(shared), Ok)?;
+            let mut cursor = after_seq;
+            while cursor < high {
+                let page = audit::page(shared, cursor + 1)?;
+                for value in page {
+                    let seq = value["seq"].as_u64().ok_or("audit_gap")?;
+                    if seq <= cursor || seq > high {
+                        continue;
+                    }
+                    if seq != cursor + 1 {
+                        return Err("audit_gap");
+                    }
+                    cursor = seq;
+                    if identity.is_none_or(|v| value["identity"] == v)
                         && operation.is_none_or(|v| value["operation"] == v)
                         && outcome.is_none_or(|v| value["outcome"] == v)
-                })
-                .take(limit + 1)
-                .collect();
-            let has_more = items.len() > limit;
-            items.truncate(limit);
-            return Ok((items, has_more));
+                    {
+                        if items.len() == limit {
+                            return Ok((items, true));
+                        }
+                        items.push(value);
+                    }
+                }
+                if cursor < high && cursor % 100 != 99 {
+                    return Err("audit_gap");
+                }
+            }
+            return Ok((items, false));
         }
         let db = self.local()?;
         let mut statement = db
@@ -1414,15 +1439,17 @@ impl Store {
                 .map_err(|_| "sync_store_error");
         }
         let db = self.local()?;
-        let text: Option<String> = db
-            .query_row("SELECT record FROM sync_tasks WHERE id=?1", [id], |row| {
-                row.get(0)
-            })
+        let row: Option<(String, u64)> = db
+            .query_row(
+                "SELECT record, revision FROM sync_tasks WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()
             .map_err(|_| "sync_store_error")?;
-        text.map(|text| {
+        row.map(|(text, revision)| {
             serde_json::from_str(&text)
-                .map(|v| (v, None))
+                .map(|v| (v, Some(revision)))
                 .map_err(|_| "sync_store_corrupt")
         })
         .transpose()
@@ -1451,17 +1478,19 @@ impl Store {
         }
         let db = self.local()?;
         let mut statement = db
-            .prepare("SELECT record FROM sync_tasks ORDER BY updated_at_ms DESC, id")
+            .prepare("SELECT record, revision FROM sync_tasks ORDER BY updated_at_ms DESC, id")
             .map_err(|_| "sync_store_error")?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+            })
             .map_err(|_| "sync_store_error")?;
         let mut records = Vec::new();
         for row in rows {
-            let text = row.map_err(|_| "sync_store_error")?;
+            let (text, revision) = row.map_err(|_| "sync_store_error")?;
             records.push((
                 serde_json::from_str(&text).map_err(|_| "sync_store_corrupt")?,
-                None,
+                Some(revision),
             ));
         }
         Ok(records)
@@ -1503,11 +1532,15 @@ impl Store {
             .local()?
             .unchecked_transaction()
             .map_err(|_| "sync_store_error")?;
-        for (record, revision) in records {
-            self.save_sync_record(record, *revision, None)?;
+        let mut parent = None;
+        for (index, (record, revision)) in records.iter().enumerate() {
+            let saved = self.save_sync_record(record, *revision, None)?;
+            if index == 0 {
+                parent = saved;
+            }
         }
         transaction.commit().map_err(|_| "sync_store_error")?;
-        Ok(None)
+        Ok(parent)
     }
 
     pub fn save_sync_record(
@@ -1543,24 +1576,32 @@ impl Store {
         }
         let db = self.local()?;
         let text = serde_json::to_string(record).map_err(|_| "sync_encode_error")?;
-        db.execute(
-            "INSERT INTO sync_tasks(id, revision, status, updated_at_ms, record)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET
-                revision=excluded.revision,
-                status=excluded.status,
-                updated_at_ms=excluded.updated_at_ms,
-                record=excluded.record",
-            params![
-                record["id"].as_str().ok_or("sync_encode_error")?,
-                record["revision"].as_i64().unwrap_or(0),
-                record["status"].as_str().unwrap_or("draft"),
-                record["updatedAtMs"].as_i64().unwrap_or(0),
-                text
-            ],
-        )
+        // The JSON revision tracks configuration edits only. Use the existing
+        // SQL column as a write counter, seeded by the value on older rows.
+        let id = record["id"].as_str().ok_or("sync_encode_error")?;
+        let status = record["status"].as_str().unwrap_or("draft");
+        let updated = record["updatedAtMs"].as_i64().unwrap_or(0);
+        let next = revision
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("sync_store_error")?;
+        let changed = match revision {
+            Some(expected) => db.execute(
+                "UPDATE sync_tasks SET revision=?2, status=?3, updated_at_ms=?4, record=?5
+                 WHERE id=?1 AND revision=?6",
+                params![id, next, status, updated, text, expected],
+            ),
+            None => db.execute(
+                "INSERT INTO sync_tasks(id, revision, status, updated_at_ms, record)
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO NOTHING",
+                params![id, next, status, updated, text],
+            ),
+        }
         .map_err(|_| "sync_store_error")?;
-        Ok(None)
+        if changed == 0 {
+            return Err(SYNC_STALE_REVISION);
+        }
+        Ok(Some(next))
     }
 }
 
@@ -1696,12 +1737,37 @@ mod tests {
     }
 
     #[test]
+    fn local_sync_upgrade_uses_legacy_revision_without_changing_the_draft() {
+        let db = store();
+        let value = json!({"id":"orders","revision":7,"pollIntervalMs":500});
+        db.local()
+            .unwrap()
+            .execute(
+                "INSERT INTO sync_tasks VALUES ('orders', 7, 'draft', 11, ?1)",
+                [value.to_string()],
+            )
+            .unwrap();
+        let (draft, version) = db.sync_record("orders").unwrap().unwrap();
+        assert_eq!(version, Some(7));
+        assert_eq!(db.save_sync_record(&draft, version, None), Ok(Some(8)));
+        assert_eq!(
+            db.save_sync_record(&draft, None, None),
+            Err(SYNC_STALE_REVISION)
+        );
+        assert_eq!(
+            db.save_sync_record(&draft, version, None),
+            Err(SYNC_STALE_REVISION)
+        );
+        assert_eq!(db.sync_records().unwrap(), vec![(value, Some(8))]);
+    }
+
+    #[test]
     fn interrupted_group_write_rolls_back_the_whole_catalog() {
         let db = store();
         let parent = json!({"id":"g","groupTables":["*"]});
-        db.save_sync_record(&parent, None, None).unwrap();
+        let revision = db.save_sync_record(&parent, None, None).unwrap();
         let writes = [
-            (json!({"id":"g","groupTables":["a","b"]}), None),
+            (json!({"id":"g","groupTables":["a","b"]}), revision),
             (json!({"id":"g.t0","table":"a"}), None),
             (json!({"table":"b"}), None),
         ];

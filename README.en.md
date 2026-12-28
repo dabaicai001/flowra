@@ -1,5 +1,15 @@
 # Flowra
 
+New managed MySQL syncs wait **50 ms** by default before the next incremental poll. Existing jobs retain their settings. Set `pollIntervalMs` to 50–60000 ms via [`syncs.save`](docs/ai-cli.md). Scheduling, reads and commits add to the observed latency.
+
+The [P-series self-review](docs/p01b-50.md) remains blocked. F14 is paused and no release is authorized. Workers report free slots at registration and send plugin results sooner. Stale drain requests can no longer pause resumed group members. The [drill report](docs/p12b.md) covers backup restoration and database failover.
+
+[P12b retest](docs/p12b.md) uses Rust MySQL source 1.3.1 with sink 1.3.0. The source bounds reopens after early EOF and rechecks server identity and the original log range. A verified gap still stops synchronization.
+
+[P11b and P12b](docs/p12b.md) add shared audit archives and capacity alerts. Rust MySQL source and sink 1.3.0 support compressed log shards as a pair. Published jobs retain their pinned plugins. Concurrent recovery and matched performance checks remain open. F14 stays on hold.
+
+[P11](docs/p11.md) adds the read-only `process.observe` API, Prometheus rules, separate latency measurements in Studio and an isolated restore drill. Rust MySQL source 1.2.1 reports log distance and source commit time. The sink stays at 1.2.0. Published jobs retain their pinned versions. Three restored data volumes reconciled across 12,000 rows in 55.24 seconds. [P12](docs/p12.md) adds evidence replay and independent admission checks. Catch-up and management connectivity failures under contention remain open. F14 stays paused. The 72-hour product run belongs to F24. No release is authorized.
+
 [P10](docs/p10.md) adds staging quotas, capacity warnings, idle deduplication and deferred collection to managed Rust MySQL 1.2.0 syncs. Studio can drain and stop a sync, move it to the recycle bin and reclaim its original identity. Published jobs keep their pinned versions. In a 600-second Docker simulation with three Coordinators and four Workers, all 600 updates matched in order across two leader crashes. P11, P12 and F24 still have open gates. F14 remains paused and no release is authorized.
 
 **[P07](docs/p07.md) passed the [Docker multi-host simulation](docs/p07-docker.md)**. Studio supports multi-table groups, database discovery, automatic admission of new tables, dynamic scheduling, distributed primary-key range snapshots and bounded Worker transfers. The Rust 1.1.0 connectors commit each table independently. Across three steady-state trials, four Workers delivered 4.052 times the median throughput of one Worker. [P08](docs/p08.md) adds an end-to-end management connection deadline, queue backpressure and mixed-load validation. [P09](docs/p09.md) adds PostgreSQL leader leases, transactional fencing and authenticated Worker failover across Coordinator endpoints. Candidates validate local credentials before election. MySQL source 1.1.1 handles early end-of-stream at verified transaction boundaries. Existing jobs keep their pinned artifacts. P09–P12 still have open gates. F14 is paused and no release is authorized.

@@ -404,7 +404,8 @@ impl Connector {
                     && batch.chunks.is_empty()
                     && batch.ddl.is_empty()
                 {
-                    let result = json!({"snapshot":{"idle":true,"parent":parent.handle,"snapshotId":snapshot_id,"position":position,"table":table,"changes":0,"transactions":0,"ddlEvents":0}});
+                    let result = json!({"snapshot":{"idle":true,"parent":parent.handle,"snapshotId":snapshot_id,"position":position,"table":table,"changes":0,"transactions":0,"ddlEvents":0,
+                        "sourceObservation":{"windowBytes":batch.window_bytes,"remainingBytes":batch.remaining_bytes}}});
                     return Ok(SnapshotResult {
                         handle: parent,
                         result,
@@ -437,7 +438,12 @@ impl Connector {
                         ddl: batch.ddl,
                     })
                     .await?;
-                let result = snapshot_result(&handle, false);
+                let mut result = snapshot_result(&handle, false);
+                result["snapshot"]["sourceObservation"] = json!({
+                    "lastCommitUs":batch.source_commit_us,
+                    "windowBytes":batch.window_bytes,
+                    "remainingBytes":batch.remaining_bytes,
+                });
                 Ok(SnapshotResult { handle, result })
             }
         }

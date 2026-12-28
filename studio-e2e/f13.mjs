@@ -137,6 +137,9 @@ try {
   await field("sync-calibrate-confirm").click();
   await field("sync-calibration-panel").waitFor({ state: "hidden", timeout: 15000 });
   await waitText("sync-generation", "2");
+  // Check the event while it is still in the eight most recent entries.
+  // The following incremental batches can evict it before we reach idle.
+  assert.match(await field("sync-history").textContent(), /calibration_started/);
   await waitText("sync-status", "运行中");
   await page.waitForFunction(
     (previous) => Number(document.querySelector('[data-testid="sync-applied-seq"]')?.textContent || "0") > previous,
@@ -144,7 +147,6 @@ try {
     { timeout: 40000 },
   );
   await waitText("sync-lag-state", "空闲（没有新事件）");
-  assert.match(await field("sync-history").textContent(), /calibration_started/);
   assert.match(await field("sync-diagnostics").innerText(), /同步/);
   // Routine polling must patch values in place instead of rebuilding the view
   // (rebuilding replays the enter animation and looks like a flicker).

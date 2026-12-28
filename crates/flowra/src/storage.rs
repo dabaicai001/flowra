@@ -85,6 +85,14 @@ pub(crate) enum ObjectsSettings {
     },
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuditPolicy {
+    pub hot_events: u64,
+    pub max_events: u64,
+    pub dry_run: bool,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
@@ -101,6 +109,8 @@ pub(crate) struct Settings {
     pub sync_checkpoint_history: u64,
     #[serde(default)]
     pub lifecycle: flowra_store::lifecycle::Policy,
+    #[serde(default)]
+    pub audit: Option<AuditPolicy>,
     /// Explicitly advance an older shared metadata schema to the version
     /// compiled into this runtime. Never downgrades a newer schema.
     #[serde(default)]
@@ -158,6 +168,13 @@ impl Settings {
     pub fn validate(&self, base: &Path, mode: Mode) -> Result<(), String> {
         bounded_relative(&self.vault, "vault")?;
         self.lifecycle.validate().map_err(store_error)?;
+        if let Some(policy) = self.audit
+            && (policy.hot_events < 100
+                || policy.max_events > i64::MAX as u64
+                || policy.max_events.saturating_sub(policy.hot_events) < 100)
+        {
+            return Err("invalid storage.audit event retention or capacity".into());
+        }
         if !(2..=16).contains(&self.sync_checkpoint_history) {
             return Err("storage.sync_checkpoint_history must be in 2..=16".into());
         }
@@ -263,6 +280,7 @@ impl Settings {
 }
 
 pub(crate) struct SharedBackend {
+    pub audit: Option<AuditPolicy>,
     pub lifecycle: flowra_store::lifecycle::Policy,
     raw: Option<S3ObjectStore>,
     pub leadership: Option<crate::leadership::Leader>,
@@ -538,6 +556,7 @@ impl SharedBackend {
         Ok(Self {
             leadership,
             raw: Some(raw_store),
+            audit: settings.audit,
             lifecycle: settings.lifecycle,
             sync_checkpoint_history: settings.sync_checkpoint_history,
             runtime,
@@ -566,6 +585,7 @@ impl SharedBackend {
         Ok(Self {
             leadership: None,
             raw: None,
+            audit: None,
             lifecycle: Default::default(),
             sync_checkpoint_history: default_sync_history(),
             runtime,
@@ -747,6 +767,24 @@ impl SharedBackend {
             .map_err(store_error)
     }
 
+    // An archive must be readable from authoritative storage before its
+    // hot rows can be retired, even when a local read cache is available.
+    pub fn audit_object(&self, digest: &str, upload: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        let target: &dyn ObjectStore = match &self.raw {
+            Some(raw) => raw,
+            None => self.objects.as_ref(),
+        };
+        self.blocking(|rt| {
+            rt.block_on(async {
+                if let Some(data) = upload {
+                    target.put(ObjectKind::Checkpoint, data).await?;
+                }
+                target.get(ObjectKind::Checkpoint, digest).await
+            })
+        })
+        .map_err(store_error)
+    }
+
     pub fn get_object(&self, kind: ObjectKind, digest: &str) -> Result<Option<Vec<u8>>, String> {
         match self.blocking(|runtime| runtime.block_on(self.objects.get(kind, digest))) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -795,6 +833,7 @@ mod tests {
             cache_max_bytes: DEFAULT_CACHE_BYTES,
             sync_checkpoint_history: default_sync_history(),
             lifecycle: Default::default(),
+            audit: None,
             migrate: false,
         }
     }

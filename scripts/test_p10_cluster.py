@@ -11,6 +11,25 @@ from test_p07_cluster import WORKERS, cli
 from test_p09_cluster import Failover
 
 
+def gap_reason(progress):
+    # Limit fixture diagnostics to reasons defined by the native connector.
+    error = progress.get("lastError") or {}
+    if error.get("code") == "binlog_gap":
+        message = (error.get("message") or "").removeprefix("binlog_gap: ")
+        if message in {"head_regressed", "catalog_name", "catalog_size", "catalog_suffix",
+                       "catalog_number", "catalog_sequence", "catalog_bounds", "file_missing",
+                       "synthetic_position", "event_position", "rotate_position", "range_incomplete",
+                       "dump_1236", "dump_1094"}:
+            return message
+        if message.startswith("early_eof "):
+            for kind in ("budget", "partial_tx", "wrong_range"):
+                if message.startswith("early_eof " + kind + " "):
+                    return "early_eof_" + kind
+            return "early_eof"
+        return "unknown"
+    return None
+
+
 class Lifecycle(Failover):
     def configure(self):
         super().configure()
@@ -64,8 +83,20 @@ class Lifecycle(Failover):
         self.wait("ha", lambda r: r["status"] == "failed")
         self.renew_workers(128)
         self.invoke("ha", "resume")
-        cli.wait_for(lambda: self.sql("target", "SELECT label FROM orders WHERE id=17") == "quota",
-                     30, "quota recovery")
+        try:
+            cli.wait_for(lambda: self.sql("target", "SELECT label FROM orders WHERE id=17") == "quota",
+                         30, "quota recovery")
+        except AssertionError:
+            for name in ("ha", "ha.t0"):
+                current = self.get(name)
+                p = current.get("progress") or {}
+                print(dict(quotaRecovery=name, status=current["status"],
+                           error=(p.get("lastError") or {}).get("code"),
+                           applied=(p.get("applied") or {}).get("seq"),
+                           pending=(p.get("checkpoint") or {}).get("pendingOutput"),
+                           gap=gap_reason(p), lifecycle=current.get("lifecycle"),
+                           exits={k: node.poll() for k, node in self.nodes.items()}))
+            raise
         self.compare(["orders"])
         return dict(code=err, previousSeq=before["applied"]["seq"], warning=True, differences=0)
 
@@ -143,6 +174,7 @@ class Lifecycle(Failover):
                                   updates=int(self.sql("target", "SELECT COUNT(*) FROM effects")))
                     samples.append(sample)
                     print(sample)
+                    self.observe_window(t, sample, r)
                 future.result(timeout=60)
             finally:
                 stop.set()
@@ -159,6 +191,9 @@ class Lifecycle(Failover):
         return dict(duration=round(elapsed,3), caughtUpSeconds=round(lag,3), switches=self.samples,
                     samples=samples, updates=len(labels), differences=0)
 
+    def observe_window(self, seconds, sample, record):
+        """Additional P12 checks run after each original P10 assertion."""
+
     def bench(self):
         windows = []
         for window, load in enumerate([1, 1, 1, 1, 10000]):
@@ -169,8 +204,30 @@ class Lifecycle(Failover):
                 t = time.monotonic()
                 label = f"w{window}_{n}"
                 self.sql("source", f"UPDATE orders SET label='{label}' WHERE id<={load}")
-                cli.wait_for(lambda: self.sql("target", "SELECT label FROM orders WHERE id=1") == label,
-                             30, "target update")
+                try:
+                    cli.wait_for(lambda: self.sql("target", "SELECT label FROM orders WHERE id=1") == label,
+                                 30, "target update")
+                except Exception:
+                    print(dict(failedWindow=window, sample=n, leader=self.leader,
+                               ioPressure=Path("/proc/pressure/io").read_text().splitlines(),
+                               processes={node: proc.poll() for node, proc in self.nodes.items()}))
+                    progress = self.get("ha.t0")["progress"]
+                    print(dict(step=progress["activeStep"], applied=progress["applied"]["seq"],
+                               pending=progress["checkpoint"]["pendingOutput"],
+                               gap=gap_reason(progress), error=(progress["lastError"] or {}).get("code")))
+                    # Only numeric offsets, file indices, counts and wait durations.
+                    # Never log SQL text, GTIDs, credentials or arbitrary error messages.
+                    pos = progress["source"]["position"] or {}
+                    logs = self.sql("source", "SHOW BINARY LOGS").splitlines()
+                    high = self.sql("source", "SHOW MASTER STATUS").split()
+                    print(dict(fileCount=len(logs), head=int(high[1]),
+                               confirmedOffset=pos.get("offset"),
+                               confirmedFileSizes=[int(line.split()[1]) for line in logs
+                                                   if line.split()[0] == pos.get("file")],
+                               targetHead=self.sql("target", "SELECT MAX(seq) FROM _flowra_sink_batches"),
+                               targetWaiters=self.sql("target", "SELECT COUNT(*) FROM information_schema.innodb_trx "
+                                                               "WHERE trx_state='LOCK WAIT'")))
+                    raise
                 latencies.append(round((time.monotonic() - t) * 1000, 2))
             elapsed = time.monotonic() - start
             end, peak = self.usage()
@@ -187,11 +244,13 @@ class Lifecycle(Failover):
         for node in self.coordinators[1:]:
             self.standby(node)
         self.setup_tables(["orders"], 12000)
-        self.prepare("ha", ["orders"], WORKERS, width=4, continuous=True)
+        self.prepare("ha", ["orders"], WORKERS, width=4, continuous=True, poll_ms=None)
+        poll_ms = self.get("ha.t0")["pollIntervalMs"]
+        assert poll_ms == 50
         self.invoke("ha", "start")
         self.wait("ha.t0", lambda r: r["progress"]["applied"]["seq"] > 0)
         self.compare(["orders"])
-        result = dict(windows=self.bench(), transfer=self.transfers(), plugins=self.plugins,
+        result = dict(pollMs=poll_ms, windows=self.bench(), transfer=self.transfers(), plugins=self.plugins,
                       topology=dict(coordinators=len(self.coordinators), workers=len(WORKERS),
                                     netNamespaces=len({os.stat(f"/proc/{self.nodes[n].pid}/ns/net").st_ino
                                                        for n in self.hosts})))

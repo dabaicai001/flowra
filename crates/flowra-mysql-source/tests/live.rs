@@ -425,6 +425,67 @@ async fn live_03_active_binlog_readers_preserve_every_commit() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires scripts/test_p04_mysql_source.py real services"]
+async fn live_03_large_update_during_poll_preserves_every_boundary() {
+    let source = connector().await;
+    let pool = writer_pool(&source);
+    let mut writer = pool.get_conn().await.unwrap();
+    fresh(
+        &mut writer,
+        "CREATE TABLE poll_large(id INT PRIMARY KEY, label INT NOT NULL) ENGINE=InnoDB",
+    )
+    .await;
+    let digits = "(SELECT 0 AS n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+    fresh(&mut writer,&format!("INSERT INTO poll_large SELECT a.n+10*b.n+100*c.n+1000*d.n,0 FROM {digits} a CROSS JOIN {digits} b CROSS JOIN {digits} c CROSS JOIN {digits} d")).await;
+    let limits = Limits {
+        binlog_batch_changes: 10000,
+        batch_bytes: 128 * 1024,
+        ..Default::default()
+    };
+    let mut parent = source
+        .snapshot("poll_large", "poll", Some("start"), &limits)
+        .await
+        .unwrap()
+        .handle;
+    for n in 1..=12 {
+        let sql = format!("UPDATE poll_large SET label={n}");
+        let ((), mut step) = tokio::join!(
+            fresh(&mut writer, &sql),
+            source.snapshot("poll_large", "poll", Some(&parent.handle), &limits)
+        );
+        let high = get_position(&mut writer).await.unwrap();
+        if step.as_ref().is_ok_and(|r| r.handle.changes == 0) {
+            step = source
+                .snapshot("poll_large", "poll", Some(&parent.handle), &limits)
+                .await;
+        }
+        let next = step
+            .unwrap_or_else(|err| {
+                panic!(
+                    "round {n}, low {}, high {}: {err:?}",
+                    parent.position.offset, high.offset
+                )
+            })
+            .handle;
+        assert_eq!(next.transactions.len(), 1);
+        assert_eq!(next.position.offset, high.offset);
+        assert_eq!(next.position.file, high.file);
+        assert_eq!(next.changes, 10000);
+        let rows = source.change_rows(&next).await.unwrap();
+        assert_eq!(rows.len(), 10000);
+        for (id, row) in rows.into_iter().enumerate() {
+            let before = row.before.unwrap();
+            let after = row.after.unwrap();
+            assert_eq!(before["id"], id);
+            assert_eq!(after["id"], id);
+            assert_eq!(before["label"], n - 1);
+            assert_eq!(after["label"], n);
+        }
+        parent = next;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn replay_until<F>(
     connector: &Connector,
@@ -760,6 +821,7 @@ async fn live_03_binlog_transactions_batches_gtid_quota_ddl_and_gap() {
         .await
         .unwrap_err();
     assert_eq!(gap.code, "binlog_gap");
+    assert_eq!(gap.message.as_deref(), Some("file_missing"));
     assert!(
         connector
             .store()

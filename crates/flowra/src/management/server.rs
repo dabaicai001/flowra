@@ -308,6 +308,9 @@ pub(crate) fn start(
                         if backend.prune_jobs(&mut tasks).is_err() {
                             eprintln!(r#"{{"event":"lifecycle_history_failed"}}"#);
                         }
+                        if let Err(code) = super::store::archive_events(&backend) {
+                            eprintln!(r#"{{"event":"audit_sweep_failed","code":"{code}"}}"#);
+                        }
                         for _ in 0..10 {
                             if stop.load(Ordering::Acquire) {
                                 return;
@@ -671,7 +674,12 @@ fn handle_line(
                 detail: Some("invalid_request".into()),
                 dry_run: false,
             };
-            let _ = store.record_event(&event_from(runtime, "anonymous", &audit));
+            if store
+                .record_event(&event_from(runtime, "anonymous", &audit))
+                .is_err()
+            {
+                eprintln!(r#"{{"event":"audit_result_unconfirmed"}}"#);
+            }
             return (response, None);
         }
     };
@@ -718,6 +726,27 @@ fn handle_line(
         );
         return (response, None);
     };
+    let operation = if envelope.kind == "invoke" {
+        envelope.params["operation"].as_str().unwrap_or("invoke")
+    } else {
+        &envelope.kind
+    };
+    let pending = Audit {
+        operation: sanitize_label(operation),
+        request_id: Some(correlation.clone()),
+        resource_type: None,
+        resource_id: None,
+        outcome: "error",
+        detail: None,
+        dry_run: envelope.params["dryRun"].as_bool().unwrap_or(false),
+    };
+    if let Err(code) = store.reserve_audit(event_from(runtime, &caller.identity, &pending)) {
+        eprintln!(r#"{{"event":"audit_reservation_failed"}}"#);
+        return (
+            error_response(&correlation, &ApiError::failed(code), None),
+            None,
+        );
+    }
     let outcome = match envelope.kind.as_str() {
         "capabilities" => {
             handle_capabilities(runtime, &caller, &correlation, &envelope.params, metrics)
@@ -742,6 +771,7 @@ fn handle_line(
                 &caller,
                 &correlation,
                 &envelope.params,
+                metrics,
             );
         }
         _ => simple_outcome(
@@ -766,7 +796,12 @@ fn handle_line(
     if audit.request_id.as_deref() == Some("") {
         audit.request_id = None;
     }
-    let _ = store.record_event(&event_from(runtime, &caller.identity, &audit));
+    if store
+        .record_event(&event_from(runtime, &caller.identity, &audit))
+        .is_err()
+    {
+        eprintln!(r#"{{"event":"audit_result_unconfirmed"}}"#);
+    }
     (response, post)
 }
 
@@ -805,7 +840,12 @@ fn record_simple_audit(
         detail: detail.map(str::to_owned),
         dry_run,
     };
-    let _ = store.record_event(&event_from(runtime, identity, &audit));
+    if store
+        .record_event(&event_from(runtime, identity, &audit))
+        .is_err()
+    {
+        eprintln!(r#"{{"event":"audit_result_unconfirmed"}}"#);
+    }
 }
 
 #[derive(Deserialize)]
@@ -2466,7 +2506,12 @@ fn invoke_finish(
     response: Value,
     post: Option<PostAction>,
 ) -> (Value, Option<PostAction>) {
-    let _ = store.record_event(&event_from(runtime, &caller.identity, &audit));
+    if store
+        .record_event(&event_from(runtime, &caller.identity, &audit))
+        .is_err()
+    {
+        eprintln!(r#"{{"event":"audit_result_unconfirmed"}}"#);
+    }
     (response, post)
 }
 
@@ -2487,6 +2532,7 @@ fn handle_invoke_request(
     caller: &Caller,
     envelope_request_id: &str,
     raw_params: &Value,
+    metrics: &ServerMetrics,
 ) -> (Value, Option<PostAction>) {
     let parsed: Result<InvokeParams, _> = serde_json::from_value(raw_params.clone());
     let params = match parsed {
@@ -2698,6 +2744,30 @@ fn handle_invoke_request(
                 invoke_finish(runtime, store, caller, audit, response, None)
             }
         }
+    } else if spec.id == "process.observe" {
+        // Audit the read without writing a second copy of every scrape to operation history.
+        let result = super::observe::snapshot(runtime, store, &metrics.snapshot(), &params.input);
+        let (response, outcome, code) = match result {
+            Ok(value) => (
+                success_response(&display_request_id, value, None, false),
+                "ok",
+                None,
+            ),
+            Err(error) => (
+                error_response(&display_request_id, &error, None),
+                "error",
+                Some(error.code),
+            ),
+        };
+        let audit = invoke_audit(
+            spec.id,
+            Some(display_request_id),
+            target,
+            outcome,
+            code,
+            false,
+        );
+        invoke_finish(runtime, store, caller, audit, response, None)
     } else if !spec.mutating {
         let op_id = match new_op_id() {
             Ok(id) => id,

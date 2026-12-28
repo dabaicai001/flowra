@@ -1,0 +1,154 @@
+{
+  "commit": "9354621788523f38bb92d35adf994fa656442514",
+  "reviewMode": "self",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "status": "blocked",
+  "checksPassed": false,
+  "releaseAuthorized": false,
+  "findings": "../../p12b-review.md",
+  "reports": {
+    "P01a": {
+      "status": "partial"
+    },
+    "P01b": {
+      "status": "failed",
+      "baseline": "07140f8655a4fde3e01b26cec281a6cb7dd12e97",
+      "steadySpeedup": 1.6010156693229092,
+      "requiredSpeedup": 3,
+      "p99Ratio": 0.657752845189474,
+      "maximumP99Ratio": 0.3333333333333333
+    },
+    "P02a": {
+      "status": "partial"
+    },
+    "P02b": {
+      "status": "partial"
+    },
+    "P03": {
+      "status": "blocked"
+    },
+    "P04": {
+      "status": "partial"
+    },
+    "P05": {
+      "status": "partial"
+    },
+    "P06": {
+      "status": "partial"
+    },
+    "P07": {
+      "status": "partial",
+      "scalingDrill": "scale-9354621.json",
+      "speedup": 2.9759
+    },
+    "P08": {
+      "status": "partial",
+      "localDrill": "browser-9354621.json",
+      "medianChangePct": 2.865
+    },
+    "P09": {
+      "status": "partial",
+      "storageDrill": "storage-9354621.json"
+    },
+    "P10": {
+      "status": "partial"
+    },
+    "P11": {
+      "status": "partial",
+      "recoveryDrill": "restore-9354621.json"
+    },
+    "P12": {
+      "status": "blocked",
+      "contentionDrill": "contention-9354621.json"
+    },
+    "R01": {
+      "status": "partial"
+    },
+    "R02": {
+      "status": "partial"
+    },
+    "R03": {
+      "status": "partial"
+    },
+    "R04": {
+      "status": "partial"
+    },
+    "R05": {
+      "status": "partial"
+    },
+    "R06": {
+      "status": "partial"
+    },
+    "R07": {
+      "status": "partial"
+    },
+    "R08": {
+      "status": "partial"
+    },
+    "R09": {
+      "status": "partial"
+    },
+    "R10": {
+      "status": "partial"
+    },
+    "R11": {
+      "status": "partial"
+    },
+    "R12": {
+      "status": "partial"
+    },
+    "R13": {
+      "status": "partial"
+    },
+    "R14": {
+      "status": "blocked"
+    },
+    "R15": {
+      "status": "partial"
+    },
+    "R16": {
+      "status": "blocked"
+    },
+    "R17": {
+      "status": "partial"
+    },
+    "R18": {
+      "status": "partial"
+    },
+    "R19": {
+      "status": "partial"
+    },
+    "R20": {
+      "status": "partial"
+    },
+    "R21": {
+      "status": "partial"
+    },
+    "R22": {
+      "status": "partial"
+    },
+    "R23": {
+      "status": "partial"
+    },
+    "R24": {
+      "status": "partial"
+    },
+    "R25": {
+      "status": "partial"
+    },
+    "R26": {
+      "status": "partial"
+    }
+  },
+  "sha256": {
+    "browser-9354621.json": "13f574f2f119f618986e3003830a7061e29da73b18009c0829fe596ab57205be",
+    "contention-9354621.json": "aa5eb08b7e3bf5f469433fb24aaabf284a22ac5f3f2d8675d36ea0949176b721",
+    "f13.json": "129960eebe19dd7c1345d036091a0ea11c854eb7b48cda1817d9ed30c0f5d1a8",
+    "pressure-9354621.csv": "af873c2f3f99ee31919f58a4d622cdc850415962eb8d575ae897c3421dc2ea44",
+    "restore-9354621.json": "57b0fb19a27137034445599f04b5db5a24d1a61046b8b65a58b7a4410d51cb9d",
+    "rust-9354621.json": "4d8ea7a363e3804db38576a1ef374c95a98ba74793d169052e34d236d207d5da",
+    "scale-9354621.json": "80351e729b8b0201111ee9f3a4aba93e22eb5a1f8fb34cfd702e3d036f4f3442",
+    "storage-9354621.json": "edb2882f257b23f289454848f0036fba56c3bcd70fdb5e0feb52bad8660b5c39"
+  }
+}

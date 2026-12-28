@@ -26,9 +26,23 @@ pub(crate) struct ControllerMetrics {
     last_tick_at_ms: AtomicU64,
     last_tick_duration_us: AtomicU64,
     max_tick_duration_us: AtomicU64,
+    scan_us: AtomicU64,
+    scan_errors: AtomicU64,
+    scan_failed: AtomicBool,
 }
 
 impl ControllerMetrics {
+    pub(super) fn scan(&self, duration: Duration, failed: bool) {
+        self.scan_failed.store(failed, Ordering::Relaxed);
+        self.scan_us.store(
+            duration.as_micros().min(u64::MAX as u128) as u64,
+            Ordering::Relaxed,
+        );
+        if failed {
+            self.scan_errors.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn running(&self) -> bool {
         self.running.load(Ordering::Acquire)
     }
@@ -37,6 +51,9 @@ impl ControllerMetrics {
         json!({
             "running": self.running(),
             "ticks": self.ticks.load(Ordering::Relaxed),
+            "scanUs": self.scan_us.load(Ordering::Relaxed),
+            "scanErrors": self.scan_errors.load(Ordering::Relaxed),
+            "scanFailed": self.scan_failed.load(Ordering::Relaxed),
             "errors": self.errors.load(Ordering::Relaxed),
             "lastTickAtMs": self.last_tick_at_ms.load(Ordering::Relaxed),
             "lastTickDurationMs": self.last_tick_duration_us.load(Ordering::Relaxed) as f64 / 1000.0,
@@ -127,7 +144,7 @@ fn run(
             break;
         }
         let started = Instant::now();
-        let result = super::sync::tick_until(&runtime, &mut store, &stop);
+        let result = super::sync::tick_until(&runtime, &mut store, &stop, &metrics.controller);
         let elapsed = started.elapsed();
         metrics.controller.observe(elapsed, result.is_err());
         next = Instant::now() + interval;

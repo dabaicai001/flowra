@@ -1,0 +1,168 @@
+{
+  "commit": "28fe4ab745615e18018f6687edbec595d4f6b4d6",
+  "reviewMode": "self",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "status": "blocked",
+  "checksPassed": false,
+  "releaseAuthorized": false,
+  "findings": "../../p01b-50.md",
+  "earlierRun": "640f897f2d0ae63f55be447d9ea6c2f0bc4ff799",
+  "reports": {
+    "P01a": {
+      "status": "partial"
+    },
+    "P01b": {
+      "status": "failed",
+      "baseline": "07140f8655a4fde3e01b26cec281a6cb7dd12e97",
+      "reference": "../p12b/f13.json",
+      "pollMs": 300,
+      "comparison": "standard-28fe4ab.json",
+      "defaultPollStudy": "new-28fe4ab.json",
+      "steadySpeedup": 1.6046737066399483,
+      "p99Ratio": 0.6552132589146112,
+      "requiredSpeedup": 3,
+      "maximumP99Ratio": 0.3333333333333333
+    },
+    "P02a": {
+      "status": "partial"
+    },
+    "P02b": {
+      "status": "partial"
+    },
+    "P03": {
+      "status": "blocked"
+    },
+    "P04": {
+      "status": "partial"
+    },
+    "P05": {
+      "status": "partial"
+    },
+    "P06": {
+      "status": "partial"
+    },
+    "P07": {
+      "status": "partial"
+    },
+    "P08": {
+      "status": "failed",
+      "overlap": "p08-overlap-28fe4ab.json",
+      "overlapMedianChangePct": 18.443,
+      "localDrill": "studio-28fe4ab.json",
+      "medianChangePct": -5.465
+    },
+    "P09": {
+      "status": "partial",
+      "storageDrill": "storage-28fe4ab.json"
+    },
+    "P10": {
+      "status": "partial"
+    },
+    "P11": {
+      "status": "partial",
+      "recoveryDrill": "restore-28fe4ab.json"
+    },
+    "P12": {
+      "status": "blocked",
+      "contentionDrill": "contention-28fe4ab.json"
+    },
+    "R01": {
+      "status": "partial"
+    },
+    "R02": {
+      "status": "partial"
+    },
+    "R03": {
+      "status": "partial"
+    },
+    "R04": {
+      "status": "partial"
+    },
+    "R05": {
+      "status": "partial"
+    },
+    "R06": {
+      "status": "partial"
+    },
+    "R07": {
+      "status": "partial"
+    },
+    "R08": {
+      "status": "partial"
+    },
+    "R09": {
+      "status": "partial"
+    },
+    "R10": {
+      "status": "partial"
+    },
+    "R11": {
+      "status": "partial"
+    },
+    "R12": {
+      "status": "partial"
+    },
+    "R13": {
+      "status": "partial"
+    },
+    "R14": {
+      "status": "blocked"
+    },
+    "R15": {
+      "status": "partial"
+    },
+    "R16": {
+      "status": "blocked"
+    },
+    "R17": {
+      "status": "partial"
+    },
+    "R18": {
+      "status": "partial"
+    },
+    "R19": {
+      "status": "partial"
+    },
+    "R20": {
+      "status": "partial"
+    },
+    "R21": {
+      "status": "partial"
+    },
+    "R22": {
+      "status": "partial"
+    },
+    "R23": {
+      "status": "partial"
+    },
+    "R24": {
+      "status": "partial"
+    },
+    "R25": {
+      "status": "partial"
+    },
+    "R26": {
+      "status": "partial"
+    }
+  },
+  "sha256": {
+    "contention-28fe4ab.json": "0d5b058778fd06ad83d42c5eca7cb6ec454e83a7e896c5597f5495eb6ec8e8c7",
+    "contention-640f897.json": "d0279c3b3a23ed9d8680ed06cc4a18ac39090bae7f08671c7baec3ff2d8f1b45",
+    "new-28fe4ab.json": "2e40bf2dcdff60e2b722168e04aa2c4da763a6f92acf7261713a2976650d4029",
+    "new-640f897.json": "57d78e03ec13c34dc98db4e856cbc13d18213f69cde612a20b35813643c6d4ec",
+    "new2-640f897.json": "b79a578e65071b536e6de6422c2cc4e1930727f2b8e5a7e16207d602c3ef12b7",
+    "p08-overlap-28fe4ab.json": "af466223d7f10c0ddb81b144077b4920c7178c5e0dd1a41fdb556cb4f7ef01f6",
+    "pressure-28fe4ab.csv": "9d0ce31898dadcac75a067620632a35497253f4dd24fafb030b22ca099b0775f",
+    "pressure-640f897.csv": "fcb994a485ee3d62a841e41a605400b31ddefaa29609ceb5563784fa1ca26b2c",
+    "restore-28fe4ab.json": "c1c9b075fc7ec3d1a83ad9860ac4ed886c2d8fc23c14c186a03adc44f2531e50",
+    "restore-640f897.json": "fbded8b84c88f81e31787f3bb92d0b545b07a9e34092dbcc429fd3ff869f3a51",
+    "standard-28fe4ab.json": "03be0fdea7edd4224ae38fcbdf82e17749456c41946284ba57dc870a791b6e5b",
+    "standard-640f897.json": "cb2482570564f2fc1d23b74523c53d9258ff4718f2da7fdb560045b72db731d5",
+    "standard2-640f897.json": "080a548dd8340dadebf66e948a76ed39d69f2f5c76fd7cf76ad490d1c6b8ec5d",
+    "storage-28fe4ab.json": "91a24bd861dbfabeec569885ba984ec7ad40682c6e8f7bdaf90e22a9ce9a9499",
+    "storage-640f897.json": "b698e5efe919d7e9ce0d4b7c88ed57238846df5a73283858be54016427f1eecc",
+    "studio-28fe4ab.json": "d2c73d77d47beba567252be07825291a3191ca5f68b3d1a57b1ca41da2d5dc65",
+    "studio-640f897.json": "fd66f7552e751968aee1a0a8222423c6e3137c7916412f9c758d98467c5ebdd8"
+  }
+}

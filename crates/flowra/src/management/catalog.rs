@@ -134,6 +134,36 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
 
 pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
+        id: "process.observe",
+        title: "采集运行指标与就绪状态",
+        description: "返回 Prometheus 文本、进程健康与就绪状态。协调者可指定最多 16 个单表或成员同步 ID。独立采集各 Worker 可获得直传指标。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: || {
+            object(
+                json!({"syncIds":{"type":"array","maxItems":16,"uniqueItems":true,
+            "items":{"type":"string","pattern":"^[a-zA-Z0-9_.-]{1,64}$"}}}),
+                &[],
+            )
+        },
+        output: || {
+            object(
+                json!({"live":{"type":"boolean"},"ready":{"type":"boolean"},
+            "nodeId":{"type":"string"},"sampledAtMs":{"type":"integer"},"prometheus":{"type":"string"},
+            "traces":{"type":"array","items":{"type":"object"}}}),
+                &[
+                    "live",
+                    "ready",
+                    "nodeId",
+                    "sampledAtMs",
+                    "prometheus",
+                    "traces",
+                ],
+            )
+        },
+    },
+    OperationSpec {
         id: "process.health",
         title: "读取进程健康",
         description: "返回进程健康、租约或在线 Worker 与作业队列。PostgreSQL 主协调者提供 leadership 代次和租期。",
@@ -1216,7 +1246,9 @@ fn sync_save_schema() -> Value {
             "mode":{"type":"string","enum":["snapshot_only","full_and_incremental"],"description":"默认 full_and_incremental：先建立全量基线再持续按批次追增量；snapshot_only 写完基线后完成。"},
             "mapping":{"type":"object","additionalProperties":false,"properties":{"confirmed":{"type":"boolean"}},"required":["confirmed"],"description":"确认字段映射；表或连接变化及重新测试会清除确认。"},
             "scheduling":{"type":"object","description":"复用作业调度字段 pool/perUnit/priority/algorithm/timeoutMs；单表传 workerId 时 placement 固定为 required，多表任务按 placement（pool/节点名单/标签）动态选点与接管。"},
-            "pollIntervalMs":{"type":"integer","minimum":100,"maximum":60000,"description":"增量轮询间隔，默认 500ms。"}
+            "pollIntervalMs":{"type":"integer","minimum":super::sync::MIN_POLL_INTERVAL_MS,
+                "maximum":super::sync::MAX_POLL_INTERVAL_MS,"default":super::sync::DEFAULT_POLL_INTERVAL_MS,
+                "description":"增量批次确认或空闲后到下一次轮询的最短等待毫秒数。更新草稿时省略则保留原值。"}
         }),
         &["syncId"],
     )
@@ -1312,6 +1344,11 @@ fn sync_schema() -> Value {
                             "state":{"type":"string","enum":["unknown","rebaselining","catching_up","idle","healthy","disabled"]},
                             "backlogBatches":{"type":"integer"},
                             "backlogChanges":{"type":"integer"},
+                            "sourceCommitMs":{"type":["integer","null"],"description":"本批最后一笔相关事务的源提交时间。"},
+                            "sourceToAckMs":{"type":["integer","null"],"description":"源提交至协调者确认目标提交，缺时间戳或时钟倒退为 null。"},
+                            "sourceGapBytes":{"type":["integer","null"],"description":"采样时日志头与已确认位点间的日志字节，包含其它表。"},
+                            "afterAckGapBytes":{"type":["integer","null"]},
+                            "clockInvalid":{"type":"boolean"},
                             "endToEndLagMs":{"type":["integer","null"]},
                             "lastEndToEndLagMs":{"type":["integer","null"],"description":"最近一次包含新事件的增量批次从源批次完成到目标提交的耗时；空闲轮询不会刷新它。"},
                             "measuredAtMs":{"type":["integer","null"]},

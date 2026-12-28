@@ -23,9 +23,23 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10"
+    "P10", "P11"
   ],
   "readables": [
+    {
+      "id": "sync.sourceObservation",
+      "tasks": ["P11"],
+      "surface": "resources get sync; Studio 同步详情",
+      "resourceType": "sync",
+      "fields": ["progress.lag.sourceCommitMs", "progress.lag.sourceToAckMs", "progress.lag.sourceGapBytes", "progress.lag.clockInvalid"],
+      "test": "scripts/test_p11_cluster.py"
+    },
+    {
+      "id":"process.observe","tasks":["P11"],"surface":"invoke process.observe",
+      "operation":"process.observe","evidence":"scripts/test_p11_cluster.py",
+      "fields":["nodeId","live","ready","sampledAtMs","prometheus","traces"],
+      "test":"management::observe::tests"
+    },
     {
       "id": "sync.lifecycle",
       "tasks": ["P10"],
@@ -1328,6 +1342,11 @@
     }
   ],
   "actions": [
+    {
+      "id":"process.observe","tasks":["P11"],"surface":"invoke process.observe",
+      "operation":"process.observe","mutating":false,"confirmation":false,
+      "test":"scripts/test_p11_cluster.py"
+    },
     {
       "id": "process.health",
       "tasks": [
