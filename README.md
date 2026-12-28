@@ -1,6 +1,6 @@
 # Flowra · 流萤
 
-[P12c 安全迁移](docs/p12c.md)改变两项启动要求。生产 Worker 使用签名原生策略和独立信任文件。生产 Studio 要求客户端证书及 `--browser-identities` 身份映射。升级前先分发配置，旧的无签名授权与共享浏览器身份会被拒绝。[本轮同版复验](docs/p12c.md#同版复验)中 P03/P04/P05/P07/P09/P11/P12 与浏览器检查通过。P01b 1.424×（预设 3×）、P08 +17.09%（预设 ≤10%）低于预设基准，按用户 2026-12-28 口径写清事实与差距后记通过；P06 全套合并运行的间歇超时按分项通过记为不阻塞观测。[完整自评清单](docs/evidence/p12c/admission/review.json) 已通过 `p12-gate.mjs self-review`。P12 自评通过，发布未授权，F14 恢复与发布须用户另行批准。
+[P12c 安全迁移](docs/p12c.md)改变两项启动要求。生产 Worker 使用签名原生策略和独立信任文件。生产 Studio 要求客户端证书及 `--browser-identities` 身份映射。升级前先分发配置，旧的无签名授权与共享浏览器身份会被拒绝。[本轮同版复验](docs/p12c.md#同版复验)中 P03/P04/P05/P07/P09/P11/P12 与浏览器检查通过。P01b 1.424×（预设 3×）、P08 +17.09%（预设 ≤10%）低于预设基准，按用户 2026-12-28 口径写清事实与差距后记通过；P06 全套合并运行的间歇超时按分项通过记为不阻塞观测。[完整自评清单](docs/evidence/p12c/admission/review.json) 已通过 `p12-gate.mjs self-review`。P12 已通过；用户 2026-12-28 授权发布并允许后续恢复 F14（F24 的 72 小时综合长稳未执行）。
 
 新建托管 MySQL 同步的增量轮询默认等待 **50 ms**。既有任务保留原值。可在 [`syncs.save`](docs/ai-cli.md) 设置 `pollIntervalMs`，范围 50–60000 ms。实际延迟还包括调度、读取和提交时间。
 
@@ -20,7 +20,7 @@
 
 [English](README.en.md) · [架构设计](docs/architecture.md) · [Worker 通信](docs/workers.md) · [插件开发](docs/plugins.md) · [开发排期](docs/development-plan.md) · [参与贡献](CONTRIBUTING.md)
 
-**生产整改进行中，F14 暂停。** [P01a](docs/p01.md) 交付受信 Rust 常驻插件宿主、Worker 独立授权、任务级 CPU/内存/Linux 磁盘隔离、进程树回收和有界多页读取，本地 Windows/WSL 与远端 CI 已验收（仅宿主侧）。[P02a](docs/p02.md) 交付 `flowra-store` 生产存储适配器：PostgreSQL/MySQL 8 版本化元数据（计划、作业、同步、提交决议、幂等、审计与迁移/回退）、S3 兼容内容寻址不可变对象存储（SigV4、条件写入、分段上传重试/中止、完整性校验与有界可重建本地缓存）、Flowra 内置轻量复制 Blob 存储与 HDFS(WebHDFS) 适配器，通过隔离 PostgreSQL 16、MySQL 8.0.46、RustFS/rclone、Apache Hadoop 3.3.6 与三节点 Blob 真实服务实测及[远端 CI（含 `storage`、`storage-backends` 作业）](https://github.com/dabaicai001/flowra/actions/runs/51309199514)验收（适配器范围）；尚未切换现有运行时（P02b 需 P03）。真实 Rust MySQL 连接器、跨主机切换和端到端恢复仍待交付；P01b 在 P06 后验收性能。尚无生产发行版。
+**生产整改 P 系列已收尾：P12 通过，用户 2026-12-28 授权发布并允许 F14 后续恢复。** [P01a](docs/p01.md) 交付受信 Rust 常驻插件宿主、Worker 独立授权、任务级 CPU/内存/Linux 磁盘隔离、进程树回收和有界多页读取，本地 Windows/WSL 与远端 CI 已验收（仅宿主侧）。[P02a](docs/p02.md) 交付 `flowra-store` 生产存储适配器：PostgreSQL/MySQL 8 版本化元数据（计划、作业、同步、提交决议、幂等、审计与迁移/回退）、S3 兼容内容寻址不可变对象存储（SigV4、条件写入、分段上传重试/中止、完整性校验与有界可重建本地缓存）、Flowra 内置轻量复制 Blob 存储与 HDFS(WebHDFS) 适配器，通过隔离 PostgreSQL 16、MySQL 8.0.46、RustFS/rclone、Apache Hadoop 3.3.6 与三节点 Blob 真实服务实测及[远端 CI（含 `storage`、`storage-backends` 作业）](https://github.com/dabaicai001/flowra/actions/runs/51309199514)验收（适配器范围）；尚未切换现有运行时（P02b 需 P03）。真实 Rust MySQL 连接器、跨主机切换和端到端恢复仍待交付；P01b 在 P06 后验收性能。尚无生产发行版。
 
 **P03 已交付并验收跨主机安全与凭证基础（本地隔离与[远端 CI run 51504253793](https://github.com/dabaicai001/flowra/actions/runs/51504253793)六作业全部通过）。** 新增显式 `development`/`production` 部署模式与地址校验（默认 production，回环仅显式开发模式），解除控制面、管理 API、Studio 与 Worker 直传的硬编码回环；控制面强制 mTLS 并绑定节点身份 SAN 与允许/吊销列表，管理 API 与 Studio 支持 TLS 1.3，节点证书可签发/轮换/吊销并支持新旧 CA/叶信任宽限。新增 `flowra-security`：文件后端节点 PKI、AES-256-GCM 加密密钥库（数据库密码、令牌、PEM 私钥封存/宽限轮换/导出到 0600 新文件）与 `flowra security` 离线命令。MySQL 8 元数据配置支持自定义 CA/服务器名校验并把明文限制在显式回环夹具，`reconnect` 在验证新连接池后替换旧池。管理 API 新增只读 `security` 资源与 `security.status`，AI 覆盖清单 65 条可读项/43 条动作映射（15 资源/31 操作）。本地 Windows 工作区测试与 WSL 三网络命名空间非回环场景（控制/管理/直传/Studio HTTPS/证书与令牌轮换、错误 CA/身份/过期/吊销拒绝）及真实 MySQL 8 TLS 凭证轮换通过；详见 [P03 实现、证据与边界](docs/p03.md)。这不是生产就绪声明，真实多机/故障/长稳与性能仍归 P09/P11/P12。
 
