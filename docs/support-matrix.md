@@ -1,11 +1,11 @@
 # Flowra 0.2 生产候选支持矩阵与已知限制
 
-2026-12-28。适用对象：**0.2 生产候选（冻结候选 `5a1e1eb`）**的已实现能力、证据、限制与未验证项。本文是[F14 验收记录](f14.md)第 5 节要求补齐的运行交付物之一；F14 的复核结论仍为**未验收**，本矩阵不构成验收、发布授权或生产就绪声明。
+本矩阵记录冻结候选 `5a1e1eb` 的能力和限制。复核过程见 [F14](f14.md) 第 5 节，最终结论见第 6.5 节。
 
 **先读结论：**
 
-- **F14 未验收，无发布授权。** 0.2 生产候选尚未完成候选级证据链收口、无 Python 独立扫描与独立用户验收；F15–F20 开发中、未验收；F24 的 72 小时综合长稳**未执行**。
-- 当前分支 `codex/f14-f20-streaming` 的工作树（提交 `a654519` 及未提交改动）含 F15–F20 开发改动，**不属 0.2 验收范围**，不得据此宣称 0.2 具备画布、Kafka/Doris/PostgreSQL 连接器、SQL 入口或保存点迁移能力。
+- **F14 实现者自评通过。** 独立用户验收、发布授权和 F24 的 72 小时综合长稳仍未完成。
+- F15–F23 的证据只覆盖[联合记录](f14-f20.md)所列场景。流式画布、Kafka/Doris/PostgreSQL、SQL 和保存点迁移均不属 0.2。
 - **证据绑定口径。** F14 在 `5a1e1eb` 上只重跑了 P10 600 秒、P07 完整重跑与冻结候选 F06a 浏览器路径（[f14](f14.md) §3）；P12c 的准入清单绑定 `134e7df`（[review.json](evidence/p12c/admission/review.json)），其余 P 证据绑定各自记录中的提交。下表的“有证据”表示仓库实现与所列 P 记录/原始证据支持，**不表示已在 `5a1e1eb` 上重新实测**。缺少的绑定与未验证项见 [f14](f14.md) §6。
 
 ## 状态口径
@@ -24,10 +24,10 @@
 
 | 能力/形态 | 状态 | 证据 | 限制与未验证项 |
 | --- | --- | --- | --- |
-| 0.2 生产候选冻结版本 | 候选冻结 | `5a1e1eb`；[5a1e1eb-binaries.sha256](evidence/f14/5a1e1eb-binaries.sha256)、[f14](f14.md) §1.1、[environment.txt](evidence/f14/environment.txt) | 候选级证据链仍缺：P12c 清单绑定 `134e7df`、P06 修复回归原始 JSON 丢失（仅摘要，[regression-summary.txt](evidence/p06-timeout-fix/regression-summary.txt)）、P07 插件版本未记录、缺 `5a1e1eb` 无 Python 进程树/依赖扫描 |
+| 0.2 生产候选冻结版本 | 候选冻结 | `5a1e1eb`；[5a1e1eb-binaries.sha256](evidence/f14/5a1e1eb-binaries.sha256)、[f14](f14.md) §1.1、[environment.txt](evidence/f14/environment.txt) | 候选级证据链仍缺：P12c 清单绑定 `134e7df`、P06 修复回归原始 JSON 丢失（仅摘要，[regression-summary.txt](evidence/p06-timeout-fix/regression-summary.txt)）、P07 插件版本未记录、进程扫描范围见 L7 |
 | 跨主机生产模式 | 已实现·有证据 | [p03](p03.md)（3 命名空间 36 项、P12c 44 项，[p03.json](evidence/p12c/p03.json)）；[p07-docker](p07-docker.md)；[p09](p09.md)；[p12c](p12c.md) | 生产模式强制非回环、TLS/mTLS、共享存储与签名原生策略；Docker 网络命名空间模拟独立主机，不推断物理机、机架或可用区失效；单宿主共享内核/磁盘 |
 | 本地开发模式（`mode:"development"`） | 仅开发 | [deployment](deployment.md) §1–§4、§6–§7；[f07](f07.md) | 显式回环、`tokenFile`、本地 SQLite/目录、无签名策略；**不得用于生产或生产验收**，不得作为生产回退路径 |
-| 0.3 流式画布 / 0.4 更多计算入口 | 开发中 | [f14-f20](f14-f20.md) §F15–F20 | F15 事件时间聚合仅在单次有界预览运行；F16 连接器仅在 native-v1 适配器层验证，未接入 Coordinator/Worker 调度与签名策略；F17 画布未验收；F18 触发器 CDC 未演练生产；F19 受限 SQL；F20 `checkpoints.migrate` 管理 API 正例待补；均不属 0.2 |
+| 0.3 流式画布 / 0.4 更多计算入口 | 开发中 | [联合记录](f14-f20.md) | F15 仅有界预览。F16、F18 已测适配器与[容量恢复](stream-capacity.md)，未接入常驻任务。F17 慢节点端到端待验。F19 仅参考执行，维表未命中回查尚未实现。F20 见保存点迁移行。 |
 | 正式发行/发布授权 | 不支持/未取得 | [f14](f14.md) §6.1、§7；[p12c](p12c.md) | 无 0.2 发行版；F14 验收与发布授权相互独立；F24 的 72 小时综合长稳未执行 |
 
 ## 2. 组件能力矩阵
@@ -103,7 +103,7 @@
 | 多输入屏障与共享状态快照（F09 协议层） | 已实现·有证据 | [f09](f09.md)；[p02b](p02b.md)（共享对象化）；[p06](p06.md) | 快照严格 `flowra-state@1`、内容寻址 SHA-256；`checkpoints.open/start/snapshot/prepare/resolve/recover/ackOutput`；托管同步不直接使用普通 F09 写路径；多输入屏障对齐器为库能力，通用流任务执行器未交付 |
 | 提交决议与恢复 | 已实现·有证据 | [p06](p06.md)；[p06f](p06f.md)；[p12c](p12c.md)；[faults.json](evidence/p12c/faults.json)；[storage.json](evidence/p12c/storage.json) | 无决议回滚到最后已提交位点；有决议返回 `commit_pending`/`pendingOutputs`，由新代次幂等完成；**绝不回滚已提交外部写入**；旧代次 `stale_generation`；待确认时禁校准；故障恢复的“差异 0”仅指夹具 12,000 行与触发器次数，不代表任意故障/时长 |
 | 检查点历史与容量 | 已实现·有证据 | [p06](p06.md)；[p10](p10.md)；[p12c](p12c.md) | `storage.sync_checkpoint_history` 2–16（默认 8）仅裁剪已确认旧历史；连续中止额外保留最后已提交恢复点；F09 每运行一份控制元数据，受 1 MiB 记录上限约束 |
-| 保存点迁移（F20） | 开发中 | [f14-f20](f14-f20.md) §F20 | `checkpoints.migrate` 已接入，单测与进程级负例通过；**管理 API 成功迁移正例待补**、无真实插件版本迁移演练、未验收；不属 0.2 |
+| 保存点迁移（F20） | 开发中 | [共享存储进程实测](f20.md) | `checkpoints.migrate` 在开发模式 PostgreSQL + RustFS 完成正例和失败栅栏验证。生产 TLS 多主机迁移和插件制品回滚待验。 |
 
 ### 3.3 共享存储、生命周期与配额
 
@@ -139,9 +139,9 @@
 | L2 | **P08 管理压力延迟差距** | 延迟中位数 0.677038 → 0.792716 秒，**+17.086%**（约 +17.09%；预设 ≤10%，超出 7.086 个百分点）；另一次全套 +19.86%；P95/P99 也上升，部分轮 `deadlineExceeded` 为 1；断言失败原样保留 | [p08-failure.json](evidence/p12c/p08-failure.json)；[p12c](p12c.md) §基准差距 |
 | L3 | **P06 间歇超时观测** | 全套合并运行曾出现 `syncs.test` 30 秒 `pending` 与 `p07-group` 60 秒 `pause_pending`；根因定位为调度器在共享作业存储单次写失败后永久停用，`eaadde3` 修复（失效后从已提交存储重建、继续重试、`scheduler_error`/`scheduler_recovered`）；修复回归摘要存在，但原始运行 JSON 随 WSL 重启丢失；修复前根因未定位的观测按用户处置保留为非阻塞测试时序观测，继续跟踪 | [regression-summary.txt](evidence/p06-timeout-fix/regression-summary.txt)；[p12c](p12c.md) §后续修复；[f14](f14.md) §3.4、§6.1 |
 | L4 | **F24 的 72 小时综合长稳未执行** | 当前只有 600 秒/10 分钟窗口与故障恢复；不得写成已验证或据此声称生产就绪；仍是 1.0 发行评估的单独门禁 | [f14](f14.md) §6.1；[p10](p10.md)；[p06f](p06f.md) |
-| L5 | **F15–F20 未验收、不纳入 0.2** | 0.3 画布（F15–F17）与 0.4 更多计算入口（F18–F20）为开发中；F16 适配器仅 native-v1 层验证、未接调度/签名策略，Doris 需 BE 前 TLS 终结代理（FE 8443 会 307 到明文回环 BE 并携带凭据）；F18 触发器 CDC 未演练生产；F20 迁移正例待补 | [f14-f20](f14-f20.md)；[f16/summary.json](evidence/f16/summary.json)；[f18/summary.json](evidence/f18/summary.json) |
-| L6 | **候选级证据链未收口** | P12c 准入清单绑定 `134e7df`，F14 冻结候选 `5a1e1eb`；F14 仅重跑 P10/P07/F06a 浏览器；缺 `5a1e1eb` 上 P03/P06/P11/P12 等矩阵重跑、P06 回归原始 JSON、P07 插件版本/摘要、宿主/镜像/夹具完整绑定 | [f14](f14.md) §3.4、§6.1；[review.json](evidence/p12c/admission/review.json) |
-| L7 | **无 0.2 候选级无 Python 独立证明** | 生产路径设计为 Rust 进程与 Rust 连接器，Python 仅测试编排；P12c/P06f 有进程采样，但 F14 证据未附 `5a1e1eb` 进程树/依赖清单扫描；P12 脚本采样 500 ms 可能漏短进程，不能单独证明完整依赖清单 | [f14](f14.md) §2、§3.4；[p12](p12.md) §输入和判据 |
+| L5 | **F15–F20 未验收、不纳入 0.2** | 0.3 画布（F15–F17）与 0.4 更多计算入口（F18–F20）为开发中；F16 适配器仅 native-v1 层验证、未接调度/签名策略，Doris 需 BE 前 TLS 终结代理（FE 8443 会 307 到明文回环 BE 并携带凭据）；F18 触发器 CDC 未演练生产；F20 生产模式迁移待验 | [f14-f20](f14-f20.md)；[f16/summary.json](evidence/f16/summary.json)；[f18/summary.json](evidence/f18/summary.json) |
+| L6 | **候选复核范围** | P12c 清单绑定 `134e7df`。`5a1e1eb` 复验调度、P10、P07 与基础浏览器流程，未全量重跑 P 矩阵。P06 仅余回归摘要，P07 JSON 缺插件版本和摘要。 | [F14](f14.md) §6.5、[环境](evidence/f14/environment.txt) |
+| L7 | **候选进程采样边界** | `5a1e1eb` 的五节点进程与依赖扫描未发现 Python。采样不能穷尽短时进程或覆盖所有部署。 | [候选扫描](evidence/f14/process-scan.json)、[F14](f14.md) §6.5 |
 | L8 | **Windows 不支持磁盘限速** | Windows 可兑现 CPU/Job 内存/进程树清理，但无 Job IO 限速；生产签名策略要求 `disk`，带磁盘配额的授权在 Windows 拒绝（`isolation_unavailable`），不能以无约束运行替代；生产签名原生连接器实测为 Linux（委派 cgroup v2 + 真实整盘设备） | [p01](p01.md) §运行与信任边界；[p12c](p12c.md) §同版复验；本文 2.2 |
 | L9 | **高可用边界** | Coordinator 仅 PostgreSQL 主租约；MySQL 元数据无主备切换、不能多写主；PostgreSQL 提升/防双主由基础设施负责；备选 Coordinator 不监听，客户端不自动发现新主；主库切换后到恢复冗余前无法抵御第二次存储损坏 | [p09](p09.md) §启动与配置、§R19；[p12c/storage.json](evidence/p12c/storage.json) |
 | L10 | **对象存储与灾备边界** | 运行时仅验证 S3 兼容/RustFS；对象多副本、版本保留、跨区域、加密与供应商备份由基础设施负责且未验证；未验证整机全损、密钥丢失、跨大版本恢复、在线一致切点；RTO 23.63 秒/RPO 0 为夹具数据 | [p11](p11.md) §备份与恢复；[p12c/restore.json](evidence/p12c/restore.json)；本文 4 |
