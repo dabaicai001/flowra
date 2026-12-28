@@ -1,0 +1,7 @@
+Linux localhost 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 GNU/Linux
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+docker 29.1.3
+Python 3.14.4
+doris-repacked sha256:e19ddfd20906b71e18b963a2e34a8cfd7be3f2bcda04a89c25a91ad0c4d4f191 amd64
+kafka sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed
+postgres sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93

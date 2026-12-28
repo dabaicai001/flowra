@@ -1,0 +1,10 @@
+[plugin]
+id = "org.flowra.doris.sink"
+name = "Doris 变更日志写入"
+version = "0.1.0"
+type = "sink"
+category = "变更流"
+description = "按共享句柄向独立 Doris 日志表批量写入，结果不明时停止确认。 仅独立作业，未接入托管同步。"
+sdk_version = 1
+permissions = ["rust-sink-v1"]
+output_level = "at_least_once"

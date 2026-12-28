@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const VERSION: u16 = 1;
+pub const TRANSFER_POLL: u16 = 9;
 /// Frames up to v4 were small control messages. v5 carries one bounded
 /// plugin request or result (at most 32 KiB payload each) plus a receipt.
 /// v6 also allows bounded asynchronous plugin replies on inspect_plugin.
@@ -37,6 +38,8 @@ pub enum Message {
         session: String,
         seq: u64,
         results: Vec<Receipt>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer: Option<flowra_store::transfer::TransferSample>,
     },
     Batch {
         session: String,
@@ -90,6 +93,15 @@ pub async fn write(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_fixed_counters_can_ride_a_transfer_poll() {
+        let mut frame = json!({"type":"poll","seq":1,"session":"s","results":[],
+            "transfer":flowra_store::transfer::Metrics::default().sample()});
+        assert!(serde_json::from_value::<Message>(frame.clone()).is_ok());
+        frame["transfer"]["records"] = json!([]);
+        assert!(serde_json::from_value::<Message>(frame).is_err());
+    }
 
     #[test]
     fn control_messages_reject_data_even_inside_exchange_receipts() {

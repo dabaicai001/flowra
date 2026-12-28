@@ -1532,3 +1532,453 @@ fn storage_errors_and_unsupported_store_versions_are_explicit() {
         "storage_error"
     );
 }
+
+struct MigrationPlugins;
+
+impl crate::plan::PluginResolver for MigrationPlugins {
+    fn resolve(
+        &self,
+        id: &str,
+        version: &str,
+    ) -> Result<crate::plan::ResolvedPlugin, crate::plan::PlanError> {
+        let digest = match (id, version) {
+            ("org.flowra.example.normalize", "0.1.0") => "a".repeat(64),
+            ("org.flowra.example.normalize", "0.2.0") => "c".repeat(64),
+            ("org.flowra.example.synthetic", "0.1.0") => "b".repeat(64),
+            _ => {
+                return Err(crate::plan::PlanError::new(
+                    "plugin_not_found",
+                    "/plugin",
+                    "missing test plugin",
+                ));
+            }
+        };
+        let kind = if id == "org.flowra.example.synthetic" {
+            crate::plugin::PluginKind::Source
+        } else {
+            crate::plugin::PluginKind::Transform
+        };
+        let schema = if kind == crate::plugin::PluginKind::Source {
+            r#"{"fields":[{"key":"prefix","label":"prefix","component":"text","default":"row"}]}"#
+        } else {
+            r#"{"fields":[{"key":"column","label":"input","component":"column-select","required":true}]}"#
+        };
+        Ok(crate::plan::ResolvedPlugin {
+            digest,
+            kind,
+            form: crate::plugin::PluginForm::parse(schema).unwrap(),
+        })
+    }
+}
+
+fn migration_plan(version: &str) -> crate::plan::CompiledPlan {
+    let request = json!({
+        "taskId": "orders-migrate",
+        "name": "savepoint migration",
+        "nodes": [
+            {
+                "id": "src",
+                "plugin": {"id": "org.flowra.example.synthetic", "version": "0.1.0"},
+                "config": {}
+            },
+            {
+                "id": "norm",
+                "plugin": {"id": "org.flowra.example.normalize", "version": version},
+                "config": {"column": "name"}
+            }
+        ],
+        "edges": [{"from": "src", "to": "norm"}]
+    });
+    crate::plan::compile_request(&request, &|_| Ok(None), &MigrationPlugins)
+        .unwrap()
+        .1
+}
+
+#[test]
+fn savepoint_migration_only_allows_compatible_plans_and_updates_the_pinned_plan() {
+    let from = migration_plan("0.1.0");
+    let to = migration_plan("0.2.0");
+    assert_ne!(from.digest, to.digest);
+    assert_eq!(from.state_identity, to.state_identity);
+    // The rewritten version changes the digest, not the state identity.
+    assert_eq!(from.nodes.len(), to.nodes.len());
+    assert_eq!(from.edges, to.edges);
+    assert_eq!(from.outputs, to.outputs);
+
+    let backend = crate::storage::test_support::memory_backend();
+    let dir = tempfile::tempdir().unwrap();
+    let mut coordinator =
+        CheckpointCoordinator::open_shared(backend.clone(), dir.path().join("cache")).unwrap();
+    let mut spec = open_spec("migrate");
+    spec.task_id.clone_from(&from.task_id);
+    spec.plan_id = format!("{}@1", from.task_id);
+    spec.plan_digest.clone_from(&from.digest);
+    spec.state_identity.clone_from(&from.state_identity);
+    coordinator.open_run(spec, 1).unwrap();
+    coordinator.start_checkpoint("migrate", 1, 2).unwrap();
+    prepare_all(
+        &mut coordinator,
+        "migrate",
+        1,
+        1,
+        42,
+        &json!({"pos": 10}),
+        &json!({"tx": "t"}),
+    );
+    let (resolved, _) = coordinator.resolve_checkpoint("migrate", 1, 1, 3).unwrap();
+    let manifest_digest = resolved["manifestDigest"].as_str().unwrap().to_owned();
+    let migration = |manifest_digest: &str| Migration {
+        from_plan_id: format!("{}@1", from.task_id),
+        to_plan_id: format!("{}@2", from.task_id),
+        target_digest: to.digest.clone(),
+        generation: 1,
+        manifest_digest: manifest_digest.to_owned(),
+    };
+    let pending = migration(&manifest_digest);
+
+    // A committed decision with an unacknowledged output blocks migration.
+    assert_eq!(
+        error_code(
+            coordinator
+                .migrate("migrate", &pending, &from, &to, 4)
+                .map(|_| ())
+        ),
+        "migration_blocked"
+    );
+    assert_eq!(
+        coordinator.run_detail("migrate").unwrap()["planId"]
+            .as_str()
+            .unwrap(),
+        format!("{}@1", from.task_id)
+    );
+    assert_eq!(
+        coordinator.run_detail("migrate").unwrap()["currentGeneration"],
+        1
+    );
+
+    coordinator
+        .ack_output("migrate", 1, "migrate:1:out", "committed", 4)
+        .unwrap();
+    // A stale manifest digest never moves the plan pointer.
+    let wrong = migration(&"0".repeat(64));
+    assert_eq!(
+        error_code(
+            coordinator
+                .migrate("migrate", &wrong, &from, &to, 5)
+                .map(|_| ())
+        ),
+        "savepoint_mismatch"
+    );
+    assert_eq!(
+        coordinator.run_detail("migrate").unwrap()["currentGeneration"],
+        1
+    );
+    // Incompatible state encodings are refused before touching the run.
+    let mut incompatible = to.clone();
+    incompatible.state_encoding = "flowra-state@2".into();
+    assert_eq!(
+        error_code(
+            coordinator
+                .migrate("migrate", &pending, &from, &incompatible, 5)
+                .map(|_| ())
+        ),
+        "incompatible_savepoint"
+    );
+    assert_eq!(
+        coordinator.run_detail("migrate").unwrap()["planDigest"]
+            .as_str()
+            .unwrap(),
+        from.digest
+    );
+
+    let moved = coordinator
+        .migrate("migrate", &pending, &from, &to, 6)
+        .unwrap();
+    assert_eq!(moved["action"], "clean");
+    assert_eq!(moved["generation"], 2);
+    let run = coordinator.run_detail("migrate").unwrap();
+    assert_eq!(
+        run["planId"].as_str().unwrap(),
+        format!("{}@2", from.task_id)
+    );
+    assert_eq!(run["planDigest"].as_str().unwrap(), to.digest);
+    assert_eq!(run["currentGeneration"], 2);
+    assert_eq!(run["lastCommittedCheckpoint"], 1);
+    // The old generation stays fenced after the plan pointer changes.
+    assert_eq!(
+        error_code(
+            coordinator
+                .prepare_source("migrate", 1, 2, "src", json!({"pos": 11}), 7)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    // Replaying the old migration against the moved run is rejected.
+    assert_eq!(
+        error_code(
+            coordinator
+                .migrate("migrate", &pending, &from, &to, 8)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    // Even at the new generation the run no longer pins the source plan.
+    let retargeted = Migration {
+        generation: 2,
+        ..migration(&manifest_digest)
+    };
+    assert_eq!(
+        error_code(
+            coordinator
+                .migrate("migrate", &retargeted, &from, &to, 8)
+                .map(|_| ())
+        ),
+        "migration_blocked"
+    );
+    // The committed manifest still names the original plan; another migration
+    // needs a fresh committed checkpoint under the current plan.
+    let mut third = to.clone();
+    third.digest = "d".repeat(64);
+    let next = Migration {
+        from_plan_id: format!("{}@2", from.task_id),
+        to_plan_id: format!("{}@3", from.task_id),
+        target_digest: third.digest.clone(),
+        generation: 2,
+        manifest_digest: manifest_digest.clone(),
+    };
+    assert_eq!(
+        error_code(
+            coordinator
+                .migrate("migrate", &next, &to, &third, 9)
+                .map(|_| ())
+        ),
+        "savepoint_mismatch"
+    );
+    assert_eq!(
+        coordinator.run_detail("migrate").unwrap()["currentGeneration"],
+        2
+    );
+    assert_eq!(
+        coordinator.run_detail("migrate").unwrap()["planId"]
+            .as_str()
+            .unwrap(),
+        format!("{}@2", from.task_id)
+    );
+    // A fresh coordinator reads the migrated plan pointer from shared storage.
+    drop(coordinator);
+    let fresh = CheckpointCoordinator::open_shared(backend, dir.path().join("cache-2")).unwrap();
+    let run = fresh.run_detail("migrate").unwrap();
+    assert_eq!(
+        run["planId"].as_str().unwrap(),
+        format!("{}@2", from.task_id)
+    );
+    assert_eq!(run["planDigest"].as_str().unwrap(), to.digest);
+    assert_eq!(run["currentGeneration"], 2);
+}
+
+#[test]
+fn migration_check_rejects_same_digest_and_stateful_or_rewired_nodes() {
+    let from = migration_plan("0.1.0");
+    let to = migration_plan("0.2.0");
+    let migration = |target: &crate::plan::CompiledPlan| Migration {
+        from_plan_id: format!("{}@1", from.task_id),
+        to_plan_id: format!("{}@2", from.task_id),
+        target_digest: target.digest.clone(),
+        generation: 1,
+        manifest_digest: "0".repeat(64),
+    };
+    assert!(migration(&to).check(&from, &to).is_ok());
+    // Identical compiled content is not a migration.
+    assert_eq!(
+        error_code(migration(&from).check(&from, &from)),
+        "incompatible_savepoint"
+    );
+    // targetDigest must name the target plan.
+    let mut wrong = migration(&to);
+    wrong.target_digest = "e".repeat(64);
+    assert_eq!(
+        error_code(wrong.check(&from, &to)),
+        "incompatible_savepoint"
+    );
+    // A stateful changed node cannot be migrated.
+    let mut stateful = to.clone();
+    stateful
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == "norm")
+        .unwrap()
+        .stateful = true;
+    assert_eq!(
+        error_code(migration(&stateful).check(&from, &stateful)),
+        "incompatible_savepoint"
+    );
+    // A changed plugin with a different id/state id is refused.
+    let mut other = to.clone();
+    other
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == "norm")
+        .unwrap()
+        .plugin
+        .as_mut()
+        .unwrap()
+        .id = "org.flowra.example.other".into();
+    assert_eq!(
+        error_code(migration(&other).check(&from, &other)),
+        "incompatible_savepoint"
+    );
+    let mut renamed = to.clone();
+    renamed
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == "norm")
+        .unwrap()
+        .state_id = "orders-migrate/other".into();
+    renamed.state_identity = "f".repeat(64);
+    assert_eq!(
+        error_code(migration(&renamed).check(&from, &renamed)),
+        "incompatible_savepoint"
+    );
+    // Rewiring the graph is refused.
+    let mut rewired = to.clone();
+    rewired.edges.clear();
+    assert_eq!(
+        error_code(migration(&rewired).check(&from, &rewired)),
+        "incompatible_savepoint"
+    );
+    // Changing the source node is refused even when the rest is unchanged.
+    let mut source = to.clone();
+    source
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == "src")
+        .unwrap()
+        .plugin
+        .as_mut()
+        .unwrap()
+        .version = "0.2.0".into();
+    assert_eq!(
+        error_code(migration(&source).check(&from, &source)),
+        "incompatible_savepoint"
+    );
+}
+
+#[test]
+fn ordinary_recover_still_fences_the_old_generation_when_the_restore_snapshot_is_missing() {
+    let backend = crate::storage::test_support::memory_backend();
+    let dir = tempfile::tempdir().unwrap();
+    let mut coordinator =
+        CheckpointCoordinator::open_shared(backend.clone(), dir.path().join("cache")).unwrap();
+    open_run(&mut coordinator, "fence");
+    coordinator.start_checkpoint("fence", 1, 1).unwrap();
+    let digest = prepare_all(
+        &mut coordinator,
+        "fence",
+        1,
+        1,
+        7,
+        &json!({"pos": 1}),
+        &json!({"tx": "t"}),
+    );
+    coordinator.resolve_checkpoint("fence", 1, 1, 2).unwrap();
+    coordinator
+        .ack_output("fence", 1, "fence:1:out", "committed", 3)
+        .unwrap();
+    // A preparing checkpoint must also be aborted by the failed recovery.
+    coordinator.start_checkpoint("fence", 1, 4).unwrap();
+    backend
+        .mutate_records(&[flowra_store::RecordMutation::Delete(
+            flowra_store::DeleteRecord {
+                scope: "checkpoint.blob".into(),
+                key: digest,
+                expected: flowra_store::ExpectedRevision::Any,
+            },
+        )])
+        .unwrap();
+    assert_eq!(
+        error_code(coordinator.recover("fence", 5)),
+        "snapshot_missing"
+    );
+    let run = coordinator.run_detail("fence").unwrap();
+    assert_eq!(run["currentGeneration"], 2);
+    assert_eq!(run["activeCheckpoint"], Value::Null);
+    // Old generation writes stay fenced even though recovery reported an error.
+    assert_eq!(
+        error_code(
+            coordinator
+                .prepare_source("fence", 1, 2, "src", json!({"pos": 2}), 6)
+                .map(|_| ())
+        ),
+        "stale_generation"
+    );
+    assert_eq!(
+        error_code(coordinator.start_checkpoint("fence", 1, 6).map(|_| ())),
+        "stale_generation"
+    );
+    let checkpoint = coordinator.checkpoint_detail("fence", 2).unwrap();
+    assert_eq!(checkpoint["state"], "aborted");
+    assert_eq!(checkpoint["decision"], "abort");
+}
+
+#[test]
+fn migration_leaves_generation_and_plan_unchanged_when_a_snapshot_is_missing() {
+    let from = migration_plan("0.1.0");
+    let to = migration_plan("0.2.0");
+    let backend = crate::storage::test_support::memory_backend();
+    let dir = tempfile::tempdir().unwrap();
+    let mut coordinator =
+        CheckpointCoordinator::open_shared(backend.clone(), dir.path().join("cache")).unwrap();
+    let mut spec = open_spec("missing");
+    spec.task_id.clone_from(&from.task_id);
+    spec.plan_id = format!("{}@1", from.task_id);
+    spec.plan_digest.clone_from(&from.digest);
+    spec.state_identity.clone_from(&from.state_identity);
+    coordinator.open_run(spec, 1).unwrap();
+    coordinator.start_checkpoint("missing", 1, 2).unwrap();
+    let digest = prepare_all(
+        &mut coordinator,
+        "missing",
+        1,
+        1,
+        42,
+        &json!({"pos": 10}),
+        &json!({"tx": "t"}),
+    );
+    let (resolved, _) = coordinator.resolve_checkpoint("missing", 1, 1, 3).unwrap();
+    let manifest_digest = resolved["manifestDigest"].as_str().unwrap().to_owned();
+    coordinator
+        .ack_output("missing", 1, "missing:1:out", "committed", 4)
+        .unwrap();
+    backend
+        .mutate_records(&[flowra_store::RecordMutation::Delete(
+            flowra_store::DeleteRecord {
+                scope: "checkpoint.blob".into(),
+                key: digest,
+                expected: flowra_store::ExpectedRevision::Any,
+            },
+        )])
+        .unwrap();
+    let migration = Migration {
+        from_plan_id: format!("{}@1", from.task_id),
+        to_plan_id: format!("{}@2", from.task_id),
+        target_digest: to.digest.clone(),
+        generation: 1,
+        manifest_digest,
+    };
+    assert_eq!(
+        error_code(
+            coordinator
+                .migrate("missing", &migration, &from, &to, 5)
+                .map(|_| ())
+        ),
+        "snapshot_missing"
+    );
+    let run = coordinator.run_detail("missing").unwrap();
+    assert_eq!(run["currentGeneration"], 1);
+    assert_eq!(
+        run["planId"].as_str().unwrap(),
+        format!("{}@1", from.task_id)
+    );
+    assert_eq!(run["planDigest"].as_str().unwrap(), from.digest);
+    assert_eq!(run["lastCommittedCheckpoint"], 1);
+}

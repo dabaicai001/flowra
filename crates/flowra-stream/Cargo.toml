@@ -1,0 +1,18 @@
+[package]
+name = "flowra-stream"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flowra-plugin-sdk = { path = "../flowra-plugin-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[lints]
+workspace = true

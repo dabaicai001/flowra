@@ -325,6 +325,7 @@ fn checkpoint_catalog_and_plan_pinning_are_discoverable_and_permissioned() {
         "checkpoints.prepare",
         "checkpoints.resolve",
         "checkpoints.recover",
+        "checkpoints.migrate",
         "checkpoints.ackOutput",
     ] {
         let op = result["operations"]
@@ -410,6 +411,42 @@ fn checkpoint_catalog_and_plan_pinning_are_discoverable_and_permissioned() {
     );
     assert_eq!(conflict["error"]["code"], "run_conflict");
     assert_eq!(conflict["error"]["kind"], "conflict");
+    // A migration must name two distinct, published and compatible plans.
+    let migration_input = |from: &str, to: &str| {
+        json!({"runId": "run-1", "migration": {
+            "fromPlanId": from,
+            "toPlanId": to,
+            "targetDigest": "a".repeat(64),
+            "generation": 1,
+            "manifestDigest": "b".repeat(64),
+        }})
+    };
+    let missing_from = failed_invoke(
+        &dir,
+        None,
+        "checkpoints.migrate",
+        Some("f09-migrate-missing-plan"),
+        &migration_input("orders-f09@9", "orders-f09@1"),
+        1,
+    );
+    assert_eq!(missing_from["error"]["code"], "plan_not_found");
+    assert_eq!(missing_from["error"]["path"], "/migration/fromPlanId");
+    let same_plan = failed_invoke(
+        &dir,
+        None,
+        "checkpoints.migrate",
+        Some("f09-migrate-same-plan"),
+        &migration_input("orders-f09@1", "orders-f09@1"),
+        2,
+    );
+    assert_eq!(same_plan["error"]["code"], "incompatible_savepoint");
+    assert!(
+        same_plan["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .len()
+            < 200
+    );
     // Invalid participant kinds point at the offending field.
     let invalid = failed_invoke(
         &dir,
@@ -1446,6 +1483,7 @@ fn worker_rejects_checkpoint_operations_and_resources() {
         "checkpoints.prepare",
         "checkpoints.resolve",
         "checkpoints.recover",
+        "checkpoints.migrate",
         "checkpoints.ackOutput",
     ] {
         let spec = caps["result"]["operations"]

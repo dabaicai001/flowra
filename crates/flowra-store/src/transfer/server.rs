@@ -33,7 +33,28 @@ pub struct Metrics {
     failures: AtomicU64,
 }
 
+/// Fixed-width counters only. No identities or record data cross the control channel.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferSample {
+    in_flight_bytes: u64,
+    peak_in_flight_bytes: u64,
+    backpressure: u64,
+    failures: u64,
+    remote_bytes: u64,
+}
+
 impl Metrics {
+    pub fn sample(&self) -> TransferSample {
+        TransferSample {
+            in_flight_bytes: self.in_flight_bytes.load(Relaxed),
+            peak_in_flight_bytes: self.peak_in_flight_bytes.load(Relaxed),
+            backpressure: self.backpressure.load(Relaxed),
+            failures: self.failures.load(Relaxed),
+            remote_bytes: self.remote_bytes.load(Relaxed),
+        }
+    }
+
     pub fn snapshot(&self) -> Value {
         json!({
             "protocol": "FRT1",

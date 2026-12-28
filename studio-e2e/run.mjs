@@ -571,6 +571,78 @@ async function main() {
     await page.getByTestId("no-draft").waitFor();
     await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
     await shot("15-recent.png");
+    if (process.env.FLOWRA_STREAM_PACKAGE) {
+      const install = runFlowra(["--config", coordinatorConfig, "invoke", "plugins.install", "--request-id", "f17-stream", "--json"],
+        { path: path.resolve(process.env.FLOWRA_STREAM_PACKAGE) });
+      assert(install.body.ok, JSON.stringify(install.body));
+      worker.send("reload");
+      await page.getByText("用 SQL 创建聚合计划").click();
+      await page.getByLabel("撤回流主键").fill("id");
+      await page.getByText("校验 SQL", {exact:true}).click();
+      await page.getByTestId("plan-result").getByText("校验通过").waitFor({timeout:5000});
+      await page.getByText("发布计划版本").click();
+      await page.getByTestId("plan-result").getByText("已发布 orders_by_region@1").waitFor({timeout:5000});
+      await shot("17-sql.png");
+      await page.getByTestId("refresh-catalog").click();
+      await page.getByTestId("add-node-org.flowra.example.normalize@0.1.0").click();
+      await page.getByTestId("node-panel").waitFor();
+      await page.getByTestId("add-node-org.flowra.stream.sum@0.1.0").click();
+      await page.getByTestId("field-group").waitFor();
+      await page.getByLabel("选择上游").selectOption({ index: 1 });
+      const graphNodes = page.getByTestId("node-strip").locator(".node-pill");
+      const waitSelected = (nodeId) => page.waitForFunction((id) => {
+        const query = location.hash.includes("?") ? location.hash.slice(location.hash.indexOf("?") + 1) : "";
+        return new URLSearchParams(query).get("node") === id;
+      }, nodeId);
+      const movedNode = graphNodes.last();
+      const movedTestId = await movedNode.getAttribute("data-testid");
+      const firstTestId = await graphNodes.first().getAttribute("data-testid");
+      const movedNodeId = movedTestId.replace(/^node-pill-/, "");
+      const firstNodeId = firstTestId.replace(/^node-pill-/, "");
+      assert((await graphNodes.count()) === 2 && firstNodeId !== movedNodeId, "graph node order differs");
+      assert(await movedNode.evaluate(el => el.style.top === "40px" && el.style.left === "260px"), "unexpected initial position");
+      await movedNode.press("ArrowDown");
+      assert(await movedNode.evaluate(el => el.style.top === "52px"), "keyboard move did not update node");
+      await page.getByTestId("save-draft").click();
+      await page.waitForFunction(() => document.querySelector("#save-state")?.textContent === "已保存");
+      await page.reload();
+      await page.locator(".nodes-strip path").waitFor();
+      const reloadedNode = page.getByTestId(movedTestId);
+      assert(await graphNodes.first().getAttribute("data-testid") === firstTestId, "graph node order changed after reload");
+      assert(await reloadedNode.evaluate(el => el.style.top === "52px" && el.style.left === "260px"), "lost position");
+      const draftId = new URL(page.url()).hash.match(/draft=([^&]+)/)?.[1];
+      const savedDraft = await page.evaluate(async (id) => {
+        const response = await fetch(`/api/v1/drafts/${encodeURIComponent(id)}`);
+        const body = await response.json();
+        return body.result?.resource ? {
+          nodes: body.result.resource.nodes.map(n => ({ id: n.id, position: n.position })),
+          edges: body.result.resource.edges,
+        } : body;
+      }, draftId);
+      const storedNode = savedDraft.nodes?.find(n => n.id === movedNodeId);
+      assert(savedDraft.edges?.length === 1 && savedDraft.edges[0].from === firstNodeId && savedDraft.edges[0].to === movedNodeId &&
+        storedNode?.position?.x === 260 && storedNode?.position?.y === 52, `draft persistence differs: ${JSON.stringify(savedDraft)}`);
+      await graphNodes.first().click();
+      await waitSelected(firstNodeId);
+      const optionStates = await page.getByLabel("选择上游").locator("option").evaluateAll(opts =>
+        opts.map(o => ({ value: o.value, text: o.textContent, disabled: o.disabled })));
+      const blocked = optionStates.find(o => o.value === movedNodeId);
+      assert(blocked?.disabled === true && blocked.text.includes("事件时间聚合"), `cycle allowed: ${JSON.stringify({ movedNodeId, optionStates })}`);
+      await reloadedNode.click();
+      await waitSelected(movedNodeId);
+      await page.getByTestId("field-group").waitFor();
+      const a = { id:1, region:"华东", amount:100 }, b = { ...a, amount:80 };
+      await page.getByTestId("sample-input").fill(JSON.stringify({records:[{after:a},{before:a,after:b},{before:b}]}));
+      await page.getByTestId("preview-button").click();
+      const rows = page.getByTestId("preview-result-table").locator("tbody tr");
+      await rows.last().waitFor({timeout:15000});
+      assert(await rows.count()===3 && (await rows.nth(1).innerText()).includes("80"), "wrong aggregate changes");
+      await shot("18-stream.png");
+      await page.locator("#mode-toggle").click();
+      await page.setViewportSize({ width:390, height:844 });
+      await shot("19-graph-mobile.png");
+      await page.setViewportSize({ width:1440, height:900 });
+    }
     if (evidenceDir && process.env.F06A_RECORD === "1") {
       const size = {width:1440, height:900};
       const demo = await browser.newContext({viewport:size, locale:"zh-CN", recordVideo:{dir:tmp, size}});

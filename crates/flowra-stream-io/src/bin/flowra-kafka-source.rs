@@ -1,0 +1,3 @@
+fn main() {
+    flowra_native_sdk::serve::<flowra_stream_io::Kafka>()
+}

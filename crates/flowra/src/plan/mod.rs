@@ -14,6 +14,7 @@
 pub mod barrier;
 pub mod checkpoint;
 pub mod key;
+mod sql;
 pub mod state;
 pub mod stream;
 
@@ -488,7 +489,12 @@ pub(crate) fn parse_plan(
             "plan request must be a JSON object",
         ));
     }
-    let raw: RawPlanRequest = serde_json::from_value(input.clone()).map_err(|_| {
+    let graph = if input.get("sql").is_some() {
+        sql::lower(input)?
+    } else {
+        input.clone()
+    };
+    let raw: RawPlanRequest = serde_json::from_value(graph).map_err(|_| {
         PlanError::new(
             "invalid_input",
             "/",

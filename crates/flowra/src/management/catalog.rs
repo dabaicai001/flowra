@@ -394,6 +394,16 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         output: checkpoint_recovery_schema,
     },
     OperationSpec {
+        id: "checkpoints.migrate",
+        title: "迁移保存点到兼容的计划版本",
+        description: "仅在共享存储、当前计划与输入代次一致、没有进行中的检查点或未确认输出，且待恢复清单摘要与已提交检查点一致时，把运行的计划指针迁移到兼容的新版本。源、状态身份与编码、分片、连线与输出必须保持不变；仅允许无下游的无状态插件节点变更版本或配置。检查失败时计划指针与代次均不变，旧代次写入继续被拒绝。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: checkpoint_migrate_schema,
+        output: checkpoint_recovery_schema,
+    },
+    OperationSpec {
         id: "checkpoints.ackOutput",
         title: "确认输出句柄已提交",
         description: "输出端在当前执行代次确认某个绑定输出句柄已提交；仅对已有持久 commit 决议的检查点有效，重复确认幂等（alreadyAcknowledged=true）。未决/已中止句柄 handle_not_committable；旧代次 stale_generation。",
@@ -737,7 +747,7 @@ fn node_schema() -> Value {
             "session":{"type":"string"},
             "seq":{"type":"integer","description":"最近确认的心跳序号。"},
             "resources":{"type":["object","null"],"additionalProperties":true,"description":"池、capabilities、exchangePeers、plugins、labels、slots、cpuMillis、memoryMiB。"},
-            "execution":{"type":["object","null"],"additionalProperties":true,"description":"starts、pluginRuns、tasks、capacity、reserved、free；直传任务在 tasks[].exchange。Coordinator 节点快照可能没有 execution，应查询 Worker 自身的管理 API。"}
+            "execution":{"type":["object","null"],"additionalProperties":true,"description":"协商 v9 的 Coordinator 节点快照含 transfer 的 inFlightBytes、peakInFlightBytes、remoteBytes、backpressure、failures。旧版可为空。Worker 本地另有 starts、pluginRuns、tasks、capacity、reserved、free。"}
         }
     })
 }
@@ -1067,8 +1077,10 @@ fn plan_scheduling_schema() -> Value {
 fn plan_request_schema() -> Value {
     json!({
         "type":"object","additionalProperties":false,
-        "description":"二选一：draftId 编译 Studio 草稿（读取其节点、连线、scheduling 与名称），或 taskId+nodes+edges 内联逻辑图。节点 position 等布局数据被接受但忽略，不进入摘要、版本或状态身份。",
+        "description":"提供 draftId、taskId + nodes + edges 或 taskId + sql 三者之一。布局不进入摘要、版本或状态身份。",
         "properties":{
+            "sql":{"type":"string","maxLength":4096,"description":"SELECT region, SUM(amount) FROM orders GROUP BY region 可追加 , TUMBLE(ts, 60000)。仅编译逻辑图。"},
+            "sqlKey":{"type":"string","maxLength":64,"description":"非窗口查询的撤回流主键字段，省略表示 append。"},
             "taskId":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$","description":"任务稳定 ID；使用 draftId 时可省略并默认取草稿 ID。"},
             "name":{"type":"string","maxLength":120,"description":"显示名称，不进入语义摘要；使用 draftId 时由草稿提供。"},
             "draftId":{"type":"string","description":"已保存草稿 ID；不能与 nodes/edges/scheduling/name 同用。"},
@@ -1581,6 +1593,25 @@ fn checkpoint_recover_schema() -> Value {
             "runId":{"type":"string","description":"要隔离并恢复的检查点运行。"}
         }),
         &["runId"],
+    )
+}
+
+fn checkpoint_migrate_schema() -> Value {
+    object(
+        json!({
+            "runId":{"type":"string","description":"要迁移保存点的检查点运行。"},
+            "migration":object(
+                json!({
+                    "fromPlanId":{"type":"string","description":"运行当前固定的计划版本，如 orders@1。"},
+                    "toPlanId":{"type":"string","description":"要切换到的新计划版本，必须是已发布且兼容的不可变版本。"},
+                    "targetDigest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"新计划版本摘要；必须等于 toPlanId 的摘要。"},
+                    "generation":{"type":"integer","minimum":1,"description":"当前执行代次；与运行不一致时拒绝迁移。"},
+                    "manifestDigest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"迁移前已提交检查点清单摘要；变化时拒绝。"}
+                }),
+                &["fromPlanId", "toPlanId", "targetDigest", "generation", "manifestDigest"],
+            )
+        }),
+        &["runId", "migration"],
     )
 }
 

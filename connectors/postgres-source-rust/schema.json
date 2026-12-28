@@ -1,0 +1,6 @@
+{
+  "fields": [
+    {"key":"profile","label":"Worker 连接别名","component":"text","required":true},
+    {"key":"offset","label":"起始序号（含）","component":"number","default":0}
+  ]
+}

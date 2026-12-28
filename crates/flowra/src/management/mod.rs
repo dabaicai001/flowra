@@ -283,9 +283,9 @@ mod tests {
             serde_json::from_str(include_str!("../../../../docs/ai-coverage.json")).unwrap();
         validate_coverage(&coverage).unwrap();
         assert_eq!(RESOURCES.len(), 15);
-        assert_eq!(OPERATIONS.len(), 35);
+        assert_eq!(OPERATIONS.len(), 36);
         assert!(coverage.readables.len() >= 69);
-        assert!(coverage.actions.len() >= 47);
+        assert!(coverage.actions.len() >= 48);
 
         let mut missing_readable = coverage.clone();
         missing_readable

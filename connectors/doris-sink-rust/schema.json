@@ -1,0 +1,6 @@
+{
+  "fields": [
+    {"key":"profile","label":"Worker 连接别名","component":"text","required":true},
+    {"key":"schema_policy","label":"模式策略（仅 block）","component":"text","default":"block"}
+  ]
+}

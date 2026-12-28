@@ -45,6 +45,70 @@ pub const CHECKPOINT_FORMAT: &str = "flowra-checkpoint@1";
 pub const CHECKPOINT_STORE_FILE: &str = "checkpoints.sqlite";
 pub const SNAPSHOT_DIRECTORY: &str = "snapshots";
 pub const MAX_CHECKPOINT_PARTICIPANTS: usize = 16;
+
+/// Explicit opt-in for a generic, fully acknowledged checkpoint. The source
+/// and destination are independently resolved from the immutable catalogue.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Migration {
+    pub from_plan_id: String,
+    pub to_plan_id: String,
+    pub target_digest: String,
+    pub generation: u64,
+    pub manifest_digest: String,
+}
+
+impl Migration {
+    pub(crate) fn check(
+        &self,
+        from: &super::CompiledPlan,
+        to: &super::CompiledPlan,
+    ) -> Result<(), EngineError> {
+        let incompatible = || {
+            error(
+                "incompatible_savepoint",
+                "state, sources, sharding and graph must be preserved",
+            )
+        };
+        if self.from_plan_id == self.to_plan_id
+            || from.digest == to.digest
+            || self.target_digest != to.digest
+            || from.task_id != to.task_id
+            || from.sharding != to.sharding
+            || from.edges != to.edges
+            || from.outputs != to.outputs
+            || from.state_identity != to.state_identity
+            || from.state_encoding != to.state_encoding
+            || from.state_schema_version != to.state_schema_version
+            || from.state_identity_version != to.state_identity_version
+            || from.nodes.len() != to.nodes.len()
+        {
+            return Err(incompatible());
+        }
+        for (a, b) in from.nodes.iter().zip(&to.nodes) {
+            if a == b {
+                continue;
+            }
+            // A changed transformation cannot reinterpret downstream keyed state.
+            let (Some(left), Some(right)) = (&a.plugin, &b.plugin) else {
+                return Err(incompatible());
+            };
+            if a.id != b.id
+                || a.state_id != b.state_id
+                || a.stateful
+                || b.stateful
+                || left.id != right.id
+                || a.accepts.is_empty()
+                || a.accepts != b.accepts
+                || a.produces != b.produces
+                || from.edges.iter().any(|e| e.from == a.id)
+            {
+                return Err(incompatible());
+            }
+        }
+        Ok(())
+    }
+}
 pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
 pub const MAX_POSITION_BYTES: usize = 2048;
 pub const MAX_OUTPUT_HANDLE_BYTES: usize = 2048;
@@ -2104,7 +2168,7 @@ impl CheckpointCoordinator {
     /// soon as this returns.
     pub fn recover(&mut self, run_id: &str, now_ms: u64) -> Result<Value, EngineError> {
         if let Some(shared) = &self.shared {
-            return shared.recover(run_id, now_ms);
+            return shared.recover(run_id, now_ms, None);
         }
         if !valid_id(run_id) {
             return Err(invalid_id("invalid_run_id", "runId"));
@@ -2242,6 +2306,33 @@ impl CheckpointCoordinator {
             "abortedHandles": aborted_handles,
             "orphanTempFilesRemoved": orphan_temp_files_removed,
         }))
+    }
+
+    /// Move a quiescent run from a published plan to a compatible plan version
+    /// in the same shared-storage transaction as recovery. The migration is
+    /// only allowed at the pinned generation of a fully acknowledged generic
+    /// checkpoint; any mismatch leaves the run's plan pointer and generation
+    /// unchanged.
+    pub(crate) fn migrate(
+        &mut self,
+        run_id: &str,
+        migration: &Migration,
+        from: &super::CompiledPlan,
+        to: &super::CompiledPlan,
+        now_ms: u64,
+    ) -> Result<Value, EngineError> {
+        migration.check(from, to)?;
+        let Some(shared) = &self.shared else {
+            return Err(error(
+                "migration_requires_shared",
+                "savepoint migration requires the shared checkpoint store",
+            ));
+        };
+        shared.recover(
+            run_id,
+            now_ms,
+            Some((migration, &from.digest, &from.state_identity)),
+        )
     }
 
     // ------------------------------------------------------------------

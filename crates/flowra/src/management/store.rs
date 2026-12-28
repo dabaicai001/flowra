@@ -1124,6 +1124,12 @@ impl Store {
                 .rsplit_once('@')
                 .and_then(|(task, version)| version.parse::<u64>().ok().map(|v| (task, v)))
                 .ok_or("invalid plan id")?;
+            // Shared storage addresses records by parsed (task, version); the
+            // local backend matches plan_id textually. Reject aliases here so
+            // both backends resolve only the canonical `task@version` form.
+            if plan_id != format!("{task_id}@{version}") {
+                return Ok(None);
+            }
             let key = format!("{task_id}|{version:020}");
             let Some(record) = shared
                 .get_record(PLAN, &key)

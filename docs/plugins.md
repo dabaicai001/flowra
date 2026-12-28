@@ -32,7 +32,7 @@ Rust MySQL 源 1.3.1 兼容目标 1.3.0，保持对象格式不变。活跃日�
 
 每个作业分配按实际 `cpuMillis`/`memoryMiB` 建立 OS 硬隔离：Linux 为独立 cgroup v2 叶组（CPU、内存、交换分区与核准整盘的读写 `io.max`，Worker 异常退出由同机 reaper 清理整组；内核拒绝在分区或伪设备上设置 `io.max`），Windows 为挂起加入的 Job Object（CPU/内存硬上限和进程树回收；Windows 不支持磁盘限速，带磁盘配额的授权在 Windows 拒绝）。`control.native_policy` 由部署方在 Worker 配置目录之外独立维护，与协调端 `control.production` 配合阻止历史 Python；它不是生产部署开关。Linux CI 用独立委派的 cgroup v2 子树验证，磁盘测试要求目录位于真实块设备（可用 `FLOWRA_IO_TEST_DIR` 指定；测试经 `/sys/dev/block` 解析包含该目录的整盘号）。
 
-目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。[F06](f06.md) 已实现动态表单；F10–F12 增加显式 Worker 授权的受信 Python 进程接口，F12 起 `sink` 类型经 `python-sink-v1` 可执行并声明 `output_level`（见 [F12](f12.md)）。CDC、聚合、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注。当前实现细节和逐项实测见 [F05](f05.md)。
+目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。[F06](f06.md) 已实现动态表单；F10–F12 增加显式 Worker 授权的受信 Python 进程接口，F12 起 `sink` 类型经 `python-sink-v1` 可执行并声明 `output_level`（见 [F12](f12.md)）。CDC、聚合、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注；F14–F20 开发中提供了一个仅在单次有界预览内运行的 `stream.sum` 聚合插件（见第 4 节，尚未验收），不代表这些目标已经交付。当前实现细节和逐项实测见 [F05](f05.md)。
 
 ## 1. 从描述到表单
 
@@ -134,11 +134,22 @@ F05 提供了这条路径的目录、调度、Worker 和结果部分：本地共
 - **Transform**：操作只能是 `transform`；输入是 `{"records":[{...}]}`，最多 1024 条；输出必须是 `{"records":[{...}]}`。宿主在提交时对每个 `column-select` 字段检查每条输入的列存在且为字符串，路径形如 `/input/records/0/name`。`config` 缺省时使用表单默认值；未知键或错误类型在创建作业前拒绝。
 - **Sink**：F12 仅支持可信进程 `sink`；F13 起操作可以是 `apply`、`inspect`、`test` 或 `rebase`。`apply`/`inspect`/`rebase` 的 `input` 必须只含 32 位小写十六进制 `batch`；`test` 的 `input` 为空对象或仅含合法 `table` 标识符。`config.schema_policy` 只接受插件表单默认的 `block` 或 `additive`。宿主检查 `apply`/`rebase` 结果含 `sink.handle`、布尔 `applied`/`alreadyApplied` 与合法 `output.level`，`inspect` 结果含 `sink.schemaStatus` 与 `output.level`，`test` 结果含布尔 `sink.connected`/`sink.tableExists`、可选有界 `columns`（≤256，至少含 `name`）与合法 `output.level`。`snapshot`/`apply`/`rebase`/`inspect`/`test` 必须是 `required` 单 Worker；`snapshot`、`apply` 与 `rebase` 禁止 `jobs.preview`，`inspect` 与只读 `test` 可预览。
 
-[F08](f08.md) 为 0.2 引入的 `flowra.change-input`、`flowra.keyed-sum`、`flowra.tumbling-window`、`flowra.changelog-encode`、`flowra.append-sink`、`flowra.changelog-sink` 是流计算引擎的版本化内置原语（`resources list operator` 可读其契约），不是插件目录条目；F12 的 MySQL sink 是受信进程作业，尚未接入逻辑计划图节点（计划编译显式返回 `unsupported_plugin_kind`）。后续插件算子与输出端仍需走同一 SDK、目录与动态表单，并满足 F08 定义的变更模式契约。
+[F08](f08.md) 为 0.2 引入的 `flowra.change-input`、`flowra.keyed-sum`、`flowra.tumbling-window`、`flowra.changelog-encode`、`flowra.append-sink`、`flowra.changelog-sink` 是流计算引擎的版本化内置原语（`resources list operator` 可读其契约），不是插件目录条目；F12 的 MySQL sink 是受信进程作业，尚未接入逻辑计划图节点（计划编译显式返回 `unsupported_plugin_kind`）。后续插件算子与输出端仍需走同一 SDK、目录与动态表单，并满足 F08 定义的变更模式契约；F14–F20 开发中的 `org.flowra.stream.sum@0.1.0` 是走该路径的预览计算插件（见下），尚未接入常驻运行、检查点或状态持久化。
 
 当前实现的两个示例：`org.flowra.example.normalize` 0.1.0 去除首尾空白，0.2.0 同时合并内部空白；`org.flowra.example.synthetic` 0.1.0 按 `count`/`prefix` 发现 `id`、`name` 模式并分页生成确定性行。它们都用同一 SDK 和宿主目录协议，没有宿主内写死的插件分支。
 
-Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全量切分和日志位置，Aggregate 的累加/撤回/定时器，以及 Sink 的幂等写入和事务句柄是协议后续职责，不属于 F05 的纯计算子集。跨版本状态编码也尚未实现；未来接入持久状态时必须同时声明状态编码版本和迁移或拒绝规则。
+<a id="stream-sum-plugin"></a>
+
+### `org.flowra.stream.sum@0.1.0`（transform，F14–F20 开发中，尚未验收）
+
+[`connectors/stream-sum`](../connectors/stream-sum) 是一个 `transform` 插件（`placement=operators`、`category=流计算`、`sdk_version=1`，无 `permissions`）。仓库不提交 WASM 产物：`node scripts/build-stream.mjs` 编译 `flowra-stream` 为 `wasm32-unknown-unknown`，并把清单、表单与 `plugin.wasm` 复制到 `<CARGO_TARGET_DIR 或 target>/packages/stream-sum`，之后按普通插件目录安装、启用，并在 Worker 执行 `reload`。
+
+- **表单与配置**：字段为 `key`（主键字段）、`group`（分组字段）、`value`（整数求和字段）、`time`（事件时间字段，UTC 毫秒）、`window`（`changes`/`tumbling`/`sliding`/`session`）、`size`、`step`、`lateness`（毫秒）和 `partitions`（1–64）。配置按既有 SDK 表单校验补齐默认值后交给插件；插件拒绝未知键与不满足窗口约束的值。各字段语义、取值范围和窗口计算见[流计算与 CDC](streaming-cdc.md#f14-f20-stream-sum)。
+- **输入**：操作只能是 `transform`，输入仍为 `{"records":[...]}`，单批最多 1024 条（`jobs.preview` 对 transform 另限 100 条）。每条记录是 `{partition?, op?, before?, after?, ts?}` 变更事件；`changes` 模式使用 `{before, after}` 镜像，窗口模式用 `watermark`、`idle`、`end` 控制事件时间。缺省 `op=change`，`partition` 仅在 `partitions=1` 时可省略。
+- **输出**：`{"records":[...]}`，最多 1024 条。`changes` 模式输出 `{before, after}` 撤回对，窗口模式输出 `{<group>: 分组值, sum, windowStart, windowEnd}`，无法应用的迟到变更输出 `{op:"late", watermark, change}`。预览结束时插件自动为未结束分区追加 `end`，关闭剩余窗口。
+- **限制**：仅在单次有界预览中运行；没有跨预览/跨批状态、常驻会话、检查点或恢复接线，不能声称生产可用。库内有 `Engine::snapshot`/`restore` 状态原语，但未通过当前插件入口暴露或接入 Worker；F14–F20 尚未验收，无发布授权。
+
+Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全量切分和日志位置，以及 Sink 的幂等写入和事务句柄是协议后续职责，不属于 F05 的纯计算子集；F14–F20 的 `stream.sum` 只在单次请求内维护累加/撤回/窗口状态，仍未接入跨请求状态编码、检查点或迁移/拒绝规则。跨版本状态编码也尚未实现；未来接入持久状态时必须同时声明状态编码版本和迁移或拒绝规则。
 
 ## 5. 安装、权限与隔离（F05 已实现）
 

@@ -9,7 +9,7 @@ mod server;
 mod tests;
 
 pub use client::Client;
-pub use server::{Metrics, serve};
+pub use server::{Metrics, TransferSample, serve};
 
 use crate::ObjectKind;
 use flowra_security::{Mode, pki::NodeRole, transport};

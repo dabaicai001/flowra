@@ -1,5 +1,7 @@
 # Flowra · 流萤
 
+**F14–F20 开发中（本次改动尚未验收、无发布授权）：** 节点编辑器新增[节点画布、单上游选择与上游预览以及 SQL 聚合计划面板](docs/studio.md#f14-f20-studio-canvas)，集群节点页在 Worker 上报时显示[直传诊断](docs/studio.md#f14-f20-transfer-diagnostics)；`org.flowra.stream.sum@0.1.0` 是仅支持单次有界预览的聚合插件（[语义与限制](docs/streaming-cdc.md#f14-f20-stream-sum)），未接入状态持久化。以上仅为本地验证范围，F14–F20 未验收，F24 的 72 小时综合长稳未执行。
+
 [P12c 安全迁移](docs/p12c.md)改变两项启动要求。生产 Worker 使用签名原生策略和独立信任文件。生产 Studio 要求客户端证书及 `--browser-identities` 身份映射。升级前先分发配置，旧的无签名授权与共享浏览器身份会被拒绝。[本轮同版复验](docs/p12c.md#同版复验)中 P03/P04/P05/P07/P09/P11/P12 与浏览器检查通过。P01b 1.424×（预设 3×）、P08 +17.09%（预设 ≤10%）低于预设基准，按用户 2026-12-28 口径写清事实与差距后记通过；P06 全套合并运行的间歇超时先按分项通过记为不阻塞观测，随后已由调度器失效恢复修复并回归。[完整自评清单](docs/evidence/p12c/admission/review.json) 已在候选 `134e7df` 工作树通过 `p12-gate.mjs self-review`。P12 已通过；用户 2026-12-28 授权发布；P06 全套间歇超时已修复并回归，F14 已开启（F24 的 72 小时综合长稳未执行）。
 
 新建托管 MySQL 同步的增量轮询默认等待 **50 ms**。既有任务保留原值。可在 [`syncs.save`](docs/ai-cli.md) 设置 `pollIntervalMs`，范围 50–60000 ms。实际延迟还包括调度、读取和提交时间。
