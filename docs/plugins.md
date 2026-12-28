@@ -1,5 +1,7 @@
 # 插件契约与扩展设计
 
+[org.flowra.stream.worker 0.1.0](stream-worker.md)是 rust-source-v1 原生包。只接受 snapshot，snapshotId 绑定共享流名。管理员通过插件配置传受限 SQL、分片与控制动作，连接策略只由 Worker 配置。禁止以预览调用写操作。
+
 [P12c](p12c.md) 在生产 Worker 强制 `flowra.native.v1` 签名授权。保留原插件协议与目录制品标识，不自动升级任务。独立部署签名和信任文件，运行中撤权时保留待确认决议。
 
 Rust MySQL 源 1.3.1 兼容目标 1.3.0，保持对象格式不变。活跃日志完整事务边界提前结束时，整个窗口最多重连三次，每次核验实例身份和原区间。未完成事务、待处理 GTID、文件变化或次数耗尽返回 binlog_gap。参见 [P12b](p12b.md)。

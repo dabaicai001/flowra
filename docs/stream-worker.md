@@ -1,0 +1,91 @@
+# F15–F21 流作业、在线切换与恢复
+
+2026-12-28，分支 `codex/f14-f20-streaming`，基线 `9b75e48`。本次增量由实现者复核，未授权发布。生产风险见 [R27–R29](p00.md)。原有保存点、MySQL 托管同步和旧插件的版本不变。
+
+## 安装与权限
+
+1. 在目标平台执行 `cargo build --locked --release -p flowra-stream-io --bin flowra-stream-worker` 和 `node scripts/package-stream-worker.mjs`。将 `target/packages/stream-worker` 交给管理员走 [原生插件安装、授权与重载](plugins.md) 流程。核对平台、版本和二进制摘要，授权 `rust-source-v1`。构建脚本与测试夹具不进入 Worker 运行环境。
+2. 在共享 PostgreSQL 暂存库按[容量手册](stream-capacity.md)安装或升级批次表，再由维护者执行一次 [stream-runs.sql](../ops/stream-runs.sql)。运行角色只需要模式 USAGE、对 `batches` 和 `stream_outputs` 的 SELECT、INSERT 及对 `stream_runs` 的 SELECT、INSERT、UPDATE。按信任边界隔离库和角色。不要授予运行角色清理函数或 DDL 权限。
+3. PostgreSQL 源需有 [CDC 触发器](../ops/postgres-cdc.sql)，读取角色仅需模式 USAGE 和 `status`、`changes` 的 SELECT。启动前检查 valid、generation 和 floor_seq。Kafka 沿用 [F16](f16.md) 的 mTLS 单分区配置。所有参与 Worker 使用同一逻辑源和同一共享暂存库。
+4. 配置 `FLOWRA_NATIVE_PROFILES`、`FLOWRA_VAULT`、`FLOWRA_VAULT_KEY_FILE`。以下为已有 F16 配置中 `streams.orders` 的示例。只向维表角色授予所列数据的只读权限，建议用具有唯一键索引的专用表。CA、地址及密钥引用按站点替换。
+
+```json
+{
+  "stream": "sales",
+  "batches": {"host":"stage.internal","port":5432,"database":"stage","ca":"/etc/flowra/ca.pem","user_secret":"stage-user","password_secret":"stage-pass"},
+  "endpoint": {"kind":"postgres","source":{"host":"source.internal","port":5432,"database":"sales","ca":"/etc/flowra/ca.pem","user_secret":"source-user","password_secret":"source-pass"}},
+  "worker": {
+    "binding":"sales_v1","mode":"envelope","offset":0,"source_generation":1,
+    "dimensions":{"catalog":{
+      "source":{"host":"dim.internal","port":5432,"database":"catalog","ca":"/etc/flowra/ca.pem","user_secret":"reader","password_secret":"reader-pass"},
+      "schema":"public","table":"regions","keys":["id"],"columns":["id","name","ts"],
+      "timeout_ms":1500,"queries_per_second":100
+    }}
+  }
+}
+```
+
+## Studio 与 AI 操作
+
+管理员在编辑器添加“流式计算与共享检查点”，填写配置，在调度设置中仅指定一个 Worker。展开“运行原生快照作业”，快照标识填 `sales`，核对超时、资源和写入范围，勾选确认后提交。可以查看等待原因、作业编号、返回摘要及取消按钮。操作会写共享状态。读预览不能运行该插件。AI 先调用 `jobs.validate`，再以唯一请求 ID 调用 `jobs.submit` 或同身份的 `POST /api/v1/jobs/submit`。一次提交一个分片，作业标识不可复用。示例请求如下。
+
+```json
+{
+  "jobId":"sales-g1-u0-001",
+  "plugin":{"id":"org.flowra.stream.worker","version":"0.1.0"},
+  "operation":"snapshot","input":{"snapshotId":"sales"},
+  "placement":{"mode":"required","workerIds":["worker-a"]},
+  "perUnit":{"slots":1,"cpuMillis":1000,"memoryMiB":512},"timeoutMs":60000,
+  "config":{
+    "profile":"orders","sql":"SELECT o.*, r.name FROM orders o LEFT JOIN LOOKUP regions r ON o.region = r.id TTL 100 TIME ts FETCH PROFILE catalog",
+    "sql_key":"","action":"run","generation":1,"units":1,"unit":0,
+    "run_ms":30000,"poll_ms":100,"page_rows":64
+  }
+}
+```
+
+`resources get job` / `runs status` 返回调度结果。流进度使用相同配置、另一个作业 ID 和 `action=status` 读取 `result.snapshot`，或授权只读视图 `flowra_io.stream_progress`。轮询 50–60000 ms。一次 Rust 会话复用连接和语句，`run_ms=0` 只执行一轮，最长 86,300,000 ms。作业时限须覆盖会话、最后一页及网络延迟，至多 86,400,000 ms。长于一次会话的任务由调用方按当前代次续提。控制作业和提前待命的分片也需可用槽位，不能在满载时假定有空位。
+
+### 输入与查询
+
+- `cdc` 将 PostgreSQL 快照与变更映射为单输入。非窗口 SUM 指定 `sql_key` 可处理 before/after、撤回和跨键变更。追加模式遇 UPDATE 或 DELETE 停止。
+- `envelope` 读取只追加的 PostgreSQL 表的 JSONB 列 `message`。`kafka` 读取同格式的 JSON 消息值，省略 source_generation，拒绝墓碑、缺号和非法输入。一个有序日志承载多路逻辑输入。主记录示例为 `{"input":"orders","record":{"region":1}}`，维表删除为 `{"input":"regions","record":{"op":"delete","key":{"id":1}}}`，水位为 `{"watermark":201}`。水位由上游在所有输入取得共同进度后发送。
+- 支持 [受限 SQL](f19.md) 的 SUM、TUMBLE、对称区间连接、维表连接。滑动和会话窗口仍属 F15 引擎及 WASM 范围。计划发布本身不启动任务。
+- 维表 SQL 末尾可加 `FETCH PROFILE catalog`，对应图配置 `lookupProfile`。命中缓存不访问数据库。未命中时用授权键构造只读参数化等值查询，单分片一次一条，限速 1–10000 次/秒，连接和语句分别受 1–15000 ms 限制。最多 8 个键、64 个投影列、64 KiB 行。结果必须唯一、键一致且包含要求的列。数据库无行时 LEFT JOIN 输出 null，内连接跳过。多行、鉴权错误、超时、错误键和畸形结果均停止该页。
+- 回填按维表事件时间计算 TTL，删除和水位过期后允许再次查库。读取查询时已提交数据，未提交页重试可能读到新值，不追改历史输出。新值的事件时间已经过期时只服务当前行。省略 FETCH 时保持原缓存语义。会话摘要含 queries、hits、latencyUs、timeouts、errors，命中率按 hits/queries 计算，失败只记录错误码和计数。
+
+### 检查点、扩缩容和故障
+
+每流 1–8 个分片。分片 0 冻结共同输入页，按键路由后，每个分片只准备本地状态与输出。全部准备好才在一个 PostgreSQL 事务内按版本更新位点、状态和输出索引。单分片直接提交。输出按源序号排列，同一序号内按分片编号及片内顺序排列。窗口迟到数据的端口为 `late`。每页 1–100 条输入、至多 500 条且 4 MiB 输出，运行状态含待提交页与回退副本至多 16 MiB。达到限制时停止，不跳过记录。
+
+| 操作 | 前置条件与恢复 |
+| --- | --- |
+| run | 第一次从第 1 代和配置 offset 初始化。并发重复分片返回 stream_unit_busy。代次、布局和计划不相符时拒绝执行。 |
+| standby / rescale | 可先按新布局为每片提交下一代 standby，等待超过 run_ms 会失败。按当前代次提交 rescale，unit 填 0、units 填目标数。空页立即切换，有在途页时等全片提交。迁移键、窗口定时器和连接缓冲，旧会话停止。未预置的分片需另行提交。 |
+| drain / resume | 排空在途页并暂停，恢复需使用暂停后的代次与相同并行度。两次操作各推进一次代次。 |
+| abort | 某分片无法继续时，清除未提交的准备结果，保留冻结输入和已提交检查点，暂停并换代。修复后 resume，再以最新代次重放。 |
+| rollback | 布局切换后、下一页开始前，可回到上一布局并换代。已有新提交时拒绝旧状态覆盖。 |
+| status | 关注 next、prepared、pendingRows、pendingUnits、outputRows、paused。stream_conflict 或提交结果未知时重查，禁止推测成功或手调位点。 |
+
+按 `stream_outputs.first_seq` 顺序从 `batches` 取句柄交给输出端。外键保护未确认批次。仅授权维护者在核对外部提交和全部引用释放后，携带 stream、first_seq、handle、digest、staging_id 调用 `flowra_io.confirm_output`。过期确认拒绝或无效。Doris 仍沿用 F16 至少一次语义。告警关注 outstanding 增长、配额耗尽、待提交分片长期不变和源 remaining_changes。清理遵守[容量手册](stream-capacity.md)，不从单个任务推断全局安全回收点。
+
+升级前排空并备份共享运行行、批次、输出索引、源代次、授权配置和旧产物。回退时停写新作业，保留未确认输出并恢复匹配的二进制与配置。不得回退单张表。流名、SQL 计划、源、维表策略和绑定标识固定，变更需新流及对账。CDC rebase 后返回 source_generation_changed，重新核对快照再启新流。通用保存点版本迁移仍使用 [F20](f20.md)，不可套用到这里的运行行。
+
+## PostgreSQL 逐键对账与受控修复
+
+由维护者在源所在库安装 [postgres-reconcile.sql](../ops/postgres-reconcile.sql)。只用于**已备份、明确允许修复的独立镜像**。远程目标应先按共同位点导入隔离表，结果由维护者复核后另行切换。禁止向日常 Worker 授权。函数使用调用者权限，需有源及 feed 读取、表锁及镜像写入权限。两个表主键与列签名须一致，拒绝源表自身、触发器、外键、规则、生成列、RLS 及不支持的类型。每侧至多 100000 行。锁会阻塞写入，使用维护窗口、READ COMMITTED、短事务和外部语句时限。
+
+```sql
+SELECT generation,next_seq,valid FROM flowra_cdc.status;
+SELECT flowra_cdc.reconcile('audit.orders_copy', 1, 120);
+```
+
+审阅 missing、extra、different、两侧摘要并确认允许删除多余和替换不一致的镜像行后，在新事务中用相同参数及第四个参数 confirmation 再调用。源位点、身份、表或数据改变需重新审阅。函数在事务内重新核对，按主键和行二进制内容修复并复查，差异非零整体回滚。确认值绑定本次输入，无授权作用。恢复使用镜像备份，禁止反向覆盖源。
+
+## 本地验证与缺口
+
+- [真实 PostgreSQL 用例](../scripts/test_stream_worker.py)使用 Ubuntu 24.04 WSL2、Docker PostgreSQL 16、TLS、临时 vault、委派 cgroup v2、1 Coordinator 和 2 Worker。开发拓扑两片分别由 Studio HTTP 与 CLI 提交。验证缓存、权限、超时、杀插件进程、配额回滚、跨页恢复、切换待命、旧代拒绝、镜像修复和旧确认拒绝。运行命令见 [CI](../.github/workflows/rust.yml) 的 studio 作业。
+- [背压用例](../scripts/test_stream_transfer.py)使用 1 Coordinator、3 Worker、共享 PostgreSQL 和 RustFS，两个数据身份通过 mTLS 直传。在 65536 字节窗口延迟 ACK，Chromium 核对 A 有背压、B 为零，确认后另一笔发送完成。初测空共享目录误报 catalog_corrupt，已修复并保留空目录断言。有插件的 Worker 协商 v9，未注册插件时无直传样本。普通浏览器用例覆盖等待调度、取消和移动布局。
+- 开发控制面和共享存储夹具不能证明生产多主机、性能或跨区容灾。尚未验证新运行器在真实 Kafka 与 Doris 全链路下的故障恢复、自动续调、任意状态格式升级、独立生产拓扑下的迁移和 F24 的 72 小时综合长稳。无新性能基线，不作吞吐或外部精确一次承诺。
+
+Windows 上 Rust 格式、严格 Clippy、工作区构建通过。串行工作区测试 367 通过，0 失败，50 个标记忽略的用例未计入通过数。Linux TLS 与调度脚本 41 项通过（19.82 秒）。Studio 语法检查和 Chromium 21 张界面截图流程通过，慢读另测 1 张。首次浏览器用例预期运行后拒绝，实测无授权的制品未被注册，作业等待调度，已按实际状态复核原因和取消。新增 AI 任务映射时范围清单未同步、区间连接夹具使用非对称边界的两次失败均已修正，保留原严格校验。远端结果按提交另查。

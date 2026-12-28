@@ -643,6 +643,37 @@ async function main() {
       await shot("19-graph-mobile.png");
       await page.setViewportSize({ width:1440, height:900 });
     }
+    if (process.env.FLOWRA_STREAM_WORKER_PACKAGE) {
+      const installed = runFlowra(["--config", coordinatorConfig, "invoke", "plugins.install",
+        "--request-id", "f21-worker", "--json"], {path:path.resolve(process.env.FLOWRA_STREAM_WORKER_PACKAGE)});
+      assert(installed.body.ok,JSON.stringify(installed.body));
+      worker.send("reload");
+      await page.getByTestId("refresh-catalog").click();
+      await page.getByTestId("add-node-org.flowra.stream.worker@0.1.0").click();
+      await page.getByTestId("field-profile").fill("orders");
+      await page.getByTestId("field-sql").fill("SELECT region, SUM(amount) FROM orders GROUP BY region");
+      const panel = page.getByTestId("native-job");
+      await panel.locator("summary").click();
+      await page.getByTestId("native-input").fill("orders");
+      await panel.getByRole("checkbox").check();
+      await page.getByTestId("native-submit").click();
+      await panel.getByText(/请在调度设置中选择/).waitFor({timeout:4000});
+      await page.getByTestId("settings-toggle").click();
+      await page.getByTestId("policy-mode").selectOption("required");
+      await page.getByTestId("policy-workers").fill("worker-a");
+      await page.getByTestId("policy-workers").blur();
+      await page.getByTestId("native-submit").click();
+      // An ungranted native artifact is absent from the Worker inventory.
+      await panel.getByText(/没有在线 Worker 注册这个插件版本/).waitFor({timeout:20000});
+      await shot("20-native-job.png");
+      await page.locator("#mode-toggle").click();
+      await page.setViewportSize({width:390,height:844});
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "native panel overflow");
+      await shot("21-native-mobile.png");
+      await panel.getByRole("button",{name:"取消作业"}).click();
+      await panel.getByText(/已取消/).waitFor({timeout:15000});
+      await page.setViewportSize({width:1440,height:900});
+    }
     if (evidenceDir && process.env.F06A_RECORD === "1") {
       const size = {width:1440, height:900};
       const demo = await browser.newContext({viewport:size, locale:"zh-CN", recordVideo:{dir:tmp, size}});

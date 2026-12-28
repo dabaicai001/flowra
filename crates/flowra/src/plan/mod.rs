@@ -1031,6 +1031,7 @@ fn builtin_config(spec: &BuiltinSpec, config: &Value, index: usize) -> Result<Va
                     "rightTime",
                     "ttlMs",
                     "onMiss",
+                    "lookupProfile",
                     "leftFields",
                     "rightFields",
                 ],
@@ -1131,6 +1132,17 @@ fn builtin_config(spec: &BuiltinSpec, config: &Value, index: usize) -> Result<Va
                 "rightInput": right_input,
                 "rightKey": right_key,
             });
+            if object.contains_key("lookupProfile") {
+                let profile = required_string(object, &base, "lookupProfile")?;
+                if !sql::valid_sql_identifier(&profile) {
+                    return Err(PlanError::new(
+                        "invalid_config",
+                        format!("{base}/lookupProfile"),
+                        "expected a read-only lookup profile alias",
+                    ));
+                }
+                config["lookupProfile"] = json!(profile);
+            }
             if let Some(right_time) = right_time {
                 config["rightTime"] = json!(right_time);
             }
@@ -1831,6 +1843,24 @@ pub(crate) fn compile_plan(
         edges: compiled_edges,
         outputs,
     })
+}
+
+/// Compile a self-contained built-in graph or SQL request on a trusted Worker.
+/// Never resolve a draft, load plugins or trust a client-supplied compiled graph.
+pub fn compile_builtin(input: &Value) -> Result<CompiledPlan, EngineError> {
+    struct Builtins;
+    impl PluginResolver for Builtins {
+        fn resolve(&self, _: &str, _: &str) -> Result<ResolvedPlugin, PlanError> {
+            Err(PlanError::new(
+                "builtin_only",
+                "/nodes",
+                "external node in built-in plan",
+            ))
+        }
+    }
+    compile_request(input, &|_| Ok(None), &Builtins)
+        .map(|(_, plan)| plan)
+        .map_err(|e| EngineError::new("invalid_stream_plan", format!("{} at {}", e.code, e.path)))
 }
 
 /// Parse and compile one request in a single step. Used by validation,

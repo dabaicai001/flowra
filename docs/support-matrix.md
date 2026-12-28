@@ -27,7 +27,7 @@
 | 0.2 生产候选冻结版本 | 候选冻结 | `5a1e1eb`；[5a1e1eb-binaries.sha256](evidence/f14/5a1e1eb-binaries.sha256)、[f14](f14.md) §1.1、[environment.txt](evidence/f14/environment.txt) | 候选级证据链仍缺：P12c 清单绑定 `134e7df`、P06 修复回归原始 JSON 丢失（仅摘要，[regression-summary.txt](evidence/p06-timeout-fix/regression-summary.txt)）、P07 插件版本未记录、进程扫描范围见 L7 |
 | 跨主机生产模式 | 已实现·有证据 | [p03](p03.md)（3 命名空间 36 项、P12c 44 项，[p03.json](evidence/p12c/p03.json)）；[p07-docker](p07-docker.md)；[p09](p09.md)；[p12c](p12c.md) | 生产模式强制非回环、TLS/mTLS、共享存储与签名原生策略；Docker 网络命名空间模拟独立主机，不推断物理机、机架或可用区失效；单宿主共享内核/磁盘 |
 | 本地开发模式（`mode:"development"`） | 仅开发 | [deployment](deployment.md) §1–§4、§6–§7；[f07](f07.md) | 显式回环、`tokenFile`、本地 SQLite/目录、无签名策略；**不得用于生产或生产验收**，不得作为生产回退路径 |
-| 0.3 流式画布 / 0.4 更多计算入口 | 开发中 | [联合记录](f14-f20.md) | F15 仅有界预览。F16、F18 已测适配器与[容量恢复](stream-capacity.md)，未接入常驻任务。F17 慢节点端到端待验。F19 仅参考执行，维表未命中回查尚未实现。F20 见保存点迁移行。 |
+| 0.3 流式画布 / 0.4 更多计算入口 | 开发中 | [联合记录](f14-f20.md) · [流作业](stream-worker.md) | Rust Worker 持续会话、受限 SQL、维表回查、检查点与分片切换、慢读背压诊断、独立镜像修复已做本地验证。自动续调与生产迁移待验。 |
 | 正式发行/发布授权 | 不支持/未取得 | [f14](f14.md) §6.1、§7；[p12c](p12c.md) | 无 0.2 发行版；F14 验收与发布授权相互独立；F24 的 72 小时综合长稳未执行 |
 
 ## 2. 组件能力矩阵

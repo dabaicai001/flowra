@@ -28,6 +28,18 @@ pub struct ReferenceRunner {
     processed: usize,
 }
 
+/// Only invoked for a cache miss in an explicitly configured lookup join.
+/// The key is an object keyed by the dimension columns. Only an authoritative
+/// empty result may return None; errors abort the page.
+pub type Lookup<'a> = dyn FnMut(&str, &Value) -> Result<Option<Value>, EngineError> + 'a;
+
+fn unavailable(_: &str, _: &Value) -> Result<Option<Value>, EngineError> {
+    Err(EngineError::new(
+        "lookup_unavailable",
+        "no Worker lookup resolver",
+    ))
+}
+
 enum WindowStep {
     Buffered,
     Late,
@@ -103,6 +115,16 @@ impl ReferenceRunner {
 
     /// Feed records into a built-in logical input node.
     pub fn feed(&mut self, node_id: &str, records: &[Value]) -> Result<(), EngineError> {
+        self.feed_with_lookup(node_id, records, &mut unavailable)
+    }
+
+    /// The caller owns the transaction and discards the runner on any failure.
+    pub fn feed_with_lookup(
+        &mut self,
+        node_id: &str,
+        records: &[Value],
+        resolver: &mut Lookup<'_>,
+    ) -> Result<(), EngineError> {
         let node = self.nodes.get(node_id).cloned().ok_or_else(|| {
             EngineError::new(
                 "unknown_node",
@@ -135,7 +157,7 @@ impl ReferenceRunner {
                     validate_upsert_record(record)?;
                 }
             }
-            self.emit(node_id, record.clone())?;
+            self.emit(node_id, record.clone(), resolver)?;
         }
         Ok(())
     }
@@ -204,7 +226,7 @@ impl ReferenceRunner {
             row.insert("windowStart".to_owned(), json!(start));
             row.insert("windowEnd".to_owned(), json!(end));
             row.insert("sum".to_owned(), json!(sum));
-            self.emit(&node.id, Value::Object(row))?;
+            self.emit(&node.id, Value::Object(row), &mut unavailable)?;
         }
         // Event-time retention: prune join buffers and lookup TTL entries once
         // the watermark has moved past their expiry instant. Nodes are visited
@@ -271,7 +293,12 @@ impl ReferenceRunner {
         Ok(())
     }
 
-    fn emit(&mut self, from: &str, record: Value) -> Result<(), EngineError> {
+    fn emit(
+        &mut self,
+        from: &str,
+        record: Value,
+        resolver: &mut Lookup<'_>,
+    ) -> Result<(), EngineError> {
         let targets = self.downstream.get(from).cloned().unwrap_or_default();
         if targets.is_empty() {
             self.outputs
@@ -281,12 +308,18 @@ impl ReferenceRunner {
             return Ok(());
         }
         for target in targets {
-            self.deliver(from, &target, record.clone())?;
+            self.deliver(from, &target, record.clone(), resolver)?;
         }
         Ok(())
     }
 
-    fn deliver(&mut self, from: &str, node_id: &str, record: Value) -> Result<(), EngineError> {
+    fn deliver(
+        &mut self,
+        from: &str,
+        node_id: &str,
+        record: Value,
+        resolver: &mut Lookup<'_>,
+    ) -> Result<(), EngineError> {
         self.bump()?;
         let node = self.nodes.get(node_id).cloned().ok_or_else(|| {
             EngineError::new(
@@ -316,7 +349,7 @@ impl ReferenceRunner {
                     EngineError::new("invalid_plan", "encoder node has no input mode")
                 })?;
                 let encoded = encode_changelog(input_mode, &record)?;
-                self.emit(node_id, encoded)
+                self.emit(node_id, encoded, resolver)
             }
             "flowra.keyed-sum" => {
                 let input_mode = self.plan.input_mode(node_id).ok_or_else(|| {
@@ -324,7 +357,7 @@ impl ReferenceRunner {
                 })?;
                 let produced = keyed_sum_step(&mut self.state, &node, input_mode, &record)?;
                 for item in produced {
-                    self.emit(node_id, item)?;
+                    self.emit(node_id, item, resolver)?;
                 }
                 Ok(())
             }
@@ -342,7 +375,7 @@ impl ReferenceRunner {
                 match interval_join_step(&mut self.state, &node, from, &record)? {
                     JoinOutcome::Outputs(outputs) => {
                         for output in outputs {
-                            self.emit(node_id, output)?;
+                            self.emit(node_id, output, resolver)?;
                         }
                     }
                     JoinOutcome::Late => {
@@ -366,7 +399,7 @@ impl ReferenceRunner {
                         )
                     })?;
                 let JoinOutcome::Outputs(outputs) =
-                    lookup_join_step(&mut self.state, &node, from, input_mode, &record)?
+                    lookup_join_step(&mut self.state, &node, from, input_mode, &record, resolver)?
                 else {
                     return Err(EngineError::new(
                         "invalid_plan",
@@ -374,7 +407,7 @@ impl ReferenceRunner {
                     ));
                 };
                 for output in outputs {
-                    self.emit(node_id, output)?;
+                    self.emit(node_id, output, resolver)?;
                 }
                 Ok(())
             }
@@ -1138,6 +1171,7 @@ fn lookup_join_step(
     from: &str,
     input_mode: ChangeMode,
     record: &Value,
+    resolver: &mut Lookup<'_>,
 ) -> Result<JoinOutcome, EngineError> {
     let left_input = config_string(node, "leftInput")?;
     let right_input = config_string(node, "rightInput")?;
@@ -1188,6 +1222,37 @@ fn lookup_join_step(
             break;
         }
         let main = project_row(row, left_fields.as_deref())?;
+        if hit.is_none()
+            && let Some(profile) = node.config["lookupProfile"].as_str()
+        {
+            let columns = key
+                .as_array()
+                .ok_or_else(|| invalid_record("invalid join key"))?;
+            let query = Value::Object(
+                right_key
+                    .iter()
+                    .cloned()
+                    .zip(columns.iter().cloned())
+                    .collect(),
+            );
+            if let Some(value) = resolver(profile, &query)? {
+                let row = value
+                    .as_object()
+                    .ok_or_else(|| invalid_record("lookup returned an invalid row"))?;
+                if join_key_values(row, &right_key)? != key {
+                    return Err(invalid_record("lookup returned a different key"));
+                }
+                let time = right_time
+                    .as_deref()
+                    .map(|field| integer_field(row, field))
+                    .transpose()?;
+                // A current DB hit is visible to this record. Expired rows must
+                // not survive in the cache or be read from a restored snapshot.
+                project_row(row, right_fields.as_deref())?;
+                lookup_put(state, node, key, row.clone(), time, ttl_ms)?;
+                hit = Some(row.clone());
+            }
+        }
         let lookup = match hit {
             Some(lookup_row) => project_row(&lookup_row, right_fields.as_deref())?,
             None if on_miss == "skip" => return Ok(JoinOutcome::Outputs(Vec::new())),

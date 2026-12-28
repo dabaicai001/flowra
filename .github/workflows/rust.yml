@@ -41,6 +41,8 @@ jobs:
             --setenv="HOME=$HOME" bash scripts/test-delegated.sh
 
   studio:
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     # Playwright 1.60 installs Chromium on Ubuntu 24.04; the 26.04 runner is
     # not supported by that pinned browser package yet.
     runs-on: ubuntu-24.04
@@ -59,7 +61,22 @@ jobs:
       - run: npm --prefix studio-e2e exec -- playwright install --with-deps chromium
       - run: cargo +stable build --locked --workspace --bins --examples
       - run: npm --prefix studio-e2e run check
+      - name: Exercise the scheduled stream processor with disposable TLS PostgreSQL
+        run: |
+          # The disposable PostgreSQL container requires UID 70 on its TLS key.
+          sudo systemd-run --pipe --wait --collect \
+            -p Delegate=yes --working-directory="$PWD" \
+            --setenv="FLOWRA_F16_BIN_DIR=$PWD/target/debug" \
+            bash scripts/test-delegated.sh stream-worker
+      - name: Verify Studio backpressure with a stalled mTLS reader
+        run: FLOWRA_P02B_BIN_DIR=target/debug python3 -Bu scripts/test_stream_transfer.py
+      - run: rustup target add wasm32-unknown-unknown
+      - run: node scripts/build-stream.mjs
+      - run: node scripts/package-stream-worker.mjs target/debug
       - run: npm --prefix studio-e2e test
+        env:
+          FLOWRA_STREAM_PACKAGE: ${{ github.workspace }}/target/packages/stream-sum
+          FLOWRA_STREAM_WORKER_PACKAGE: ${{ github.workspace }}/target/packages/stream-worker
       - run: npm --prefix studio-e2e run f07
       - name: Test the MySQL source in a disposable loopback container
         shell: bash

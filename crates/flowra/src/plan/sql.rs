@@ -70,7 +70,7 @@ fn is_reserved(text: &str) -> bool {
         .any(|keyword| text.eq_ignore_ascii_case(keyword))
 }
 
-fn valid_sql_identifier(text: &str) -> bool {
+pub(super) fn valid_sql_identifier(text: &str) -> bool {
     (1..=64).contains(&text.len())
         && text
             .as_bytes()
@@ -311,6 +311,7 @@ struct LookupOn {
     right_key: Vec<String>,
     ttl_ms: Option<i64>,
     time_field: Option<String>,
+    lookup_profile: Option<String>,
 }
 
 type Projection = (Option<Vec<String>>, Option<Vec<String>>);
@@ -618,6 +619,7 @@ fn parse_lookup_on(
     let mut right_key = Vec::new();
     let mut ttl_ms = None;
     let mut time_field = None;
+    let mut lookup_profile = None;
     loop {
         let is_ttl_clause =
             parser.peek_keyword("ttl") && matches!(parser.peek_nth(1), Some(Token::Number(_)));
@@ -634,9 +636,20 @@ fn parse_lookup_on(
             let field = parser.expect_ident("lookup event-time column name")?;
             ttl_ms = Some(value);
             time_field = Some(field);
-            if !parser.at_end() {
-                return Err(unsupported("TTL must be the last clause of the statement"));
+            if !parser.peek_keyword("fetch") && !parser.at_end() {
+                return Err(unsupported("expected FETCH PROFILE after TTL"));
             }
+        }
+        if parser.peek_keyword("fetch") {
+            parser.next();
+            parser.expect_keyword("profile")?;
+            lookup_profile = Some(parser.expect_ident("read-only lookup profile")?);
+            if !parser.at_end() {
+                return Err(unsupported("FETCH PROFILE must be last"));
+            }
+            break;
+        }
+        if is_ttl_clause {
             break;
         }
         let first = parse_ref(parser)?;
@@ -652,9 +665,14 @@ fn parse_lookup_on(
         )?;
         if parser.peek_keyword("and") {
             parser.next();
+            if parser.peek_keyword("fetch") || parser.peek_keyword("ttl") {
+                return Err(unsupported("expected a join key after AND"));
+            }
             continue;
         }
-        if parser.peek_keyword("ttl") && matches!(parser.peek_nth(1), Some(Token::Number(_))) {
+        if parser.peek_keyword("fetch")
+            || (parser.peek_keyword("ttl") && matches!(parser.peek_nth(1), Some(Token::Number(_))))
+        {
             continue;
         }
         if parser.at_end() {
@@ -675,6 +693,7 @@ fn parse_lookup_on(
         right_key,
         ttl_ms,
         time_field,
+        lookup_profile,
     })
 }
 
@@ -933,6 +952,9 @@ fn lower_lookup(
         "rightInput": right_table,
         "rightKey": on.right_key,
     });
+    if let Some(profile) = on.lookup_profile {
+        config["lookupProfile"] = json!(profile);
+    }
     if let (Some(ttl_ms), Some(time_field)) = (on.ttl_ms, on.time_field) {
         config["ttlMs"] = json!(ttl_ms);
         config["rightTime"] = json!(time_field);

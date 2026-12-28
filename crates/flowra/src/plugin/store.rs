@@ -314,10 +314,23 @@ impl PluginStore {
 
     fn revision(&self) -> Result<u64, PluginError> {
         if let Some(shared) = &self.shared {
-            return shared
-                .get_record("plugin.meta", "revision")
-                .map_err(|_| PluginError::new("catalog_corrupt"))?
-                .and_then(|record| record.value.as_u64())
+            // The first shared install creates the catalog entry and revision
+            // atomically. Before that transaction an empty catalog is valid.
+            let read = || {
+                shared
+                    .get_record("plugin.meta", "revision")
+                    .map_err(|_| PluginError::new("catalog_corrupt"))
+            };
+            let meta = match read()? {
+                Some(meta) => meta,
+                None if self.shared_list_all()?.is_empty() => return Ok(0),
+                // An install may have committed between the two reads.
+                None => read()?.ok_or_else(|| PluginError::new("catalog_corrupt"))?,
+            };
+            return meta
+                .value
+                .as_u64()
+                .filter(|&revision| revision > 0)
                 .ok_or_else(|| PluginError::new("catalog_corrupt"));
         }
         let db = self.local_db()?;

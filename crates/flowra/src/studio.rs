@@ -859,7 +859,7 @@ fn serve_api(
                 &rid,
             )
         }
-        ("POST", ["api", "v1", "jobs", "preview"]) => {
+        ("POST", ["api", "v1", "jobs", action @ ("preview" | "submit")]) => {
             let mut body = match parse_object_body(request) {
                 Ok(body) => body,
                 Err(error) => return json_response(stream, 400, &error),
@@ -871,7 +871,11 @@ fn serve_api(
             let request_id = header_request_id.or(body_request_id);
             input_response(
                 &client,
-                "jobs.preview",
+                if *action == "submit" {
+                    "jobs.submit"
+                } else {
+                    "jobs.preview"
+                },
                 request_id.as_deref(),
                 Value::Object(body),
                 &rid,

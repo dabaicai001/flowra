@@ -902,6 +902,17 @@ fn lookup_join_plan() -> Value {
     })
 }
 
+#[test]
+fn database_lookup_sql_pins_the_same_binding_as_the_graph() {
+    let mut graph = lookup_join_plan();
+    graph["nodes"][2]["config"]["lookupProfile"] = json!("catalog");
+    let sql = json!({"taskId":"orders-regions-lookup",
+        "sql":"SELECT * FROM orders o LEFT JOIN LOOKUP regions r ON o.region = r.id TTL 10000 TIME updatedAt FETCH PROFILE catalog"});
+    assert_eq!(compile(&sql).unwrap(), compile(&graph).unwrap());
+    graph["nodes"][2]["config"]["lookupProfile"] = json!("unsafe.table");
+    assert!(compile(&graph).is_err());
+}
+
 fn run_lookup_ttl_scenario(plan: &CompiledPlan) -> ReferenceRunner {
     let state_id = "orders-regions-lookup/join";
     let east = json!({"id": "east", "name": "East", "updatedAt": 1000});

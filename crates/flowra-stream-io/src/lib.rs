@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio_postgres::Client;
 mod profile;
+mod worker;
+pub use worker::StreamWorker;
 type Result<T> = std::result::Result<T, &'static str>;
 
 enum Session {
@@ -260,6 +262,14 @@ async fn connect_batches<'a>(
 
 impl Session {
     async fn page(&self, start: i64, limit: usize) -> Result<Vec<Value>> {
+        self.page_for(start, limit, None).await
+    }
+    async fn page_for(
+        &self,
+        start: i64,
+        limit: usize,
+        generation: Option<i64>,
+    ) -> Result<Vec<Value>> {
         match self {
             Self::Kafka(client, partition) => {
                 use rskafka::client::partition::OffsetAt;
@@ -301,7 +311,7 @@ impl Session {
             }
             Self::Postgres(db) => {
                 // One MVCC statement reads the guard, floor, high watermark and ordered changes.
-                let rows=db.query("SELECT g.valid, g.floor_seq, g.next_seq, r.seq, r.event
+                let rows=db.query("SELECT g.valid, g.floor_seq, g.next_seq, r.seq, r.event, (to_jsonb(g)->>'generation')::bigint
                     FROM flowra_cdc.status g LEFT JOIN LATERAL (
                         SELECT seq,event FROM flowra_cdc.changes WHERE seq >= $1 ORDER BY seq LIMIT $2
                     ) r ON true ORDER BY r.seq",&[&start,&(limit as i64)]).await.map_err(|_|"feed_unavailable")?;
@@ -310,6 +320,11 @@ impl Session {
                 for row in rows {
                     if row.try_get::<_, Option<bool>>(0).ok().flatten() != Some(true) {
                         return Err("schema_changed");
+                    }
+                    if let Some(expected) = generation
+                        && row.try_get::<_, Option<i64>>(5).ok().flatten() != Some(expected)
+                    {
+                        return Err("source_generation_changed");
                     }
                     let floor: i64 = row.try_get(1).map_err(|_| "feed_invalid")?;
                     let end: i64 = row.try_get(2).map_err(|_| "feed_invalid")?;

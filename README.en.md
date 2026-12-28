@@ -1,5 +1,7 @@
 # Flowra
 
+The [stream job guide](docs/stream-worker.md) covers SQL on Rust Workers, PostgreSQL lookup on cache misses, shared checkpoints, online rescaling and mirror reconciliation. Submit and cancel native jobs from the Studio editor. Sessions last up to 86,300 seconds and require resubmission for longer runs.
+
 > **Current status (2026-12-28)**　The 0.2 MySQL sync candidate `5a1e1eb` passed the [F14 implementer's review](docs/f14.md). Independent user acceptance and release authorization remain open. [F15–F23](docs/f14-f20.md) cover specific tested scenarios outside 0.2. See [stream capacity and upgrades](docs/stream-capacity.md) for quotas, retention and recovery. The F24 72-hour soak has not run.
 >
 > Historical entries below are retained in chronological order; statements such as "F14 paused", "no release authorized" or "P09–P12 not yet accepted" describe the state at that time, not the current conclusion. The current conclusion is the status above, the [F14 acceptance record](docs/f14.md) and the [support matrix](docs/support-matrix.md). The linked operations documents are currently in Chinese.
