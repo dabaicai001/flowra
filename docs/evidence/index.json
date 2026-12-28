@@ -1,0 +1,2066 @@
+{
+  "schemaVersion": 1,
+  "fileCount": 290,
+  "groups": [
+    {
+      "id": "f14",
+      "title": "0.2 冻结复验与早期对照",
+      "section": "候选复核和后续开发",
+      "record": "docs/f14.md",
+      "files": [
+        {
+          "path": "docs/evidence/f14/5a1e1eb-binaries.sha256",
+          "format": "sha256",
+          "bytes": 578,
+          "gitBlob": "3a56d340fc48ff8e7be9d22e75f8f86a3b4905f5"
+        },
+        {
+          "path": "docs/evidence/f14/dispatch-unit-tests.txt",
+          "format": "txt",
+          "bytes": 3436,
+          "gitBlob": "0af24dee79f1d7d3bfbfafed1f08ff54ef1a6927"
+        },
+        {
+          "path": "docs/evidence/f14/environment.txt",
+          "format": "txt",
+          "bytes": 1187,
+          "gitBlob": "41b6ff24b275ba580af23480bf14c3fdf47e6a22"
+        },
+        {
+          "path": "docs/evidence/f14/p07-incomplete-log.txt",
+          "format": "txt",
+          "bytes": 4395,
+          "gitBlob": "ed9bc31f40d035d7c8e6c12beb94344f58e2fab7"
+        },
+        {
+          "path": "docs/evidence/f14/p07-incomplete.json",
+          "format": "json",
+          "bytes": 6172,
+          "gitBlob": "b4a29e07fac6ecb804a5646d85f99f950734edcd"
+        },
+        {
+          "path": "docs/evidence/f14/p07-log.txt",
+          "format": "txt",
+          "bytes": 5078,
+          "gitBlob": "220db1120e6c9f60c1a5205a8aa2711af57b6419"
+        },
+        {
+          "path": "docs/evidence/f14/p07.json",
+          "format": "json",
+          "bytes": 6779,
+          "gitBlob": "f1014cea1ca8b3fb92df17e825ccaf3ffad432b5"
+        },
+        {
+          "path": "docs/evidence/f14/p10-600s-log.txt",
+          "format": "txt",
+          "bytes": 7403,
+          "gitBlob": "89e6c709dd84a9c58990784b2628bafed28ba884"
+        },
+        {
+          "path": "docs/evidence/f14/p10-600s.json",
+          "format": "json",
+          "bytes": 12124,
+          "gitBlob": "3fa16d3e461026c53ca752bb9cdf9caba7642660"
+        },
+        {
+          "path": "docs/evidence/f14/p10-interrupted-1.txt",
+          "format": "txt",
+          "bytes": 6137,
+          "gitBlob": "e160a311ae523e246fddf4c7d837d63d1418f6a7"
+        },
+        {
+          "path": "docs/evidence/f14/process-scan-log.txt",
+          "format": "txt",
+          "bytes": 450,
+          "gitBlob": "6dfd33ae021b97e9dc4af3d0feca56d088d49e2d"
+        },
+        {
+          "path": "docs/evidence/f14/process-scan.json",
+          "format": "json",
+          "bytes": 5375,
+          "gitBlob": "bcad9934c96c4e554e9e0f4f644cc6b3ee82f32e"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/01-builder-catalog.png",
+          "format": "png",
+          "bytes": 32632,
+          "gitBlob": "65b007aa6f87e02550c8dbc153a7c170cd82a884"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/02-error-localization.png",
+          "format": "png",
+          "bytes": 75490,
+          "gitBlob": "73138b8ef9e7a060592e618cc265907eebe7ae79"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/03-validated-waiting.png",
+          "format": "png",
+          "bytes": 75501,
+          "gitBlob": "6704da4abdeef4dd5e48a02f25715d04e79125a3"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/04-preview-waiting.png",
+          "format": "png",
+          "bytes": 76127,
+          "gitBlob": "1302d3c24cfe5c8f89dc591bf831cbb3e7fa7519"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/05-preview-completed.png",
+          "format": "png",
+          "bytes": 74338,
+          "gitBlob": "aa739335571871dc7cfa7691d2542115a4e65510"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/06-cluster-nodes.png",
+          "format": "png",
+          "bytes": 40824,
+          "gitBlob": "bae7210ef315c2531a8e891c0288db48548e27bc"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/07-drafts.png",
+          "format": "png",
+          "bytes": 28649,
+          "gitBlob": "14df990604d00b5b810563ae2d9bd8cd6445ba88"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/08-editor.png",
+          "format": "png",
+          "bytes": 71454,
+          "gitBlob": "f65d27c75924aca439284c63250602c145f54259"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/09-settings.png",
+          "format": "png",
+          "bytes": 100345,
+          "gitBlob": "352d787969c297bc0f8fa29eee0ae06bd743104f"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/10-queue.png",
+          "format": "png",
+          "bytes": 46713,
+          "gitBlob": "d1fefab66c41b26ac80167af51bce93c2aaf1fc1"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/11-placement.png",
+          "format": "png",
+          "bytes": 89180,
+          "gitBlob": "bce5a1aab192c2081d6d14cd346767f4c818fb67"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/12-actual.png",
+          "format": "png",
+          "bytes": 84536,
+          "gitBlob": "2b9fd1d67e794854501776cd33afd25db0dbea17"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/13-mobile-iris.png",
+          "format": "png",
+          "bytes": 31044,
+          "gitBlob": "7769c9f793415b593c4632bec0496d326d0b548b"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/14-tablet-amber.png",
+          "format": "png",
+          "bytes": 89598,
+          "gitBlob": "8368f437523de9845450f23e56e54981f5db0bd1"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/15-recent.png",
+          "format": "png",
+          "bytes": 45108,
+          "gitBlob": "774f6b87f623c5cee8719c7799e238a523b3bccc"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/16-dark-collapsed.png",
+          "format": "png",
+          "bytes": 65993,
+          "gitBlob": "c03f6a16b086a01d5b782fad42f3c83c9d1e9fd8"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/binaries.sha256",
+          "format": "sha256",
+          "bytes": 334,
+          "gitBlob": "8e78fdfdbc5585d49469aee410a05b28e0276732"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/result.json",
+          "format": "json",
+          "bytes": 264,
+          "gitBlob": "909cf0f7e7ee3c5937641e39ee9dd3611bce9739"
+        },
+        {
+          "path": "docs/evidence/f14/studio-5a1e1eb/run-notes.txt",
+          "format": "txt",
+          "bytes": 676,
+          "gitBlob": "4a905859deb62cdb35379f7261b4b7aa9072b27d"
+        },
+        {
+          "path": "docs/evidence/f14/studio-e2e-final.json",
+          "format": "json",
+          "bytes": 244,
+          "gitBlob": "0b195499fac73b63eb9f8f974cdda2b5034e0595"
+        },
+        {
+          "path": "docs/evidence/f14/studio-e2e-initial-failure.txt",
+          "format": "txt",
+          "bytes": 1545,
+          "gitBlob": "f2f25010c5f551b697a8fcd9345834c16207166d"
+        },
+        {
+          "path": "docs/evidence/f14/studio-initial-failure.png",
+          "format": "png",
+          "bytes": 120195,
+          "gitBlob": "5de50c7e0810a906774b887939b167682142279a"
+        },
+        {
+          "path": "docs/evidence/f14/studio/01-builder-catalog.png",
+          "format": "png",
+          "bytes": 34978,
+          "gitBlob": "2560f97468e76239eea2eda25543a4a6283019c9"
+        },
+        {
+          "path": "docs/evidence/f14/studio/02-error-localization.png",
+          "format": "png",
+          "bytes": 80760,
+          "gitBlob": "8ae733032c7fce47d742f39d2ea90b36249e94e5"
+        },
+        {
+          "path": "docs/evidence/f14/studio/03-validated-waiting.png",
+          "format": "png",
+          "bytes": 80791,
+          "gitBlob": "939a5abe78275cd3e448ea53d003762e2821771d"
+        },
+        {
+          "path": "docs/evidence/f14/studio/04-preview-waiting.png",
+          "format": "png",
+          "bytes": 81386,
+          "gitBlob": "80aa8f6cdfc727ad8179e659e090b2012703aee4"
+        },
+        {
+          "path": "docs/evidence/f14/studio/05-preview-completed.png",
+          "format": "png",
+          "bytes": 84072,
+          "gitBlob": "c338e9f2351a0cf08c6669c6334252e62bd2e082"
+        },
+        {
+          "path": "docs/evidence/f14/studio/06-cluster-nodes.png",
+          "format": "png",
+          "bytes": 40824,
+          "gitBlob": "bae7210ef315c2531a8e891c0288db48548e27bc"
+        },
+        {
+          "path": "docs/evidence/f14/studio/07-drafts.png",
+          "format": "png",
+          "bytes": 28685,
+          "gitBlob": "289d463c0d722bc893c83fe9c7eef6912ea46a57"
+        },
+        {
+          "path": "docs/evidence/f14/studio/08-editor.png",
+          "format": "png",
+          "bytes": 77002,
+          "gitBlob": "da8af24b28ed705d166e8544096f58275a8faad8"
+        },
+        {
+          "path": "docs/evidence/f14/studio/09-settings.png",
+          "format": "png",
+          "bytes": 106961,
+          "gitBlob": "2fb17897aba8ce4aaae5f47fbfc0258e35e053da"
+        },
+        {
+          "path": "docs/evidence/f14/studio/10-queue.png",
+          "format": "png",
+          "bytes": 46247,
+          "gitBlob": "f6e4dbf2cfb0c7dc1d17a42adf0cd2a187515870"
+        },
+        {
+          "path": "docs/evidence/f14/studio/11-placement.png",
+          "format": "png",
+          "bytes": 94645,
+          "gitBlob": "f11a3537656532f481a09b4caa39b62a91366739"
+        },
+        {
+          "path": "docs/evidence/f14/studio/12-actual.png",
+          "format": "png",
+          "bytes": 93290,
+          "gitBlob": "5b52711f64cdb2f16e62c4374f62ed4b51149f83"
+        },
+        {
+          "path": "docs/evidence/f14/studio/13-mobile-iris.png",
+          "format": "png",
+          "bytes": 31015,
+          "gitBlob": "d5c8a00b0cb26bf6821a752404075091b405e708"
+        },
+        {
+          "path": "docs/evidence/f14/studio/14-tablet-amber.png",
+          "format": "png",
+          "bytes": 101004,
+          "gitBlob": "07016931de72b0f7c1e92a3a2e9d59b6c926f282"
+        },
+        {
+          "path": "docs/evidence/f14/studio/15-recent.png",
+          "format": "png",
+          "bytes": 47148,
+          "gitBlob": "9b34b07e1cf48c7d0b42316f9c4a11d14032e985"
+        },
+        {
+          "path": "docs/evidence/f14/studio/16-dark-collapsed.png",
+          "format": "png",
+          "bytes": 71878,
+          "gitBlob": "2a9d8d950e09bfa8e846a0ebcb333a01dbf3da72"
+        },
+        {
+          "path": "docs/evidence/f14/studio/17-sql.png",
+          "format": "png",
+          "bytes": 74424,
+          "gitBlob": "208ef56660415ffff1412fe7c8a5152ed67bc656"
+        },
+        {
+          "path": "docs/evidence/f14/studio/18-stream.png",
+          "format": "png",
+          "bytes": 135251,
+          "gitBlob": "94a41a99ed13daa28f52e9f0aaf692fcbc843ac5"
+        },
+        {
+          "path": "docs/evidence/f14/studio/19-graph-mobile.png",
+          "format": "png",
+          "bytes": 96771,
+          "gitBlob": "e6ee4e84a01fc3369d3b66408cb86c7b870aadbf"
+        }
+      ]
+    },
+    {
+      "id": "p12c",
+      "title": "P12 最终复核与偏差",
+      "section": "候选复核和后续开发",
+      "record": "docs/p12c.md",
+      "files": [
+        {
+          "path": "docs/evidence/p12c/admission-check.txt",
+          "format": "txt",
+          "bytes": 400,
+          "gitBlob": "57f401d97ed9ce4c6840f4c65c0ff579862232a5"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P01a.json",
+          "format": "json",
+          "bytes": 694,
+          "gitBlob": "d8bcd70d31342fe02143fa198893eb73e7ee60a2"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P01b.json",
+          "format": "json",
+          "bytes": 2078,
+          "gitBlob": "0ee4b4e8795f4679715bc6aff0c1db168ca13865"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P02a.json",
+          "format": "json",
+          "bytes": 557,
+          "gitBlob": "e986f61f56e1e7e5f775584c4e129993c59529f2"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P02b.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "776d85b85e2d11388e820ec36c342b48dff03a77"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P03.json",
+          "format": "json",
+          "bytes": 963,
+          "gitBlob": "901a73fb02d2d59f53a04a18e34da2da40274fe5"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P04.json",
+          "format": "json",
+          "bytes": 1987,
+          "gitBlob": "560b48ae82c79508dbb5edd93a994e844aa50a9a"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P05.json",
+          "format": "json",
+          "bytes": 2071,
+          "gitBlob": "15b6bfca29a8c08c4ae6666631ccc274a183f426"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P06.json",
+          "format": "json",
+          "bytes": 2877,
+          "gitBlob": "39ad7dbddf495d2194f444188ec817e6bab876c8"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P07.json",
+          "format": "json",
+          "bytes": 2733,
+          "gitBlob": "531ab5f0aa7b8376faba766be972b3b58fa16b0d"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P08.json",
+          "format": "json",
+          "bytes": 2737,
+          "gitBlob": "d9d819f6f23003c8528c7788bc48b5ace066b667"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P09.json",
+          "format": "json",
+          "bytes": 1126,
+          "gitBlob": "215bab5353290d0fe493379cf3bfd4c8ba4c64f6"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P10.json",
+          "format": "json",
+          "bytes": 698,
+          "gitBlob": "3547ca3655e95643ad88c2785a06844d0aedb5b5"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P11.json",
+          "format": "json",
+          "bytes": 2881,
+          "gitBlob": "fd422dff8d0e0900602925937dd2fe909eb0e489"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/P12.json",
+          "format": "json",
+          "bytes": 26548,
+          "gitBlob": "5c99bc2f30605cd8cca9a02dddab921257f4b8d1"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R01.json",
+          "format": "json",
+          "bytes": 681,
+          "gitBlob": "2c79ee2f1fc9d13319eae2c03791cf88ca70a4fb"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R02.json",
+          "format": "json",
+          "bytes": 678,
+          "gitBlob": "daf40b70138fb4b99449f2d97e1e0239d93058af"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R03.json",
+          "format": "json",
+          "bytes": 648,
+          "gitBlob": "28ccdd3a96f52275e013d142b076630e139e3b9d"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R04.json",
+          "format": "json",
+          "bytes": 656,
+          "gitBlob": "bb4c7b934346d05c1474bb8c5af5be9f416ab2e7"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R05.json",
+          "format": "json",
+          "bytes": 685,
+          "gitBlob": "2e672900abdb288c5266ef4eb2fe08f0ac6f148b"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R06.json",
+          "format": "json",
+          "bytes": 658,
+          "gitBlob": "aab7f7c9e5dbccb352987595186be2fed20257d5"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R07.json",
+          "format": "json",
+          "bytes": 701,
+          "gitBlob": "641b5805aa449877edd73b5f7573a0ab9452da27"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R08.json",
+          "format": "json",
+          "bytes": 644,
+          "gitBlob": "d2fd503155530cb71f49a47b4d45ed9e811792d7"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R09.json",
+          "format": "json",
+          "bytes": 699,
+          "gitBlob": "4aaed7503283485b4c7117d3e951d0b311ebbd02"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R10.json",
+          "format": "json",
+          "bytes": 671,
+          "gitBlob": "cf7b94a093e6dfda62c3d8a8967e634c7ef25b7e"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R11.json",
+          "format": "json",
+          "bytes": 681,
+          "gitBlob": "7524dc7a31a847e03ccd20a0eac093493386183a"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R12.json",
+          "format": "json",
+          "bytes": 683,
+          "gitBlob": "946cb5576f952cbdc802c5c0abe826738a77a30c"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R13.json",
+          "format": "json",
+          "bytes": 684,
+          "gitBlob": "d3fb477a6c5354da66149af140291165e990c582"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R14.json",
+          "format": "json",
+          "bytes": 706,
+          "gitBlob": "c6f20d4e942bf0dab9f35d97e3e694e3312a8f61"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R15.json",
+          "format": "json",
+          "bytes": 680,
+          "gitBlob": "5cabeaa34f28349d5c99284f74eb45fc40c25789"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R16.json",
+          "format": "json",
+          "bytes": 717,
+          "gitBlob": "c9c13cb94481c862df541cc108be25b4f3c06717"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R17.json",
+          "format": "json",
+          "bytes": 661,
+          "gitBlob": "9d0e7f6c9abb0259d1632a850b2f973356006ed4"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R18.json",
+          "format": "json",
+          "bytes": 666,
+          "gitBlob": "5a21a9b8bf1f8161ab20ae0df59d87c2c7b7e5cc"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R19.json",
+          "format": "json",
+          "bytes": 654,
+          "gitBlob": "6efeb6b38e08fc0b6163a8f9f7dcce9265397ea2"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R20.json",
+          "format": "json",
+          "bytes": 673,
+          "gitBlob": "2a7d664b7b2c7dd07e68028b47409b01ad05feb2"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R21.json",
+          "format": "json",
+          "bytes": 654,
+          "gitBlob": "dbf4213704a9b20a7808f34c169cfce104999958"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R22.json",
+          "format": "json",
+          "bytes": 662,
+          "gitBlob": "c1704f536a78cd6af7452682a0c4ab0cc97522e5"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R23.json",
+          "format": "json",
+          "bytes": 679,
+          "gitBlob": "013cb47d5414d8fcc355bf7f23af6fb865da34d9"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R24.json",
+          "format": "json",
+          "bytes": 665,
+          "gitBlob": "000405b6bf3a5bbdb2116d97d1e75b575d5d3da1"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R25.json",
+          "format": "json",
+          "bytes": 658,
+          "gitBlob": "e753e2f05e624e6097b9d28932b237ab7d744dc1"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/R26.json",
+          "format": "json",
+          "bytes": 702,
+          "gitBlob": "6c3b866c6d3da6168706e623ce4b5d720741f741"
+        },
+        {
+          "path": "docs/evidence/p12c/admission/review.json",
+          "format": "json",
+          "bytes": 5805,
+          "gitBlob": "f373a6109b94027b2ed388f436cff438d44aba3d"
+        },
+        {
+          "path": "docs/evidence/p12c/binaries.sha256",
+          "format": "sha256",
+          "bytes": 488,
+          "gitBlob": "ecc3ee9d24130a5b585e22a39f6b283d5aea642a"
+        },
+        {
+          "path": "docs/evidence/p12c/browser.json",
+          "format": "json",
+          "bytes": 533,
+          "gitBlob": "2532447df19950f95344b1fb03e9bd9070a821ef"
+        },
+        {
+          "path": "docs/evidence/p12c/contention.json",
+          "format": "json",
+          "bytes": 21102,
+          "gitBlob": "d74680ef3ffe4cfe88b10457b1ace272e069f79c"
+        },
+        {
+          "path": "docs/evidence/p12c/faults.json",
+          "format": "json",
+          "bytes": 1123,
+          "gitBlob": "777e54c297b9edcb9177505a0852fe54044c765d"
+        },
+        {
+          "path": "docs/evidence/p12c/p01b-300.json",
+          "format": "json",
+          "bytes": 4631,
+          "gitBlob": "792b9207ad6734223328d42115b0bc9d13b4bace"
+        },
+        {
+          "path": "docs/evidence/p12c/p03.json",
+          "format": "json",
+          "bytes": 672,
+          "gitBlob": "32e75d54633616c747ea218b31a0fd40b66e6a2c"
+        },
+        {
+          "path": "docs/evidence/p12c/p04-compare.jsonl",
+          "format": "jsonl",
+          "bytes": 1442,
+          "gitBlob": "6d18a6eb33d5f01cafbf8e0760246fc9a53ae3f2"
+        },
+        {
+          "path": "docs/evidence/p12c/p04-f13.json",
+          "format": "json",
+          "bytes": 2231,
+          "gitBlob": "4581efd9b307b16f8f3b1114f22ed98c6c8b89d3"
+        },
+        {
+          "path": "docs/evidence/p12c/p04-rust.json",
+          "format": "json",
+          "bytes": 2134,
+          "gitBlob": "bb45195eb5d541024fbfe6ef0356783f9cbb39e3"
+        },
+        {
+          "path": "docs/evidence/p12c/p05-1.json",
+          "format": "json",
+          "bytes": 1511,
+          "gitBlob": "1b2f630ef618a3847d6049a0e4fc8d5af600ae50"
+        },
+        {
+          "path": "docs/evidence/p12c/p05-2.json",
+          "format": "json",
+          "bytes": 1506,
+          "gitBlob": "75b2094a3330a4fafefcd172df241a5f4e6ddf8a"
+        },
+        {
+          "path": "docs/evidence/p12c/p05-3.json",
+          "format": "json",
+          "bytes": 1518,
+          "gitBlob": "0bd8e00c839c1949c5f52758de4b89fedc573235"
+        },
+        {
+          "path": "docs/evidence/p12c/p05-warmup.json",
+          "format": "json",
+          "bytes": 1522,
+          "gitBlob": "dd30abd890e778952694c62240e4e686c6ac3900"
+        },
+        {
+          "path": "docs/evidence/p12c/p07.json",
+          "format": "json",
+          "bytes": 6777,
+          "gitBlob": "0e27fc008227776ef1b23eee50ad96d91b0d05f5"
+        },
+        {
+          "path": "docs/evidence/p12c/p07multi.json",
+          "format": "json",
+          "bytes": 867,
+          "gitBlob": "244524adbb1a16a896b95755a03b970214456b3c"
+        },
+        {
+          "path": "docs/evidence/p12c/p08-failure.json",
+          "format": "json",
+          "bytes": 1458,
+          "gitBlob": "2795d79fdee64a56b2eba8940e7bba0dce48da32"
+        },
+        {
+          "path": "docs/evidence/p12c/pressure.csv",
+          "format": "csv",
+          "bytes": 4157,
+          "gitBlob": "0e250787dd30cefcc0549cde1d24bfab04536d7a"
+        },
+        {
+          "path": "docs/evidence/p12c/restore.json",
+          "format": "json",
+          "bytes": 1832,
+          "gitBlob": "4130cd0cb726a651e7cb4acc0d3e145e07ae0010"
+        },
+        {
+          "path": "docs/evidence/p12c/storage.json",
+          "format": "json",
+          "bytes": 256,
+          "gitBlob": "e44853cd9321aa8eafcb6522a9847e25b9410a0a"
+        }
+      ]
+    },
+    {
+      "id": "stream-worker",
+      "title": "Worker 持续写入与接管",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-worker.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-worker/600s.json",
+          "format": "json",
+          "bytes": 1677,
+          "gitBlob": "d6cdf834b9ffef354ebb8d5a1b68915abce23686"
+        }
+      ]
+    },
+    {
+      "id": "f16",
+      "title": "Kafka 与 Doris",
+      "section": "候选复核和后续开发",
+      "record": "docs/f16.md",
+      "files": [
+        {
+          "path": "docs/evidence/f16/environment.txt",
+          "format": "txt",
+          "bytes": 432,
+          "gitBlob": "50a8365fe88df8df69addeb58d172a6be6679313"
+        },
+        {
+          "path": "docs/evidence/f16/full-log.txt",
+          "format": "txt",
+          "bytes": 2902,
+          "gitBlob": "5c9f9d2ffb0a38bb1524aebcc18777c3a78e0a60"
+        },
+        {
+          "path": "docs/evidence/f16/summary.json",
+          "format": "json",
+          "bytes": 2529,
+          "gitBlob": "899aee1e2cef4a38d0853e6ea0fdd2bf293c1dd1"
+        }
+      ]
+    },
+    {
+      "id": "f18",
+      "title": "PostgreSQL CDC",
+      "section": "候选复核和后续开发",
+      "record": "docs/f18.md",
+      "files": [
+        {
+          "path": "docs/evidence/f18/full-log.txt",
+          "format": "txt",
+          "bytes": 1817,
+          "gitBlob": "3cf5c003c8bfd13a51753974e4dbd87ed555226b"
+        },
+        {
+          "path": "docs/evidence/f18/summary.json",
+          "format": "json",
+          "bytes": 1408,
+          "gitBlob": "21ce789ad77c021459c1a1784f0900d13c90d27c"
+        }
+      ]
+    },
+    {
+      "id": "f21",
+      "title": "分片迁移",
+      "section": "候选复核和后续开发",
+      "record": "docs/f21.md",
+      "files": [
+        {
+          "path": "docs/evidence/f21/cargo-clippy-flowra-lib.txt",
+          "format": "txt",
+          "bytes": 130,
+          "gitBlob": "e1c36f2e36acc4a91e8ef7a3b352b4f638dc5a01"
+        },
+        {
+          "path": "docs/evidence/f21/cargo-test-flowra-lib.txt",
+          "format": "txt",
+          "bytes": 18119,
+          "gitBlob": "af4aa34376b2e99557956e17e5fbc9a8434440c7"
+        },
+        {
+          "path": "docs/evidence/f21/cargo-test-plan-rescale.txt",
+          "format": "txt",
+          "bytes": 1595,
+          "gitBlob": "e04ea4cbe5c00a302a19918f7d7c2e539a57734d"
+        },
+        {
+          "path": "docs/evidence/f21/cargo-test-plan.txt",
+          "format": "txt",
+          "bytes": 6534,
+          "gitBlob": "ae7451d0a8c7ed9725ac4f5b75471eeb53f903ca"
+        },
+        {
+          "path": "docs/evidence/f21/rustfmt-check.txt",
+          "format": "txt",
+          "bytes": 135,
+          "gitBlob": "53affbe39f4861a169fea1dc4dc57238d9e733c3"
+        },
+        {
+          "path": "docs/evidence/f21/summary.json",
+          "format": "json",
+          "bytes": 8047,
+          "gitBlob": "f36a3b422e596166707b6cd673dfd3eb30185b82"
+        }
+      ]
+    },
+    {
+      "id": "f22",
+      "title": "容灾切换",
+      "section": "候选复核和后续开发",
+      "record": "docs/f22.md",
+      "files": [
+        {
+          "path": "docs/evidence/f22/environment.txt",
+          "format": "txt",
+          "bytes": 3647,
+          "gitBlob": "5b0ae77234e060a4d3e11d7cce4b74c5ef611b03"
+        },
+        {
+          "path": "docs/evidence/f22/run.txt",
+          "format": "txt",
+          "bytes": 2728,
+          "gitBlob": "307daf3e68419b84385002d573a3dfddd1dab5be"
+        },
+        {
+          "path": "docs/evidence/f22/zones.json",
+          "format": "json",
+          "bytes": 7494,
+          "gitBlob": "d485820efafe577fced935fdc5f9a0a2239573f1"
+        }
+      ]
+    },
+    {
+      "id": "f23",
+      "title": "权限、审计与回滚",
+      "section": "候选复核和后续开发",
+      "record": "docs/f23.md",
+      "files": [
+        {
+          "path": "docs/evidence/f23/acceptance.json",
+          "format": "json",
+          "bytes": 8632,
+          "gitBlob": "c329d679b56f486ac0bda7b281b6ee0ad90fb212"
+        },
+        {
+          "path": "docs/evidence/f23/clippy-flowra.txt",
+          "format": "txt",
+          "bytes": 182,
+          "gitBlob": "920e032b89f919fa2dd008eef41231e23393c5ab"
+        },
+        {
+          "path": "docs/evidence/f23/f23-tests.txt",
+          "format": "txt",
+          "bytes": 1805,
+          "gitBlob": "28133f6998f109ee33ee3d62fbc1185a960e8325"
+        },
+        {
+          "path": "docs/evidence/f23/fmt-check.txt",
+          "format": "txt",
+          "bytes": 39,
+          "gitBlob": "51ee89cf0f983cb3b75b0eb3e76fdae074fc881b"
+        },
+        {
+          "path": "docs/evidence/f23/lib-tests.txt",
+          "format": "txt",
+          "bytes": 17120,
+          "gitBlob": "6d219f55176c176d353c4d808e0a0fc5fe17a565"
+        },
+        {
+          "path": "docs/evidence/f23/ops.json",
+          "format": "json",
+          "bytes": 8622,
+          "gitBlob": "9a7466f13090f6fbcc5627a7a54b5bdf072990c7"
+        },
+        {
+          "path": "docs/evidence/f23/plugin-upgrade.txt",
+          "format": "txt",
+          "bytes": 1674,
+          "gitBlob": "38c82babaae0fbd0d093b0b4d5099f0d0644281e"
+        },
+        {
+          "path": "docs/evidence/f23/processes-tests.txt",
+          "format": "txt",
+          "bytes": 6829,
+          "gitBlob": "3208404de32fb76201608363a8358e792149a0a5"
+        },
+        {
+          "path": "docs/evidence/f23/store-unit-tests.txt",
+          "format": "txt",
+          "bytes": 8445,
+          "gitBlob": "fcfa5b700f374b2c0d9388854743128ee329243c"
+        },
+        {
+          "path": "docs/evidence/f23/upgrade-tests.txt",
+          "format": "txt",
+          "bytes": 1401,
+          "gitBlob": "9e1166c309dcf0e2ae3c9c468ac45dfa8f4dab50"
+        }
+      ]
+    },
+    {
+      "id": "p00",
+      "title": "风险基线",
+      "section": "生产整改与故障演练",
+      "record": "docs/p00.md",
+      "files": [
+        {
+          "path": "docs/evidence/p00/acceptance.json",
+          "format": "json",
+          "bytes": 4850,
+          "gitBlob": "aa1654dccb5dea67488939676f8401bda57f2777"
+        }
+      ]
+    },
+    {
+      "id": "p01",
+      "title": "宿主与资源隔离",
+      "section": "生产整改与故障演练",
+      "record": "docs/p01.md",
+      "files": [
+        {
+          "path": "docs/evidence/p01/acceptance.json",
+          "format": "json",
+          "bytes": 15073,
+          "gitBlob": "d055699ca4dd9636f8c12f61960cea4ad687d014"
+        },
+        {
+          "path": "docs/evidence/p01/bench-linux.jsonl",
+          "format": "jsonl",
+          "bytes": 1499,
+          "gitBlob": "2d1cdd0fafd04dca381912bf08825084364e8829"
+        },
+        {
+          "path": "docs/evidence/p01/bench-windows.jsonl",
+          "format": "jsonl",
+          "bytes": 1522,
+          "gitBlob": "2a96157b11f75e53914de8f2798158042b53efb7"
+        }
+      ]
+    },
+    {
+      "id": "p01b-50",
+      "title": "轮询间隔对照",
+      "section": "生产整改与故障演练",
+      "record": "docs/p01b-50.md",
+      "files": [
+        {
+          "path": "docs/evidence/p01b-50/contention-28fe4ab.json",
+          "format": "json",
+          "bytes": 21135,
+          "gitBlob": "12af23ba9b91baf917ab6174537444a6c4f36374"
+        },
+        {
+          "path": "docs/evidence/p01b-50/contention-640f897.json",
+          "format": "json",
+          "bytes": 21130,
+          "gitBlob": "4005810b4ee24d0159d3d5c05de172b1a3e435da"
+        },
+        {
+          "path": "docs/evidence/p01b-50/new-28fe4ab.json",
+          "format": "json",
+          "bytes": 4611,
+          "gitBlob": "767b03a71957fdd1bc5673a3d07cc4d61ca288c7"
+        },
+        {
+          "path": "docs/evidence/p01b-50/new-640f897.json",
+          "format": "json",
+          "bytes": 4598,
+          "gitBlob": "428167421ab3a575b3bd75d5679d84a1abea601d"
+        },
+        {
+          "path": "docs/evidence/p01b-50/new2-640f897.json",
+          "format": "json",
+          "bytes": 4605,
+          "gitBlob": "4599749c905d382e8488d002ecd8c490bd3f8e2b"
+        },
+        {
+          "path": "docs/evidence/p01b-50/p08-overlap-28fe4ab.json",
+          "format": "json",
+          "bytes": 5429,
+          "gitBlob": "18db1ce2be2077a39f5c109af8e62b500c8f1e59"
+        },
+        {
+          "path": "docs/evidence/p01b-50/pressure-28fe4ab.csv",
+          "format": "csv",
+          "bytes": 4108,
+          "gitBlob": "b3a4f7c8e679e175141856e08e3484629ee16275"
+        },
+        {
+          "path": "docs/evidence/p01b-50/pressure-640f897.csv",
+          "format": "csv",
+          "bytes": 4242,
+          "gitBlob": "2239d4a98a2d77ba4def2169ee2f52ebb9d44d47"
+        },
+        {
+          "path": "docs/evidence/p01b-50/restore-28fe4ab.json",
+          "format": "json",
+          "bytes": 1776,
+          "gitBlob": "b9ebebf436d9a1e08508bf5752f58ed86c7c31c3"
+        },
+        {
+          "path": "docs/evidence/p01b-50/restore-640f897.json",
+          "format": "json",
+          "bytes": 1777,
+          "gitBlob": "4587056b31e31f3a2ae95715f1bfeb34d64e00e5"
+        },
+        {
+          "path": "docs/evidence/p01b-50/review.json",
+          "format": "json",
+          "bytes": 4484,
+          "gitBlob": "35b36d13a213211e6f05a3c5df1c852589ed58c8"
+        },
+        {
+          "path": "docs/evidence/p01b-50/standard-28fe4ab.json",
+          "format": "json",
+          "bytes": 4627,
+          "gitBlob": "e5525adeae60394313a86ea05d49da8ee77b28d9"
+        },
+        {
+          "path": "docs/evidence/p01b-50/standard-640f897.json",
+          "format": "json",
+          "bytes": 4610,
+          "gitBlob": "a7ae8f753d0f8b52ca595b11084ee2cc6f1d185b"
+        },
+        {
+          "path": "docs/evidence/p01b-50/standard2-640f897.json",
+          "format": "json",
+          "bytes": 4623,
+          "gitBlob": "fffd9bc474165021768a4fc1c703c82e3ca7b6c2"
+        },
+        {
+          "path": "docs/evidence/p01b-50/storage-28fe4ab.json",
+          "format": "json",
+          "bytes": 256,
+          "gitBlob": "0393277d178075d1a1e8ba40fa80c4b8c18a79f4"
+        },
+        {
+          "path": "docs/evidence/p01b-50/storage-640f897.json",
+          "format": "json",
+          "bytes": 256,
+          "gitBlob": "316602e6ce7a8318d4e3531e01221bb6dc14ad50"
+        },
+        {
+          "path": "docs/evidence/p01b-50/studio-28fe4ab.json",
+          "format": "json",
+          "bytes": 6795,
+          "gitBlob": "b051bac2cf8fb5607ee185769174639a610fad35"
+        },
+        {
+          "path": "docs/evidence/p01b-50/studio-640f897.json",
+          "format": "json",
+          "bytes": 6782,
+          "gitBlob": "9e51bbbc695b65584da52631af440da3d2316206"
+        }
+      ]
+    },
+    {
+      "id": "p02a",
+      "title": "存储适配器",
+      "section": "生产整改与故障演练",
+      "record": "docs/p02.md",
+      "files": [
+        {
+          "path": "docs/evidence/p02a/acceptance.json",
+          "format": "json",
+          "bytes": 10608,
+          "gitBlob": "2ee55aa3fdbde54939edfffb3418bdb355dd5c8b"
+        },
+        {
+          "path": "docs/evidence/p02a/backends-acceptance.json",
+          "format": "json",
+          "bytes": 10661,
+          "gitBlob": "732bb243c5f7ded192270240d90962cf6e1686a6"
+        },
+        {
+          "path": "docs/evidence/p02a/recovery-remediation.json",
+          "format": "json",
+          "bytes": 9713,
+          "gitBlob": "9ac70baabeeb743d24470a31df05d9944691d7b4"
+        }
+      ]
+    },
+    {
+      "id": "p02b",
+      "title": "共享后端切换",
+      "section": "生产整改与故障演练",
+      "record": "docs/p02b.md",
+      "files": [
+        {
+          "path": "docs/evidence/p02b/acceptance.json",
+          "format": "json",
+          "bytes": 4881,
+          "gitBlob": "1105bf6a2c2d2d555c6ecf7dc2f0351472e6ce9e"
+        }
+      ]
+    },
+    {
+      "id": "p03",
+      "title": "通信与凭证",
+      "section": "生产整改与故障演练",
+      "record": "docs/p03.md",
+      "files": [
+        {
+          "path": "docs/evidence/p03/acceptance.json",
+          "format": "json",
+          "bytes": 6770,
+          "gitBlob": "2c9032c26192a7d9297762dfc118f09f13cda33a"
+        }
+      ]
+    },
+    {
+      "id": "p04",
+      "title": "Rust MySQL 源",
+      "section": "生产整改与故障演练",
+      "record": "docs/p04.md",
+      "files": [
+        {
+          "path": "docs/evidence/p04/acceptance.json",
+          "format": "json",
+          "bytes": 14397,
+          "gitBlob": "d7fa5bb1d8fa1211b0e1346a8ee010ebbd28e6ee"
+        },
+        {
+          "path": "docs/evidence/p04/bench-before.json",
+          "format": "json",
+          "bytes": 2125,
+          "gitBlob": "1f538479bcd0ffb7e8483f5ce985f9f5c076a74c"
+        },
+        {
+          "path": "docs/evidence/p04/bench-f13.json",
+          "format": "json",
+          "bytes": 2192,
+          "gitBlob": "2b590a529cbf47d1d7b4ca16043d309186fe2eda"
+        },
+        {
+          "path": "docs/evidence/p04/bench-rust.json",
+          "format": "json",
+          "bytes": 2106,
+          "gitBlob": "fc08ef351b5b4a8732a914b92d99d703005cbaa9"
+        },
+        {
+          "path": "docs/evidence/p04/bench-seek.json",
+          "format": "json",
+          "bytes": 2125,
+          "gitBlob": "d943cc539d294027173bc4bacab361b4090d0761"
+        },
+        {
+          "path": "docs/evidence/p04/faults.json",
+          "format": "json",
+          "bytes": 6611,
+          "gitBlob": "2c57e1818823b9376d1f31901ef3b2007c2467a1"
+        },
+        {
+          "path": "docs/evidence/p04/pressure-samples.csv",
+          "format": "csv",
+          "bytes": 129590,
+          "gitBlob": "cac9d036ec9e9e05c1119f96662d4cb9f5221d40"
+        },
+        {
+          "path": "docs/evidence/p04/pressure.json",
+          "format": "json",
+          "bytes": 5362,
+          "gitBlob": "e1df037bd785c2250a84f66a66ed90389f8bf8cf"
+        }
+      ]
+    },
+    {
+      "id": "p05",
+      "title": "Rust MySQL 目标",
+      "section": "生产整改与故障演练",
+      "record": "docs/p05.md",
+      "files": [
+        {
+          "path": "docs/evidence/p05/acceptance.json",
+          "format": "json",
+          "bytes": 6517,
+          "gitBlob": "f3416729eb7726c0081daf823449f1be09da9a8b"
+        },
+        {
+          "path": "docs/evidence/p05/bench.json",
+          "format": "json",
+          "bytes": 1525,
+          "gitBlob": "6307ad496234fa480d7092bd5c66b91b97018e85"
+        }
+      ]
+    },
+    {
+      "id": "p06a",
+      "title": "检查点决议",
+      "section": "生产整改与故障演练",
+      "record": "docs/p06.md",
+      "files": [
+        {
+          "path": "docs/evidence/p06a/acceptance.json",
+          "format": "json",
+          "bytes": 10049,
+          "gitBlob": "b99bb45ebf495cdf563f4e534244226d0ca4d359"
+        }
+      ]
+    },
+    {
+      "id": "p06b",
+      "title": "调用时限",
+      "section": "生产整改与故障演练",
+      "record": "docs/p06b.md",
+      "files": [
+        {
+          "path": "docs/evidence/p06b/acceptance.json",
+          "format": "json",
+          "bytes": 10866,
+          "gitBlob": "1d5ce430bdae1a8dcb66e53dbff67535270a9d75"
+        }
+      ]
+    },
+    {
+      "id": "p06c",
+      "title": "Studio 配对",
+      "section": "生产整改与故障演练",
+      "record": "docs/p06c.md",
+      "files": [
+        {
+          "path": "docs/evidence/p06c/acceptance.json",
+          "format": "json",
+          "bytes": 13302,
+          "gitBlob": "7d041f8cae6bbe21bb677f7b467f2e7e0774a060"
+        },
+        {
+          "path": "docs/evidence/p06c/paused-dashboard.png",
+          "format": "png",
+          "bytes": 206987,
+          "gitBlob": "4b4d987503a36824e5fb1088ca595872b9849979"
+        },
+        {
+          "path": "docs/evidence/p06c/pending-output.png",
+          "format": "png",
+          "bytes": 225296,
+          "gitBlob": "14d3ed3609b60ac62d05cafcee9671b437488ba1"
+        },
+        {
+          "path": "docs/evidence/p06c/recovered-dashboard.png",
+          "format": "png",
+          "bytes": 206631,
+          "gitBlob": "2f10326ad0b542cdc6d274280b3ab734f8f8c5f6"
+        }
+      ]
+    },
+    {
+      "id": "p06d",
+      "title": "Worker 代次",
+      "section": "生产整改与故障演练",
+      "record": "docs/p06d.md",
+      "files": [
+        {
+          "path": "docs/evidence/p06d/verification.json",
+          "format": "json",
+          "bytes": 2663,
+          "gitBlob": "7edae189a3001c86fefe8509a89dc5655539cc85"
+        }
+      ]
+    },
+    {
+      "id": "p06e",
+      "title": "事务栅栏",
+      "section": "生产整改与故障演练",
+      "record": "docs/p06e.md",
+      "files": [
+        {
+          "path": "docs/evidence/p06e/verification.json",
+          "format": "json",
+          "bytes": 9808,
+          "gitBlob": "0e78f6a330a7e9b45f4b328a0819e24f49291aae"
+        }
+      ]
+    },
+    {
+      "id": "p06f",
+      "title": "单表故障恢复",
+      "section": "生产整改与故障演练",
+      "record": "docs/p06f.md",
+      "files": [
+        {
+          "path": "docs/evidence/p06f/verification.json",
+          "format": "json",
+          "bytes": 10751,
+          "gitBlob": "48a2f8115ea17f1ac64c7b3189289aa11d2f5948"
+        }
+      ]
+    },
+    {
+      "id": "p06-timeout-fix",
+      "title": "超时修复回归摘要",
+      "section": "生产整改与故障演练",
+      "record": "docs/f14.md",
+      "files": [
+        {
+          "path": "docs/evidence/p06-timeout-fix/regression-summary.txt",
+          "format": "txt",
+          "bytes": 1394,
+          "gitBlob": "220e1a011ed3f16c91d087e5d02a14db930036ef"
+        }
+      ]
+    },
+    {
+      "id": "p07",
+      "title": "多表与分片",
+      "section": "生产整改与故障演练",
+      "record": "docs/p07.md",
+      "files": [
+        {
+          "path": "docs/evidence/p07/docker.json",
+          "format": "json",
+          "bytes": 6785,
+          "gitBlob": "0cdb02f2d5c154c322040156fc8319c0739c7851"
+        },
+        {
+          "path": "docs/evidence/p07/verification.json",
+          "format": "json",
+          "bytes": 4728,
+          "gitBlob": "ccb0ff6d6e2b127e67e58c785ca6e39383f7e091"
+        }
+      ]
+    },
+    {
+      "id": "p07-studio",
+      "title": "多表任务界面",
+      "section": "生产整改与故障演练",
+      "record": "docs/p07.md",
+      "files": [
+        {
+          "path": "docs/evidence/p07-studio/group-mobile.png",
+          "format": "png",
+          "bytes": 55407,
+          "gitBlob": "b93b75250883a941fdbe506c916ecc4e6ee406fb"
+        },
+        {
+          "path": "docs/evidence/p07-studio/group.png",
+          "format": "png",
+          "bytes": 68082,
+          "gitBlob": "716044ce0716ca8d4559fcf29d6ed0bc3c0647c9"
+        },
+        {
+          "path": "docs/evidence/p07-studio/paused.png",
+          "format": "png",
+          "bytes": 204819,
+          "gitBlob": "59d8b393b2f78af9ff20dde814499f8a9274c1ec"
+        },
+        {
+          "path": "docs/evidence/p07-studio/verification.json",
+          "format": "json",
+          "bytes": 6617,
+          "gitBlob": "ecd156d28316e3ece1a686665473bc35cb36c183"
+        }
+      ]
+    },
+    {
+      "id": "p08",
+      "title": "管理压力",
+      "section": "生产整改与故障演练",
+      "record": "docs/p08.md",
+      "files": [
+        {
+          "path": "docs/evidence/p08/verification.json",
+          "format": "json",
+          "bytes": 4701,
+          "gitBlob": "218b92f6d5527215d1a78f5d93475d25211aeda3"
+        }
+      ]
+    },
+    {
+      "id": "p09",
+      "title": "主节点选举与切换",
+      "section": "生产整改与故障演练",
+      "record": "docs/p09.md",
+      "files": [
+        {
+          "path": "docs/evidence/p09/docker-preflight.json",
+          "format": "json",
+          "bytes": 2799,
+          "gitBlob": "14be3ae074327304fa712d2d4b4da4de59cfc505"
+        },
+        {
+          "path": "docs/evidence/p09/docker-r21.json",
+          "format": "json",
+          "bytes": 2803,
+          "gitBlob": "52d936e86198afc3bcc5e62dd237594435b22590"
+        },
+        {
+          "path": "docs/evidence/p09/docker.json",
+          "format": "json",
+          "bytes": 2772,
+          "gitBlob": "1982edda41a40b1997d74d7d9852ff7185aa1f30"
+        },
+        {
+          "path": "docs/evidence/p09/pressure-baseline.csv",
+          "format": "csv",
+          "bytes": 221,
+          "gitBlob": "33dbc075fb5a4ecf33b40a68a96308a1f44bb80a"
+        },
+        {
+          "path": "docs/evidence/p09/pressure-concurrent.csv",
+          "format": "csv",
+          "bytes": 3655,
+          "gitBlob": "4793b9750d6a0b71600784f9c9c78efe65ae95c1"
+        },
+        {
+          "path": "docs/evidence/p09/pressure-isolated.csv",
+          "format": "csv",
+          "bytes": 3989,
+          "gitBlob": "1565660d2f0f595513e12432dc04e4efe297f781"
+        },
+        {
+          "path": "docs/evidence/p09/pressure-isolated.json",
+          "format": "json",
+          "bytes": 2283,
+          "gitBlob": "a8296df996d5858070d8ec1f85d1458334ea9a1f"
+        },
+        {
+          "path": "docs/evidence/p09/rolling.json",
+          "format": "json",
+          "bytes": 3522,
+          "gitBlob": "32453616102bc5d0b4560bd5bb07a3542a9aee5e"
+        },
+        {
+          "path": "docs/evidence/p09/storage-preflight.json",
+          "format": "json",
+          "bytes": 256,
+          "gitBlob": "25c4e28795b8adeab3101270a6a3ee7582414eb5"
+        },
+        {
+          "path": "docs/evidence/p09/storage-r21.json",
+          "format": "json",
+          "bytes": 256,
+          "gitBlob": "5588b4e55f772226d77b54d3940013107a51d781"
+        },
+        {
+          "path": "docs/evidence/p09/storage.json",
+          "format": "json",
+          "bytes": 255,
+          "gitBlob": "4e96af007163c49fb31d891af4db60ef9a8739b8"
+        }
+      ]
+    },
+    {
+      "id": "p10",
+      "title": "配额和回收",
+      "section": "生产整改与故障演练",
+      "record": "docs/p10.md",
+      "files": [
+        {
+          "path": "docs/evidence/p10/baseline.json",
+          "format": "json",
+          "bytes": 5779,
+          "gitBlob": "042b22560f86b77fcf7aa79999a66060db73f8ae"
+        },
+        {
+          "path": "docs/evidence/p10/continuous.json",
+          "format": "json",
+          "bytes": 10843,
+          "gitBlob": "48b7e7dffa8c2a33386e4c583e9619ed7dba800a"
+        },
+        {
+          "path": "docs/evidence/p10/pressure.json",
+          "format": "json",
+          "bytes": 5023,
+          "gitBlob": "0ce518e05beac08b7855542716a3d09d50fa7451"
+        },
+        {
+          "path": "docs/evidence/p10/recheck.json",
+          "format": "json",
+          "bytes": 12078,
+          "gitBlob": "71e20a85a44b3a8279c7fd45f6fb3d75020570b2"
+        },
+        {
+          "path": "docs/evidence/p10/studio.json",
+          "format": "json",
+          "bytes": 866,
+          "gitBlob": "bb05fb673e33c974aaa159c573f45225433dd3b2"
+        }
+      ]
+    },
+    {
+      "id": "p11",
+      "title": "监控与恢复",
+      "section": "生产整改与故障演练",
+      "record": "docs/p11.md",
+      "files": [
+        {
+          "path": "docs/evidence/p11/ops-recheck.json",
+          "format": "json",
+          "bytes": 1696,
+          "gitBlob": "b5ffa836f9793bebecafece60773734c47efe81c"
+        },
+        {
+          "path": "docs/evidence/p11/recovery.json",
+          "format": "json",
+          "bytes": 1695,
+          "gitBlob": "406a6d4c1e6cdf96bfd7e887b86778288be2f583"
+        },
+        {
+          "path": "docs/evidence/p11/studio.json",
+          "format": "json",
+          "bytes": 866,
+          "gitBlob": "e37d72c1c01dee54d3cf6b86ef972d5d8b2928bd"
+        }
+      ]
+    },
+    {
+      "id": "p12",
+      "title": "准入检查",
+      "section": "生产整改与故障演练",
+      "record": "docs/p12.md",
+      "files": [
+        {
+          "path": "docs/evidence/p12/bounded-partial.json",
+          "format": "json",
+          "bytes": 15603,
+          "gitBlob": "82c047f0d8f85d6759cecc794b972548ba531531"
+        },
+        {
+          "path": "docs/evidence/p12/bounded-pressure.csv",
+          "format": "csv",
+          "bytes": 3696,
+          "gitBlob": "05f9ee3c252fd3f651c112af57312660d15d06c0"
+        },
+        {
+          "path": "docs/evidence/p12/unbounded-partial.json",
+          "format": "json",
+          "bytes": 14318,
+          "gitBlob": "b4ebcf7897443b02b8aa10d408aafa20fb9002ff"
+        },
+        {
+          "path": "docs/evidence/p12/unbounded-pressure.csv",
+          "format": "csv",
+          "bytes": 2307,
+          "gitBlob": "9670814b6b5728483aed3c3bf48b04ffa543c19a"
+        }
+      ]
+    },
+    {
+      "id": "p12b",
+      "title": "隔离演练与早期复核",
+      "section": "生产整改与故障演练",
+      "record": "docs/p12b.md",
+      "files": [
+        {
+          "path": "docs/evidence/p12b/browser-9354621.json",
+          "format": "json",
+          "bytes": 6780,
+          "gitBlob": "3b88c7356852b08df8ac3bc631eacd46dcf667e1"
+        },
+        {
+          "path": "docs/evidence/p12b/browser-99b18f7.json",
+          "format": "json",
+          "bytes": 866,
+          "gitBlob": "bb05fb673e33c974aaa159c573f45225433dd3b2"
+        },
+        {
+          "path": "docs/evidence/p12b/browser-f1eeeb3.json",
+          "format": "json",
+          "bytes": 866,
+          "gitBlob": "bb05fb673e33c974aaa159c573f45225433dd3b2"
+        },
+        {
+          "path": "docs/evidence/p12b/contention-9354621.json",
+          "format": "json",
+          "bytes": 21116,
+          "gitBlob": "6bb6b408da586d6bdefbe6772857b9526ee73833"
+        },
+        {
+          "path": "docs/evidence/p12b/contention-99b18f7.json",
+          "format": "json",
+          "bytes": 21059,
+          "gitBlob": "61c609ae77d68d4d2d8bfba97f400a3f7956e066"
+        },
+        {
+          "path": "docs/evidence/p12b/contention-f1eeeb3.json",
+          "format": "json",
+          "bytes": 21199,
+          "gitBlob": "ed0f6f97b0f76555cb5adb0ad0c658b8f07436eb"
+        },
+        {
+          "path": "docs/evidence/p12b/f13.json",
+          "format": "json",
+          "bytes": 2805,
+          "gitBlob": "b04f1d34ba4d5423b18f52c02f5ce0b4cd3fa8ac"
+        },
+        {
+          "path": "docs/evidence/p12b/pressure-9354621.csv",
+          "format": "csv",
+          "bytes": 4146,
+          "gitBlob": "d7c7b5bb2f6905f0563d36164fac288dd1ee4693"
+        },
+        {
+          "path": "docs/evidence/p12b/pressure-99b18f7.csv",
+          "format": "csv",
+          "bytes": 3868,
+          "gitBlob": "0a5030e33f93d633c958721daa45b9d2322034dc"
+        },
+        {
+          "path": "docs/evidence/p12b/pressure-f1eeeb3.csv",
+          "format": "csv",
+          "bytes": 4106,
+          "gitBlob": "c3add5aa093d538260dabc65858d764da897fc8d"
+        },
+        {
+          "path": "docs/evidence/p12b/restore-9354621.json",
+          "format": "json",
+          "bytes": 1761,
+          "gitBlob": "4f7b44e3ba42728964d4b87d0d2081846d7440b9"
+        },
+        {
+          "path": "docs/evidence/p12b/restore-eee887a.json",
+          "format": "json",
+          "bytes": 1761,
+          "gitBlob": "ca46e4eb39283d858197aa493857eaf6e238a153"
+        },
+        {
+          "path": "docs/evidence/p12b/review.json",
+          "format": "json",
+          "bytes": 3382,
+          "gitBlob": "3771f624d9f8bada9c1d1b97311ee687a5574af2"
+        },
+        {
+          "path": "docs/evidence/p12b/rust-9354621.json",
+          "format": "json",
+          "bytes": 4625,
+          "gitBlob": "2ba8f4fcc2593daa0c9632b4f7f4f438c8cc2bec"
+        },
+        {
+          "path": "docs/evidence/p12b/rust-99b18f7.json",
+          "format": "json",
+          "bytes": 4600,
+          "gitBlob": "270d33f67d505a7dc3856f9fa16740cd2ccd7f52"
+        },
+        {
+          "path": "docs/evidence/p12b/rust-f1eeeb3.json",
+          "format": "json",
+          "bytes": 4631,
+          "gitBlob": "35ff05e123167a58574419bb64f8062531b772fb"
+        },
+        {
+          "path": "docs/evidence/p12b/scale-9354621.json",
+          "format": "json",
+          "bytes": 6782,
+          "gitBlob": "215b198f09aeb16b181fa2adab700d214078093f"
+        },
+        {
+          "path": "docs/evidence/p12b/storage-9354621.json",
+          "format": "json",
+          "bytes": 256,
+          "gitBlob": "b4dbc3a02ece129d3f23a27bdac11c12b099c5ec"
+        }
+      ]
+    },
+    {
+      "id": "ui-01",
+      "title": "界面设计",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/ui-01.md",
+      "files": [
+        {
+          "path": "docs/evidence/ui-01/01-builder-catalog.png",
+          "format": "png",
+          "bytes": 34953,
+          "gitBlob": "deeefee2d36025a7d601f817a91a3477a5dce5ce"
+        },
+        {
+          "path": "docs/evidence/ui-01/02-error-localization.png",
+          "format": "png",
+          "bytes": 78940,
+          "gitBlob": "9431d55af05a8505934ebcb820c90384ecc05ffc"
+        },
+        {
+          "path": "docs/evidence/ui-01/03-validated-waiting.png",
+          "format": "png",
+          "bytes": 78803,
+          "gitBlob": "4001e113031e2a9a1d9a54882bd815cf3bd45233"
+        },
+        {
+          "path": "docs/evidence/ui-01/04-preview-waiting.png",
+          "format": "png",
+          "bytes": 79388,
+          "gitBlob": "6bceb14fbab4d9308553b86a923445622367860f"
+        },
+        {
+          "path": "docs/evidence/ui-01/05-preview-completed.png",
+          "format": "png",
+          "bytes": 74594,
+          "gitBlob": "9f3bafd24f17295b89449ea05524bc94fdecc874"
+        },
+        {
+          "path": "docs/evidence/ui-01/06-cluster-nodes.png",
+          "format": "png",
+          "bytes": 42618,
+          "gitBlob": "8b58c09f7b2dad9961bd366a583b54b6980c4752"
+        },
+        {
+          "path": "docs/evidence/ui-01/07-drafts.png",
+          "format": "png",
+          "bytes": 30791,
+          "gitBlob": "d0695109aff82bd66511f9bb7f207c72a57e1e83"
+        },
+        {
+          "path": "docs/evidence/ui-01/08-editor.png",
+          "format": "png",
+          "bytes": 75443,
+          "gitBlob": "a8d84b9bcfca0ff7f483e967fd693bbe6c67627c"
+        },
+        {
+          "path": "docs/evidence/ui-01/09-settings.png",
+          "format": "png",
+          "bytes": 104835,
+          "gitBlob": "e7d1b63b544b921de51eacb23aea4cbd66058fa1"
+        },
+        {
+          "path": "docs/evidence/ui-01/10-queue.png",
+          "format": "png",
+          "bytes": 47748,
+          "gitBlob": "d84a16c000adde8bc5f0fc27d2152e6efbd98610"
+        },
+        {
+          "path": "docs/evidence/ui-01/11-placement.png",
+          "format": "png",
+          "bytes": 92573,
+          "gitBlob": "f8d661a350468294c102c3ae0b197a35c2d859bc"
+        },
+        {
+          "path": "docs/evidence/ui-01/12-actual.png",
+          "format": "png",
+          "bytes": 88046,
+          "gitBlob": "907ecc5588557680128206328efbc0df7d88d990"
+        },
+        {
+          "path": "docs/evidence/ui-01/13-mobile-iris.png",
+          "format": "png",
+          "bytes": 33604,
+          "gitBlob": "534996b7584c425079556ece0f069c446e0fc9e3"
+        },
+        {
+          "path": "docs/evidence/ui-01/14-tablet-amber.png",
+          "format": "png",
+          "bytes": 93356,
+          "gitBlob": "c1d3eb7fbb6a7e47562e8cc12a7da9f4ec179d37"
+        },
+        {
+          "path": "docs/evidence/ui-01/15-recent.png",
+          "format": "png",
+          "bytes": 46948,
+          "gitBlob": "d1604e3c2aa327cc8e675f1a3f4ec3f7dc273449"
+        },
+        {
+          "path": "docs/evidence/ui-01/16-dark-collapsed.png",
+          "format": "png",
+          "bytes": 69361,
+          "gitBlob": "8c3fd55a2d588b037e097957ad5f7bdfa3e98ce9"
+        },
+        {
+          "path": "docs/evidence/ui-01/acceptance.json",
+          "format": "json",
+          "bytes": 6787,
+          "gitBlob": "3a4e6bdadfa3a18dbbe34a34b871f982e2d32c3d"
+        },
+        {
+          "path": "docs/evidence/ui-01/contrast.json",
+          "format": "json",
+          "bytes": 23845,
+          "gitBlob": "375fa9749bdc6ca14ed6280da5eef7dce207bc28"
+        },
+        {
+          "path": "docs/evidence/ui-01/sync-paused-dashboard.png",
+          "format": "png",
+          "bytes": 150099,
+          "gitBlob": "164f872beeda5130d278416afd7f1764ea7d40aa"
+        },
+        {
+          "path": "docs/evidence/ui-01/sync-pending-output.png",
+          "format": "png",
+          "bytes": 162126,
+          "gitBlob": "1e660ccef926cda833ba6aacc1adcdcb2c1df5ba"
+        },
+        {
+          "path": "docs/evidence/ui-01/sync-tasks.png",
+          "format": "png",
+          "bytes": 47437,
+          "gitBlob": "4179c2bbf526bc82ba1abcf6793e8f8e0e66e576"
+        }
+      ]
+    },
+    {
+      "id": "f06",
+      "title": "Studio 节点与预览",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/f06.md",
+      "files": [
+        {
+          "path": "docs/evidence/f06/01-builder-catalog.png",
+          "format": "png",
+          "bytes": 107301,
+          "gitBlob": "b4193445aae8fd32cce90cbf447c7cb6311d6e3d"
+        },
+        {
+          "path": "docs/evidence/f06/02-error-localization.png",
+          "format": "png",
+          "bytes": 209875,
+          "gitBlob": "3c5ede92160ef17adc4253849afc2c83f6303558"
+        },
+        {
+          "path": "docs/evidence/f06/03-validated-waiting.png",
+          "format": "png",
+          "bytes": 214095,
+          "gitBlob": "80f9d65dd8d4619dab45cc7ec03e9536911b8c63"
+        },
+        {
+          "path": "docs/evidence/f06/04-preview-waiting.png",
+          "format": "png",
+          "bytes": 244942,
+          "gitBlob": "b587cba8b0c754be05f1768af02cf35f115f3935"
+        },
+        {
+          "path": "docs/evidence/f06/05-preview-completed.png",
+          "format": "png",
+          "bytes": 224705,
+          "gitBlob": "50042bc95c8224ba97f97b9e278906e83518e6cf"
+        },
+        {
+          "path": "docs/evidence/f06/06-cluster-nodes.png",
+          "format": "png",
+          "bytes": 88361,
+          "gitBlob": "7f5dac3b88f8f498c7f7ea1d3a238b3a7b10355a"
+        },
+        {
+          "path": "docs/evidence/f06/07-drafts.png",
+          "format": "png",
+          "bytes": 66135,
+          "gitBlob": "f46a432a552155662896166e61834d2f207350e4"
+        }
+      ]
+    },
+    {
+      "id": "f06a",
+      "title": "调度设置",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/f06a.md",
+      "files": [
+        {
+          "path": "docs/evidence/f06a/09-settings.png",
+          "format": "png",
+          "bytes": 150134,
+          "gitBlob": "b21e8bee011eef394aba630166e114d78cd64ec1"
+        },
+        {
+          "path": "docs/evidence/f06a/10-queue.png",
+          "format": "png",
+          "bytes": 59683,
+          "gitBlob": "8089a5108a01ba876e2fac276cf5a639fbaf82c5"
+        },
+        {
+          "path": "docs/evidence/f06a/11-placement.png",
+          "format": "png",
+          "bytes": 132927,
+          "gitBlob": "65e71d56e1544ded386cb4612d06866c3378ff30"
+        },
+        {
+          "path": "docs/evidence/f06a/12-actual.png",
+          "format": "png",
+          "bytes": 125128,
+          "gitBlob": "ba2b64cb6beaf2dde6e28c532687113ba677f426"
+        },
+        {
+          "path": "docs/evidence/f06a/13-mobile-iris.png",
+          "format": "png",
+          "bytes": 47363,
+          "gitBlob": "8b64dcd2fcf23587506f9ed9808741266c870a2d"
+        },
+        {
+          "path": "docs/evidence/f06a/14-tablet-amber.png",
+          "format": "png",
+          "bytes": 138035,
+          "gitBlob": "0e97b5834160dcf30683c21c09af137557fef491"
+        },
+        {
+          "path": "docs/evidence/f06a/15-recent.png",
+          "format": "png",
+          "bytes": 74642,
+          "gitBlob": "280f97eca7dc3e931b7fa996ce29f615baaea009"
+        }
+      ]
+    },
+    {
+      "id": "f07",
+      "title": "0.1 集成验收",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/f07.md",
+      "files": [
+        {
+          "path": "docs/evidence/f07/01-home.png",
+          "format": "png",
+          "bytes": 87377,
+          "gitBlob": "76558dd3540544c72b29a4e8a3ea24f10795f6a1"
+        },
+        {
+          "path": "docs/evidence/f07/02-drafts.png",
+          "format": "png",
+          "bytes": 41343,
+          "gitBlob": "96569737aee6e2142467d214543f936bc37ceed6"
+        },
+        {
+          "path": "docs/evidence/f07/03-field-error.png",
+          "format": "png",
+          "bytes": 128673,
+          "gitBlob": "021bc69e7fad733c83d4a0cfd2d77345fcec7dc9"
+        },
+        {
+          "path": "docs/evidence/f07/04-preview-waiting.png",
+          "format": "png",
+          "bytes": 160450,
+          "gitBlob": "498067dfa706e8dd85e7d560384db39aab7cb61b"
+        },
+        {
+          "path": "docs/evidence/f07/05-queue-competition.png",
+          "format": "png",
+          "bytes": 82609,
+          "gitBlob": "fc247b88b63459ba16e07ce0e0c7129408854bfd"
+        },
+        {
+          "path": "docs/evidence/f07/06-preview-still-waiting.png",
+          "format": "png",
+          "bytes": 158586,
+          "gitBlob": "39e3bc8fd959727d3035fff8558ffc0a95410aaf"
+        },
+        {
+          "path": "docs/evidence/f07/07-preview-completed.png",
+          "format": "png",
+          "bytes": 154958,
+          "gitBlob": "d222c362e4471db89f4052602594e60c6fc04129"
+        },
+        {
+          "path": "docs/evidence/f07/08-preview-offline-waiting.png",
+          "format": "png",
+          "bytes": 155180,
+          "gitBlob": "79ebf7cdbf0302c1dc110a9928980e5dd645244b"
+        },
+        {
+          "path": "docs/evidence/f07/09-nodes-offline.png",
+          "format": "png",
+          "bytes": 54475,
+          "gitBlob": "bda022f217997640411d27fa1c4c4a281b9073fd"
+        },
+        {
+          "path": "docs/evidence/f07/10-preview-recovered.png",
+          "format": "png",
+          "bytes": 153658,
+          "gitBlob": "6125509792834d6b5388771597827842b09ac4d5"
+        },
+        {
+          "path": "docs/evidence/f07/11-nodes-online.png",
+          "format": "png",
+          "bytes": 58633,
+          "gitBlob": "8ac5c98dec606da99cf0c7b5b3e17e932bfef094"
+        },
+        {
+          "path": "docs/evidence/f07/12-viewer-readonly.png",
+          "format": "png",
+          "bytes": 126329,
+          "gitBlob": "227da5cf5ef2c3fd654a12b9c42c551a41a0f202"
+        },
+        {
+          "path": "docs/evidence/f07/acceptance.json",
+          "format": "json",
+          "bytes": 5810,
+          "gitBlob": "44b4448743a3f7b2694351cba2c28378ec6061d8"
+        }
+      ]
+    },
+    {
+      "id": "f08",
+      "title": "计划与状态",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/f08.md",
+      "files": [
+        {
+          "path": "docs/evidence/f08/acceptance.json",
+          "format": "json",
+          "bytes": 7596,
+          "gitBlob": "8158987295f82b9b228d6fd04a844f17f245cb8a"
+        }
+      ]
+    },
+    {
+      "id": "f09",
+      "title": "检查点协议",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/f09.md",
+      "files": [
+        {
+          "path": "docs/evidence/f09/acceptance.json",
+          "format": "json",
+          "bytes": 9595,
+          "gitBlob": "25dbc95860e9c2349ccd45f765000b4a369e28ea"
+        }
+      ]
+    },
+    {
+      "id": "f10",
+      "title": "MySQL 快照",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/f10.md",
+      "files": [
+        {
+          "path": "docs/evidence/f10/preview.png",
+          "format": "png",
+          "bytes": 157791,
+          "gitBlob": "f46271175c84e32fa19a8226fff54ec308cffe33"
+        }
+      ]
+    },
+    {
+      "id": "f11",
+      "title": "增量续读",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/f11.md",
+      "files": [
+        {
+          "path": "docs/evidence/f11/preview.png",
+          "format": "png",
+          "bytes": 206233,
+          "gitBlob": "740470291ed98ce82ac9d111b096238e0f2855ef"
+        }
+      ]
+    },
+    {
+      "id": "f13",
+      "title": "同步向导",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/f13.md",
+      "files": [
+        {
+          "path": "docs/evidence/f13/acceptance.json",
+          "format": "json",
+          "bytes": 2933,
+          "gitBlob": "526c07f6abadbb11b8bdb17e267ae6d6813794d9"
+        },
+        {
+          "path": "docs/evidence/f13/calibration-preview.png",
+          "format": "png",
+          "bytes": 250492,
+          "gitBlob": "f2961d5311e9078438be86c3b36b4f1036a5c560"
+        },
+        {
+          "path": "docs/evidence/f13/dashboard.png",
+          "format": "png",
+          "bytes": 146906,
+          "gitBlob": "f8e28a0f827c6a20c4f50334c57821ab427b1c32"
+        },
+        {
+          "path": "docs/evidence/f13/wizard-confirm.png",
+          "format": "png",
+          "bytes": 106462,
+          "gitBlob": "c57579249964d7c53ea737e14edf237ba80c014e"
+        }
+      ]
+    }
+  ]
+}

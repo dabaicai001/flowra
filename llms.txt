@@ -1,0 +1,40 @@
+# Flowra · 流萤
+
+> Flowra is a Rust distributed stream processing and change data capture (CDC) project. A Coordinator schedules jobs. Independent Workers execute versioned plugins and exchange batches directly. Studio and the JSON CLI share access controls.
+
+Repository: https://github.com/dabaicai001/flowra
+Resolve links from the root of the same Git revision. Most technical records are in Simplified Chinese. Cite the revision, workload and limitations alongside measured results.
+
+## Start here
+
+- [English overview](README.en.md): Local cluster commands and sample plugin.
+- [中文首页](README.md): MySQL snapshot and binlog replication, scheduling and recovery.
+- [Documentation map](docs/README.md): Find feature records (F), production remediation (P) and risks (R).
+- [License](LICENSE): MITNC-1.0, with exclusions for certain parties. Review the terms before use or redistribution.
+- [Contributor instructions](AGENTS.md): Repository rules for code and documentation changes.
+
+## Scope and evidence
+
+- [Release readiness](docs/release-readiness.md): The 0.2 MySQL candidate at 5a1e1eb passed implementer review. Independent acceptance and release authorization are pending.
+- [Support matrix](docs/support-matrix.md): Supported configurations, performance exceptions, failure history and recovery limits.
+- [Test evidence](docs/evidence/README.md): Includes interrupted runs and historical baselines.
+- [Evidence manifest](docs/evidence/index.json): groups[].record points to the interpretation and groups[].files[] lists repository paths, formats, byte counts and Git blob IDs.
+- [Later streaming work](docs/f14-f20.md): Kafka input, Doris output, PostgreSQL trigger CDC, SQL and savepoints have separate validation scopes outside 0.2.
+- [Stream Worker](docs/stream-worker.md): Continuous execution, joins, backpressure, rescaling and takeover experiments.
+
+## Integrate and operate
+
+- [Local walkthrough](docs/quickstart.en.md): Start two Workers and inspect capabilities with a viewer identity.
+- [JSON CLI](docs/ai-cli.md): Discover operations with flowra capabilities --json in a configured environment. Respect roles, confirmation requirements and idempotency keys.
+- [Coverage manifest](docs/ai-coverage.json): Resource and action mappings. Query the running service for the current identity's permissions.
+- [Operations](docs/deployment.md#production): Candidate topology, TLS, shared storage, backups and upgrades.
+- [Troubleshooting](docs/troubleshooting.md#prod-troubleshooting): Recover from registration, replication and storage failures.
+
+## Implementation
+
+- [Architecture](docs/architecture.md#current-status): Control and data planes, resource isolation and persistence.
+- [Runtime](crates/flowra/): Coordinator, Workers and management API.
+- [Plugin contracts](docs/plugins.md): WebAssembly sandbox and trusted native Rust plugins.
+- [MySQL source](crates/flowra-mysql-source/) and [MySQL sink](crates/flowra-mysql-sink/): Snapshot, binlog and target transaction processing.
+- [Streaming semantics](docs/streaming-cdc.md): Retractions, event time, checkpoints and recovery.
+- [Studio](docs/studio.md): Browser workflows, dynamic forms and preview boundaries.

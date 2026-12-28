@@ -1,5 +1,10 @@
 # 作业调度设计
 
+[文档中心](README.md) · [分片与迁移](stream-worker.md) · [Studio](studio.md) · [Worker 通信](workers.md) · [开发排期](development-plan.md)
+
+<details>
+<summary>按版本查阅实现变化与兼容性说明</summary>
+
 [流计算分片调度](stream-worker.md)通过 jobs.submit 为每个分片严格选择一个 Worker。待命分片和控制指令也占用正常槽位，按任务策略校验、排队和回收。布局切换只发生在完整页边界。
 
 [P01b](p01b.md) 缩短插件回执等待，调度器仍按原资源约束与优先级处理。Worker 只提前轮询，不能自行开始或释放分配。组失败或暂停时，控制器将父记录和待暂停成员在同一共享事务内比较版本并写入，发现并发恢复时不再沿用旧暂停意图，详见 [R26](p12b.md)。
@@ -8,7 +13,7 @@
 
 [P06d](p06d.md) 将托管同步的 `sync_id` 固定到作业并参与幂等比较。原生插件 Worker 在启动前比对持久化的运行、代次、单元、会话、节点、资源、超时及请求内容，仅允许 `Starting/Reserved` 或已报告异步启动的 `Running/Running`。恢复中、取消中和终态均拒绝。协议与历史键上限见 [Worker](workers.md#原生插件订单-v8)。
 
-[项目首页](../README.md) · [Studio](studio.md) · [Worker 通信](workers.md) · [开发排期](development-plan.md)
+</details>
 
 本设计覆盖 CDC 同步、流式计算和有界作业。用户在每份作业的「运行设置」里选择执行范围、资源、优先级和调度算法。默认使用有权限的资源池、自动资源规格、普通优先级和负载均衡。[F03a](f03a.md) 实现了本地开发用的资源池、节点名单与标签、`required`/`preferred` 模式，以及每单元的槽位、CPU 和内存预留账本；[F03b](f03b.md) 实现了四档优先级、非抢占排队、等待提级、同级顺序、四种内置算法及版本快照。[F04 交换探针](f04.md) 还要求两个不同的 Worker 互列为对端，四种算法均遵守此约束。[F05](f05.md) 实现了插件产物 `id/version/SHA-256` 的硬约束和有界插件作业；没有匹配产物时等待 `plugin_unavailable`。[F06a](f06a.md) 已支持本地 Studio 运行设置与分配试算。操作系统级资源隔离、多租户权限、紧急等级额外授权和插件算法尚未实现。
 

@@ -1,5 +1,10 @@
 # 流计算与 CDC 一致性设计
 
+[文档中心](README.md) · [变更模型](#变更模型) · [检查点](#检查点与交付语义) · [流作业](stream-worker.md) · [架构](architecture.md) · [插件](plugins.md) · [路线图](roadmap.md)
+
+<details>
+<summary>按版本查阅实现变化与兼容性说明</summary>
+
 [F16、F18 适配器容量](stream-capacity.md)按所有消费者与恢复点的最早待读位置保护日志。触发器快照单独计数。共享暂存保留全局上限，按流显式预留。回收需要维护者核验，不由读取、空闲或超时触发。
 
 托管增量同步在目标确认或空闲后按任务的 `pollIntervalMs` 设置下一次最早轮询时刻。新建默认 50 ms，存量任务沿用已保存值。到期后还需等待协调端扫描、Worker 取单、读取、持久化和目标提交。缩短间隔可能增加空闲查询与元数据压力，观察空批次、CPU 和背压后再调参。
@@ -12,13 +17,13 @@
 
 [P06d](p06d.md) 增加原生调用前的代次核验。Worker 只读复用 F09 待确认输出校验，只有 Coordinator 可以写入确认。失租中断后保留原提交决议和批次，恢复时读取目标账本。[P06e](p06e.md) 进一步把 (generation, attempt) 栅栏放进目标 MySQL 的 `apply`/`rebase` 事务：较新令牌 claim 后旧令牌不能写入，目标账本与栅栏同库持久。检查与目标 claim 之间仍需依赖 Worker 终止/租约与目标幂等账本协调，跨主机故障、DDL 中断与长稳未完成前不能据此声明生产精确一次。[P06f](p06f.md) 增加源快照中 Coordinator 强杀、源 DDL 后校准恢复、快照/增量持续同步与 10 分钟故障注入证据；≥72 小时全产品长稳按用户决定移交 F24，不在 P06 声称完成。
 
-> **F14–F20 开发进展（2026-12-28，开发中、尚未验收、无发布授权）：** 本分支增加受限 SQL 计划前端、参考实现 `flowra-stream` 与插件 `org.flowra.stream.sum@0.1.0`，用于在单次有界预览中验证按键撤回、事件时间、水位线、空闲分区与迟到语义。它没有接入 Worker 流任务调度、共享快照或持久状态；F14–F20 未验收，F24 的 72 小时综合长稳未执行，下文的检查点、提交与端到端保证仍以上文已记录的实现范围为准，不因该预览实现而扩大。
+</details>
 
-[架构](architecture.md) · [插件](plugins.md) · [路线图](roadmap.md)
+> **执行范围**　`org.flowra.stream.sum@0.1.0` 用于有界预览中的按键撤回、事件时间、水位线、空闲分区与迟到验证。独立 Worker 的持续运行、共享状态和切换条件见[流作业记录](stream-worker.md)。两条路径的证据分别引用。
 
 > **P00 生产就绪转向（2026-12-23）与 P06a–P06c 本地进展（2026-12-25）：** 本页 F08–F13 交付的屏障、共享目录快照、提交决议与受信进程 MySQL 连接器只是本地开发范围的能力；[P06a](p06.md) 已把单输入、单表 Rust 源/目标同步接入共享提交决议、目标确认与失败重试（仅本地开发范围验收，不代表生产就绪），[P06b](p06b.md) 把插件单次调用时限改为随任务固定的 `timeoutMs` 并验证超时后保留待确认决议、按原批次重试，[P06c](p06c.md) 让 Studio 五步向导可配对原生 Rust 插件并展示检查点与待确认输出，验证了浏览器内按原决议重试、待确认期间隐藏并拒绝校准；但多输入/算子状态恢复、跨批常驻会话、Worker 流任务中的屏障与代次隔离、F13 历史路径以及生产端到端保证尚未接入，F13 的“精确一次”声明仍只覆盖其本地单表批次。F14 已暂停，生产路径的 Rust 连接器与完整检查点端到端接入（P04–P07）、共享持久存储（P02）、生命周期回收（P10）和故障/长稳验收（P12）见 [P00 审查报告](p00.md)。生产路径不得依赖 Python、本地 SQLite/目录或单 Worker 捷径。
 
-[F08](f08.md) 已交付本设计所需的第一批执行原语：`flowra::plan` 的规范键编码与确定性键组/单元分片、键控状态、算子状态、事件时间定时器、严格快照编解码，以及变更模式契约（`append`、`upsert`、`retract`）、计划校验/不可变任务版本和内置算子的有界参考执行；`append`/`upsert`/`retract` 的兼容性在 Coordinator 校验非法图时逐边拦截，显式 `flowra.changelog-encode` 保留更新/删除语义。**F09 已交付检查点协议层原语**：`flowra::plan::barrier::BarrierAligner` 的多输入屏障对齐与有界暂存、共享检查点目录中内容寻址且严格校验的 `flowra-state@1` 快照、Coordinator 管理 API/CLI 上的检查点准备与原子持久提交决议/清单、输出句柄 `prepared→commit_pending→committed/aborted`、恢复计划及按执行代次隔离失效写入；在快照阶段、决议前后终止真实 Coordinator 进程后的回滚/幂等提交与新代次恢复已由本地跨进程测试验证（[F09](f09.md)）。[F10](f10.md) 用一个 Worker 的单个 InnoDB 只读事务覆盖一张表的全部主键范围。所有分片共用读前低位与读后高位，数据对应事务读视图，尚未合并期间日志。只有 Worker 本地暂存，没有形成 F09 检查点。[F11](f11.md) 在同一台 Worker 上按事务重放至所有分片共用的高位，再从该位点订阅有界增量，以不可变句柄续读。[F12](f12.md) 增加可信进程目标端：单个 InnoDB 事务内对全量基线对账删除多余行，对增量按事务/事件序号先删旧键再覆写新键，并同事务写入批次账本与模式契约；本地测试覆盖提交响应丢失、重复回放、旧写入拒绝与危险目标 DDL 阻止，`flowra::output` 提供输出等级并在 sink 清单中强制声明（当前 MySQL sink 声明单表批次范围的 `end_to_end_exactly_once`）。单输入、单表的共享检查点联动与提交确认已由 [P06a](p06.md) 通过独立管理同步控制器接入（仅本地开发范围验收）；多输入与算子状态联动、多表一致提交、运维 UI 与多 Coordinator 高可用仍待完成；`BarrierAligner` 与检查点协议也尚未接入 Worker 流任务调度。以下仍是实现和测试必须遵守的完整设计约束。
+[F08](f08.md) 已交付本设计所需的第一批执行原语：`flowra::plan` 的规范键编码与确定性键组/单元分片、键控状态、算子状态、事件时间定时器、严格快照编解码，以及变更模式契约（`append`、`upsert`、`retract`）、计划校验/不可变任务版本和内置算子的有界参考执行；`append`/`upsert`/`retract` 的兼容性在 Coordinator 校验非法图时逐边拦截，显式 `flowra.changelog-encode` 保留更新/删除语义。**F09 已交付检查点协议层原语**：`flowra::plan::barrier::BarrierAligner` 的多输入屏障对齐与有界暂存、共享检查点目录中内容寻址且严格校验的 `flowra-state@1` 快照、Coordinator 管理 API/CLI 上的检查点准备与原子持久提交决议/清单、输出句柄 `prepared→commit_pending→committed/aborted`、恢复计划及按执行代次隔离失效写入；在快照阶段、决议前后终止真实 Coordinator 进程后的回滚/幂等提交与新代次恢复已由本地跨进程测试验证（[F09](f09.md)）。[F10](f10.md) 用一个 Worker 的单个 InnoDB 只读事务覆盖一张表的全部主键范围。所有分片共用读前低位与读后高位，数据对应事务读视图，尚未合并期间日志。只有 Worker 本地暂存，没有形成 F09 检查点。[F11](f11.md) 在同一台 Worker 上按事务重放至所有分片共用的高位，再从该位点订阅有界增量，以不可变句柄续读。[F12](f12.md) 增加可信进程目标端：单个 InnoDB 事务内对全量基线对账删除多余行，对增量按事务/事件序号先删旧键再覆写新键，并同事务写入批次账本与模式契约；本地测试覆盖提交响应丢失、重复回放、旧写入拒绝与危险目标 DDL 阻止，`flowra::output` 提供输出等级并在 sink 清单中强制声明（当前 MySQL sink 声明单表批次范围的 `end_to_end_exactly_once`）。单输入、单表的共享检查点联动与提交确认已由 [P06a](p06.md) 通过独立管理同步控制器接入（仅本地开发范围验收）；多表按表独立提交，详见 [P07](p07.md)。主节点切换与运维界面见 [P09](p09.md) 和 [P11](p11.md)。通用多输入屏障与算子状态联动仍需独立验证。以下仍是实现和测试必须遵守的完整设计约束。
 
 ## 变更模型
 
@@ -43,9 +48,9 @@
 
 <a id="f14-f20-stream-sum"></a>
 
-## F14–F20 开发实现：事件时间、水位与 `stream.sum`（尚未验收）
+## F14–F20 开发实现：事件时间、水位与 `stream.sum`（有界预览）
 
-以下为 `flowra-stream`（[crates/flowra-stream/src/lib.rs](../crates/flowra-stream/src/lib.rs)）与插件 `org.flowra.stream.sum@0.1.0` 当前实际支持的范围，只用于单次有界预览，不代表上文的完整设计已经实现，也未验收。该插件由 [scripts/build-stream.mjs](../scripts/build-stream.mjs) 打包到 `target/packages/stream-sum`（可用 `CARGO_TARGET_DIR` 改变根目录）后按普通 `transform` 安装；未声明 `permissions`。库内提供 `Engine::snapshot`/`restore`（`flowra.stream@1` 状态字节、SHA-256 摘要与 16 MiB 上限）原语，但插件入口只执行一次 `transform`，未接入检查点、恢复或跨批常驻，不能据此声称状态持久化或生产可用。
+以下为 `flowra-stream`（[crates/flowra-stream/src/lib.rs](../crates/flowra-stream/src/lib.rs)）与插件 `org.flowra.stream.sum@0.1.0` 当前实际支持的范围，只用于单次有界预览，验证范围见 [F15](f15.md)。该插件由 [scripts/build-stream.mjs](../scripts/build-stream.mjs) 打包到 `target/packages/stream-sum`（可用 `CARGO_TARGET_DIR` 改变根目录）后按普通 `transform` 安装；未声明 `permissions`。库内提供 `Engine::snapshot`/`restore`（`flowra.stream@1` 状态字节、SHA-256 摘要与 16 MiB 上限）原语，但插件入口只执行一次 `transform`，未接入检查点、恢复或跨批常驻，不能据此声称状态持久化或生产可用。
 
 **输入契约。** 经宿主表单补齐默认值后，`config` 必须有 `key`、`group`、`value`、`time`、`window`、`size`、`step`、`lateness`、`partitions` 九个字段，未知字段返回 `invalid_config`。`window` 取 `changes`、`tumbling`、`sliding` 或 `session`；`partitions` 为 1–64，`size`/`step` 为 1–86,400,000 ms，`lateness` 为 0–86,400,000 ms；滑动窗口要求 `step ≤ size ≤ 16×step`；`key`/`group`/`value`/`time` 是 1–64 字节字段名，`group` 不得为 `sum`、`windowStart` 或 `windowEnd`。输入 `records` 的每项是 `{partition?, op?, before?, after?, ts?}`：`op` 缺省为 `change`，可为 `change`、`watermark`、`idle`、`end`；省略 `partition` 仅在 `partitions=1` 时有效。`change` 只带 `before`/`after` 镜像（缺失或 `null` 表示不存在），`watermark` 只带整数毫秒 `ts`，其余操作不接受额外字段；未知字段、非法操作或类型返回带 `/input/records/{index}` 的错误。镜像中的键与分组字段须为整数或 1–128 字节的非空字符串，`value` 字段须为整数，窗口模式的时间字段须为整数毫秒（`changes` 不读取时间字段）。
 

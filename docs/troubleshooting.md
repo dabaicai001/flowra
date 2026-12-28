@@ -1,6 +1,8 @@
 # Flowra 排障手册（0.2 生产候选与本地开发）
 
-> **范围（2026-12-28）：** 0.2 生产候选（冻结 `5a1e1eb`）排障按 [§11 生产候选排障](#prod-troubleshooting) 执行；§1–§10 保留为通用与本地开发排障，生产场景可复用其中的配置、身份、等待原因与直传基础。**F14 仅通过自评、未授权发布**；F15–F20 开发中、未验收，不属 0.2；F24 的 72 小时综合长稳未执行。部署前提与步骤见[部署手册](deployment.md#production)，能力/证据/限制见[支持矩阵](support-matrix.md)。
+[文档中心](README.md) · [候选排障](#prod-troubleshooting) · [独立验收](release-readiness.md) · [部署与运行手册](deployment.md#production) · [支持矩阵](support-matrix.md) · [开发排期](development-plan.md) · [F14 验收记录](f14.md) · [F07 验收记录](f07.md) · [AI CLI](ai-cli.md)
+
+> **范围（2026-12-28）：** 0.2 生产候选（冻结 `5a1e1eb`）排障按 [§11 生产候选排障](#prod-troubleshooting) 执行；§1–§10 保留为通用与本地开发排障，生产场景可复用其中的配置、身份、等待原因与直传基础。**F14 仅通过自评、未授权发布**；F15–F23 仅按各自范围自评，不属 0.2；F24 的 72 小时综合长稳未执行。部署前提与步骤见[部署手册](deployment.md#production)，能力/证据/限制见[支持矩阵](support-matrix.md)。
 >
 > **先保留现场：** 不要删除或覆盖共享对象、账本、栅栏、检查点决议、审计、`pki.json`、签名策略、vault/主密钥或配置；先确认症状属于哪一层，再用只读命令核对。除非已确认是隔离开发/演练环境，否则不要把真实数据、凭证或生产归档用于复现。生产命令示例使用 `/etc/flowra/` 配置路径与管理员身份；查看 `sync`/`job`/事件/审计等资源在 TLS 管理入口需 admin（`process.health`、`process.observe`、`security.status` 与 node/process/security/algorithm 资源可用只读身份）。
 
@@ -25,8 +27,6 @@
 读取 `syncs.diagnose` 和子作业。遇到 `stale_assignment` 或 `stale_sync_assignment` 时核对运行 ID、分配代次、节点会话、同步尝试与检查点。遇到 `stale_generation` 时，目标 MySQL 的 `_flowra_sink_fences` 已推进到更新代次/尝试，旧进程的 `apply`/`rebase` 不会写入目标行或账本；`sink_fence_owner_mismatch` 表示另一同步 ID 试图接管同一目标表，应停写并核对目标账本、同步记录与栅栏所有者，不要删除栅栏表绕过。遇到 `assignment_unavailable` 或 `invalid_assignment` 时检查共享元数据可用性与记录版本。失租或 `assignment_expired` 后确认旧进程已停止，核对目标账本。仅在修复后通过 Studio 或 `syncs.resume` 按原决议重试，核对相同清单摘要和目标可见行。禁止删除决议、栅栏行或用校准跳过待确认输出。详见 [P06d](p06d.md)、[P06e](p06e.md)。
 
 [P01a 故障定位](p01.md)（已通过本地与远端 CI 验收，仅宿主侧）包括原生授权、配额与会话错误。先核对节点能力和策略，缺少硬隔离必须修复环境，不可关闭限制。
-
-[项目首页](../README.md) · [部署与运行手册](deployment.md#production) · [支持矩阵](support-matrix.md) · [开发排期](development-plan.md) · [F14 验收记录](f14.md) · [F07 验收记录](f07.md) · [AI CLI](ai-cli.md)
 
 本手册的 §1–§10 覆盖通用配置/注册/身份/调度/插件/Studio/直传排障，并保留 0.1 本地开发场景的原始命令与边界；本地开发模式（回环、`tokenFile`、本地 SQLite/目录、Python 历史插件）**不用于生产或生产验收**。生产候选请先读 §11，字段与命令以[部署手册 §0](deployment.md#production) 和 [AI CLI](ai-cli.md) 为准。验证范围与已核对边界见 [F07](f07.md)；0.2 候选证据边界见 [F14](f14.md) 与[支持矩阵](support-matrix.md)。
 
