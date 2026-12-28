@@ -1,0 +1,34 @@
+[17:58:45] work dir /tmp/flowra-f18-bjhkir9_
+[17:58:49] PostgreSQL ready
+[17:58:51] ok  snapshot boundary: valid feed with three SNAPSHOT rows
+[17:58:51] ok  discover
+[17:58:51] ok  initial snapshot is read in sequence
+[17:58:51] ok  snapshot rows carry op/before/after
+[17:58:51] ok  snapshot next offset
+[17:58:52] ok  incremental changes continue after snapshot
+[17:58:52] ok  insert/update/delete images are ordered and complete
+[17:58:52] ok  incremental next offset
+[17:58:52] ok  at-least-once replay is deterministic at the same offset
+[17:58:52] ok  snapshot stages one bounded batch
+[17:58:52] ok  staged batch binds digest to body
+[17:58:52] ok  snapshot replay is idempotent
+[17:58:52] ok  snapshot at head is idle
+[17:58:53] ok  database outage is reported as a connection error
+[17:58:54] ok  database restarts
+[17:58:54] ok  adapter reconnects at the same offset
+[17:58:54] ok  no gap or duplicate after reconnect
+[17:58:55] ok  TRUNCATE is rejected with rebase required
+[17:58:55] ok  rejected TRUNCATE changed neither feed nor rows
+[17:58:56] ok  schema change blocks reads
+[17:58:56] ok  schema change blocks snapshot staging
+[17:58:56] ok  rebase records a new floor and snapshot boundary
+[17:58:56] ok  feed is valid again after rebase
+[17:58:56] ok  reader below the new floor gets offset_gap
+[17:58:56] ok  repaired snapshot starts at the new floor
+[17:58:56] ok  changes continue after the repaired snapshot
+[17:58:57] ok  changes below the floor remain as audit evidence
+[17:58:57] ok  repaired snapshot stages a new bounded batch
+[17:58:57] ok  wrong CA is rejected
+[17:58:57] ok  production rejects loopback hosts
+{"ok": true, "checks": 30, "durationSeconds": 12.2}
+[17:58:57] keeping containers for inspection; remove with: docker rm -f flowra-f16-pg; docker network rm flowra-f16-fda45576

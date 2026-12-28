@@ -1,0 +1,43 @@
+   Compiling flowra v0.1.0-dev (D:\flowra-f14base\crates\flowra)
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra-5ace1ae116c0ef62.lib 和对象 D:\flowra\target\debug\deps\flowra-5ace1ae116c0ef62.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 42.36s
+     Running unittests src\lib.rs (D:\flowra\target\debug\deps\flowra-5ace1ae116c0ef62.exe)
+
+running 30 tests
+test dispatch::algorithm::tests::invalid_results_and_algorithm_versions_are_rejected ... ok
+test dispatch::algorithm::tests::same_snapshot_spreads_or_packs_two_units_deterministically ... ok
+test dispatch::algorithm::tests::balanced_prefers_lower_maximum_occupancy_and_round_robin_rotates ... ok
+test dispatch::algorithm::tests::waiting_promotes_one_level_per_period_but_never_to_critical ... ok
+test dispatch::executor::tests::local_quota_rejects_overcommit_and_conflicting_replays ... ok
+test dispatch::executor::tests::duplicate_commands_and_stale_cancel_do_not_change_slot_ownership ... ok
+test dispatch::executor::tests::unseen_older_generation_cannot_reserve_after_newer_release ... ok
+test dispatch::executor::tests::plugin_start_rejects_unsupported_timeout_before_touching_slots ... ok
+test control::dispatch::tests::transient_store_failure_reloads_committed_jobs_instead_of_disabling_dispatch ... ok
+test dispatch::executor::tests::plugin_notification_is_once_and_keeps_result_until_inspection ... ok
+test dispatch::scheduler::tests::pending_pinned_job_fails_explicitly_when_catalog_confirms_artifact_loss ... ok
+test dispatch::scheduler::tests::legacy_f03_job_records_gain_default_scheduling_fields ... ok
+test dispatch::scheduler::tests::plugin_pin_is_a_hard_constraint_and_diagnostics_name_missing_artifact ... ok
+test dispatch::scheduler::tests::plugin_timeout_is_fixed_in_the_job_and_start_plugin_order ... ok
+test dispatch::scheduler::tests::poll_prioritizes_cancel_over_reservation_and_observation ... ok
+test dispatch::fence::tests::lease_watch_stops_on_expiry_or_session_drop ... ok
+test dispatch::scheduler::tests::preferred_falls_back_only_after_named_workers_are_full ... ok
+test dispatch::scheduler::tests::reservation_timeout_cancels_successes_before_new_attempt ... ok
+test dispatch::scheduler::tests::round_robin_cursor_survives_a_recovery_generation ... ok
+test dispatch::scheduler::tests::placement_diagnostics_name_the_blocking_constraint ... ok
+test dispatch::scheduler::tests::spread_counts_units_planned_in_the_same_round ... ok
+test dispatch::scheduler::tests::worker_checks_shared_assignment_before_native_call ... ok
+test dispatch::tests::async_plugin_receipts_cannot_complete_exchange_orders ... ok
+test dispatch::tests::plugin_order_requires_v8_job_identity ... ok
+test dispatch::tests::resource_and_placement_limits_are_validated ... ok
+test dispatch::tests::resource_arithmetic_refuses_to_underflow ... ok
+test dispatch::tests::scheduling_timeout_defaults_without_changing_legacy_json ... ok
+test dispatch::scheduler::tests::priority_orders_queue_and_waiting_promotion_beats_a_new_normal_job ... ok
+test dispatch::scheduler::tests::same_priority_uses_enqueue_time_then_run_id ... ok
+test dispatch::scheduler::tests::shared_restart_pages_default_queue_and_detects_one_extra_job ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 135 filtered out; finished in 0.44s
+

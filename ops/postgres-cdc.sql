@@ -66,4 +66,45 @@ CREATE VIEW flowra_cdc.status AS
       AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=relation AND tgenabled IN ('O','A')
         AND tgfoid='flowra_cdc.record()'::regprocedure AND tgname IN ('flowra_event','flowra_truncate'))=2
       AS valid, floor_seq, next_seq FROM flowra_cdc.feed;
+-- Operator action after a reviewed schema change: take a fresh snapshot of the
+-- source table into the same ordered change feed and raise floor_seq. Readers
+-- below the new floor get offset_gap and must restart from the new snapshot;
+-- already-numbered changes below the floor stay untouched as audit evidence.
+CREATE FUNCTION flowra_cdc.rebase(target regclass) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET search_path=pg_catalog SET timezone='UTC' SET datestyle='ISO, YMD' AS $$
+DECLARE
+    floor_value bigint;
+    row_count bigint;
+    keys text;
+    new_shape jsonb;
+BEGIN
+    PERFORM 1 FROM flowra_cdc.feed WHERE relation=target FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no flowra CDC feed for this relation';
+    END IF;
+    EXECUTE format('LOCK TABLE %s IN SHARE ROW EXCLUSIVE MODE', target);
+    new_shape := flowra_cdc.signature(target);
+    IF new_shape IS NULL THEN
+        RAISE EXCEPTION 'source table is not supported for CDC';
+    END IF;
+    SELECT string_agg(format('s.%I',a.attname),',' ORDER BY a.attnum) INTO STRICT keys
+    FROM pg_attribute a JOIN pg_index i ON i.indrelid=a.attrelid AND i.indisprimary
+    WHERE a.attrelid=target AND a.attnum=ANY(i.indkey);
+    IF (SELECT count(*) FROM pg_trigger WHERE tgrelid=target AND tgenabled IN ('O','A')
+        AND tgfoid='flowra_cdc.record()'::regprocedure AND tgname IN ('flowra_event','flowra_truncate')) <> 2 THEN
+        RAISE EXCEPTION 'CDC triggers are incomplete; reinstall flowra_event and flowra_truncate first';
+    END IF;
+    SELECT next_seq INTO floor_value FROM flowra_cdc.feed WHERE relation=target;
+    EXECUTE format('SELECT count(*) FROM %s', target) INTO row_count;
+    IF row_count > 100000 THEN
+        RAISE EXCEPTION 'snapshot exceeds 100000 rows';
+    END IF;
+    EXECUTE format('INSERT INTO flowra_cdc.changes(seq,event) SELECT %s + row_number() OVER (ORDER BY %s)-1,
+        jsonb_build_object(''op'',''SNAPSHOT'',''before'',NULL,''after'',to_jsonb(s)) FROM %s s',
+        floor_value, keys, target);
+    UPDATE flowra_cdc.feed SET shape=new_shape, floor_seq=floor_value, next_seq=floor_value+row_count
+    WHERE relation=target;
+    RETURN jsonb_build_object('floorSeq', floor_value, 'nextSeq', floor_value+row_count, 'rows', row_count);
+END $$;
+REVOKE ALL ON FUNCTION flowra_cdc.rebase(regclass) FROM PUBLIC;
 COMMIT;
