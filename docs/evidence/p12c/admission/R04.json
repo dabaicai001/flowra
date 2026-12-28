@@ -1,0 +1,15 @@
+{
+  "task": "R04",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p00.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12b-review.md"
+  ],
+  "risk": "真实资源隔离",
+  "summary": "cgroup v2 委派、CPU/内存/磁盘 io.max；P07/P12/P11 实测限额与 ENOSPC；P01a 既有验收。"
+}

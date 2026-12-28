@@ -1,0 +1,60 @@
+{
+  "task": "P04",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p04.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p04-f13.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p04-rust.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p04-compare.jsonl"
+  ],
+  "summary": "同版 F13 对 Rust 热读：快照稳态 7.303×、快照饱和 5.025×、CDC 稳态 9.685×、CDC 饱和 10.224×，均 ≥5× 且每行 CPU 时间下降。",
+  "rust": {
+    "rowsPerSecond": [
+      461683.7143378186,
+      476701.22750566085,
+      402484.1320630934
+    ]
+  },
+  "f13": {
+    "rowsPerSecond": [
+      68637.66588007902,
+      61815.10792145154,
+      53938.58175511291
+    ]
+  },
+  "workloads": {
+    "snapshot_steady": {
+      "f13RowsPerSecond": 60869.039,
+      "rustRowsPerSecond": 444556.077,
+      "ratio": 7.3035,
+      "f13CpuNsPerRow": 15600,
+      "rustCpuNsPerRow": 1683.33
+    },
+    "snapshot_saturation": {
+      "f13RowsPerSecond": 165766.279,
+      "rustRowsPerSecond": 833030.203,
+      "ratio": 5.0253,
+      "f13CpuNsPerRow": 22916.67,
+      "rustCpuNsPerRow": 2900
+    },
+    "cdc_steady": {
+      "f13RowsPerSecond": 50274.225,
+      "rustRowsPerSecond": 486909.44,
+      "ratio": 9.6851,
+      "f13CpuNsPerRow": 19083.33,
+      "rustCpuNsPerRow": 1633.33
+    },
+    "cdc_saturation": {
+      "f13RowsPerSecond": 149044.254,
+      "rustRowsPerSecond": 1523825.004,
+      "ratio": 10.224,
+      "f13CpuNsPerRow": 25433.33,
+      "rustCpuNsPerRow": 2150
+    }
+  }
+}

@@ -1,0 +1,336 @@
+{
+  "topology": "Docker 5 network namespaces, 1 Coordinator + 4 Workers, TLS",
+  "slotsPerWorker": 1,
+  "cpuMillis": 2000,
+  "memoryMiB": 1024,
+  "ranges": {
+    "s-all.t0-1-2-srcbase.r3": "worker-d",
+    "s-all.t0-1-2-srcbase": "worker-a",
+    "s-all.t0-1-2-srcbase.r1": "worker-b",
+    "s-all.t0-1-2-srcbase.r2": "worker-c",
+    "s-all.t1-1-2-srcbase": "worker-d",
+    "s-all.t1-1-2-srcbase.r1": "worker-c",
+    "s-all.t1-1-2-srcbase.r2": "worker-b",
+    "s-all.t1-1-2-srcbase.r3": "worker-a"
+  },
+  "autoIncluded": [
+    "invoices",
+    "orders",
+    "added"
+  ],
+  "transfer": {
+    "worker-a": {
+      "backpressure": 0,
+      "cacheBytes": 503693,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 3,
+      "misses": 0,
+      "peakInFlightBytes": 247002,
+      "protocol": "FRT1",
+      "publishedBytes": 503693,
+      "remoteBytes": 246786,
+      "remoteHits": 1
+    },
+    "worker-b": {
+      "backpressure": 0,
+      "cacheBytes": 501750,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 1,
+      "misses": 0,
+      "peakInFlightBytes": 249000,
+      "protocol": "FRT1",
+      "publishedBytes": 501750,
+      "remoteBytes": 252750,
+      "remoteHits": 2
+    },
+    "worker-c": {
+      "backpressure": 0,
+      "cacheBytes": 559145,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 249000,
+      "protocol": "FRT1",
+      "publishedBytes": 559145,
+      "remoteBytes": 559145,
+      "remoteHits": 4
+    },
+    "worker-d": {
+      "backpressure": 0,
+      "cacheBytes": 503538,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 253002,
+      "protocol": "FRT1",
+      "publishedBytes": 503538,
+      "remoteBytes": 503538,
+      "remoteHits": 3
+    }
+  },
+  "faults": {
+    "killed": "worker-a",
+    "takeover": "worker-b",
+    "snapshotSeconds": 7.085,
+    "partitioned": "worker-a",
+    "resumeSeconds": 11.715,
+    "ledgerSeq": 2
+  },
+  "tables": 12,
+  "rowsPerTable": 10000,
+  "rangeShards": 4,
+  "samples": [
+    {
+      "iteration": 1,
+      "workers": 4,
+      "seconds": 11.213,
+      "rowsPerSecond": 10701.7,
+      "latencyMs": {
+        "p50": 9981,
+        "p95": 10937,
+        "p99": 10937
+      },
+      "tableMs": [
+        8900,
+        9649,
+        9448,
+        10403,
+        10403,
+        10149,
+        9981,
+        10937,
+        10829,
+        10630,
+        9649,
+        9448
+      ],
+      "cpuCores": 1.769,
+      "peakCgroupBytesSampled": 695017472,
+      "peakInFlightBytes": 4194288,
+      "remoteBytes": 7630092,
+      "backpressure": 0
+    },
+    {
+      "iteration": 1,
+      "workers": 1,
+      "seconds": 39.496,
+      "rowsPerSecond": 3038.3,
+      "latencyMs": {
+        "p50": 35517,
+        "p95": 39094,
+        "p99": 39094
+      },
+      "tableMs": [
+        32504,
+        33150,
+        34883,
+        35517,
+        36082,
+        36731,
+        37233,
+        37952,
+        38523,
+        39094,
+        33690,
+        34305
+      ],
+      "cpuCores": 1.04,
+      "peakCgroupBytesSampled": 658919424,
+      "peakInFlightBytes": 4194288,
+      "remoteBytes": 0,
+      "backpressure": 0
+    },
+    {
+      "iteration": 2,
+      "workers": 1,
+      "seconds": 38.671,
+      "rowsPerSecond": 3103.1,
+      "latencyMs": {
+        "p50": 34585,
+        "p95": 38071,
+        "p99": 38071
+      },
+      "tableMs": [
+        31642,
+        32139,
+        33986,
+        34585,
+        35094,
+        35704,
+        36328,
+        36923,
+        37428,
+        38071,
+        32727,
+        33357
+      ],
+      "cpuCores": 1.017,
+      "peakCgroupBytesSampled": 703561728,
+      "peakInFlightBytes": 4194288,
+      "remoteBytes": 0,
+      "backpressure": 0
+    },
+    {
+      "iteration": 2,
+      "workers": 4,
+      "seconds": 12.457,
+      "rowsPerSecond": 9633.0,
+      "latencyMs": {
+        "p50": 10967,
+        "p95": 11900,
+        "p99": 11900
+      },
+      "tableMs": [
+        10543,
+        10543,
+        11184,
+        10967,
+        10967,
+        10543,
+        11900,
+        11900,
+        11630,
+        11630,
+        10543,
+        11184
+      ],
+      "cpuCores": 1.881,
+      "peakCgroupBytesSampled": 800788480,
+      "peakInFlightBytes": 4194288,
+      "remoteBytes": 7630090,
+      "backpressure": 0
+    },
+    {
+      "iteration": 3,
+      "workers": 4,
+      "seconds": 12.682,
+      "rowsPerSecond": 9462.5,
+      "latencyMs": {
+        "p50": 11024,
+        "p95": 12059,
+        "p99": 12059
+      },
+      "tableMs": [
+        10031,
+        10589,
+        10589,
+        11554,
+        11312,
+        11312,
+        11024,
+        12059,
+        11929,
+        11766,
+        10589,
+        10589
+      ],
+      "cpuCores": 1.842,
+      "peakCgroupBytesSampled": 815984640,
+      "peakInFlightBytes": 4194288,
+      "remoteBytes": 7630092,
+      "backpressure": 0
+    },
+    {
+      "iteration": 3,
+      "workers": 1,
+      "seconds": 39.208,
+      "rowsPerSecond": 3060.6,
+      "latencyMs": {
+        "p50": 35137,
+        "p95": 38891,
+        "p99": 38891
+      },
+      "tableMs": [
+        32042,
+        32528,
+        34361,
+        35137,
+        35743,
+        36327,
+        37105,
+        37615,
+        38274,
+        38891,
+        33220,
+        33710
+      ],
+      "cpuCores": 1.043,
+      "peakCgroupBytesSampled": 762363904,
+      "peakInFlightBytes": 4194288,
+      "remoteBytes": 0,
+      "backpressure": 0
+    }
+  ],
+  "warmup": [
+    {
+      "iteration": 0,
+      "workers": 1,
+      "seconds": 38.417,
+      "rowsPerSecond": 3123.6,
+      "latencyMs": {
+        "p50": 34180,
+        "p95": 38107,
+        "p99": 38107
+      },
+      "tableMs": [
+        31081,
+        31672,
+        33575,
+        34180,
+        34841,
+        35463,
+        36089,
+        36743,
+        37386,
+        38107,
+        32293,
+        32936
+      ],
+      "cpuCores": 0.987,
+      "peakCgroupBytesSampled": 616845312,
+      "peakInFlightBytes": 4194288,
+      "remoteBytes": 0,
+      "backpressure": 0
+    },
+    {
+      "iteration": 0,
+      "workers": 4,
+      "seconds": 13.369,
+      "rowsPerSecond": 8976.1,
+      "latencyMs": {
+        "p50": 11748,
+        "p95": 12822,
+        "p99": 12822
+      },
+      "tableMs": [
+        11123,
+        11123,
+        11748,
+        11582,
+        12620,
+        12458,
+        12458,
+        12255,
+        11748,
+        12822,
+        11123,
+        11748
+      ],
+      "cpuCores": 1.79,
+      "peakCgroupBytesSampled": 715943936,
+      "peakInFlightBytes": 4194288,
+      "remoteBytes": 7207304,
+      "backpressure": 0
+    }
+  ],
+  "speedup": 3.1474,
+  "efficiency": 0.7869
+}

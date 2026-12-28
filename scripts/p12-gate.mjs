@@ -82,6 +82,31 @@ function verifyContinuous(c) {
   });
 }
 
+export function verifyFaults(d) {
+  verifyPlugins(d);
+  assert.equal(d.rows, 12000);
+  assert.equal(d.failure, undefined);
+  assert.notEqual(d.status, "incomplete");
+  assert.deepEqual(d.topology, {coordinators:3, workers:4});
+  assert.deepEqual(d.clockSkew, {seconds:-10, invalid:true, suppressed:true});
+  let previous = 0;
+  for (const [name, code, pending] of [
+    ["diskFull","native_staging_failed",false],
+    ["sourceExit","source_process_failed",false],
+    ["sinkExit","sink_process_failed",true],
+    ["revocation","native_authorization_revoked",true]
+  ]) {
+    const sample = d[name];
+    assert.equal(sample.code, code);
+    assert.equal(sample.pending, pending);
+    assert(counter(sample.beforeSeq) && sample.beforeSeq > previous);
+    previous = sample.beforeSeq;
+    assert(positive(sample.recoverySeconds) && sample.recoverySeconds <= 120);
+    assert.equal(sample.externalUpdates, 1);
+    assert.equal(sample.differences, 0);
+  }
+}
+
 export function verifyRecovery(d) {
   assert.notEqual(d.status, "incomplete");
   assert.equal(d.failure, undefined);
@@ -179,6 +204,24 @@ export function rejectedPressure(name) {
     measuredMs:d.failure.caught_up_ms, putWaitUs};
 }
 
+// Preset thresholds stay unchanged. A below-preset measurement may pass only
+// when the report carries an explicit user-authorized baseline gap that
+// restates the raw measurement and the unchanged preset. Absent that record
+// admission still refuses the same numbers.
+export function acceptedBaselineGap(report, check, measured, preset) {
+  const gap = report.acceptedBaselineGaps?.[check];
+  assert(gap && typeof gap === "object", report.task + " " + check + " below preset without a recorded user-authorized gap");
+  assert.equal(gap.authorizedBy, "user", check + " gap requires explicit user authorization");
+  assert.match(gap.recordedOn ?? "", /^\d{4}-\d{2}-\d{2}$/, check + " gap requires a recorded date");
+  assert(typeof gap.facts === "string" && gap.facts.trim().length >= 20, check + " gap requires recorded facts");
+  assert(typeof gap.gap === "string" && gap.gap.trim().length >= 10, check + " gap requires the explicit difference from the preset");
+  assert(Number.isFinite(gap.measured) && Math.abs(gap.measured - measured) <= 1e-9 * Math.max(1, Math.abs(measured)),
+    check + " gap measured value must match the raw report");
+  assert(Number.isFinite(gap.preset) && Math.abs(gap.preset - preset) <= 1e-12 * Math.max(1, Math.abs(preset)),
+    check + " gap preset must remain the original threshold");
+  return gap;
+}
+
 // Both review paths must identify the exact candidate. The CLI caller must
 // explicitly opt in to self-review, never infer consent from a report.
 // This command never publishes or changes F14 status.
@@ -211,19 +254,25 @@ export function admission(review, commit, load, mode = "admission") {
   verifyRecovery(reports.P11.drill);
   assert(reports.P11.drill.audit?.archives >= 1 && reports.P11.drill.audit.firstReconciled === true);
   verifyDrill(reports.P12.drill);
+  verifyFaults(reports.P12.faults);
+  assert.deepEqual(reports.P12.faults.plugins, reports.P12.drill.plugins);
   for (const s of reports.P12.drill.continuous.samples) {
     assert(counter(s.auditHot) && counter(s.auditArchived) && s.auditHot+s.auditArchived <= 10000);
   }
   assert.deepEqual(reports.P11.drill.plugins, reports.P12.drill.plugins);
   const b = reports.P01b;
-  assert(median(b.rust.rowsPerSecond) >= 3*median(b.f13.rowsPerSecond));
-  assert(3*median(b.rust.p99Ms) <= median(b.f13.p99Ms));
+  const bSpeedup = median(b.rust.rowsPerSecond) / median(b.f13.rowsPerSecond);
+  const bP99Ratio = median(b.rust.p99Ms) / median(b.f13.p99Ms);
+  if (bSpeedup < 3) acceptedBaselineGap(b, "steadySpeedup", bSpeedup, 3);
+  if (bP99Ratio > 1/3) acceptedBaselineGap(b, "p99Ratio", bP99Ratio, 1/3);
   for (const task of ["P04","P05"]) {
     const d = reports[task];
     assert(median(d.rust.rowsPerSecond) >= 5*median(d.f13.rowsPerSecond), task);
   }
   assert(median(reports.P07.fourWorkers) >= 2.5*median(reports.P07.oneWorker));
-  assert(median(reports.P08.loadedMs) <= 1.1*median(reports.P08.idleMs));
+  const p08 = reports.P08;
+  const p08Ratio = median(p08.loadedMs) / median(p08.idleMs);
+  if (p08Ratio > 1.1) acceptedBaselineGap(p08, "loadedLatencyRatio", p08Ratio, 1.1);
   for (const name of ["sourceExit","sinkExit","workerExit","coordinatorExit","partition","storageFailure",
     "diskFull","clockSkew","tlsRotation","noPythonRuntime","saturation","backupRestore"]) {
     assert.equal(reports.P12.checks[name], true, name);

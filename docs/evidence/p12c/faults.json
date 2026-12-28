@@ -1,0 +1,56 @@
+{
+  "diskFull": {
+    "code": "native_staging_failed",
+    "pending": false,
+    "beforeSeq": 1,
+    "recoverySeconds": 4.615,
+    "externalUpdates": 1,
+    "differences": 0
+  },
+  "sourceExit": {
+    "code": "source_process_failed",
+    "pending": false,
+    "beforeSeq": 2,
+    "worker": "worker-a",
+    "recoverySeconds": 4.393,
+    "externalUpdates": 1,
+    "differences": 0
+  },
+  "clockSkew": {
+    "seconds": -10,
+    "invalid": true,
+    "suppressed": true
+  },
+  "sinkExit": {
+    "code": "sink_process_failed",
+    "pending": true,
+    "beforeSeq": 3,
+    "worker": "worker-a",
+    "recoverySeconds": 3.842,
+    "externalUpdates": 1,
+    "differences": 0
+  },
+  "revocation": {
+    "code": "native_authorization_revoked",
+    "pending": true,
+    "beforeSeq": 4,
+    "recoverySeconds": 4.262,
+    "externalUpdates": 1,
+    "differences": 0
+  },
+  "rows": 12000,
+  "plugins": {
+    "source": {
+      "id": "org.flowra.mysql.source",
+      "version": "1.3.1"
+    },
+    "sink": {
+      "id": "org.flowra.mysql.sink",
+      "version": "1.3.0"
+    }
+  },
+  "topology": {
+    "coordinators": 3,
+    "workers": 4
+  }
+}

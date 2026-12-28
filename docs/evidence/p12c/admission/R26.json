@@ -1,0 +1,15 @@
+{
+  "task": "R26",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p00.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12b-review.md"
+  ],
+  "risk": "组排空与恢复交错",
+  "summary": "本轮 P07 多表组单独通过（groupStatus paused）；P11/P12 9 项配额拒绝后恢复 128 与对账通过；历史交错记录保留。"
+}

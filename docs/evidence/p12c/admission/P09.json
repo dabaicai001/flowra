@@ -1,0 +1,27 @@
+{
+  "task": "P09",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p09.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/storage.json"
+  ],
+  "summary": "同版存储故障联动：等待已持久决议、目标事务未提交时停止主协调与 PostgreSQL 主库并隔离 RustFS，提升同步备库；13.712 秒接管、27.735 秒对账，待确认决议保留、外部更新 1 次、差异 0。",
+  "takeoverSeconds": 13.712,
+  "reconciledSeconds": 27.735,
+  "drill": {
+    "standby": "PostgreSQL 16 TLS synchronous streaming",
+    "rows": 12000,
+    "restoredEpoch": 2,
+    "takeoverSeconds": 13.712,
+    "reconciledSeconds": 27.735,
+    "pendingDecisionPreserved": true,
+    "ledgerSeq": 2,
+    "externalUpdates": 1,
+    "differences": 0
+  }
+}

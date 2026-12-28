@@ -1,0 +1,28 @@
+{
+  "recovered": true,
+  "retried": true,
+  "checkpoints": 3,
+  "rows": 3,
+  "changes": 4,
+  "timeoutMs": 1500,
+  "timeoutCode": "sink_timeout",
+  "timeoutCheckpointId": 1,
+  "timeoutRetried": true,
+  "staleAssignmentRejected": true,
+  "leaseRecovered": true,
+  "targetFenceRejected": true,
+  "fenceGenerationAdvanced": true,
+  "snapshotKillRecovered": true,
+  "ddlRecovered": true,
+  "soak": {
+    "enabled": false,
+    "seconds": 0
+  },
+  "p08": {
+    "enabled": false
+  },
+  "p07": {
+    "enabled": false
+  },
+  "browser": true
+}

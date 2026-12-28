@@ -352,6 +352,29 @@ struct TokenEntry {
 struct Caller {
     identity: String,
     role: CallerRole,
+    credential: Option<[u8; 32]>,
+}
+
+impl Caller {
+    fn restricted(&self) -> bool {
+        self.credential.is_some() && !self.role.can_write()
+    }
+    fn readable(&self, kind: &str) -> bool {
+        !self.restricted() || matches!(kind, "node" | "security" | "algorithm" | "process")
+    }
+    fn fingerprint(&self, operation: &str, input: &Value) -> String {
+        let original = fingerprint(operation, input);
+        let Some(credential) = self.credential else {
+            return original;
+        };
+        // Keep the original idempotency key across rotations. A prior result
+        // becomes a conflict, never a second execution under the same key.
+        let mut hash = Sha256::new();
+        hash.update(b"flowra.request.v2\0");
+        hash.update(credential);
+        hash.update(original.as_bytes());
+        format!("{:x}", hash.finalize())
+    }
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -365,7 +388,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     different == 0
 }
 
-fn authenticate(tokens: &[TokenEntry], token: &str) -> Option<Caller> {
+fn authenticate(tokens: &[TokenEntry], token: &str, secure: bool) -> Option<Caller> {
     let bytes = token.as_bytes();
     let mut found = None;
     for entry in tokens {
@@ -374,9 +397,13 @@ fn authenticate(tokens: &[TokenEntry], token: &str) -> Option<Caller> {
             .iter()
             .any(|candidate| constant_time_eq(candidate.as_bytes(), bytes))
         {
+            if found.is_some() {
+                return None;
+            }
             found = Some(Caller {
                 identity: entry.identity.clone(),
                 role: entry.role,
+                credential: secure.then(|| Sha256::digest(bytes).into()),
             });
         }
     }
@@ -491,10 +518,6 @@ fn handle_stream(
 ) -> Result<(), ()> {
     stream.stream.set_nonblocking(false).map_err(|_| ())?;
     let deadline = stream.deadline;
-    // Re-read atomic token/vault updates before authenticating this
-    // connection. A failed reload revokes access until the credential source
-    // is repaired.
-    let tokens = token_entries(settings, base).unwrap_or_default();
     if let Some(tls) = &settings.tls {
         match crate::transport::server_config(
             &base.join(&tls.certificate),
@@ -509,7 +532,7 @@ fn handle_stream(
                         runtime,
                         store,
                         settings,
-                        &tokens,
+                        base,
                         metrics,
                         deadline,
                     );
@@ -527,7 +550,7 @@ fn handle_stream(
             runtime,
             store,
             settings,
-            &tokens,
+            base,
             metrics,
             deadline,
         )
@@ -562,7 +585,7 @@ fn handle_connection(
     runtime: &Runtime,
     store: &mut Store,
     settings: &Settings,
-    tokens: &[TokenEntry],
+    base: &Path,
     metrics: &ServerMetrics,
     deadline: Instant,
 ) -> Result<(), ()> {
@@ -586,7 +609,9 @@ fn handle_connection(
         return Ok(());
     }
     metrics.request_started();
-    let handled = handle_line(&line, runtime, store, settings, tokens, metrics);
+    // A TLS connection opened before revocation must not retain old tokens.
+    let tokens = token_entries(settings, base).unwrap_or_default();
+    let handled = handle_line(&line, runtime, store, settings, &tokens, metrics);
     metrics.request_finished();
     // handle_line always returns a response and the post-action to perform
     // only after that response is flushed.
@@ -711,7 +736,7 @@ fn handle_line(
         let response = error_response(&correlation, &ApiError::invalid("invalid_request_id"), None);
         return (response, None);
     }
-    let Some(caller) = authenticate(tokens, &envelope.token) else {
+    let Some(caller) = authenticate(tokens, &envelope.token, settings.tls.is_some()) else {
         let response = error_response(&correlation, &ApiError::denied("unauthorized"), None);
         record_simple_audit(
             store,
@@ -748,6 +773,22 @@ fn handle_line(
         );
     }
     let outcome = match envelope.kind.as_str() {
+        "resources.list" | "resources.get" | "events.list" | "operations.status"
+            if caller.restricted()
+                && (!matches!(envelope.kind.as_str(), "resources.list" | "resources.get")
+                    || !caller.readable(
+                        envelope.params["resourceType"].as_str().unwrap_or_default(),
+                    )) =>
+        {
+            simple_outcome(
+                error_response(&correlation, &ApiError::denied("permission_denied"), None),
+                Audit {
+                    outcome: "denied",
+                    detail: Some("permission_denied".into()),
+                    ..pending
+                },
+            )
+        }
         "capabilities" => {
             handle_capabilities(runtime, &caller, &correlation, &envelope.params, metrics)
         }
@@ -1079,7 +1120,13 @@ fn unavailable_reason(
     caller: &Caller,
     spec: &OperationSpec,
 ) -> Option<&'static str> {
-    if spec.mutating && !caller.role.can_write() {
+    if (spec.mutating && !caller.role.can_write())
+        || (caller.restricted()
+            && !matches!(
+                spec.id,
+                "process.observe" | "process.health" | "security.status"
+            ))
+    {
         return Some("permission_denied");
     }
     match spec.id {
@@ -1359,6 +1406,7 @@ fn handle_capabilities(
     let operations: Vec<Value> = catalog::OPERATIONS.iter().map(describe).collect();
     let resources: Vec<Value> = RESOURCES
         .iter()
+        .filter(|spec| caller.readable(spec.kind))
         .map(|spec| {
             json!({
                 "type": spec.kind,
@@ -2662,7 +2710,7 @@ fn handle_invoke_request(
                         }
                     };
                     let expires_at_ms = made_at.saturating_add(settings.confirmation_ttl_ms);
-                    let fp = fingerprint(spec.id, &params.input);
+                    let fp = caller.fingerprint(spec.id, &params.input);
                     if store
                         .create_confirmation(&NewConfirmation {
                             token: &token,
@@ -2851,7 +2899,7 @@ fn handle_invoke_request(
             let response = error_response(envelope_request_id, &error, None);
             return invoke_finish(runtime, store, caller, audit, response, None);
         };
-        let fp = fingerprint(spec.id, &params.input);
+        let fp = caller.fingerprint(spec.id, &params.input);
         match store.find_request(&caller.identity, spec.id, &request_id) {
             Ok(Some(stored)) => {
                 if stored.fingerprint == fp {
@@ -3985,6 +4033,30 @@ fn preview_operation(
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+
+    #[test]
+    fn credentials_separate_authorization_and_replay() {
+        let mut entries = vec![TokenEntry {
+            identity: "audit".into(),
+            role: CallerRole::Viewer,
+            tokens: vec!["old".into(), "new".into()],
+        }];
+        let previous = authenticate(&entries, "old", true).unwrap();
+        let current = authenticate(&entries, "new", true).unwrap();
+        assert!(!current.readable("job"));
+        assert!(current.readable("security"));
+        assert_ne!(
+            previous.fingerprint("op", &json!({})),
+            current.fingerprint("op", &json!({}))
+        );
+        entries.push(TokenEntry {
+            identity: "operator".into(),
+            role: CallerRole::Admin,
+            tokens: vec!["new".into()],
+        });
+        assert!(authenticate(&entries, "new", true).is_none());
+        assert!(authenticate(&entries, "unknown", true).is_none());
+    }
 
     #[test]
     fn read_progress_cannot_renew_a_write_or_flush_deadline() {

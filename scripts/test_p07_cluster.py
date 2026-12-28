@@ -206,6 +206,8 @@ class Topology(Scenarios):
         self.start("coordinator")
         grants = []
         device = os.stat(self.root).st_dev
+        if not Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}").exists():
+            raise RuntimeError("TMPDIR must be on a block device for production Worker io.max")
         disk = dict(major=os.major(device), minor=os.minor(device), bytesPerSecond=134217728)
         for side in ("source", "sink"):
             package = self.root / side
@@ -218,7 +220,20 @@ class Topology(Scenarios):
             grants.append(dict(artifact=dict(self.plugins[side], digest=digest), disk=disk,
                                permission=f"rust-{side}-v1", platform="linux-" + platform.machine()))
             cli.ok_invoke(self.config, "plugins.install", {"path": str(package)})
-        (self.root / "policy.json").write_text(json.dumps(grants))
+        # Ephemeral publisher, separate from the Worker trust decision.
+        policy = self.root / "policy.json"
+        policy.write_text(json.dumps(dict(format="flowra.native.v1", grants=grants,
+            dependencyLockSha256=hashlib.sha256((ROOT / "Cargo.lock").read_bytes()).hexdigest())))
+        key = self.root / "publisher.key"
+        try:
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
+            public = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
+            subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", policy,
+                            "-out", self.root / "policy.json.sig"], check=True)
+            assert len(public) == 44 and public[:12].hex() == "302a300506032b6570032100"
+            (self.root / "policy.json.trust").write_bytes(public[12:] + hashlib.sha256(policy.read_bytes()).digest())
+        finally:
+            key.unlink(missing_ok=True)
         for node in WORKERS:
             self.start(node)
         cli.wait_for(lambda: len(cli.ok_call(self.config, ["resources", "list", "node"])["items"]) >= 4,

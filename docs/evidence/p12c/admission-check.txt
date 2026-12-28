@@ -1,0 +1,5 @@
+candidate commit: 134e7df86fc8163a5337ddba178b0ac0b0c858ef
+command: node scripts/p12-gate.mjs self-review docs/evidence/p12c/admission (run from a worktree at the candidate commit)
+stdout: {"mode":"self-review","checksPassed":true,"releaseAuthorized":false}
+exit: 0
+node --test scripts/p12-gate.test.mjs: 9 passed, 0 failed

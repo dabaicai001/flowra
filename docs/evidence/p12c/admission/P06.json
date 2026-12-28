@@ -1,0 +1,96 @@
+{
+  "task": "P06",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p06.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/browser.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p07multi.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/faults.json"
+  ],
+  "summary": "P06 检查点/超时/代次栅栏/DDL/快照中断与浏览器交互通过；P07 多表组与接管单独运行通过；合并运行时两处间歇超时按用户 2026-12-28 处置记为不阻塞测试时序观测（分项通过、数据一致）。",
+  "browser": {
+    "recovered": true,
+    "retried": true,
+    "checkpoints": 3,
+    "rows": 3,
+    "changes": 4,
+    "timeoutMs": 1500,
+    "timeoutCode": "sink_timeout",
+    "timeoutCheckpointId": 1,
+    "timeoutRetried": true,
+    "staleAssignmentRejected": true,
+    "leaseRecovered": true,
+    "targetFenceRejected": true,
+    "fenceGenerationAdvanced": true,
+    "snapshotKillRecovered": true,
+    "ddlRecovered": true,
+    "soak": {
+      "enabled": false,
+      "seconds": 0
+    },
+    "p08": {
+      "enabled": false
+    },
+    "p07": {
+      "enabled": false
+    },
+    "browser": true
+  },
+  "p07Multi": {
+    "recovered": true,
+    "retried": true,
+    "checkpoints": 3,
+    "rows": 3,
+    "changes": 4,
+    "timeoutMs": 1500,
+    "timeoutCode": "sink_timeout",
+    "timeoutCheckpointId": 1,
+    "timeoutRetried": true,
+    "staleAssignmentRejected": true,
+    "leaseRecovered": true,
+    "targetFenceRejected": true,
+    "fenceGenerationAdvanced": true,
+    "snapshotKillRecovered": true,
+    "ddlRecovered": true,
+    "soak": {
+      "enabled": false,
+      "seconds": 0
+    },
+    "p08": {
+      "enabled": false
+    },
+    "p07": {
+      "enabled": true,
+      "baseWorkers": [
+        "worker-a",
+        "worker-b"
+      ],
+      "baseJobs": 4,
+      "constrainedWorkers": [
+        "worker-b"
+      ],
+      "killedWorker": "worker-a",
+      "failoverRecovered": true,
+      "rowsByTable": {
+        "p07_orders": 300,
+        "p07_invoices": 300,
+        "p07_constrained": 20
+      },
+      "groupStatus": "paused"
+    },
+    "browser": false
+  },
+  "combinedRunObservation": {
+    "disposition": "user-2026-12-28-non-blocking-timing-observation",
+    "occurrences": [
+      "syncs.test 30s pending",
+      "p07-group 60s pause_pending"
+    ],
+    "rawLogs": "target/p12c-run-logs (not committed; summary in docs/p12c.md)"
+  }
+}

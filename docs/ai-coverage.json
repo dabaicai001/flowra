@@ -555,9 +555,9 @@
     {
       "id": "capability.caller-and-limits",
       "tasks": [
-        "F05a"
+        "F05a", "P03"
       ],
-      "surface": "management:capabilities",
+      "surface": "management:capabilities, GET /api/v1/capabilities, flowra --identity NAME capabilities --json",
       "resourceType": null,
       "evidence": "catalog.caller, catalog.server and catalog.limits",
       "fields": [
@@ -571,7 +571,7 @@
         "limits.maxUnits",
         "limits.maxRequestIdLength"
       ],
-      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process"
+      "test": "control::api::capabilities_resources_and_permissions_cover_the_running_process, scripts/test_p03_multihost.py"
     },
     {
       "id": "studio.catalog-revision",

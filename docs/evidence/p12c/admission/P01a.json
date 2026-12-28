@@ -1,0 +1,14 @@
+{
+  "task": "P01a",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p01.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p01/acceptance.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md"
+  ],
+  "summary": "宿主隔离、资源预留与回收的 P01a 本地与远端验收通过；本轮 P07/P12 的 cgroup v2 委派、真实块设备与配额在候选上复验。"
+}

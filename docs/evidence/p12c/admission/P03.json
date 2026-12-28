@@ -1,0 +1,17 @@
+{
+  "task": "P03",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p03.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p03.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/faults.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md"
+  ],
+  "checks": 44,
+  "topology": "3 Linux network namespaces on a private bridge (non-loopback IPv4)",
+  "summary": "44 项检查通过：生产模式拒绝降级、节点/管理 mTLS、证书轮换与撤销、vault 令牌宽限和撤销、Studio HTTPS 逐用户身份、viewer 权限分离、同版运行中原生授权撤销。"
+}

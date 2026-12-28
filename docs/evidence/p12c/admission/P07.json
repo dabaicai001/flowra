@@ -1,0 +1,94 @@
+{
+  "task": "P07",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p07.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p07-docker.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p07.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p07multi.json"
+  ],
+  "summary": "同版 5 网络命名空间 1 Coordinator + 4 Worker：三轮单 Worker 3038.3/3103.1/3060.6、四 Worker 10701.7/9633.0/9462.5 行/秒；中位比 3.1474×（≥2.5×），效率 78.69%；快照强杀接管 7.085 秒，断网恢复 11.715 秒。P07 多表组单独运行通过。",
+  "oneWorker": [
+    3038.3,
+    3103.1,
+    3060.6
+  ],
+  "fourWorkers": [
+    10701.7,
+    9633,
+    9462.5
+  ],
+  "speedup": 3.1474,
+  "efficiency": 0.7869,
+  "faults": {
+    "killed": "worker-a",
+    "takeover": "worker-b",
+    "snapshotSeconds": 7.085,
+    "partitioned": "worker-a",
+    "resumeSeconds": 11.715,
+    "ledgerSeq": 2
+  },
+  "transfer": {
+    "worker-a": {
+      "backpressure": 0,
+      "cacheBytes": 503693,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 3,
+      "misses": 0,
+      "peakInFlightBytes": 247002,
+      "protocol": "FRT1",
+      "publishedBytes": 503693,
+      "remoteBytes": 246786,
+      "remoteHits": 1
+    },
+    "worker-b": {
+      "backpressure": 0,
+      "cacheBytes": 501750,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 1,
+      "misses": 0,
+      "peakInFlightBytes": 249000,
+      "protocol": "FRT1",
+      "publishedBytes": 501750,
+      "remoteBytes": 252750,
+      "remoteHits": 2
+    },
+    "worker-c": {
+      "backpressure": 0,
+      "cacheBytes": 559145,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 249000,
+      "protocol": "FRT1",
+      "publishedBytes": 559145,
+      "remoteBytes": 559145,
+      "remoteHits": 4
+    },
+    "worker-d": {
+      "backpressure": 0,
+      "cacheBytes": 503538,
+      "evictions": 0,
+      "failures": 0,
+      "inFlightBytes": 0,
+      "localHits": 0,
+      "misses": 0,
+      "peakInFlightBytes": 253002,
+      "protocol": "FRT1",
+      "publishedBytes": 503538,
+      "remoteBytes": 503538,
+      "remoteHits": 3
+    }
+  }
+}

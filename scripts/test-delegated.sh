@@ -11,7 +11,7 @@ if [[ "${1:-}" == "p01b" ]]; then
     export FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1
     exec python3 -Bu scripts/bench_p01b.py rust
 fi
-if [[ "${1:-}" == "p11" || "${1:-}" == "p12" ]]; then
+if [[ "${1:-}" == "p11" || "${1:-}" == "p12" || "${1:-}" == "p12_faults" ]]; then
     export FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1
     exec python3 -Bu "scripts/test_${1}_cluster.py"
 fi

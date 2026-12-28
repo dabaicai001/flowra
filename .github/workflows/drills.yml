@@ -5,7 +5,7 @@ on:
       scenario:
         description: "Disposable Docker topology, no deployment"
         type: choice
-        options: [p11, p12]
+        options: [p11, p12, p12_faults]
         required: true
 
 permissions:
@@ -25,8 +25,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y jq iproute2 openssl
-          (cd "$RUNNER_TEMP" && apt-get download prometheus prometheus-node-exporter &&
+          sudo apt-get install -y jq iproute2 openssl libfaketime
+          (cd "$RUNNER_TEMP" && apt-get download prometheus prometheus-node-exporter prometheus-alertmanager &&
             for pkg in prometheus*.deb; do dpkg-deb -x "$pkg" tools; done)
           echo "$RUNNER_TEMP/tools/usr/bin" >> "$GITHUB_PATH"
           for image in postgres:16-alpine rustfs/rustfs:latest mysql:8.0; do docker pull "$image"; done
@@ -38,18 +38,28 @@ jobs:
           SCENARIO: ${{ inputs.scenario }}
         run: |
           set -euo pipefail
-          [[ "$SCENARIO" == p11 || "$SCENARIO" == p12 ]]
+          [[ "$SCENARIO" == p11 || "$SCENARIO" == p12 || "$SCENARIO" == p12_faults ]]
+          options=()
+          if [[ "$SCENARIO" == p11 ]]; then
+            options=(-p "BindReadOnlyPaths=$RUNNER_TEMP/tools/usr/share/prometheus/alertmanager:/usr/share/prometheus/alertmanager")
+          fi
+          if [[ "$SCENARIO" == p12_faults ]]; then
+            options=(-p TemporaryFileSystem=/run/flowra-fault-scratch:rw,size=256M,mode=0700
+              -E FLOWRA_FAULT_SCRATCH=/run/flowra-fault-scratch
+              -E FLOWRA_TEST_FAKETIME=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1)
+          fi
           mkdir -p "$RUNNER_TEMP/results"
           sudo systemd-run --wait --pipe --collect -p Delegate=yes --working-directory="$PWD" \
+            "${options[@]}" -E TMPDIR=/var/tmp \
             -E PATH="$PATH" -E HOME="$HOME" -E RUSTUP_TOOLCHAIN=stable -E CARGO_TARGET_DIR="$PWD/target" \
             -E FLOWRA_FIXTURE_SUMMARY="$RUNNER_TEMP/results/$SCENARIO.json" \
             bash scripts/test-delegated.sh "$SCENARIO"
           node --input-type=module <<'JS'
           import { readFileSync } from "node:fs";
-          import { verifyDrill, verifyRecovery } from "./scripts/p12-gate.mjs";
+          import { verifyDrill, verifyFaults, verifyRecovery } from "./scripts/p12-gate.mjs";
           const { RUNNER_TEMP, SCENARIO } = process.env;
           const result = JSON.parse(readFileSync(RUNNER_TEMP+"/results/"+SCENARIO+".json","utf8"));
-          (SCENARIO === "p11" ? verifyRecovery : verifyDrill)(result);
+          ({p11:verifyRecovery, p12:verifyDrill, p12_faults:verifyFaults})[SCENARIO](result);
           JS
       - uses: actions/upload-artifact@v4
         if: always()

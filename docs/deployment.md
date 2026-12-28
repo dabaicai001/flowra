@@ -228,7 +228,7 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 - `confirmationTtlMs` 默认 60000，范围 10–3,600,000；目前仅 `process.shutdown` 声明需要确认。
 - P08 管理 API 使用固定请求线程池（`apiWorkers` 默认 8、范围 1–64）与有界队列（`apiQueue` 默认 64、范围 1–4096）。[每连接总时限](p08-deadlines.md) `requestTimeoutMs` 默认 5000，范围 100–60000 毫秒，从接收连接起计算，覆盖排队、TLS 握手与全部网络读写。队列满时开发明文连接尽力返回 `server_busy`，TLS 连接直接关闭。已提交的变更不会随网络超时撤回，重试前核对原请求和持久状态。
 - 同步控制循环运行于独立 `sync-controller` 线程，间隔 `syncTickMs`（默认 120、范围 20–5000 毫秒），使用独立的 Store 连接。版本接口 `server.api` 暴露 `rejectedBusy`、`deadlineExceeded`、在途与峰值请求数、控制器 tick 指标。
-- `viewer` 可以读资源/调用只读操作，但所有写操作都返回 `permission_denied`；0.1 没有对象级 ACL、用户账号、CSRF/登录会话或审计导出。Studio 以进程 `--identity` 代浏览器访问，不能暴露到不受信网络。
+- 开发模式的 `viewer` 可以读资源和调用只读操作。TLS 管理入口的 `viewer` 仅有[运维读取权限](p12c.md)。写操作均返回 `permission_denied`。Studio 生产入口须为每人配置独立证书和身份。
 
 ### 5.3 `storage`（P02b 共享存储切换）
 
@@ -324,11 +324,12 @@ F13 的连续同步在 Studio“同步”页面由五步向导创建并由同一
 ### 5.5 Studio 进程选项
 
 ```text
-flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
-              [--development] [--tls-cert FILE --tls-key FILE [--tls-ca FILE]]
+flowra-studio --development [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
+flowra-studio --config PATH --listen ADDR --tls-cert FILE --tls-key FILE
+              --tls-ca FILE --browser-identities FILE [--timeout-ms N]
 ```
 
-`--config` 默认 `run/cluster/coordinator.json`（或 `FLOWRA_CONFIG`）；`--identity` 默认 `admin`（或 `FLOWRA_IDENTITY`），用 `viewer` 启动只读页面；`--listen` 默认 `127.0.0.1:9752`。开发模式必须显式传 `--development`，只能回环且不能与 TLS 参数同用；非开发模式必须给 `--tls-cert`/`--tls-key` 并监听非回环具体地址，可选 `--tls-ca` 要求浏览器客户端证书。`--timeout-ms` 范围 1–600000。Studio 不执行插件，不持有业务数据面；配置里的 Coordinator 令牌仅由 TLS 代理进程使用，不会出现在 HTML/JS/日志中。
+`--config` 默认 `run/cluster/coordinator.json`（或 `FLOWRA_CONFIG`）。仅开发模式使用 `--identity`（默认 `admin` 或 `FLOWRA_IDENTITY`）与回环监听，默认 `127.0.0.1:9752`。生产模式要求具体非回环地址、TLS 管理服务和浏览器双向 TLS。按 [P12c 配置证书映射与原生签名](p12c.md)，生产入口拒绝 `--identity`。`--timeout-ms` 范围 1–600000。浏览器不持有管理令牌。
 
 ### 5.6 CLI 全局选项与退出码
 
