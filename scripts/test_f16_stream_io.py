@@ -225,20 +225,28 @@ class Services:
         if not KEEP:
             shutil.rmtree(self.work, ignore_errors=True)
 
-    def container(self, name, *args):
+    def container(self, name, *args, env=None):
         docker("run", "-d", "--name", name, "--network", self.name, "--label",
-               "flowra.test=f16", *args)
+               "flowra.test=f16", *args, env=env)
         self.containers.append(name)
         return name
 
     def create_network(self):
-        docker("network", "create", self.name)
+        # Let this daemon select a free pool. Some Docker releases reject
+        # --ip on an implicitly allocated network even after inspection.
+        probe = docker("network", "create", self.name + "-probe")
+        try:
+            subnet = docker("network", "inspect", probe, "-f",
+                            "{{(index .IPAM.Config 0).Subnet}}")
+        finally:
+            docker("network", "rm", probe)
+        net = ipaddress.IPv4Network(subnet)
+        if net.num_addresses < 16:
+            raise RuntimeError("a Docker IPv4 subnet of at least 16 addresses is required")
+        docker("network", "create", "--subnet", str(net), self.name)
         self.network_created = True
-        subnet = docker("network", "inspect", self.name, "-f",
-                        "{{(index .IPAM.Config 0).Subnet}}")
         self.gateway = docker("network", "inspect", self.name, "-f",
                               "{{(index .IPAM.Config 0).Gateway}}")
-        net = ipaddress.ip_network(subnet)
         return {"pg": str(net[10]), "kafka": str(net[11]), "doris": str(net[12])}
 
     def port_ready(self, host, port):
@@ -254,11 +262,11 @@ class Services:
         name = "flowra-f16-pg"
         self.container(name, "--ip", ip, "--hostname", "flowra-f16-pg",
                        "-e", "POSTGRES_USER=flowra", "-e", "POSTGRES_DB=flowra",
-                       "-e", f"POSTGRES_PASSWORD={password}",
+                       "-e", "POSTGRES_PASSWORD",
                        "-v", f"{self.certs}:/tls:ro", PG_IMAGE,
                        "-c", "ssl=on", "-c", "ssl_cert_file=/tls/pg.crt",
                        "-c", "ssl_key_file=/tls/pg.key", "-c", "ssl_ca_file=/tls/ca.crt",
-                       "-c", "log_statement=none")
+                       "-c", "log_statement=none", env=dict(os.environ, POSTGRES_PASSWORD=password))
         wait_until(lambda: run(["docker", "exec", name, "pg_isready", "-U", "flowra",
                                 "-d", "flowra"], check=False).returncode == 0,
                    60, "PostgreSQL readiness")
