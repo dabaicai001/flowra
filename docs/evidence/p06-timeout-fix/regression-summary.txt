@@ -1,0 +1,24 @@
+P06 intermittent timeout fix - local regression summary (2026-12-28, WSL2)
+
+Source: crates/flowra/src/control/dispatch.rs
+Test: control::dispatch::tests::transient_store_failure_reloads_committed_jobs_instead_of_disabling_dispatch
+
+Injected failure: one StoreError::Unavailable from RuntimeRecordsStore::mutate_records
+during Command::Submit("second").
+Expected after fix: the failed job is not visible, the previously committed job is
+rebuilt from the store, and dispatch continues serving Status/Submit commands.
+Observed: test passed (1 passed; 0 failed; 164 filtered out).
+
+Commands and results:
+- cargo fmt --all -- --check: exit 0
+- cargo clippy --release --locked --offline --workspace --all-targets -- -D warnings: exit 0
+- cargo test --release --locked --offline --workspace (FLOWRA_IO_TEST_DIR=/var/tmp/flowra-io-test): exit 0
+
+End-to-end runs used the rebuilt pinned binaries:
+- Original P06 + P07_MULTI: 1m59.629s, groupStatus=paused, recovered/failover flags true.
+- P06 + P07_MULTI + P08_CONTROL (P08 load enabled; only the already-accepted P08
+  latency assertion skipped): 4m08.813s, P08 3 rounds, P07 groupStatus=paused.
+- P06_BROWSER + P07_MULTI: 2m25.272s, browser=true, P07 browser group OK,
+  P07 groupStatus=paused.
+Per-run JSON files were written under the temporary WSL /tmp and were cleared by
+the subsequent WSL restart; the observed result fields are recorded above.
