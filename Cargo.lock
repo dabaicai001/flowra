@@ -784,6 +784,7 @@ dependencies = [
  "flowra-store",
  "getrandom 0.4.4",
  "rcgen",
+ "ring",
  "rusqlite",
  "semver",
  "serde",

@@ -15,7 +15,9 @@ cross-machine production acceptance of P12.
 
 from __future__ import annotations
 
+import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import secrets
 import shutil
@@ -312,6 +314,8 @@ def raw_management_call(
     *,
     ca: Path | None = None,
     server_name: str = "coordinator.internal",
+    invoke: dict | None = None,
+    before_send=None,
 ) -> dict:
     config = json.loads(coordinator_config.read_text())
     if ca is None:
@@ -324,11 +328,13 @@ def raw_management_call(
         "apiVersion": "v1",
         "requestId": request_id,
         "token": token,
-        "kind": "capabilities",
-        "params": {},
+        "kind": "capabilities" if invoke is None else "invoke",
+        "params": invoke or {},
     }
     with socket.create_connection((host, int(port)), timeout=5) as tcp:
         with context.wrap_socket(tcp, server_hostname=server_name) as tls:
+            if before_send:
+                before_send()
             tls.sendall((json.dumps(envelope) + "\n").encode())
             chunks = []
             while True:
@@ -339,13 +345,19 @@ def raw_management_call(
     return json.loads(b"".join(chunks))
 
 
-def https_get(url: str, ca: Path) -> tuple[int, bytes]:
+def https_get(url: str, ca: Path, client=None) -> tuple[int, bytes]:
+    import urllib.error
     import urllib.request
 
     context = ssl.create_default_context(cafile=str(ca))
     context.minimum_version = ssl.TLSVersion.TLSv1_3
-    with urllib.request.urlopen(url, context=context, timeout=10) as response:
-        return response.status, response.read()
+    if client:
+        context.load_cert_chain(*client)
+    try:
+        with urllib.request.urlopen(url, context=context, timeout=10) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
 
 
 def main() -> None:
@@ -414,7 +426,9 @@ def main() -> None:
         security_cli(["vault-init", str(vault), "--key-file", str(master_key)])
         admin_token = "p03-admin-" + secrets.token_hex(16)
         viewer_token = "p03-viewer-" + secrets.token_hex(16)
+        service_token = secrets.token_hex(32)
         for name, value in [
+            ("automation-token", service_token),
             ("management-admin-token", admin_token),
             ("management-viewer-token", viewer_token),
         ]:
@@ -541,6 +555,7 @@ def main() -> None:
                 "vault": "vault.json",
                 "vaultKeyFile": "master.key",
                 "identities": {
+                    "monitor": {"role": "viewer", "tokenSecret": "automation-token"},
                     "admin": {"role": "admin", "tokenSecret": "management-admin-token"},
                     "viewer": {"role": "viewer", "tokenSecret": "management-viewer-token"},
                 },
@@ -716,7 +731,7 @@ def main() -> None:
         security = status["result"]["resource"]
         require(security["deploymentMode"] == "production", f"security status: {security}")
         require(security["controlMutualTls"] is True and security["managementTls"] is True, "TLS flags")
-        require(security["vaultConfigured"] is True and security["secretBackedIdentities"] == 2, "vault flags")
+        require(security["vaultConfigured"] is True and security["secretBackedIdentities"] == 3, "vault flags")
         viewer_status = cli_json(
             coord_config,
             ["invoke", "security.status", "--json"],
@@ -788,6 +803,9 @@ def main() -> None:
         # Encrypted vault rotation without restart: previous token is accepted
         # only during the explicit grace window, then rejected.
         new_admin_token = "p03-new-admin-" + secrets.token_hex(16)
+        preview = raw_management_call(coord_config, admin_token, "p03-preview",
+                                      invoke=dict(operation="process.shutdown", dryRun=True, input={}))
+        confirmation = preview["result"]["confirmation"]["token"]
         rotated = security_cli(
             ["vault-rotate", str(vault), "--key-file", str(master_key), "--name", "management-admin-token"],
             stdin=(new_admin_token + "\n").encode(),
@@ -801,7 +819,13 @@ def main() -> None:
             raw_management_call(coord_config, new_admin_token, "p03-new-current")["ok"] is True,
             "new token not accepted",
         )
-        security_cli(["vault-finalize", str(vault), "--key-file", str(master_key), "--name", "management-admin-token"])
+        delayed = raw_management_call(coord_config, admin_token, "p03-delayed", before_send=lambda:
+            security_cli(["vault-finalize", str(vault), "--key-file", str(master_key), "--name", "management-admin-token"]))
+        require(delayed["error"]["code"] == "unauthorized", "stale open connection remained authorized")
+        prior = raw_management_call(coord_config, new_admin_token, "p03-reuse",
+            invoke=dict(operation="process.shutdown", requestId="p03-reuse", confirm=confirmation, input={}))
+        require(prior["error"]["code"] == "confirmation_invalid", "old confirmation accepted")
+        checks += 2
         closed = raw_management_call(coord_config, admin_token, "p03-old-closed")
         require(closed["ok"] is False and closed["error"]["code"] == "unauthorized", f"old token: {closed}")
         require(
@@ -812,7 +836,7 @@ def main() -> None:
 
         # Plaintext of tokens and vault contents must not appear in configs,
         # vault ciphertext or CLI output.
-        for token in [admin_token, viewer_token, new_admin_token]:
+        for token in [admin_token, viewer_token, new_admin_token, service_token]:
             require(token not in coord_config.read_text(), "token in coordinator config")
             require(token not in vault.read_text(), "token in vault ciphertext file")
         require(
@@ -821,7 +845,20 @@ def main() -> None:
         )
         checks += 1
 
-        # Studio serves HTTPS to the bridge and proxies to Coordinator mTLS API.
+        # Separate browser certificates. Never reuse a node's private key.
+        browsers, bindings = {}, []
+        for identity in ("admin", "viewer"):
+            name = "browser-" + identity
+            security_cli(["pki-issue", str(pki), "--node", name, "--role", "worker",
+                          "--dns", name + ".internal", "--validity-days", "2"])
+            der = pki / f"nodes/{name}.der"
+            cert, key = workspace / (name + ".pem"), workspace / (name + ".key")
+            for command, src, dest in [("x509", der, cert), ("pkey", pki / f"nodes/{name}.key", key)]:
+                run(["openssl", command, "-inform", "DER", "-in", str(src), "-out", str(dest)])
+            browsers[identity] = (cert, key)
+            bindings.append(dict(sha256=hashlib.sha256(der.read_bytes()).hexdigest(), identity=identity))
+        mapping = coord_dir / "browser.json"
+        mapping.write_text(json.dumps(bindings))
         studio = start_in(
             "coordinator",
             "studio",
@@ -835,16 +872,46 @@ def main() -> None:
                 str(coord_dir / "nodes/coordinator.der"),
                 "--tls-key",
                 str(coord_dir / "nodes/coordinator.key"),
+                "--tls-ca", str(ca_path), "--browser-identities", str(mapping),
             ],
         )
         processes.append(studio)
         studio_started = studio.wait_event("studio_started")
         require(studio_started["address"] == f"https://{COORD_IP}:{STUDIO_PORT}", f"studio: {studio_started}")
-        code, body = https_get(f"https://{COORD_IP}:{STUDIO_PORT}/", ca_path)
+        url = f"https://{COORD_IP}:{STUDIO_PORT}"
+        try:
+            https_get(url + "/", ca_path)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Studio accepted an anonymous browser")
+        code, body = https_get(url + "/", ca_path, browsers["admin"])
         require(code == 200 and b"<!doctype html>" in body.lower(), "Studio HTTPS index failed")
-        code, body = https_get(f"https://{COORD_IP}:{STUDIO_PORT}/api/v1/nodes", ca_path)
+        code, body = https_get(url + "/api/v1/nodes", ca_path, browsers["admin"])
         nodes = json.loads(body)
         require(nodes["ok"] is True and len(nodes["result"]["items"]) == 2, f"Studio nodes: {nodes}")
+        def identify(name):
+            if name == "monitor":
+                return cli_json(coord_config, ["capabilities", "--json"], identity=name)["result"]["caller"]
+            response = https_get(url + "/api/v1/capabilities", ca_path, browsers[name])
+            return json.loads(response[1])["result"]["caller"]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            names = ["admin", "viewer", "monitor"] * 3
+            for expected, actual in zip(names, pool.map(identify, names)):
+                require(actual == dict(identity=expected, role="admin" if expected == "admin" else "viewer"),
+                        "Studio/CLI caller mismatch")
+        _, denied = https_get(url + "/api/v1/jobs/p03-private", ca_path, browsers["viewer"])
+        require(json.loads(denied)["error"]["code"] == "permission_denied", "viewer saw jobs")
+        mapping.write_text(json.dumps(bindings[1:]))
+        require(https_get(url + "/api/v1/nodes", ca_path, browsers["admin"])[0] == 403,
+                "revoked browser retained access")
+        require(identify("viewer")["identity"] == "viewer", "viewer affected by admin revocation")
+        security_cli(["vault-rotate", str(vault), "--key-file", str(master_key), "--name", "automation-token"],
+                     stdin=(secrets.token_hex(32) + "\n").encode())
+        security_cli(["vault-finalize", str(vault), "--key-file", str(master_key), "--name", "automation-token"])
+        require(raw_management_call(coord_config, service_token, "p03-service")["error"]["code"] == "unauthorized",
+                "retired automation credential remained valid")
+        checks += 6
         studio.stop()
         processes.remove(studio)
         checks += 3
@@ -961,7 +1028,7 @@ def main() -> None:
         )
         require(rejected.get("registered") is False, "revoked worker registered")
         wait_until(lambda: workers_online(coord_config, {"worker-b"}), label="only worker-b online")
-        for token in [admin_token, viewer_token, new_admin_token, "PRIVATE KEY"]:
+        for token in [admin_token, viewer_token, new_admin_token, service_token, "PRIVATE KEY"]:
             for config_file in [coord_config, *worker_paths.values()]:
                 require(token not in config_file.read_text(), f"secret leaked in {config_file}")
             for process in processes:

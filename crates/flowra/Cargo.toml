@@ -13,6 +13,7 @@ flowra-security = { path = "../flowra-security" }
 flowra-store = { path = "../flowra-store" }
 flowra-plugin-sdk = { path = "../flowra-plugin-sdk" }
 getrandom = "0.4"
+ring = "0.17"
 rusqlite = { version = "0.37", features = ["bundled"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }

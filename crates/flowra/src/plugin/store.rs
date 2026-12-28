@@ -1458,8 +1458,42 @@ mod tests {
         assert!(catalog.advertised_artifacts().unwrap().is_empty());
         assert_eq!(
             run_native(&catalog, &run, limits).unwrap_err().code,
+            "native_not_authorized"
+        );
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        use sha2::Digest;
+        let key = Ed25519KeyPair::from_seed_unchecked(&[42; 32]).unwrap();
+        let signed = json!({"format":"flowra.native.v1","dependencyLockSha256":"a".repeat(64),
+                           "grants":[grant]})
+        .to_string();
+        fs::write(&policy, &signed).unwrap();
+        let signature = policy.with_added_extension("sig");
+        let trust = policy.with_added_extension("trust");
+        fs::write(
+            &trust,
+            [
+                key.public_key().as_ref(),
+                &sha2::Sha256::digest(signed.as_bytes()),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        fs::write(&signature, key.sign(b"other policy").as_ref()).unwrap();
+        assert_eq!(
+            run_native(&catalog, &run, limits).unwrap_err().code,
+            "native_not_authorized"
+        );
+        fs::write(&signature, key.sign(signed.as_bytes()).as_ref()).unwrap();
+        assert_eq!(
+            run_native(&catalog, &run, limits).unwrap_err().code,
             "disk_quota_required"
         );
+        fs::write(&policy, format!("{signed} ")).unwrap();
+        assert_eq!(
+            run_native(&catalog, &run, limits).unwrap_err().code,
+            "native_not_authorized"
+        );
+        fs::write(&policy,json!([grant,{"artifact":sink_record.artifact,"permission":"rust-sink-v1","platform":platform}]).to_string()).unwrap();
         catalog.set_production(false);
         let advertised = catalog.advertised_artifacts().unwrap();
         assert!(

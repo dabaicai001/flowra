@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { admission, verifyDrill, verifyRecovery, history, rejectedPressure } from "./p12-gate.mjs";
+import { admission, verifyDrill, verifyFaults, verifyRecovery, history, rejectedPressure } from "./p12-gate.mjs";
 
 // Schema unit tests only. Never persist or supply this generated example as review evidence.
 function drill() {
@@ -78,6 +78,27 @@ test("restore needs all artifacts, reconciliation and alert transitions", () => 
   }
 });
 
+function faults() {
+  const sample = (code, beforeSeq, pending) =>
+    ({code, beforeSeq, pending, recoverySeconds:2, externalUpdates:1, differences:0});
+  return {plugins:recovery().plugins, rows:12000, topology:{coordinators:3,workers:4},
+    clockSkew:{seconds:-10, invalid:true, suppressed:true},
+    diskFull:sample("native_staging_failed",1,false),
+    sourceExit:sample("source_process_failed",2,false),
+    sinkExit:sample("sink_process_failed",3,true),
+    revocation:sample("native_authorization_revoked",4,true)};
+}
+test("faults require preserved decisions, suppressed skewed latency and unique effects", () => {
+  verifyFaults(faults());
+  for (const change of [d=>delete d.diskFull, d=>d.clockSkew.suppressed=false,
+    d=>d.sourceExit.pending=true, d=>d.sinkExit.pending=false, d=>d.revocation.externalUpdates=2,
+    d=>d.sinkExit.differences=1, d=>d.sourceExit.recoverySeconds=121, d=>d.revocation.beforeSeq=3]) {
+    const d = faults();
+    change(d);
+    assert.throws(()=>verifyFaults(d));
+  }
+});
+
 function candidate() {
   const commit = "a".repeat(40);
   const data = {};
@@ -98,7 +119,7 @@ function candidate() {
   set("P07",{oneWorker:samples(2),fourWorkers:samples(5)});
   set("P08",{loadedMs:samples(11),idleMs:samples(10)});
   set("P11",{drill:{...recovery(),audit:{archives:1,firstReconciled:true}}});
-  set("P12",{drill:drill(), checks:{sourceExit:true,sinkExit:true,workerExit:true,coordinatorExit:true,
+  set("P12",{drill:drill(), faults:faults(), checks:{sourceExit:true,sinkExit:true,workerExit:true,coordinatorExit:true,
     partition:true,storageFailure:true,diskFull:true,clockSkew:true,tlsRotation:true,noPythonRuntime:true,
     saturation:true,backupRestore:true}});
   return {check:()=>admission({commit,reports},commit,id=>data[id]),
@@ -132,7 +153,10 @@ test("admission refuses stale artifacts, missing review, altered digests and bel
     c => c.set("P07",{oneWorker:[2,2,2],fourWorkers:[4,4,4]}),
     c => c.set("P05",{rust:{rowsPerSecond:[4,4,4]},f13:{rowsPerSecond:[1,1,1]}}),
     c => c.set("P01b",{rust:{rowsPerSecond:[4,4,4],p99Ms:[2,2,2]},f13:{rowsPerSecond:[1,1,1],p99Ms:[3,3,3]}}),
-    c => c.set("P12",{drill:drill(),checks:{}}),
+    c => c.set("P12",{...JSON.parse(c.data.P12), checks:{}}),
+    c => c.set("P12",{...JSON.parse(c.data.P12), faults:null}),
+    c => c.set("P12",{...JSON.parse(c.data.P12), faults:{...faults(),plugins: {
+      ...faults().plugins, source:{id:"org.flowra.mysql.source", version:"0.0.0"}}}}),
     c => c.set("P12",{drill:JSON.parse(readFileSync("docs/evidence/p12/unbounded-partial.json","utf8")),
       checks:JSON.parse(c.data.P12).checks}),
   ]) {

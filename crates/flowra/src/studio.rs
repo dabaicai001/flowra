@@ -1,13 +1,14 @@
-//! F06 Studio development web server.
+//! Studio web server with per-request browser mTLS identity in production.
 //!
-//! A loopback HTTP server that serves the embedded single-page Studio and
-//! proxies narrowly scoped `/api/v1/*` calls to the local management API.
+//! Serves the embedded single-page Studio and proxies narrowly scoped
+//! `/api/v1/*` calls to the management API.
 //! It never executes plugins itself and never exposes the management token to
 //! the browser. All plugin execution is delegated to the Coordinator and its
 //! scheduled Workers.
 
 use crate::cli::Client;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -29,9 +30,9 @@ const USAGE: &str =
     "flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
   --development   Explicit development mode: loopback plaintext HTTP only
   --tls-cert FILE --tls-key FILE   Serve HTTPS (required outside --development)
-  --tls-ca FILE                    Optional client-certificate CA for browser mTLS
+  --tls-ca FILE --browser-identities FILE   Required client CA and certificate bindings
   --config PATH   Coordinator config whose management section and token are used
-  --identity NAME Management identity (default admin)
+  --identity NAME Development management identity (default admin)
   --listen ADDR   Listen address (default 127.0.0.1:9752; dev port 0 picks one)
   --timeout-ms N  Management API timeout for proxy requests (default 10000)
   --help          Show this help";
@@ -40,6 +41,7 @@ const USAGE: &str =
 struct Studio {
     config: PathBuf,
     identity: String,
+    production: bool,
     timeout_ms: u64,
 }
 
@@ -52,7 +54,39 @@ struct Options {
 struct StudioTls {
     certificate: PathBuf,
     key: PathBuf,
-    client_ca: Option<PathBuf>,
+    client_ca: PathBuf,
+    bindings: PathBuf,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    sha256: String,
+    identity: String,
+}
+
+fn browser_identity(path: &std::path::Path, certificate: &[u8]) -> Option<String> {
+    let bytes = crate::transport::load_file(path).ok()?;
+    let entries: Vec<Binding> = serde_json::from_slice(&bytes).ok()?;
+    let fingerprint = format!("{:x}", Sha256::digest(certificate));
+    let mut seen = std::collections::BTreeSet::new();
+    if entries.len() > 256
+        || entries.iter().any(|e| {
+            !crate::config::valid_id(&e.identity)
+                || e.sha256.len() != 64
+                || !e
+                    .sha256
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                || !seen.insert(&e.sha256)
+        })
+    {
+        return None;
+    }
+    entries
+        .into_iter()
+        .find(|e| e.sha256 == fingerprint)
+        .map(|e| e.identity)
 }
 
 fn parse_options() -> Result<Option<Options>, String> {
@@ -68,6 +102,8 @@ fn parse_options() -> Result<Option<Options>, String> {
     let mut tls_certificate: Option<PathBuf> = None;
     let mut tls_key: Option<PathBuf> = None;
     let mut tls_ca: Option<PathBuf> = None;
+    let mut bindings = None;
+    let mut explicitly_named = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let value = |args: &mut std::iter::Skip<std::env::Args>| {
@@ -79,7 +115,11 @@ fn parse_options() -> Result<Option<Options>, String> {
                 return Ok(None);
             }
             "--config" => config = PathBuf::from(value(&mut args)?),
-            "--identity" => identity = value(&mut args)?,
+            "--identity" => {
+                explicitly_named = true;
+                identity = value(&mut args)?;
+            }
+            "--browser-identities" => bindings = Some(PathBuf::from(value(&mut args)?)),
             "--development" => development = true,
             "--tls-cert" => tls_certificate = Some(PathBuf::from(value(&mut args)?)),
             "--tls-key" => tls_key = Some(PathBuf::from(value(&mut args)?)),
@@ -102,14 +142,19 @@ fn parse_options() -> Result<Option<Options>, String> {
     if identity.is_empty() || !crate::config::valid_id(&identity) {
         return Err("invalid Studio identity".into());
     }
-    let tls = match (tls_certificate, tls_key) {
-        (Some(certificate), Some(key)) => Some(StudioTls {
+    let tls = match (tls_certificate, tls_key, tls_ca, bindings) {
+        (Some(certificate), Some(key), Some(client_ca), Some(bindings)) => Some(StudioTls {
             certificate,
             key,
-            client_ca: tls_ca,
+            client_ca,
+            bindings,
         }),
-        (None, None) if tls_ca.is_none() => None,
-        _ => return Err("Studio TLS requires both --tls-cert and --tls-key".into()),
+        (None, None, None, None) => None,
+        _ => {
+            return Err(
+                "Studio requires --tls-cert --tls-key --tls-ca --browser-identities".into(),
+            );
+        }
     };
     if development {
         if tls.is_some() {
@@ -118,6 +163,10 @@ fn parse_options() -> Result<Option<Options>, String> {
         flowra_security::validate_listen(listen, flowra_security::Mode::Development, None)
             .map_err(|_| "Studio --development requires a loopback --listen address".to_owned())?;
     } else {
+        if explicitly_named {
+            return Err("--identity requires --development".into());
+        }
+        identity.clear();
         if tls.is_none() {
             return Err(
                 "Studio requires TLS outside --development (--tls-cert and --tls-key)".into(),
@@ -131,6 +180,7 @@ fn parse_options() -> Result<Option<Options>, String> {
         studio: Studio {
             config,
             identity,
+            production: !development,
             timeout_ms,
         },
         listen,
@@ -247,7 +297,11 @@ fn parse_query(query: &str) -> BTreeMap<String, String> {
 fn read_request(stream: &mut dyn Read) -> Result<Option<Request>, u16> {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
-    let read = reader.read_line(&mut request_line).map_err(|_| 500u16)?;
+    let read = reader
+        .by_ref()
+        .take(8193)
+        .read_line(&mut request_line)
+        .map_err(|_| 500u16)?;
     if read == 0 {
         return Ok(None);
     }
@@ -268,7 +322,11 @@ fn read_request(stream: &mut dyn Read) -> Result<Option<Request>, u16> {
     let mut total = 0usize;
     loop {
         let mut line = String::new();
-        let count = reader.read_line(&mut line).map_err(|_| 400u16)?;
+        let count = reader
+            .by_ref()
+            .take((MAX_HEADER_BYTES - total + 1) as u64)
+            .read_line(&mut line)
+            .map_err(|_| 400u16)?;
         total += count;
         if total > MAX_HEADER_BYTES {
             return Err(431);
@@ -279,7 +337,12 @@ fn read_request(stream: &mut dyn Read) -> Result<Option<Request>, u16> {
         let Some((name, value)) = line.split_once(':') else {
             return Err(400);
         };
-        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        if headers
+            .insert(name.trim().to_ascii_lowercase(), value.trim().to_owned())
+            .is_some()
+        {
+            return Err(400);
+        }
     }
     if headers.contains_key("transfer-encoding") {
         return Err(501);
@@ -320,6 +383,7 @@ fn status_text(status: u16) -> &'static str {
         201 => "Created",
         204 => "No Content",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
@@ -377,23 +441,36 @@ fn handle_connection(
     let _ = stream.set_nodelay(true);
     if let Some(tls) = tls {
         let config =
-            crate::transport::server_config(&tls.certificate, &tls.key, tls.client_ca.as_deref())
+            crate::transport::server_config(&tls.certificate, &tls.key, Some(&tls.client_ca))
                 .map_err(std::io::Error::other)?;
         let connection = ServerConnection::new(Arc::new(config)).map_err(std::io::Error::other)?;
         let mut encrypted = StreamOwned::new(connection, stream);
-        let result = handle_stream(&mut encrypted, studio);
+        while encrypted.conn.is_handshaking() {
+            encrypted.conn.complete_io(&mut encrypted.sock)?;
+        }
+        let peer = encrypted
+            .conn
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+            .cloned()
+            .ok_or_else(|| std::io::Error::other("client certificate required"))?;
+        let result = handle_stream(&mut encrypted, studio, Some((&tls.bindings, peer.as_ref())));
         encrypted.conn.send_close_notify();
         let _ = encrypted.flush();
         result
     } else {
-        handle_stream(&mut stream, studio)
+        handle_stream(&mut stream, studio, None)
     }
 }
 
 trait Connection: Read + Write {}
 impl<T: Read + Write> Connection for T {}
 
-fn handle_stream(stream: &mut dyn Connection, studio: &Studio) -> std::io::Result<()> {
+fn handle_stream(
+    stream: &mut dyn Connection,
+    studio: &Studio,
+    peer: Option<(&std::path::Path, &[u8])>,
+) -> std::io::Result<()> {
     let request = match read_request(stream) {
         Ok(Some(request)) => request,
         Ok(None) => return Ok(()),
@@ -408,6 +485,35 @@ fn handle_stream(stream: &mut dyn Connection, studio: &Studio) -> std::io::Resul
             );
         }
     };
+    let mut studio = studio.clone();
+    if studio.production {
+        let identity = peer.and_then(|(path, der)| browser_identity(path, der));
+        let same_origin = request
+            .headers
+            .get("sec-fetch-site")
+            .is_none_or(|v| v == "same-origin" || v == "none")
+            && request.headers.get("origin").is_none_or(|v| {
+                request
+                    .headers
+                    .get("host")
+                    .is_some_and(|host| v == &format!("https://{host}"))
+            });
+        let json_write = request.method == "GET"
+            || request
+                .headers
+                .get("content-type")
+                .and_then(|h| h.split(';').next())
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"));
+        let Some(identity) = identity.filter(|_| same_origin && json_write) else {
+            eprintln!(r#"{{"event":"studio_access_denied"}}"#);
+            return json_response(
+                stream,
+                403,
+                &json!({"ok":false,"error":{"code":"permission_denied","kind":"denied"}}),
+            );
+        };
+        studio.identity = identity;
+    }
     if request.segments.first().map(String::as_str) != Some("api") {
         return serve_static(stream, &request);
     }
@@ -418,7 +524,7 @@ fn handle_stream(stream: &mut dyn Connection, studio: &Studio) -> std::io::Resul
             &json!({"ok": false, "error": {"code": "not_found", "kind": "failed", "retryable": false}}),
         );
     }
-    serve_api(stream, studio, &request)
+    serve_api(stream, &studio, &request)
 }
 
 fn serve_static(stream: &mut dyn Connection, request: &Request) -> std::io::Result<()> {
@@ -510,21 +616,29 @@ fn random_id(prefix: &str) -> String {
 }
 
 fn client(studio: &Studio) -> Result<Client, Value> {
-    Client::connect(&studio.config, &studio.identity, studio.timeout_ms).map_err(|error| {
-        serde_json::from_str::<Value>(&error).unwrap_or_else(|_| {
-            json!({
-                "apiVersion": "v1",
-                "requestId": null,
-                "ok": false,
-                "error": {
-                    "code": "service_unavailable",
-                    "kind": "unavailable",
-                    "retryable": true,
-                    "message": "management API is unavailable",
-                }
+    Client::connect(&studio.config, &studio.identity, studio.timeout_ms)
+        .and_then(|client| {
+            if studio.production != client.is_production() {
+                Err(String::new())
+            } else {
+                Ok(client)
+            }
+        })
+        .map_err(|error| {
+            serde_json::from_str::<Value>(&error).unwrap_or_else(|_| {
+                json!({
+                    "apiVersion": "v1",
+                    "requestId": null,
+                    "ok": false,
+                    "error": {
+                        "code": "service_unavailable",
+                        "kind": "unavailable",
+                        "retryable": true,
+                        "message": "management API is unavailable",
+                    }
+                })
             })
         })
-    })
 }
 
 fn parse_object_body(request: &Request) -> Result<serde_json::Map<String, Value>, Value> {
@@ -905,6 +1019,21 @@ fn input_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_bindings_fail_closed_on_duplicate_revoked_or_invalid_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("browser.json");
+        let der = b"test certificate";
+        let binding = json!({"identity":"viewer","sha256":format!("{:x}", Sha256::digest(der))});
+        std::fs::write(&file, json!([binding]).to_string()).unwrap();
+        assert_eq!(browser_identity(&file, der).as_deref(), Some("viewer"));
+        assert!(browser_identity(&file, b"other").is_none());
+        for invalid in [json!([binding, binding]), json!([]), json!([binding, {}])] {
+            std::fs::write(&file, invalid.to_string()).unwrap();
+            assert!(browser_identity(&file, der).is_none());
+        }
+    }
 
     #[test]
     fn percent_decoding_is_strict_and_query_is_stable() {

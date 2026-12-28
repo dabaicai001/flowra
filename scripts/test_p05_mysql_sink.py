@@ -246,6 +246,7 @@ def with_services(scenario, *, expose_test_sql=False, topology=None) -> None:
                     "FLOWRA_P05_BENCH_MYSQL_USER": app_user,
                     "FLOWRA_P05_BENCH_MYSQL_PASSWORD": app_password,
                     "FLOWRA_P05_BENCH_DATABASE": "flowra_p05",
+                    "FLOWRA_P05_BENCH_MYSQL_CA": str(tls / "ca.pem"),
                     "FLOWRA_P05_BENCH_PROFILE_FILE": str(workspace / "bench_profiles.json"),
                 }
             )

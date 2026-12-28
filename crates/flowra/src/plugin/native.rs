@@ -5,6 +5,7 @@ use flowra_native_runtime::{DiskLimit, NativeLimits, NativeSession};
 use flowra_plugin_sdk::Request;
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 use tokio::sync::oneshot;
 
@@ -23,9 +24,93 @@ pub(super) struct Grant {
     permission: String,
     platform: String,
     disk: Option<Disk>,
+    #[serde(skip)]
+    approval: Option<Approval>,
     // Only the host can attach transfer configuration, never a policy file.
     #[serde(skip)]
     pub(super) transfer: Option<(std::path::PathBuf, flowra_security::Mode)>,
+}
+
+// The deployment authority pins both the publisher and the exact approved
+// signed document, so an older signed grant cannot be replayed by the catalog.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SignedPolicy {
+    format: String,
+    dependency_lock_sha256: String,
+    grants: Vec<Grant>,
+}
+
+struct Approval {
+    path: std::path::PathBuf,
+    pin: [u8; 64],
+}
+
+fn bounded(path: &Path, limit: u64) -> Result<Vec<u8>, PluginError> {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= limit) {
+        return Err(denied());
+    }
+    let mut buf = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(limit + 1).read_to_end(&mut buf))
+        .map_err(|_| denied())?;
+    if buf.len() as u64 > limit {
+        return Err(denied());
+    }
+    Ok(buf)
+}
+
+impl Approval {
+    fn verify(path: &Path, bytes: &[u8]) -> Result<(Self, Vec<Grant>), PluginError> {
+        let pin: [u8; 64] = bounded(&path.with_added_extension("trust"), 64)?
+            .try_into()
+            .map_err(|_| denied())?;
+        if pin[32..] != Sha256::digest(bytes)[..] {
+            return Err(denied());
+        }
+        let signature = bounded(&path.with_added_extension("sig"), 64)?;
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pin[..32])
+            .verify(bytes, &signature)
+            .map_err(|_| denied())?;
+        let policy: SignedPolicy = serde_json::from_slice(bytes).map_err(|_| denied())?;
+        if policy.format != "flowra.native.v1"
+            || policy.dependency_lock_sha256.len() != 64
+            || !policy
+                .dependency_lock_sha256
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(denied());
+        }
+        Ok((
+            Self {
+                path: path.to_owned(),
+                pin,
+            },
+            policy.grants,
+        ))
+    }
+
+    fn check(&self) -> Result<(), PluginError> {
+        let current = bounded(&self.path, 65536).and_then(|bytes| Self::verify(&self.path, &bytes));
+        if current.is_ok_and(|(approval, _)| approval.pin == self.pin) {
+            Ok(())
+        } else {
+            Err(PluginError::new("native_authorization_revoked"))
+        }
+    }
+}
+
+async fn revoked(approval: Option<&Approval>) -> PluginError {
+    let Some(approval) = approval else {
+        return std::future::pending().await;
+    };
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if let Err(error) = approval.check() {
+            return error;
+        }
+    }
 }
 
 impl Grant {
@@ -69,24 +154,21 @@ pub(super) fn authorize(
     production: bool,
 ) -> Result<Grant, PluginError> {
     let path = path.ok_or_else(denied)?;
-    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 65536) {
-        return Err(denied());
-    }
-    let mut buf = Vec::new();
-    fs::File::open(path)
-        .and_then(|f| f.take(65537).read_to_end(&mut buf))
-        .map_err(|_| denied())?;
-    if buf.len() > 65536 {
-        return Err(denied());
-    }
-    let grants: Vec<Grant> = serde_json::from_slice(&buf).map_err(|_| denied())?;
+    let buf = bounded(path, 65536)?;
+    let (approval, grants) = if production {
+        let (approval, grants) = Approval::verify(path, &buf)?;
+        (Some(approval), grants)
+    } else {
+        (None, serde_json::from_slice(&buf).map_err(|_| denied())?)
+    };
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let mut matching = grants.into_iter().filter(|g| {
         g.artifact == record.artifact
             && g.platform == platform
             && record.manifest.permissions.as_slice() == [g.permission.as_str()]
     });
-    let grant = matching.next().ok_or_else(denied)?;
+    let mut grant = matching.next().ok_or_else(denied)?;
+    grant.approval = approval;
     if matching.next().is_some() {
         return Err(denied());
     }
@@ -293,6 +375,13 @@ pub(super) fn start(
                     environment.push(("FLOWRA_NATIVE_SYNC_FENCE".to_owned(), encoded.into()));
                 }
             }
+            if let Some(approval) = &grant.approval {
+                approval.check()?;
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"native_authorized","artifact":record.artifact})
+                );
+            }
             let mut session = NativeSession::spawn_with_env(
                 &dir.0.path().join("connector.exe"),
                 limits,
@@ -311,15 +400,31 @@ pub(super) fn start(
             session.shutdown().await;
             result
         };
+        let guarded = async {
+            tokio::select! {
+                biased;
+                error = revoked(grant.approval.as_ref()) => Err(error),
+                result = execute => result,
+            }
+        };
         let outcome = if let Some(deadline) = lease {
             tokio::select! {
                 biased;
                 _ = crate::dispatch::lease_expired(deadline) => Err(PluginError::new("assignment_expired")),
-                result = execute => result,
+                result = guarded => result,
             }
         } else {
-            execute.await
+            guarded.await
         };
+        if outcome
+            .as_ref()
+            .is_err_and(|e| e.code == "native_authorization_revoked")
+        {
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"native_authorization_revoked","artifact":record.artifact})
+            );
+        }
         let reply = outcome.map_err(|error| mapped(error, kind));
         let reply = if serde_json::to_vec(&reply)
             .is_ok_and(|bytes| bytes.len() <= super::process::MAX_REPLY)
@@ -331,4 +436,37 @@ pub(super) fn start(
         let _ = tx.send(reply);
     });
     Ok(Execution::Pending(task, rx))
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[tokio::test]
+    async fn running_grant_is_revoked_when_trust_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "format":"flowra.native.v1","dependencyLockSha256":"1".repeat(64),"grants":[]
+        }))
+        .unwrap();
+        let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let pin = path.with_added_extension("trust");
+        fs::write(&path, &bytes).unwrap();
+        fs::write(path.with_added_extension("sig"), key.sign(&bytes).as_ref()).unwrap();
+        fs::write(
+            &pin,
+            [key.public_key().as_ref(), &Sha256::digest(&bytes)].concat(),
+        )
+        .unwrap();
+        let (approval, _) = Approval::verify(&path, &bytes).unwrap();
+        approval.check().unwrap();
+        fs::remove_file(pin).unwrap();
+        let error =
+            tokio::time::timeout(std::time::Duration::from_secs(3), revoked(Some(&approval)))
+                .await
+                .unwrap();
+        assert_eq!(error.code, "native_authorization_revoked");
+    }
 }

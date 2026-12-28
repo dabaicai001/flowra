@@ -173,6 +173,21 @@ def build_stage(stage: Path) -> list[tuple[str, str]]:
 def main() -> None:
     import pymysql
 
+    ca = os.environ.get("FLOWRA_P05_BENCH_MYSQL_CA")
+    if ca:
+        # The frozen F13 connector only speaks plaintext to MySQL. P05 now
+        # enforces TLS on the target, so the measurement harness adds the CA
+        # to PyMySQL connections without editing the connector under test.
+        original = pymysql.connect
+
+        def tls_connect(*args, **kwargs):
+            kwargs.setdefault("ssl_ca", ca)
+            kwargs.setdefault("ssl_verify_cert", True)
+            kwargs.setdefault("ssl_verify_identity", False)
+            return original(*args, **kwargs)
+
+        pymysql.connect = tls_connect
+
     port = int(os.environ["FLOWRA_P05_BENCH_MYSQL_PORT"])
     password = os.environ["FLOWRA_P05_BENCH_MYSQL_PASSWORD"]
     database = os.environ["FLOWRA_P05_BENCH_DATABASE"]

@@ -73,7 +73,8 @@ CLI 失败时标准输出仍是单个 JSON；把 `error.code/kind/retryable/path
 | `plugins requires a directory` / `plugins require resources` / `plugins require plugin capability` | `control.plugins` 必须是目录而非 `:memory:`/空；Worker 同时要有 `resources` 与 `plugin` 能力；确保 Coordinator 和 Worker 就目录解析到同一实际路径 |
 | `management.identities needs at least one admin`、`token for identity X is invalid`、`cannot open token file for identity X` | 至少一个 admin；令牌文件是 ≤4 KiB 普通文件（非符号链接），内容为 16–256 个 ASCII 图形字符，不含引号/反斜杠。检查路径相对配置目录与权限 |
 | `management.store requires a file`、`management.confirmationTtlMs must be in 10..=3600000` | 管理存储用文件路径与 `jobs.sqlite` 分开；确认 TTL 在范围内 |
-| `flowra-studio` 输出 `{"event":"error","role":"studio","reason":"bind_failed"...}` | Studio 端口被占用/无权限；开发用 `--development --listen 127.0.0.1:<空闲端口>`，生产用 `--listen <非回环具体地址>:<端口> --tls-cert <证书> --tls-key <私钥>`。`requires TLS`/`--development requires a loopback`/`invalid Studio identity` 分别修模式、TLS、地址与身份名。TLS 管理代理失败时核对 `management.tls.ca/certificate/key/serverName` 与发现文件 |
+| `flowra-studio` 启动或证书校验失败 | `bind_failed` 检查端口和权限。开发用 `--development --listen 127.0.0.1:<空闲端口>`。生产用具体非回环监听和 `--tls-cert`、`--tls-key`、`--tls-ca`、`--browser-identities`。403 先查[证书指纹与角色](p12c.md)，代理失败核对 `management.tls` 和发现文件。禁止恢复共享管理员身份。 |
+| `native_not_authorized`、`native_authorization_revoked` 或生产插件无候选 | 核对 Worker 的[签名、授权摘要和依赖](p12c.md)，检查目录权限与磁盘设备。恢复前查待确认决议和外部副作用，重新加载可信配置，禁止自动信任目录。 |
 | 进程 `started` 事件没有 `control_address` 或没有管理监听 | 检查对应配置是否省略了 `control`/`management`；0.1 正常完整部署二者均应配置。忽略 `control` 会回到 F01 无调度模式（见第 6 节 `dispatch_unavailable`） |
 | 第二天启动全部 TLS 失败 | 开发证书只有一天有效期（生成时 `now-60s` 到 `now+24h`）。停集群并备份后重新生成隔离目录，不能只换单边文件 |
 | `cannot open storage encrypted vault` / `missing or invalid storage secret` / `shared storage requires an external vault key file` | P02b 共享存储启动失败：检查 `storage.vault`、`storage.vault_key_file`（或 `FLOWRA_STORAGE_VAULT_KEY_FILE`）相对配置目录的路径和 0600 权限，并确认 vault 中有 `*_secret` 引用的条目；不要把密码写进配置作为修复 |

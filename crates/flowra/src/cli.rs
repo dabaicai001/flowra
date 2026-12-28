@@ -273,6 +273,10 @@ pub(crate) struct Client {
 }
 
 impl Client {
+    pub fn is_production(&self) -> bool {
+        self.endpoint.config.mode.is_production() && self.endpoint.tls.is_some()
+    }
+
     pub fn connect(config: &Path, identity: &str, timeout_ms: u64) -> Result<Self, String> {
         let globals = Globals {
             config: config.to_owned(),

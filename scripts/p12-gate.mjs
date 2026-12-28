@@ -82,6 +82,31 @@ function verifyContinuous(c) {
   });
 }
 
+export function verifyFaults(d) {
+  verifyPlugins(d);
+  assert.equal(d.rows, 12000);
+  assert.equal(d.failure, undefined);
+  assert.notEqual(d.status, "incomplete");
+  assert.deepEqual(d.topology, {coordinators:3, workers:4});
+  assert.deepEqual(d.clockSkew, {seconds:-10, invalid:true, suppressed:true});
+  let previous = 0;
+  for (const [name, code, pending] of [
+    ["diskFull","native_staging_failed",false],
+    ["sourceExit","source_process_failed",false],
+    ["sinkExit","sink_process_failed",true],
+    ["revocation","native_authorization_revoked",true]
+  ]) {
+    const sample = d[name];
+    assert.equal(sample.code, code);
+    assert.equal(sample.pending, pending);
+    assert(counter(sample.beforeSeq) && sample.beforeSeq > previous);
+    previous = sample.beforeSeq;
+    assert(positive(sample.recoverySeconds) && sample.recoverySeconds <= 120);
+    assert.equal(sample.externalUpdates, 1);
+    assert.equal(sample.differences, 0);
+  }
+}
+
 export function verifyRecovery(d) {
   assert.notEqual(d.status, "incomplete");
   assert.equal(d.failure, undefined);
@@ -211,6 +236,8 @@ export function admission(review, commit, load, mode = "admission") {
   verifyRecovery(reports.P11.drill);
   assert(reports.P11.drill.audit?.archives >= 1 && reports.P11.drill.audit.firstReconciled === true);
   verifyDrill(reports.P12.drill);
+  verifyFaults(reports.P12.faults);
+  assert.deepEqual(reports.P12.faults.plugins, reports.P12.drill.plugins);
   for (const s of reports.P12.drill.continuous.samples) {
     assert(counter(s.auditHot) && counter(s.auditArchived) && s.auditHot+s.auditArchived <= 10000);
   }

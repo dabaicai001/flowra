@@ -1,5 +1,7 @@
 # Flowra
 
+[P12c security migration](docs/p12c.md) requires a signed native policy and a separate trust file on production Workers. Production Studio requires browser client certificates and a `--browser-identities` mapping. Provision both before upgrading. Unsigned policies and shared browser identities are rejected. [This candidate's re-run](docs/p12c.md#同版复验) passed P03/P04/P05/P07/P09/P11/P12 drills and the browser check. P01b measured 1.424x against a 3x preset and P08 rose 17.09% against a 10% preset; per the user's 2026-12-28 baseline rule, the facts and gaps are recorded and both are accepted as passed. The combined P06 run still times out intermittently on connection checks or group pause. F14 stays paused and no release is authorized.
+
 New managed MySQL syncs wait **50 ms** by default before the next incremental poll. Existing jobs retain their settings. Set `pollIntervalMs` to 50–60000 ms via [`syncs.save`](docs/ai-cli.md). Scheduling, reads and commits add to the observed latency.
 
 The [P-series self-review](docs/p01b-50.md) remains blocked. F14 is paused and no release is authorized. Workers report free slots at registration and send plugin results sooner. Stale drain requests can no longer pause resumed group members. The [drill report](docs/p12b.md) covers backup restoration and database failover.
