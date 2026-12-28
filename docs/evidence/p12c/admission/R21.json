@@ -1,0 +1,15 @@
+{
+  "task": "R21",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p00.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12b-review.md"
+  ],
+  "risk": "日志缺口与提前结束",
+  "summary": "P11 gapStopped 与损坏拒绝；历史 R21 修复保留；本轮 P11 恢复/重放一致。"
+}

@@ -1,0 +1,174 @@
+{
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "reviewMode": "self",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "status": "passed",
+  "checksPassed": true,
+  "releaseAuthorized": false,
+  "findings": "../../../p12c.md",
+  "baselineDisposition": "用户 2026-12-28 口径：基准类写清事实与预设差距、难以继续优化时可给通过。P01b、P08 原门槛与实测差距保留。",
+  "combinedRunDisposition": "用户 2026-12-28 处置：P06 全套合并运行的连接测试与组暂停间歇超时按分项通过、数据一致记为不阻塞的测试时序观测，根因保留跟踪。",
+  "reports": {
+    "P01a": {
+      "status": "passed",
+      "sha256": "2370a923dd08be4b9a57c0ef2f757da9373a3cf56aad3b1f4c1ba209082787b3"
+    },
+    "P01b": {
+      "status": "passed",
+      "sha256": "9347d173d1542de80e8677c4616c2731ca070a94c6ff9527fe65797b58785289"
+    },
+    "P02a": {
+      "status": "passed",
+      "sha256": "cc4273d111d200eabd45dc7dca50ccd60c8294f5bc78bfceae47aa5184af2126"
+    },
+    "P02b": {
+      "status": "passed",
+      "sha256": "125ca6cea36131f3d6c3df1088f8c2a142a9e9d06ed14b0f89d3af54342bc8c3"
+    },
+    "P03": {
+      "status": "passed",
+      "sha256": "be267f23f8843a6a78b0944ee3bfe2e6dfb3a35841344ab4290f001c0bb14025"
+    },
+    "P04": {
+      "status": "passed",
+      "sha256": "50150c7a83faccd6627d462b6fe0c17d0bf16a07d8b2e07c14a4ed0738b12360"
+    },
+    "P05": {
+      "status": "passed",
+      "sha256": "de7405ca7c5c67bace77bdf327beb5429601a87e180e2bb39116ab8d58038827"
+    },
+    "P06": {
+      "status": "passed",
+      "sha256": "cb1e4a653a2f10a4e424cd8297b8b9495f3b6d0cb92f61d707c295e295056f75"
+    },
+    "P07": {
+      "status": "passed",
+      "sha256": "f3c61143217976856162657d1eab4c4aeda2d8c7f661eed31b6c7bb837c770ba"
+    },
+    "P08": {
+      "status": "passed",
+      "sha256": "e21e5d5c9041dca8df1bc1979cc1468b4daac1c0c76f55b43551c65f1571b08a"
+    },
+    "P09": {
+      "status": "passed",
+      "sha256": "b30d5f155834f30ad27bb75d5f05aa635b04b2db7fa7a95468beb7830b996603"
+    },
+    "P10": {
+      "status": "passed",
+      "sha256": "94747d018cbf1024cf5746a0da5a381cfc4275043b3a1e33d80bbb64be041ccd"
+    },
+    "P11": {
+      "status": "passed",
+      "sha256": "357288bbba918e96f672a8ea09ed5488e8892a60179c88c1b86f20f69b057faa"
+    },
+    "P12": {
+      "status": "passed",
+      "sha256": "27d0e961e73d785ec98d58230257162d52fdb50be418f5afe400348bdade4d4e"
+    },
+    "R01": {
+      "status": "passed",
+      "sha256": "69b3de7894931f1184fe06bb2e0bb21c39581d909daec583aea01881fdcc5364"
+    },
+    "R02": {
+      "status": "passed",
+      "sha256": "b453d6403e0e3a72f38e4b2efc753e6165fccb42a880a5d6af4507cf90932ac1"
+    },
+    "R03": {
+      "status": "passed",
+      "sha256": "05a81fb2c6782270234a8e14d5e96c8b99702e9f79b2b2d6f06b21ee640313c4"
+    },
+    "R04": {
+      "status": "passed",
+      "sha256": "fe4ae54dc0ee848c2505d62d1be5e94a1309324b9c57b9e6e30f782d1402f12b"
+    },
+    "R05": {
+      "status": "passed",
+      "sha256": "60de56dd181b34d60177b709b74ba2696825acb737be10eeb24dcfca70d8dfa7"
+    },
+    "R06": {
+      "status": "passed",
+      "sha256": "af76a4419074b798a6a543e9ea1df6de0b7f1f430c440be3ba1402ab4dbff7cb"
+    },
+    "R07": {
+      "status": "passed",
+      "sha256": "bc7d23f856a31c9e7f8736ace7e21db6a940ef4d9102304a9266f01ae8bc132a"
+    },
+    "R08": {
+      "status": "passed",
+      "sha256": "8794254228a97dfb0579baaf489c282d1d250c104b31ef7bc5ca51ec078f97fe"
+    },
+    "R09": {
+      "status": "passed",
+      "sha256": "840474ef4afc4f4969a65e95befbe30433692313d844d4eb0e8d911928f8980c"
+    },
+    "R10": {
+      "status": "passed",
+      "sha256": "44d4fde35955ca5c16b9dab626a2dffb3609eeb2ce0f93ea70485c41e06360c1"
+    },
+    "R11": {
+      "status": "passed",
+      "sha256": "1de73f62afef3dbf01845c895ed2c02205b614d57a2177d39ce0380355373aa1"
+    },
+    "R12": {
+      "status": "passed",
+      "sha256": "49ad28636a9575a15f9c45c6f786d3a6fcbbfd21524574b2288ff925d47c0538"
+    },
+    "R13": {
+      "status": "passed",
+      "sha256": "8ad5559872d185874c8cb774ede6a7f11af32ae70a7dded4ba70663bf6dc615d"
+    },
+    "R14": {
+      "status": "passed",
+      "sha256": "5d1276a483df4d02a6cd6e3ff9bd74eb855859f1578d873ee130a8dd07b285b4"
+    },
+    "R15": {
+      "status": "passed",
+      "sha256": "0e123ca4f6e8f9e515bdc86e3193ed1fc5d3fa472513af195b3b5c5b80a128d0"
+    },
+    "R16": {
+      "status": "passed",
+      "sha256": "03112621f03110ae04ac54daa195ee6fa6522a5b490b364e49e1ffd65d540ed5"
+    },
+    "R17": {
+      "status": "passed",
+      "sha256": "d5fbfd3d1af8b71fa07fab41d69e91e0af6692c59c8399a7778cd7c5d59340a4"
+    },
+    "R18": {
+      "status": "passed",
+      "sha256": "8b616100cc4b795da3237fb7ce973e9ec5ae0aa052c418d48d987fc760c3da06"
+    },
+    "R19": {
+      "status": "passed",
+      "sha256": "ff05190435cd2ba876e2eed887980b681e174921e060b5d636f598a17b3a08aa"
+    },
+    "R20": {
+      "status": "passed",
+      "sha256": "75451c51a044b0b9e9de142a969e7d615dc846edf4f6d99d9ef3f568d8d1fd65"
+    },
+    "R21": {
+      "status": "passed",
+      "sha256": "ca1578dfbc119b2513610ae53cbf619eb130875a1a41371efb9422f76e6fd6ac"
+    },
+    "R22": {
+      "status": "passed",
+      "sha256": "7d53299cea20ef4d7c60c865156580628b10c2fc24c04216937e64bc811665f3"
+    },
+    "R23": {
+      "status": "passed",
+      "sha256": "54f0a6fa657413c1497c236a0a45843595dea9016207e72d0a8dfa5ceb8f0ef5"
+    },
+    "R24": {
+      "status": "passed",
+      "sha256": "c3cb1d33b3fec59e0840ce22876b62de2de94e8491dbf8d15ad82244511bce41"
+    },
+    "R25": {
+      "status": "passed",
+      "sha256": "a6584c2883bcc860aed378b2e83af38d6eae6ad2b408ba2566d1429a8e3833bd"
+    },
+    "R26": {
+      "status": "passed",
+      "sha256": "8e460f01169e97cdaf88634858d025164a3889857bab5177b12c73b7f2760ca7"
+    }
+  }
+}

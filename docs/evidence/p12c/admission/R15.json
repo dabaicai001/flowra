@@ -1,0 +1,15 @@
+{
+  "task": "R15",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p00.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12b-review.md"
+  ],
+  "risk": "跨主机数据面",
+  "summary": "P07/P12 FRT1 直传计数：在途峰值 ≤253,002 字节、背压/失败 0；P03 worker-to-worker 跨主机交换与轮换。"
+}

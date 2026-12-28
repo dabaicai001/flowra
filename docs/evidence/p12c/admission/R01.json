@@ -1,0 +1,15 @@
+{
+  "task": "R01",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p00.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12b-review.md"
+  ],
+  "risk": "跨主机非回环与证书身份",
+  "summary": "P03/P07/P11/P12 在独立非回环网络命名空间与节点证书下运行；Docker 模拟范围写入边界。"
+}

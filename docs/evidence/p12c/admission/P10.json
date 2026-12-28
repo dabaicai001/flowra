@@ -1,0 +1,14 @@
+{
+  "task": "P10",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p10.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/contention.json"
+  ],
+  "summary": "同版 P10 生命周期与配额在 P12 并发演练中复验：配额拒绝与恢复、停止/删除/接管、空闲前后句柄 4→4、暂存与账本有界。"
+}

@@ -1,0 +1,59 @@
+{
+  "task": "P05",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p05.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p05-1.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p05-2.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p05-3.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p05-warmup.json"
+  ],
+  "summary": "同版三轮稳态组合吞吐比 8.763、6.405、9.212，中位 8.763×（≥5×）；预热 6.692×。20,000 行基线阶段 1.42–1.57× 的边界保留。历史 Python 基线经测量夹具注入 TLS CA 连接同一目标，未改 F13 连接器。",
+  "rust": {
+    "rowsPerSecond": [
+      39270.661710178574,
+      30052.418901616722,
+      42958.76420729207
+    ]
+  },
+  "f13": {
+    "rowsPerSecond": [
+      4481.287171643918,
+      4692.253047737073,
+      4663.595430628011
+    ]
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "rustItemsPerSecond": 39270.662,
+      "f13ItemsPerSecond": 4481.287,
+      "ratio": 8.7633,
+      "baseStageRatio": 1.5699,
+      "incrementalChangesRatio": 14.6978
+    },
+    {
+      "round": 2,
+      "rustItemsPerSecond": 30052.419,
+      "f13ItemsPerSecond": 4692.253,
+      "ratio": 6.4047,
+      "baseStageRatio": 1.4179,
+      "incrementalChangesRatio": 9.3391
+    },
+    {
+      "round": 3,
+      "rustItemsPerSecond": 42958.764,
+      "f13ItemsPerSecond": 4663.595,
+      "ratio": 9.2115,
+      "baseStageRatio": 1.4784,
+      "incrementalChangesRatio": 14.8223
+    }
+  ],
+  "medianRoundRatio": 8.7633,
+  "gateRatio": 8.4207
+}

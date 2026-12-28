@@ -1,0 +1,56 @@
+{
+  "task": "P01b",
+  "commit": "134e7df86fc8163a5337ddba178b0ac0b0c858ef",
+  "status": "passed",
+  "author": "Codex",
+  "reviewer": "Codex",
+  "reviewMode": "self",
+  "evidence": [
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/p12c.md",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12c/p01b-300.json",
+    "https://github.com/dabaicai001/flowra/blob/134e7df86fc8163a5337ddba178b0ac0b0c858ef/docs/evidence/p12b/f13.json"
+  ],
+  "summary": "同版 300 ms 托管同步对照：200,020 次更新与触发器核对零差异；基线差距按用户 2026-12-28 口径记录后通过，原门槛与比较器失败输出保留。",
+  "rust": {
+    "rowsPerSecond": [
+      0.778,
+      0.743,
+      0.676
+    ],
+    "p99Ms": [
+      1348.68,
+      1779.46,
+      1821.5
+    ]
+  },
+  "f13": {
+    "rowsPerSecond": [
+      0.526,
+      0.522,
+      0.503
+    ],
+    "p99Ms": [
+      2092.5,
+      2129.54,
+      2110.58
+    ]
+  },
+  "acceptedBaselineGaps": {
+    "steadySpeedup": {
+      "authorizedBy": "user",
+      "recordedOn": "2026-12-28",
+      "measured": 1.4233716475095786,
+      "preset": 3,
+      "facts": "同版 300 ms 三轮稳态行/秒：Rust 0.778、0.743、0.676，中位 0.743；冻结 F13 0.526、0.522、0.503，中位 0.522。原始未舍入耗时比较为 1.424×。200,020 次更新核对一致。",
+      "gap": "吞吐 1.424× 对比预设下限 3×，低 1.576×（为门槛的 47.5%）；难以继续优化，按用户口径记录事实与差距后通过。"
+    },
+    "p99Ratio": {
+      "authorizedBy": "user",
+      "recordedOn": "2026-12-28",
+      "measured": 0.8431142150498916,
+      "preset": 0.3333333333333333,
+      "facts": "Rust 单行 P99 为 1348.68、1779.46、1821.50 ms，中位 1779.46 ms；冻结 F13 为 2092.50、2129.54、2110.58 ms，中位 2110.58 ms。",
+      "gap": "P99 为基线的 84.3%，预设上限 33.3%，超出 51.0 个百分点；难以继续优化，按用户口径记录事实与差距后通过。"
+    }
+  }
+}
