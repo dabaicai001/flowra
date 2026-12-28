@@ -40,4 +40,3 @@ test dispatch::scheduler::tests::same_priority_uses_enqueue_time_then_run_id ...
 test dispatch::scheduler::tests::shared_restart_pages_default_queue_and_detects_one_extra_job ... ok
 
 test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 135 filtered out; finished in 0.44s
-
