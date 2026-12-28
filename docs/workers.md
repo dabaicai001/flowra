@@ -8,7 +8,7 @@ Worker 将本地执行器的初始槽位及资源快照与会话同时登记。�
 
 [P09](p09.md) 允许 Worker 在原 `control.address/server_name/server_id` 后配置最多四个 `alternates`。连接失败或会话结束后顺序轮换，每次重新验证服务名、证书节点 ID、角色和吊销状态。一次仅维持一个会话。主节点剩余租期不足一次 Worker 租期时停止响应注册与轮询。订单、控制协议和插件协议版本不变。
 
-[P07](p07-transfer.md) 为托管原生插件增加独立的 FRT1 数据块通道。通过 `control.transfer` 指定本节点数据身份、对端信任和缓存、在途、超时配额。未命中、超时或身份校验失败时仅允许从共享存储按摘要复核。分片计划与句柄沿用控制协议 v8，Worker 对作业、分配代次和计划槽位分别验证。
+[P07](p07-transfer.md) 为托管原生插件增加独立的 FRT1 数据块通道。通过 `control.transfer` 指定本节点数据身份、对端信任和缓存、在途、超时配额。未命中、超时或身份校验失败时仅允许从共享存储按摘要复核。分片计划与句柄沿用控制协议 v8，Worker 对作业、分配代次和计划槽位分别验证。F14–F20 开发中，具备直传 `Metrics` 的 Worker 注册时把可协商版本上限提高到 v9（`TRANSFER_POLL=9`），协商到 v9 后在 `Poll` 帧中附带固定宽度 `transfer` 计数（`inFlightBytes`、`peakInFlightBytes`、`remoteBytes`、`backpressure`、`failures`，不含身份或记录数据），Coordinator 写入节点 `execution.transfer`；未协商到 v9 或旧版连接仍发送不带该字段的旧格式（尚未验收）。
 
 [项目首页](../README.md) · [系统架构](architecture.md) · [检查点与恢复](streaming-cdc.md)
 
@@ -20,7 +20,7 @@ Worker 将本地执行器的初始槽位及资源快照与会话同时登记。�
 
 ## 原生插件订单 v8
 
-[P06d](p06d.md) 将非空插件目录的 `PLUGIN_PROTOCOL` 从 7 升到 8，旧版握手返回 `incompatible_version`。在 `action.start_plugin` 中增加必填 `job_id` 和仅托管同步使用的 `sync_id`，沿用 `allocation.run_id/generation/unit` 与 `timeout_ms`。节点与会话取自已认证连接，不接受订单指定的身份。省略作业 ID 的旧帧不能解码，非法 ID 在修改槽位前整批拒绝。
+[P06d](p06d.md) 将非空插件目录的 `PLUGIN_PROTOCOL` 从 7 升到 8，旧版握手返回 `incompatible_version`。在 `action.start_plugin` 中增加必填 `job_id` 和仅托管同步使用的 `sync_id`，沿用 `allocation.run_id/generation/unit` 与 `timeout_ms`。节点与会话取自已认证连接，不接受订单指定的身份。F14–F20 开发中只把带直传计数的控制连接上限提高到 v9（`Poll.transfer` 可选，固定宽度计数；插件订单与 `PLUGIN_PROTOCOL` 仍为 v8，尚未验收），未携带直传指标的 Worker 仍只协商到 v8。省略作业 ID 的旧帧不能解码，非法 ID 在修改槽位前整批拒绝。
 
 同一会话按运行与单元记录已释放的最高代次。达到 4096 个历史键后换会话，不淘汰单个键。跨会话由共享作业和托管决议复核实际启动权。租约到期或会话结束会终止原生子进程，已经送达外部系统的提交仍需对账。
 

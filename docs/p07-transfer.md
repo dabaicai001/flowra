@@ -45,8 +45,8 @@
 请求头固定 46 字节，顺序为 ASCII 魔数 `FRT1`、从 1 开始的 32 位序号、1 字节动作（1 发布、2 获取）、1 字节类型（1 快照、2 日志）、32 字节原始 SHA-256、32 位数据长度。整数采用网络字节序。响应头固定 9 字节，包含原序号、1 字节状态（0 未命中、1 授予额度、2 成功）和 32 位长度。序号严格连续，每个连接最多 256 次请求，服务端只在建立连接后 30 秒内接受新帧。客户端按节点复用串行连接，取消时丢弃未完成帧。
 
 - 只有与监听节点身份相同的发布者可写。发布方必须等待额度后发送载荷，接收方验证后回执。获取请求长度必须为零，未命中立即返回。命中后服务端先预留字节额度，发送数据并等待消费者校验回执，再释放额度。单块上限取 16 MiB、缓存字节和在途字节三者最小值。
-- 握手、帧、空闲连接均有时限。流控等待超时、异常帧、断连均结束对应会话并归还额度。客户端对故障地址至少冷却 1 秒，长超时取配置的时长。无明文重试。数据通道与 F04 合成记录交换、控制协议 v8 及原生插件协议独立演进。
-- 使用同一管理身份在 Worker 上调用 `process.health` 读取 `transfer`，或经 `resources get process` 查看 `health.transfer`。记录 `publishedBytes`、`remoteBytes`、`remoteHits`、`localHits`、`misses`、`evictions`、`cacheBytes`、`inFlightBytes`、`peakInFlightBytes`、`backpressure` 和 `failures`。跨 Worker 验证需见 `remoteBytes` 和 `remoteHits` 增长，只有本地命中不足以证明。计数自 Worker 启动累积，重启清零。
+- 握手、帧、空闲连接均有时限。流控等待超时、异常帧、断连均结束对应会话并归还额度。客户端对故障地址至少冷却 1 秒，长超时取配置的时长。无明文重试。数据通道与 F04 合成记录交换、控制协议 v8（具备直传指标时可协商到 v9）及原生插件协议独立演进。
+- 使用同一管理身份在 Worker 上调用 `process.health` 读取 `transfer`，或经 `resources get process` 查看 `health.transfer`。记录 `publishedBytes`、`remoteBytes`、`remoteHits`、`localHits`、`misses`、`evictions`、`cacheBytes`、`inFlightBytes`、`peakInFlightBytes`、`backpressure` 和 `failures`。跨 Worker 验证需见 `remoteBytes` 和 `remoteHits` 增长，只有本地命中不足以证明。计数自 Worker 启动累积，重启清零。F14–F20 开发中，协商到控制协议 v9 的 Coordinator 节点快照还会在 `execution.transfer` 显示 `inFlightBytes`、`peakInFlightBytes`、`remoteBytes`、`backpressure`、`failures` 这组固定宽度计数（Studio 节点页据此给出直传诊断，尚未验收）。
 - 持续出现失败或发布增长但远端命中停滞时，核对调度位置、数据证书及吊销、节点时间、端口、缓存容量和块大小。背压持续增长时检查消费端响应、链路时延和额度；禁止放宽身份验证。只有服务端实际接收到的请求才可能记入服务端计数，客户端无法连接时需对照共享存储读取量与作业状态。
 
 ## 专项验证及回退

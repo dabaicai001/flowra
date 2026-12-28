@@ -1,0 +1,60 @@
+[17:33:59] work dir /tmp/flowra-f16-jxjz83u5
+[17:34:05] PostgreSQL ready
+[17:34:08] ok  pg fixture CDC feed valid with six changes
+[17:34:19] Kafka ready
+[17:34:32] ok  kafka mTLS rejects a client without certificate
+[17:35:02] Doris ready; TLS terminator on 172.24.0.1:33457 -> BE 8040
+[17:35:02] ok  pg discover
+[17:35:02] ok  pg read snapshot and changes
+[17:35:02] ok  pg change ops and ordering
+[17:35:02] ok  pg read next offset
+[17:35:02] ok  pg limit paginates
+[17:35:02] ok  pg continues from explicit offset
+[17:35:02] ok  pg offset beyond head is a gap
+[17:35:02] ok  pg limit bounds
+[17:35:02] ok  pg limit upper bound
+[17:35:02] ok  pg offset required
+[17:35:02] ok  pg offset type
+[17:35:02] ok  pg rangePlan rejected
+[17:35:03] ok  pg snapshot stages shared batch
+[17:35:03] ok  pg staged digest matches body
+[17:35:03] ok  pg snapshot replay is idempotent
+[17:35:03] ok  pg snapshot idle at head
+[17:35:03] ok  pg wrong CA is rejected
+[17:35:03] ok  pg loopback host is rejected in production mode
+[17:35:03] ok  kafka discover
+[17:35:03] ok  kafka reads from explicit offset
+[17:35:03] ok  kafka offsets, keys and values
+[17:35:03] ok  kafka continues to tail
+[17:35:04] ok  kafka at log end returns empty page without advancing
+[17:35:04] ok  kafka limit bounds
+[17:35:04] ok  kafka offset required
+[17:35:04] ok  kafka rangePlan rejected
+[17:35:04] ok  kafka reconnects after rejected requests
+[17:35:04] ok  kafka snapshot stages four records
+[17:35:05] ok  kafka staged digest matches body
+[17:35:05] ok  kafka snapshot replay is idempotent
+[17:35:05] ok  kafka snapshot idle at log end
+[17:35:05] ok  kafka rejects a postgres profile
+[17:35:40] ok  kafka wrong CA is rejected
+[17:35:41] ok  pg schema change blocks reads
+[17:35:41] ok  doris inspect shared batch
+[17:35:41] ok  doris applies kafka batch over HTTPS
+[17:35:42] ok  doris table has four rows after Stream Load
+[17:35:43] ok  doris rows keep kafka seq and envelope JSON
+[17:35:43] ok  doris stored the base64 payload inside the JSON column
+[17:35:43] ok  doris duplicate label is not confirmed
+[17:35:44] ok  doris label replay does not duplicate rows
+[17:35:44] ok  doris applies postgres batch
+[17:35:45] ok  doris table now has seven rows
+[17:35:46] ok  doris rows keep postgres change ops
+[17:35:46] ok  doris filtered rows never confirm
+[17:35:46] ok  doris strict table stayed empty
+[17:35:47] ok  doris rejects a batch whose digest does not match
+[17:35:47] ok  doris rejects an unknown batch
+[17:35:47] ok  doris rejects malformed handles
+[17:35:47] ok  doris requires the blocking schema policy
+[17:35:47] ok  doris wrong CA never confirms
+[17:35:47] ok  failed applies left the target unchanged
+{"ok": true, "checks": 54, "durationSeconds": 108.5}
+[17:35:47] keeping containers for inspection; remove with: docker rm -f flowra-f16-pg flowra-f16-kafka flowra-f16-doris; docker network rm flowra-f16-50d37447

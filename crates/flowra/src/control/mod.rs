@@ -453,6 +453,7 @@ impl Control {
                     resources: settings.resources,
                     plugins: plugins.clone(),
                     exchange,
+                    transfer: transfer.clone(),
                     reload: reload.clone().ok_or("missing worker reload flag")?,
                 }));
             }

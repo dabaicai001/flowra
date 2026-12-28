@@ -19,6 +19,7 @@ pub(super) struct WorkerConnection {
     pub resources: Option<Resources>,
     pub plugins: Option<Arc<Mutex<PluginStore>>>,
     pub exchange: Option<Arc<Network>>,
+    pub transfer: Option<Arc<flowra_store::transfer::Metrics>>,
     pub reload: Arc<AtomicBool>,
 }
 
@@ -32,6 +33,7 @@ pub(super) async fn connect(setup: WorkerConnection) {
         mut resources,
         plugins,
         exchange,
+        transfer,
         reload,
     } = setup;
     let mut backoff = 100_u64;
@@ -53,6 +55,7 @@ pub(super) async fn connect(setup: WorkerConnection) {
                 state: &state,
                 backoff: &mut backoff,
                 reload: &reload,
+                transfer: transfer.as_deref(),
             },
             resources
                 .as_ref()
@@ -76,6 +79,7 @@ struct SessionContext<'a> {
     state: &'a Shared,
     backoff: &'a mut u64,
     reload: &'a AtomicBool,
+    transfer: Option<&'a flowra_store::transfer::Metrics>,
 }
 
 async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) -> Result<()> {
@@ -89,6 +93,7 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
         state,
         backoff,
         reload,
+        transfer,
     } = context;
     let resources = executor.as_ref().map(Executor::resources);
     let deadline = Instant::now() + HANDSHAKE;
@@ -122,6 +127,11 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
     // Start the local lease at send time so a late ACK cannot extend it.
     let mut sent = Instant::now();
     let protocol = resources.map_or(VERSION, Resources::protocol);
+    let max_version = if protocol == crate::dispatch::PLUGIN_PROTOCOL && transfer.is_some() {
+        super::wire::TRANSFER_POLL
+    } else {
+        protocol
+    };
     before(
         deadline,
         write(
@@ -130,22 +140,22 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
                 node_id: id.to_owned(),
                 instance: instance.to_owned(),
                 min_version: protocol,
-                max_version: protocol,
+                max_version,
                 resources: resources.cloned(),
             },
         ),
     )
     .await?;
-    let session = match before(deadline, read(&mut stream)).await? {
+    let (session, negotiated) = match before(deadline, read(&mut stream)).await? {
         Message::Registered {
             version,
             session,
             lease_ms,
-        } if version == protocol
+        } if (protocol..=max_version).contains(&version)
             && lease_ms == LEASE.as_millis() as u64
             && crate::config::valid_id(&session) =>
         {
-            session
+            (session, version)
         }
         Message::Rejected {
             reason: Rejection::AlreadyOnline,
@@ -203,6 +213,9 @@ async fn session(context: SessionContext<'_>, mut executor: Option<Executor>) ->
                 session: session.clone(),
                 seq,
                 results: std::mem::take(&mut results),
+                transfer: transfer
+                    .filter(|_| negotiated == super::wire::TRANSFER_POLL)
+                    .map(|m| m.sample()),
             }
         } else {
             Message::Heartbeat {

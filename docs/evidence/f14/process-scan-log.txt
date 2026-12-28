@@ -1,0 +1,11 @@
+Running as unit: run-p1119-i1407.service
+TLS object store ready
+5 Docker network hosts ready
+SCAN_PYTHON_PROCESSES 0
+SCAN_DEPENDENCY_FAILURES 0
+SCAN_NODES ['coordinator', 'worker-a', 'worker-b', 'worker-c', 'worker-d']
+          Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+               Service runtime: 30.708s
+             CPU time consumed: 4.845s
+                   Memory peak: 720.1M (swap: 0B)

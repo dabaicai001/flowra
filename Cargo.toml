@@ -1,6 +1,8 @@
 [workspace]
 members = [
     "crates/flowra",
+    "crates/flowra-stream",
+    "crates/flowra-stream-io",
     "crates/flowra-native-runtime",
     "crates/flowra-native-sdk",
     "crates/flowra-plugin-sdk",

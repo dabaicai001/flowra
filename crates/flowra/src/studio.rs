@@ -828,6 +828,22 @@ fn serve_api(
                 &rid,
             )
         }
+        ("POST", ["api", "v1", "plans", action @ ("validate" | "publish")]) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            input_response(
+                &client,
+                &format!("plans.{action}"),
+                request_id.as_deref(),
+                Value::Object(body),
+                &rid,
+            )
+        }
         ("POST", ["api", "v1", "jobs", "validate" | "placement-preview"]) => {
             let mut body = match parse_object_body(request) {
                 Ok(body) => body,

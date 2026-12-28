@@ -1175,6 +1175,7 @@ fn unavailable_reason(
         | "checkpoints.prepare"
         | "checkpoints.resolve"
         | "checkpoints.recover"
+        | "checkpoints.migrate"
         | "checkpoints.ackOutput" => {
             if runtime.role != Role::Coordinator {
                 Some("coordinator_only")
@@ -1228,7 +1229,9 @@ fn checkpoint_failure(error: EngineError) -> ApiError {
         | "snapshot_conflict"
         | "prepare_conflict"
         | "snapshot_not_uploaded"
-        | "handle_not_committable" => "conflict",
+        | "handle_not_committable"
+        | "migration_blocked"
+        | "savepoint_mismatch" => "conflict",
         "run_not_found"
         | "checkpoint_not_found"
         | "handle_not_found"
@@ -3644,6 +3647,25 @@ fn execute_mutation(
                 .map_err(checkpoint_failure)?;
             Ok((value, None))
         }
+        "checkpoints.migrate" => {
+            let params: CheckpointMigrateInput = parse_checkpoint_input(input)?;
+            let from = compiled_plan_record(
+                store,
+                &params.migration.from_plan_id,
+                "/migration/fromPlanId",
+            )?;
+            let to =
+                compiled_plan_record(store, &params.migration.to_plan_id, "/migration/toPlanId")?;
+            params
+                .migration
+                .check(&from, &to)
+                .map_err(checkpoint_failure)?;
+            let connector = checkpoint_connector_mut(store)?;
+            let value = connector
+                .migrate(&params.run_id, &params.migration, &from, &to, unix_ms())
+                .map_err(checkpoint_failure)?;
+            Ok((value, None))
+        }
         "checkpoints.ackOutput" => {
             let params: CheckpointAckInput = parse_checkpoint_input(input)?;
             let connector = checkpoint_connector_mut(store)?;
@@ -3740,6 +3762,13 @@ struct CheckpointRecoverInput {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckpointMigrateInput {
+    run_id: String,
+    migration: crate::plan::checkpoint::Migration,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CheckpointAckInput {
     run_id: String,
     generation: u64,
@@ -3757,6 +3786,37 @@ fn checkpoint_connector_mut(
     store
         .checkpoints_mut()
         .ok_or_else(|| ApiError::unavailable("checkpoints_unavailable").retryable(false))
+}
+
+/// Rebuild the immutable compiled plan from a published task version. The
+/// stored record adds presentation fields (planId, version, publication
+/// metadata) around the exact `CompiledPlan` document.
+fn compiled_plan_record(
+    store: &Store,
+    plan_id: &str,
+    pointer: &str,
+) -> Result<CompiledPlan, ApiError> {
+    let mut record = store
+        .plan(plan_id)
+        .map_err(|_| ApiError::failed("management_store_error"))?
+        .ok_or_else(|| ApiError::failed("plan_not_found").path(pointer))?;
+    // Never trust aliases: a non-canonical or foreign planId must not resolve
+    // to a record that names a different immutable version.
+    if record["planId"].as_str() != Some(plan_id) {
+        return Err(ApiError::failed("invalid_plan_record").path(pointer));
+    }
+    if let Some(object) = record.as_object_mut() {
+        for key in [
+            "planId",
+            "version",
+            "publishedAtMs",
+            "publishedBy",
+            "created",
+        ] {
+            object.remove(key);
+        }
+    }
+    serde_json::from_value(record).map_err(|_| ApiError::failed("invalid_plan_record"))
 }
 
 fn checkpoint_open(

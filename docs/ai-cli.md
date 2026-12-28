@@ -6,7 +6,7 @@
 
 [P11b](p12b.md) 启用共享审计策略时，`process.observe` 的 Prometheus 输出增加 `flowra_audit_` 指标。归档沿用 `events list` 和事件详情原权限与游标。预留失败阻止操作，容量用尽返回 `audit_capacity_exhausted`，查目标准入前先核对事件和原请求结果。
 
-[P11](p11.md) 新增 viewer 可用的 `flowra invoke process.observe`。输入 `{"syncIds":["orders.t0"]}`，节点采集可传 `{}`。输出 `live`、`ready`、`nodeId`、`sampledAtMs`、`prometheus` 和 `traces`。按 `nodeId`、`syncId`、`revision`、`runId`、`jobId` 和 `checkpointId` 回查，不缓存确认令牌。采样写审计，不留操作结果副本。同步详情 `progress.lag` 增加源时间、确认耗时、位点差和时钟异常。当前清单覆盖 15 类资源、35 个操作、69 个可读项与 47 条动作映射。
+[P11](p11.md) 新增 viewer 可用的 `flowra invoke process.observe`。输入 `{"syncIds":["orders.t0"]}`，节点采集可传 `{}`。输出 `live`、`ready`、`nodeId`、`sampledAtMs`、`prometheus` 和 `traces`。按 `nodeId`、`syncId`、`revision`、`runId`、`jobId` 和 `checkpointId` 回查，不缓存确认令牌。采样写审计，不留操作结果副本。同步详情 `progress.lag` 增加源时间、确认耗时、位点差和时钟异常。当前清单覆盖 15 类资源、36 个操作、69 个可读项与 48 条动作映射。
 
 [P10](p10.md) 通过 `resources get sync ID` 读取 `lifecycle`、`members[].lifecycle`、`retirement`、`scopeDigest`。`resources get snapshot DIGEST` 返回共享快照引用计数和 `capacity`。排空后向 `syncs.stop`、`syncs.delete` 或 `syncs.takeover` 传 `syncId` 与最新 `scopeDigest`，先 `--dry-run` 核对 `affected`，再以同一输入 `--confirm TOKEN`。响应丢失时按原请求 ID 重试，修订冲突须重新预览。接管保留原写者身份，另行调用 `syncs.resume` 恢复。见[自动化核对](../scripts/test_p10_cluster.py)。
 
@@ -126,7 +126,7 @@ flowra invoke plans.shards --json <<< '{"keys":[{"order_id":1},{"order_id":10}],
 
 ### F09 检查点、共享快照与恢复
 
-`capabilities` 新增 `checkpointDefaults`（`format="flowra-checkpoint@1"`、`stateEncoding="flowra-state@1"`、共享目录内的 `checkpoints.sqlite`/`snapshots` 与参与者、快照、位点、输出句柄、清单上限）。新增资源 `checkpointRun`（列表/`get <runId>`）、`checkpoint`（列表可按 `runId` 与派生 `state` 过滤，`get <runId>@<checkpointId>`）和 `snapshot`（列表摘要、`get <digest>` 返回经 SHA-256 校验的完整状态）。新增管理员操作 `checkpoints.open/start/snapshot/prepare/resolve/recover/ackOutput`，全部要求在 Coordinator、不支持 `--dry-run` 且需要 `requestId`；Worker 返回 `coordinator_only`，viewer 只读资源、写操作被拒。
+`capabilities` 新增 `checkpointDefaults`（`format="flowra-checkpoint@1"`、`stateEncoding="flowra-state@1"`、共享目录内的 `checkpoints.sqlite`/`snapshots` 与参与者、快照、位点、输出句柄、清单上限）。新增资源 `checkpointRun`（列表/`get <runId>`）、`checkpoint`（列表可按 `runId` 与派生 `state` 过滤，`get <runId>@<checkpointId>`）和 `snapshot`（列表摘要、`get <digest>` 返回经 SHA-256 校验的完整状态）。新增管理员操作 `checkpoints.open/start/snapshot/prepare/resolve/recover/migrate/ackOutput`，全部要求在 Coordinator、不支持 `--dry-run` 且需要 `requestId`；Worker 返回 `coordinator_only`，viewer 只读资源、写操作被拒。
 
 ```sh
 flowra invoke checkpoints.open --request-id open-1 --json <<< '{"runId":"orders-run","planId":"orders-summary@1","participants":[{"id":"src","kind":"source"},{"id":"agg","kind":"operator"},{"id":"out","kind":"sink"}]}'
@@ -142,7 +142,7 @@ flowra resources get checkpoint orders-run@1 --json
 flowra resources get snapshot <digest> --json
 ```
 
-- `checkpoints.open` 只接受已发布 `planId`，固定计划的 `digest`、`stateIdentity`、`stateEncoding`、`sharding` 与参与者；相同内容重复打开 `created=false`，不同内容 `run_conflict`。`checkpoints.start` 在当前代次创建下一个 `checkpointId`；未决检查点存在返回 `checkpoint_in_progress`，`commit_pending` 句柄未确认返回 `outputs_pending`。`checkpoints.snapshot` 仅 operator 可上传严格 `flowra-state@1` 文档（≤256 KiB），内容寻址共享、相同内容重试幂等、不同内容 `snapshot_conflict`；`checkpoints.prepare` 按参与者类型只接受 `position`、`snapshotDigest` 或 `outputHandle` 之一，重复相同内容 `alreadyPrepared=true`，不同内容 `prepare_conflict`。`checkpoints.resolve` 在全部准备且快照经长度/SHA-256 校验后原子写入 `commit` 决议、清单与 `commit_pending` 句柄，重复调用 `created=false`。`checkpoints.ackOutput` 仅接受已有提交决议的句柄，幂等返回 `alreadyAcknowledged`。`checkpoints.recover` 在事务中递增代次，未提交检查点回滚到最后已提交位点/快照并中止其句柄（`action=rollback`），已有提交决议时返回 `action=commit_pending` 与 `pendingOutputs`，不回滚。旧代次对五条写路径（start/snapshot/prepare/resolve/ackOutput）一律 `stale_generation`（`kind=conflict`、`retryable=false`）；完整字段、错误码与边界见 [F09](f09.md)。多输入屏障对齐器是 Rust 库能力 `flowra::plan::barrier`，未接入 Worker 流任务执行。
+- `checkpoints.open` 只接受已发布 `planId`，固定计划的 `digest`、`stateIdentity`、`stateEncoding`、`sharding` 与参与者；相同内容重复打开 `created=false`，不同内容 `run_conflict`。`checkpoints.start` 在当前代次创建下一个 `checkpointId`；未决检查点存在返回 `checkpoint_in_progress`，`commit_pending` 句柄未确认返回 `outputs_pending`。`checkpoints.snapshot` 仅 operator 可上传严格 `flowra-state@1` 文档（≤256 KiB），内容寻址共享、相同内容重试幂等、不同内容 `snapshot_conflict`；`checkpoints.prepare` 按参与者类型只接受 `position`、`snapshotDigest` 或 `outputHandle` 之一，重复相同内容 `alreadyPrepared=true`，不同内容 `prepare_conflict`。`checkpoints.resolve` 在全部准备且快照经长度/SHA-256 校验后原子写入 `commit` 决议、清单与 `commit_pending` 句柄，重复调用 `created=false`。`checkpoints.ackOutput` 仅接受已有提交决议的句柄，幂等返回 `alreadyAcknowledged`。`checkpoints.recover` 在事务中递增代次，未提交检查点回滚到最后已提交位点/快照并中止其句柄（`action=rollback`），已有提交决议时返回 `action=commit_pending` 与 `pendingOutputs`，不回滚。`checkpoints.migrate` 在共享存储中把已静默运行的计划指针迁到兼容的新版本（`incompatible_savepoint`/`migration_blocked`/`savepoint_mismatch` 时保持原指针与代次）。旧代次对五条写路径（start/snapshot/prepare/resolve/ackOutput）一律 `stale_generation`（`kind=conflict`、`retryable=false`）；完整字段、错误码与边界见 [F09](f09.md)。多输入屏障对齐器是 Rust 库能力 `flowra::plan::barrier`，未接入 Worker 流任务执行。
 
 ### F13 同步向导、进度、延迟、暂停恢复、校准与诊断
 

@@ -1,0 +1,129 @@
+{
+  "capturedAt": "2026-12-28T18:36:56+08:00",
+  "nodes": {
+    "coordinator": {
+      "pid": 4237,
+      "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-coordinator",
+      "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-coordinator --config /root/flowra-io-test/flowra-p05-fjl7yddg/coordinator.json"
+    },
+    "worker-a": {
+      "pid": 4269,
+      "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-worker",
+      "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-worker --config /root/flowra-io-test/flowra-p05-fjl7yddg/worker-a.json"
+    },
+    "worker-b": {
+      "pid": 4293,
+      "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-worker",
+      "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-worker --config /root/flowra-io-test/flowra-p05-fjl7yddg/worker-b.json"
+    },
+    "worker-c": {
+      "pid": 4318,
+      "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-worker",
+      "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-worker --config /root/flowra-io-test/flowra-p05-fjl7yddg/worker-c.json"
+    },
+    "worker-d": {
+      "pid": 4342,
+      "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-worker",
+      "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-worker --config /root/flowra-io-test/flowra-p05-fjl7yddg/worker-d.json"
+    },
+    "descendants": [
+      {
+        "pid": 4237,
+        "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-coordinator",
+        "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-coordinator --config /root/flowra-io-test/flowra-p05-fjl7yddg/coordinator.json"
+      },
+      {
+        "pid": 4269,
+        "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-worker",
+        "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-worker --config /root/flowra-io-test/flowra-p05-fjl7yddg/worker-a.json"
+      },
+      {
+        "pid": 4293,
+        "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-worker",
+        "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-worker --config /root/flowra-io-test/flowra-p05-fjl7yddg/worker-b.json"
+      },
+      {
+        "pid": 4318,
+        "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-worker",
+        "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-worker --config /root/flowra-io-test/flowra-p05-fjl7yddg/worker-c.json"
+      },
+      {
+        "pid": 4342,
+        "exe": "/root/flowra-f14-5a1e1eb/bin/flowra-worker",
+        "cmdline": "/root/flowra-f14-5a1e1eb/bin/flowra-worker --config /root/flowra-io-test/flowra-p05-fjl7yddg/worker-d.json"
+      }
+    ]
+  },
+  "pythonProcesses": [],
+  "dependencyFailures": [],
+  "binaries": {
+    "flowra": {
+      "ldd": [
+        "linux-vdso.so.1 (0x00007c24a1caf000)",
+        "libgcc_s.so.1 => /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007c24a1c73000)",
+        "libc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x00007c24a1200000)",
+        "/lib64/ld-linux-x86-64.so.2 (0x00007c24a1cb1000)"
+      ],
+      "suspicious": []
+    },
+    "flowra-coordinator": {
+      "ldd": [
+        "linux-vdso.so.1 (0x000075f185cc8000)",
+        "libgcc_s.so.1 => /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 (0x000075f185c8c000)",
+        "libm.so.6 => /usr/lib/x86_64-linux-gnu/libm.so.6 (0x000075f1844da000)",
+        "libc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x000075f184200000)",
+        "/lib64/ld-linux-x86-64.so.2 (0x000075f185cca000)"
+      ],
+      "suspicious": []
+    },
+    "flowra-mysql-sink": {
+      "ldd": [
+        "linux-vdso.so.1 (0x000078dcfd4d1000)",
+        "libgcc_s.so.1 => /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 (0x000078dcfd495000)",
+        "libm.so.6 => /usr/lib/x86_64-linux-gnu/libm.so.6 (0x000078dcfc4da000)",
+        "libc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x000078dcfc200000)",
+        "/lib64/ld-linux-x86-64.so.2 (0x000078dcfd4d3000)"
+      ],
+      "suspicious": []
+    },
+    "flowra-mysql-source": {
+      "ldd": [
+        "linux-vdso.so.1 (0x0000705039960000)",
+        "libgcc_s.so.1 => /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007050389d2000)",
+        "libm.so.6 => /usr/lib/x86_64-linux-gnu/libm.so.6 (0x00007050388ac000)",
+        "libc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x0000705038600000)",
+        "/lib64/ld-linux-x86-64.so.2 (0x0000705039962000)"
+      ],
+      "suspicious": []
+    },
+    "flowra-mysql-source-cli": {
+      "ldd": [
+        "linux-vdso.so.1 (0x0000716439520000)",
+        "libgcc_s.so.1 => /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007164394e4000)",
+        "libm.so.6 => /usr/lib/x86_64-linux-gnu/libm.so.6 (0x00007164384da000)",
+        "libc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x0000716438200000)",
+        "/lib64/ld-linux-x86-64.so.2 (0x0000716439522000)"
+      ],
+      "suspicious": []
+    },
+    "flowra-studio": {
+      "ldd": [
+        "linux-vdso.so.1 (0x000074f96e3bd000)",
+        "libgcc_s.so.1 => /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 (0x000074f96e381000)",
+        "libc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x000074f96d800000)",
+        "/lib64/ld-linux-x86-64.so.2 (0x000074f96e3bf000)"
+      ],
+      "suspicious": []
+    },
+    "flowra-worker": {
+      "ldd": [
+        "linux-vdso.so.1 (0x00007a0c2ca89000)",
+        "libgcc_s.so.1 => /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007a0c2ca4d000)",
+        "libm.so.6 => /usr/lib/x86_64-linux-gnu/libm.so.6 (0x00007a0c2b2da000)",
+        "libc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x00007a0c2b000000)",
+        "/lib64/ld-linux-x86-64.so.2 (0x00007a0c2ca8b000)"
+      ],
+      "suspicious": []
+    }
+  }
+}

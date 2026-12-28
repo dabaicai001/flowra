@@ -1202,7 +1202,12 @@ impl SharedCheckpoint {
         Ok((manifest, manifest_digest.clone()))
     }
 
-    pub(super) fn recover(&self, run_id: &str, now_ms: u64) -> Result<Value, EngineError> {
+    pub(super) fn recover(
+        &self,
+        run_id: &str,
+        now_ms: u64,
+        migration: Option<(&Migration, &str, &str)>,
+    ) -> Result<Value, EngineError> {
         if !valid_id(run_id) {
             return Err(invalid_id("invalid_run_id", "runId"));
         }
@@ -1212,6 +1217,23 @@ impl SharedCheckpoint {
                 format!("checkpoint run '{run_id}' does not exist"),
             )
         })?;
+        if let Some((m, from_digest, identity)) = migration {
+            ensure_generation(&state.run, m.generation)?;
+            let (_, preparing, pending) = self.run_state_info(&state);
+            if state.sync_managed
+                || preparing.is_some()
+                || pending > 0
+                || state.run.last_committed_checkpoint.is_none()
+                || state.run.plan_id != m.from_plan_id
+                || state.run.plan_digest != from_digest
+                || state.run.state_identity != identity
+            {
+                return Err(error(
+                    "migration_blocked",
+                    "requires current plan and a quiescent, acknowledged generic checkpoint",
+                ));
+            }
+        }
         let previous_generation = state.run.current_generation;
         let new_generation = previous_generation
             .checked_add(1)
@@ -1253,11 +1275,27 @@ impl SharedCheckpoint {
             .map(handle_row_value)
             .collect();
         let restore_target = state.run.last_committed_checkpoint;
-        self.save_state(run_id, Some(revision), &state)?;
+        // Legacy contract: ordinary recovery fences every older generation and
+        // aborts preparing checkpoints even when the restore objects turn out to
+        // be missing or corrupt. A migration instead validates everything
+        // before committing either the new generation or the new plan pointer.
+        if migration.is_none() {
+            self.save_state(run_id, Some(revision), &state)?;
+        }
         let restore = match restore_target {
             Some(checkpoint_id) => {
                 let (manifest, manifest_digest) =
                     Self::checkpoint_manifest_from_state(&state, run_id, checkpoint_id)?;
+                if let Some((m, _, _)) = migration
+                    && (manifest_digest != m.manifest_digest
+                        || manifest.task_id != state.run.task_id
+                        || manifest.state_identity != state.run.state_identity
+                        || manifest.state_encoding != state.run.state_encoding
+                        || manifest.plan_id != state.run.plan_id
+                        || manifest.plan_digest != state.run.plan_digest)
+                {
+                    return Err(error("savepoint_mismatch", "restore manifest changed"));
+                }
                 for snapshot in &manifest.snapshots {
                     let blob = self.get_blob_meta(&snapshot.digest)?.ok_or_else(|| {
                         error("snapshot_missing", "committed snapshot metadata is missing")
@@ -1294,6 +1332,13 @@ impl SharedCheckpoint {
                 "manifest": null,
             }),
         };
+        if let Some((m, _, _)) = migration {
+            state.run.plan_id.clone_from(&m.to_plan_id);
+            state.run.plan_digest.clone_from(&m.target_digest);
+            // All immutable objects were verified above; publish the new
+            // generation and plan pointer in one compare-and-swap write.
+            self.save_state(run_id, Some(revision), &state)?;
+        }
         let action = if !pending_outputs.is_empty() {
             "commit_pending"
         } else if aborted_checkpoint.is_some() {

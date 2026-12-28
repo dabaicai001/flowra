@@ -93,7 +93,14 @@ async fn handle(
     {
         return before(deadline, reject(&mut stream, Rejection::IdentityMismatch)).await;
     }
-    let version = resources.as_ref().map_or(VERSION, Resources::protocol);
+    let base = resources.as_ref().map_or(VERSION, Resources::protocol);
+    let version = if base == crate::dispatch::PLUGIN_PROTOCOL
+        && (min_version..=max_version).contains(&super::wire::TRANSFER_POLL)
+    {
+        super::wire::TRANSFER_POLL
+    } else {
+        base
+    };
     if resources.as_ref().is_some_and(|r| !r.valid()) {
         return before(deadline, reject(&mut stream, Rejection::InvalidMessage)).await;
     }
@@ -135,14 +142,18 @@ async fn handle(
     .await?;
     let mut previous = Vec::new();
     loop {
-        let (received, seq, results) = match before(expires, read(&mut stream)).await? {
-            Message::Heartbeat { session, seq } if version == VERSION => (session, seq, None),
+        let (received, seq, results, sample) = match before(expires, read(&mut stream)).await? {
+            Message::Heartbeat { session, seq } if version == VERSION => (session, seq, None, None),
             Message::Poll {
                 session,
                 seq,
                 results,
-            } if version != VERSION && matches_batch(&previous, &results) => {
-                (session, seq, Some(results))
+                transfer,
+            } if version != VERSION
+                && (version == super::wire::TRANSFER_POLL) == transfer.is_some()
+                && matches_batch(&previous, &results) =>
+            {
+                (session, seq, Some(results), transfer)
             }
             _ => return before(expires, reject(&mut stream, Rejection::InvalidMessage)).await,
         };
@@ -151,6 +162,12 @@ async fn handle(
             return before(expires, reject(&mut stream, Rejection::InvalidHeartbeat)).await;
         }
         expires = next;
+        if let Some(sample) = sample
+            && let Some(online) = lease.state.lock().unwrap().online.get_mut(&lease.id)
+            && online.session == session
+        {
+            online.execution = Some(serde_json::json!({"transfer":sample}));
+        }
         let reply = if let Some(results) = results {
             let scheduler = dispatch.as_ref().ok_or("dispatch_unavailable")?;
             let orders = before(

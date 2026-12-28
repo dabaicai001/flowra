@@ -1,0 +1,13 @@
+{
+  "fields": [
+    {"key":"key","label":"主键字段","component":"text","required":true,"default":"id"},
+    {"key":"group","label":"分组字段","component":"text","required":true,"default":"region"},
+    {"key":"value","label":"求和字段（整数）","component":"text","required":true,"default":"amount"},
+    {"key":"time","label":"事件时间字段（UTC 毫秒）","component":"text","required":true,"default":"ts"},
+    {"key":"window","label":"窗口（changes / tumbling / sliding / session）","component":"text","required":true,"default":"changes"},
+    {"key":"size","label":"窗口大小或会话间隔（毫秒）","component":"number","default":60000},
+    {"key":"step","label":"滑动步长（毫秒）","component":"number","default":10000},
+    {"key":"lateness","label":"允许迟到（毫秒）","component":"number","default":0},
+    {"key":"partitions","label":"输入分区数","component":"number","default":1}
+  ]
+}

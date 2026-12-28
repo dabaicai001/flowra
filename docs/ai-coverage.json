@@ -948,7 +948,7 @@
         "createdAtMs",
         "updatedAtMs"
       ],
-      "test": "control::checkpoint::checkpoint_catalog_and_plan_pinning_are_discoverable_and_permissioned"
+      "test": "control::checkpoint::savepoint_migration_switches_published_plan_and_fences_old_generation (FLOWRA_F20_SHARED gated) and control::checkpoint::savepoint_migration_local_process_checks_plan_compatibility_and_requires_shared_store"
     },
     {
       "id": "checkpoint.run-detail",
@@ -1700,6 +1700,18 @@
       "mutating": true,
       "confirmation": false,
       "test": "control::checkpoint::killed_process_after_decision_completes_pending_outputs_and_rejects_stale_writes"
+    },
+    {
+      "id": "checkpoints.migrate",
+      "tasks": [
+        "F09"
+      ],
+      "surface": "flowra invoke checkpoints.migrate --request-id ...",
+      "operation": "checkpoints.migrate",
+      "resourceType": "checkpointRun",
+      "mutating": true,
+      "confirmation": false,
+      "test": "control::checkpoint::checkpoint_catalog_and_plan_pinning_are_discoverable_and_permissioned"
     },
     {
       "id": "checkpoints.ackOutput",

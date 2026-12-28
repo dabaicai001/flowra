@@ -1,0 +1,40 @@
+{
+ "ok": true,
+ "checks": [
+  "snapshot boundary: valid feed with three SNAPSHOT rows",
+  "discover",
+  "initial snapshot is read in sequence",
+  "snapshot rows carry op/before/after",
+  "snapshot next offset",
+  "incremental changes continue after snapshot",
+  "insert/update/delete images are ordered and complete",
+  "incremental next offset",
+  "at-least-once replay is deterministic at the same offset",
+  "snapshot stages one bounded batch",
+  "staged batch binds digest to body",
+  "snapshot replay is idempotent",
+  "snapshot at head is idle",
+  "database outage is reported as a connection error",
+  "database restarts",
+  "adapter reconnects at the same offset",
+  "no gap or duplicate after reconnect",
+  "TRUNCATE is rejected with rebase required",
+  "rejected TRUNCATE changed neither feed nor rows",
+  "schema change blocks reads",
+  "schema change blocks snapshot staging",
+  "rebase records a new floor and snapshot boundary",
+  "feed is valid again after rebase",
+  "reader below the new floor gets offset_gap",
+  "repaired snapshot starts at the new floor",
+  "changes continue after the repaired snapshot",
+  "changes below the floor remain as audit evidence",
+  "repaired snapshot stages a new bounded batch",
+  "wrong CA is rejected",
+  "production rejects loopback hosts"
+ ],
+ "durationSeconds": 12.2,
+ "services": {
+  "postgres": "172.23.0.10",
+  "network": "flowra-f16-fda45576"
+ }
+}

@@ -10,6 +10,8 @@
 
 [P06d](p06d.md) 增加原生调用前的代次核验。Worker 只读复用 F09 待确认输出校验，只有 Coordinator 可以写入确认。失租中断后保留原提交决议和批次，恢复时读取目标账本。[P06e](p06e.md) 进一步把 (generation, attempt) 栅栏放进目标 MySQL 的 `apply`/`rebase` 事务：较新令牌 claim 后旧令牌不能写入，目标账本与栅栏同库持久。检查与目标 claim 之间仍需依赖 Worker 终止/租约与目标幂等账本协调，跨主机故障、DDL 中断与长稳未完成前不能据此声明生产精确一次。[P06f](p06f.md) 增加源快照中 Coordinator 强杀、源 DDL 后校准恢复、快照/增量持续同步与 10 分钟故障注入证据；≥72 小时全产品长稳按用户决定移交 F24，不在 P06 声称完成。
 
+> **F14–F20 开发进展（2026-12-28，开发中、尚未验收、无发布授权）：** 本分支增加受限 SQL 计划前端、参考实现 `flowra-stream` 与插件 `org.flowra.stream.sum@0.1.0`，用于在单次有界预览中验证按键撤回、事件时间、水位线、空闲分区与迟到语义。它没有接入 Worker 流任务调度、共享快照或持久状态；F14–F20 未验收，F24 的 72 小时综合长稳未执行，下文的检查点、提交与端到端保证仍以上文已记录的实现范围为准，不因该预览实现而扩大。
+
 [架构](architecture.md) · [插件](plugins.md) · [路线图](roadmap.md)
 
 > **P00 生产就绪转向（2026-12-23）与 P06a–P06c 本地进展（2026-12-25）：** 本页 F08–F13 交付的屏障、共享目录快照、提交决议与受信进程 MySQL 连接器只是本地开发范围的能力；[P06a](p06.md) 已把单输入、单表 Rust 源/目标同步接入共享提交决议、目标确认与失败重试（仅本地开发范围验收，不代表生产就绪），[P06b](p06b.md) 把插件单次调用时限改为随任务固定的 `timeoutMs` 并验证超时后保留待确认决议、按原批次重试，[P06c](p06c.md) 让 Studio 五步向导可配对原生 Rust 插件并展示检查点与待确认输出，验证了浏览器内按原决议重试、待确认期间隐藏并拒绝校准；但多输入/算子状态恢复、跨批常驻会话、Worker 流任务中的屏障与代次隔离、F13 历史路径以及生产端到端保证尚未接入，F13 的“精确一次”声明仍只覆盖其本地单表批次。F14 已暂停，生产路径的 Rust 连接器与完整检查点端到端接入（P04–P07）、共享持久存储（P02）、生命周期回收（P10）和故障/长稳验收（P12）见 [P00 审查报告](p00.md)。生产路径不得依赖 Python、本地 SQLite/目录或单 Worker 捷径。
@@ -36,6 +38,24 @@
 事件时间按源端指定列和时区提取，处理时间来自执行节点。多输入算子取活跃分区水位线最小值，空闲分区重新加入不能让水位线倒退。滚动、滑动、会话窗口明确允许迟到时间及过期数据的去向。已关闭窗口收到 CDC 更正时，按配置重算或进入待校准列表，禁止无提示忽略。
 
 定时器随状态保存。有限输入全部结束后推进最终水位线、触发剩余窗口、完成最终提交。全量阶段结束并切入日志订阅时，整个 CDC 输入仍然开放。
+
+<a id="f14-f20-stream-sum"></a>
+
+## F14–F20 开发实现：事件时间、水位与 `stream.sum`（尚未验收）
+
+以下为 `flowra-stream`（[crates/flowra-stream/src/lib.rs](../crates/flowra-stream/src/lib.rs)）与插件 `org.flowra.stream.sum@0.1.0` 当前实际支持的范围，只用于单次有界预览，不代表上文的完整设计已经实现，也未验收。该插件由 [scripts/build-stream.mjs](../scripts/build-stream.mjs) 打包到 `target/packages/stream-sum`（可用 `CARGO_TARGET_DIR` 改变根目录）后按普通 `transform` 安装；未声明 `permissions`。库内提供 `Engine::snapshot`/`restore`（`flowra.stream@1` 状态字节、SHA-256 摘要与 16 MiB 上限）原语，但插件入口只执行一次 `transform`，未接入检查点、恢复或跨批常驻，不能据此声称状态持久化或生产可用。
+
+**输入契约。** 经宿主表单补齐默认值后，`config` 必须有 `key`、`group`、`value`、`time`、`window`、`size`、`step`、`lateness`、`partitions` 九个字段，未知字段返回 `invalid_config`。`window` 取 `changes`、`tumbling`、`sliding` 或 `session`；`partitions` 为 1–64，`size`/`step` 为 1–86,400,000 ms，`lateness` 为 0–86,400,000 ms；滑动窗口要求 `step ≤ size ≤ 16×step`；`key`/`group`/`value`/`time` 是 1–64 字节字段名，`group` 不得为 `sum`、`windowStart` 或 `windowEnd`。输入 `records` 的每项是 `{partition?, op?, before?, after?, ts?}`：`op` 缺省为 `change`，可为 `change`、`watermark`、`idle`、`end`；省略 `partition` 仅在 `partitions=1` 时有效。`change` 只带 `before`/`after` 镜像（缺失或 `null` 表示不存在），`watermark` 只带整数毫秒 `ts`，其余操作不接受额外字段；未知字段、非法操作或类型返回带 `/input/records/{index}` 的错误。镜像中的键与分组字段须为整数或 1–128 字节的非空字符串，`value` 字段须为整数，窗口模式的时间字段须为整数毫秒（`changes` 不读取时间字段）。
+
+**变更与撤回。** 每个键保存最后一次 `after` 镜像：`before` 必须与已保存镜像完全一致（否则 `before_mismatch`），`after` 的键已存在则 `duplicate_key`，两者都不存在则 `missing_image`。改键或改分组可由 `before` 引用旧键、`after` 引用新键，在同一条 `change` 中表达；实现按先删旧键再插新键处理。`changes` 模式在每个受影响分组的累计和变化时输出 `{before, after}`，其中值形如 `{<group>: 分组值, sum: 累计和}`，前后可为 `null`；零值、负值以及撤回至空（`after` 为 `null`）都保留。累计使用 `i128`，输出时须能装入 `i64`，否则 `numeric_overflow`。`changes` 模式不读取时间字段，也不因水位线关闭窗口。
+
+**水位线、空闲与结束。** 每个分区独立维护水位上限 `high`、空闲标志与结束标志。`watermark` 要求该分区的 `high` 不倒退（否则 `watermark_regression`）；任意非 `end` 事件到达都会清除该分区的空闲标志。全局水位线是全部活跃分区（非 `idle`、非 `end`）已上报 `high` 的最小值；存在活跃分区但其中有尚未上报 `high` 的分区时，水位线保持未定义。`idle` 不携带水位，但会让该分区退出最小值计算，因此可能推动全局水位线前进；它再次收到任意事件时恢复参与，旧 `high` 仍保留，所以不会让水位线倒退。所有分区都 `end` 后，最终水位线关闭全部剩余窗口；已 `end` 的分区再收到任何事件（包括重复 `end`）返回 `partition_ended`。
+
+**窗口与迟到。** 滚动窗口按 `floor(ts/size)×size` 对齐（epoch 毫秒，负数向下取整）；滑动窗口覆盖包含该事件的每个长度 `size`、步长 `step` 的窗口；会话窗口把同一分组内间隔小于 `size` 的事件连成会话，删除桥接键会按剩余镜像重建，可能拆分会话。水位线推进时关闭 `windowEnd + lateness ≤ 水位线` 的窗口，窗口模式输出 `{<group>: 分组值, sum, windowStart, windowEnd}`（会话窗口的起止为最早事件时间与最晚事件时间加 `size`），按 `(windowEnd, windowStart, group)` 排序；`lateness` 按窗口结束时间计算。窗口模式下的 `change` 只要 `before` 或 `after` 任一镜像落在已关闭窗口，就整条不应用，并输出 `{op:"late", watermark, change}`；不会只应用一半，也不重算已关闭窗口或进入待校准列表。这是当前实现与上述目标的明确差距。
+
+**单次预览、边界与结束。** 插件在输入记录处理完后，会为所有未 `end` 的分区自动追加 `end` 并应用，从而推进最终水位线并关闭剩余窗口；因此一次预览无需显式发送 `end`。每次调用最多接受 1024 条输入事件、输出 1024 条（包括结束时的关闭结果），活跃键最多 4096 行，超限分别返回 `batch_limit`、`capacity_exceeded`；单次 `apply` 失败不保留部分状态。Studio 的 `jobs.preview` 路径另将 `transform` 输入限制为 100 条。宿主每次请求创建全新 WASM 实例，当前只在单次有界预览中运行：没有跨预览状态、常驻会话、检查点或恢复接线。
+
+**SQL 前端不是执行器。** `plans.validate`/`plans.publish` 的 `sql` 输入由 [crates/flowra/src/plan/sql.rs](../crates/flowra/src/plan/sql.rs) 降级为内置算子图：`SELECT g, SUM(v) FROM source GROUP BY g` 生成 `flowra.change-input`（省略 `sqlKey` 为 `append`，带 `sqlKey` 为按键 `retract`）→ `flowra.keyed-sum` → `flowra.changelog-sink`；追加 `, TUMBLE(ts, ms)` 时生成 `flowra.change-input`（`append`）→ `flowra.tumbling-window` → `flowra.append-sink`。SQL 仅编译逻辑计划，不连接数据库、不执行查询，也不经过 `stream.sum` 插件；当前只接受 ASCII 受限语法（可选末尾分号、关键字大小写不敏感），不支持 `WHERE`、连接、多列分组或别名，`sqlKey` 与窗口不能同用，`sql` 不能与 `nodes`/`edges`/`draftId` 混用。生成结果仍按 F08 规则校验、固定版本与摘要；发布不会启动运行。详见 [F08](f08.md) 与 [Studio 交互](studio.md#f14-f20-studio-canvas)。
 
 ## MySQL 首条链路
 

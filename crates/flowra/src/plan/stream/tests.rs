@@ -36,6 +36,47 @@ fn summary_plan() -> Value {
     })
 }
 
+#[test]
+fn sql_and_graph_have_identical_pins_and_changelog() {
+    let sql = json!({"taskId":"sales","sqlKey":"id","sql":"SELECT region,SUM(amount) FROM orders GROUP BY region;"});
+    let graph = json!({"taskId":"sales","nodes":[
+        {"id":"orders","operator":{"id":"flowra.change-input","version":1},"config":{"mode":"retract","key":["id"]}},
+        {"id":"aggregate","operator":{"id":"flowra.keyed-sum","version":1},"config":{"groupBy":["region"],"value":"amount"}},
+        {"id":"output","operator":{"id":"flowra.changelog-sink","version":1}}
+    ],"edges":[{"from":"orders","to":"aggregate"},{"from":"aggregate","to":"output"}]});
+    let left = compile(&sql).unwrap();
+    let right = compile(&graph).unwrap();
+    assert_eq!(left, right);
+    let mut a = ReferenceRunner::new(&left).unwrap();
+    let mut b = ReferenceRunner::new(&right).unwrap();
+    let old = json!({"id":1,"region":"a","amount":100});
+    let new = json!({"id":1,"region":"b","amount":80});
+    for record in [
+        json!({"after":old}),
+        json!({"before":old,"after":new}),
+        json!({"before":new}),
+    ] {
+        a.feed("orders", std::slice::from_ref(&record)).unwrap();
+        b.feed("orders", &[record]).unwrap();
+        assert_eq!(a.outputs(), b.outputs());
+        assert_eq!(a.state_digest(), b.state_digest());
+    }
+    assert_eq!(a.outputs()["output"].len(), 4);
+    let window = json!({"taskId":"sales","sql":"select region,sum(amount) from orders group by region,tumble(ts,10)"});
+    assert!(compile(&window).is_ok());
+    for bad in [
+        "SELECT * FROM x",
+        "SELECT g,SUM(v) FROM t GROUP BY g; DELETE FROM t",
+        "SELECT g,SUM(v) FROM t GROUP BY other",
+        "SELECT g,SUM(v) FROM t GROUP BY g,TUMBLE(ts,0)",
+    ] {
+        assert!(compile(&json!({"taskId":"s","sql":bad})).is_err());
+    }
+    let mut both = sql;
+    both["nodes"] = json!([]);
+    assert_eq!(compile(&both).unwrap_err().path, "/sql");
+}
+
 fn window_plan() -> Value {
     json!({
         "taskId": "orders-window",

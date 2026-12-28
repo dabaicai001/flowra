@@ -595,6 +595,7 @@ function renderBuilder() {
           h("a", { href: routeHash("builder", { draftId: draft.id }) }, icon("article"),
             h("div", {}, h("h3", { text: draft.name }), h("span", { class: "small muted", text: formatTime(draft.updatedAtMs) }))))));
     }
+    if (canWrite()) start.append(renderSqlEditor());
     start.append(catalog);
     viewEl.append(start);
   } else {
@@ -751,6 +752,47 @@ async function saveDraft() {
   }
 }
 
+function renderSqlEditor() {
+  const task = h("input", { class: "input", "aria-label": "SQL 任务 ID", value: "orders_by_region", maxlength: 64 });
+  const key = h("input", { class: "input", "aria-label": "撤回流主键", placeholder: "留空为追加流", maxlength: 64 });
+  const sql = h("textarea", { class: "input mono", "aria-label": "聚合 SQL", rows: 3, maxlength: 4096, spellcheck: "false" });
+  sql.value = "SELECT region, SUM(amount)\nFROM orders\nGROUP BY region";
+  const result = h("div", { role: "status", "data-testid": "plan-result" });
+  const check = h("button", { class: "btn", text: "校验 SQL", onClick: () => submit("validate") });
+  const publish = h("button", { class: "btn primary", text: "发布计划版本", disabled: true, onClick: () => submit("publish") });
+  let requestId;
+  for (const field of [task, key, sql]) field.oninput = () => {
+    publish.disabled = true;
+    result.replaceChildren();
+  };
+  async function submit(action) {
+    for (const el of [task, key, sql, check, publish]) el.disabled = true;
+    try {
+      const body = { taskId: task.value.trim(), sql: sql.value };
+      if (key.value.trim()) body.sqlKey = key.value.trim();
+      if (action === "publish") body.requestId = requestId;
+      const { result: plan } = await apiRequest("POST", "/api/v1/plans/" + action, body);
+      result.replaceChildren(h("strong", { text: plan.planId ? "已发布 " + plan.planId : "校验通过" }),
+        h("p", { class: "mono", text: plan.nodes.map(n => n.id + " · " + n.operator.id).join("  /  ") }),
+        h("details", {}, h("summary", { text: "查看计划与摘要" }), h("pre", { text: JSON.stringify(plan, null, 2) })));
+      if (action === "validate") {
+        requestId = "studio-" + randomHex(12);
+        publish.disabled = false;
+      }
+    } catch (error) {
+      result.replaceChildren(h("p", { class: "notice error", text: [error.code, error.path, error.message].filter(Boolean).join(" · ") }));
+      publish.disabled = action !== "publish";
+    } finally {
+      for (const el of [task, key, sql, check]) el.disabled = false;
+    }
+  }
+  return h("details", { class: "card card-pad" }, h("summary", { text: "用 SQL 创建聚合计划" }),
+    h("p", { class: "muted", text: "支持按单列分组求和。追加流可在 GROUP BY 后添加 , TUMBLE(ts, 60000)。发布仅保存版本，不启动任务。" }),
+    h("div", { class: "form-grid" }, h("label", { class: "field" }, "任务 ID", task),
+      h("label", { class: "field" }, "撤回流主键", key), h("label", { class: "field wide" }, "聚合 SQL", sql)),
+    h("div", { class: "actions-row" }, check, publish), result);
+}
+
 function renderNodeStrip() {
   if (!state.draft.nodes.length) {
     return null;
@@ -771,7 +813,103 @@ function renderNodeStrip() {
       "aria-pressed": String(selectedNode()?.id === node.id), onClick: () => selectNode(node.id),
     }, h("span", { class: dotClass }), `${state.draft.nodes.indexOf(node) + 1} · ${name}`));
   }
-  return strip;
+  return renderGraph(strip);
+}
+
+function renderGraph(strip) {
+  const { nodes, edges } = state.draft;
+  const selected = selectedNode();
+  const pos = new Map();
+  const clamp = n => Math.max(12, Math.min(4096, n));
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  const buttons = [...strip.children];
+  function draw() {
+    const points = [...pos.values()];
+    strip.style.width = Math.max(...points.map(p => p.x + 200)) + "px";
+    strip.style.height = Math.max(...points.map(p => p.y + 78)) + "px";
+    svg.replaceChildren();
+    for (const edge of edges) {
+      const a = pos.get(edge.from), b = pos.get(edge.to);
+      if (!a || !b) continue;
+      const line = document.createElementNS(svg.namespaceURI, "path");
+      const x = a.x + 172, y = a.y + 24, end = b.y + 24;
+      line.setAttribute("d", `M${x} ${y} C${x+44} ${y},${b.x-44} ${end},${b.x} ${end} m-7 -5 l7 5 -7 5`);
+      svg.append(line);
+    }
+  }
+  nodes.forEach((n, i) => {
+    const point = { x: clamp(n.position?.x ?? 20 + i * 220), y: clamp(n.position?.y ?? 28) };
+    const btn = buttons[i];
+    pos.set(n.id, point);
+    function move(x, y, edit = true) {
+      point.x = clamp(x);
+      point.y = clamp(y);
+      btn.style.left = point.x + "px";
+      btn.style.top = point.y + "px";
+      if (edit) {
+        n.position = { ...point };
+        draw();
+        markDirty();
+      }
+    }
+    move(point.x, point.y, false);
+    if (!canWrite()) return;
+    btn.title = "拖动或使用方向键移动";
+    btn.onkeydown = e => {
+      const delta = { ArrowLeft: [-12,0], ArrowRight: [12,0], ArrowUp: [0,-12], ArrowDown: [0,12] }[e.key];
+      if (delta) {
+        e.preventDefault();
+        move(point.x + delta[0], point.y + delta[1]);
+      }
+    };
+    btn.onpointerdown = e => {
+      if (e.button || !e.isPrimary) return;
+      const offsetX = point.x - e.clientX, offsetY = point.y - e.clientY;
+      btn.setPointerCapture(e.pointerId);
+      btn.onpointermove = event => {
+        if (event.pointerId === e.pointerId && Math.hypot(event.clientX-e.clientX,event.clientY-e.clientY) > 4)
+          move(event.clientX + offsetX, event.clientY + offsetY);
+      };
+      btn.onlostpointercapture = () => { btn.onpointermove = null; };
+    };
+  });
+  strip.prepend(svg);
+  draw();
+  const label = n => (nodes.indexOf(n) + 1) + " · " + (state.plugins.find(p => p.id === n.plugin.id && p.version === n.plugin.version)?.name || n.plugin.id);
+  const upstream = h("select", { class: "input", "aria-label": "选择上游", disabled: !canWrite() },
+    h("option", { value: "", text: "无上游" }));
+  const descendants = new Set([selected.id]);
+  for (let i = 0; i < nodes.length; i++) {
+    for (const edge of edges) if (descendants.has(edge.from)) descendants.add(edge.to);
+  }
+  const incoming = edges.filter(e => e.to === selected.id);
+  for (const n of nodes.filter(n => n !== selected)) {
+    const detail = state.pluginDetails.get(n.plugin.id + "@" + n.plugin.version);
+    upstream.append(h("option", { value: n.id, text: label(n), selected: incoming.some(e => e.from === n.id),
+      disabled: descendants.has(n.id) || detail?.type === "sink" }));
+  }
+  const kind = state.pluginDetails.get(selected.plugin.id + "@" + selected.plugin.version)?.type;
+  if (incoming.length > 1 || (kind === "source" && !incoming.length)) upstream.disabled = true;
+  upstream.onchange = () => {
+    state.draft.edges = edges.filter(e => e.to !== selected.id);
+    if (upstream.value) state.draft.edges.push({ from: upstream.value, to: selected.id });
+    markDirty();
+    render();
+  };
+  const upstreamResult = state.previews.get(upstream.value);
+  const records = upstreamResult?.job?.result?.records;
+  const copy = h("button", { class: "btn small", text: "使用上游预览", disabled: !canWrite() || kind !== "transform" ||
+    !Array.isArray(records) || records.length > 100 || upstreamResult?.stale || incoming.length !== 1,
+    onClick: () => {
+      state.samples.set(selected.id, { operation: "transform", text: JSON.stringify({ records }, null, 2) });
+      invalidateForEdit(selected.id);
+      render();
+    } });
+  return h("section", { class: "card graph", "aria-label": "任务画布" },
+    h("div", { class: "graph-scroll" }, strip),
+    h("div", { class: "graph-tools" }, h("label", { class: "row" }, "上游", upstream), copy,
+      h("span", { class: "small muted", text: incoming.length > 1 ? "多输入连线只读" : "单节点预览 · 方向键移动节点" })));
 }
 
 function selectNode(id) {
@@ -1829,6 +1967,7 @@ function renderNodes() {
         h("div", { class: "node-identity" }, h("span", { class: "node-avatar", "aria-hidden": "true" }, icon("dns", 24)), h("h3", { class: "mono", text: node.id })),
         h("span", { class: "badge ok" }, icon("check", 14), h("span", { text: "在线" }))),
       metrics,
+      node.execution?.transfer && transferDiagnostics(node.execution.transfer),
       h("dl", { class: "kv" },
         h("dt", { text: "资源池" }), h("dd", { text: resources.pool || "—" }),
         h("dt", { text: "标签" }), h("dd", { class: "chip-list" }, ...(Object.entries(labels).length ? Object.entries(labels).map(([key, value]) => h("span", { class: "badge", text: `${key}:${value}` })) : [h("span", { class: "muted", text: "无" })])),
@@ -1839,6 +1978,14 @@ function renderNodes() {
     ));
   }
   viewEl.appendChild(grid);
+}
+
+function transferDiagnostics(sample) {
+  const busy = sample.backpressure > 0;
+  return h("section", { class: busy ? "notice warn" : "notice", "aria-label": "直传诊断" },
+    h("div", {}, h("strong", { text: "直传背压累计 " + sample.backpressure + " 次" }),
+      h("div", { text: `在途 ${sample.inFlightBytes} B · 峰值 ${sample.peakInFlightBytes} B · 已发送 ${sample.remoteBytes} B · 失败 ${sample.failures} 次` }),
+      busy && h("span", { text: "刷新节点比较计数增量。若持续增长，检查接收端读取速度及网络。" })));
 }
 
 /* ------------------------------- Sync ------------------------------- */

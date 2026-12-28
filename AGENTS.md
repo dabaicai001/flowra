@@ -1,5 +1,7 @@
 # Flowra AI 协作规约
 
+2026-12-28 F14–F20 联合开发（[记录](docs/f14-f20.md)，分支 `codex/f14-f20-streaming`）：在 `5a1e1eb` 冻结候选上重跑 F14 的 P10 600 秒（600 次更新、差异 0、两次强杀接管 9.183/10.8 秒、配额耗尽差异 0）与 P07（4 Worker 扩展 3.14×、快照接管 8.257 秒、分区恢复 15.506 秒）通过；F14 仍待 R01–R26 与运行手册复核、冻结候选浏览器复验及独立用户验收。F15 事件时间聚合（15 项单测与浏览器内 WASM 预览通过）、F16 Kafka/Doris/PostgreSQL 适配（真实 TLS PostgreSQL 16、Kafka 3.9.1 mTLS、Doris 4.1.5 经 BE 前 TLS 终结代理，54 项适配器检查通过，脚本 `scripts/test_f16_stream_io.py`，证据 `docs/evidence/f16`；尚未接入 Coordinator/Worker 调度与签名策略，Doris OSS 4.1.5 BE 为 `-TLS` 构建需 TLS 终结代理）、F17 画布/SQL/直传诊断（浏览器 e2e 2 次通过）、F18 PostgreSQL 触发器 CDC SQL（未演练）、F19 受限 SQL 计划前端（等价性测试通过）、F20 保存点迁移（`checkpoints.migrate` 接入，单测与进程级目录/负例通过，管理 API 正例待补）均为开发中、未验收。F24 的 72 小时综合长稳未执行，无发布授权。
+
 2026-12-28 P06 全套合并间歇超时收口：修复调度器在共享作业存储单次写入失败后永久停用的问题；内存调度状态失效后由下一命令从已提交作业存储重建，维护循环继续重试，并输出 scheduler_error/scheduler_recovered 事件。新增瞬时存储故障注入单测；完整 Rust 测试、严格 Clippy、原始 P06+P07_MULTI、带 P08 控制负载的合并路径及 P06 浏览器/P07 多表回归通过（证据见 docs/evidence/p06-timeout-fix/）。F14 已开启；F24 的 72 小时综合长稳仍未执行。
 
 2026-12-28 许可证切换为 MITNC-1.0（MIT + NO CLAUDE，源码可用，非 OSI 开源；排除 Anthropic, PBC 及其关联方）。P12 已按候选 `134e7df` 自评通过，用户已授权发布；F14 已开启，可按重估后的排期领取。F24 的 72 小时综合长稳仍未执行；P06 全套间歇超时已修复并回归（见上）。

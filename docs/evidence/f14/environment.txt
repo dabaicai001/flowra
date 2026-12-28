@@ -1,0 +1,23 @@
+capturedAt=2026-12-28T18:08:42.4837907+08:00
+hostOS=Microsoft Windows 11 家庭版 10.0.26300 build=26300
+hostCPU=AMD Ryzen 7 7735H with Radeon Graphics          logical=16
+hostMemoryMB=28357
+Linux localhost 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 GNU/Linux
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+docker 29.1.3
+apache/kafka:3.9.1 4ceccc577f03 563MB
+mysql:8.0 7dcddc01f13b 1.1GB
+postgres:16-alpine e7642ac3e515 435MB
+rustfs/rustfs:latest 2b7ab5b97481 1.1GB
+total 128472
+drwx------ 2 root root     4096 Dec 28 15:16 .
+drwxr-xr-x 4 root root     4096 Dec 28 17:52 ..
+-rwxr-xr-x 1 root root  7653528 Dec 28 15:16 flowra
+-rwxr-xr-x 1 root root 29082216 Dec 28 15:16 flowra-coordinator
+-rwxr-xr-x 1 root root 18357424 Dec 28 15:16 flowra-mysql-sink
+-rwxr-xr-x 1 root root 20156904 Dec 28 15:16 flowra-mysql-source
+-rwxr-xr-x 1 root root 19760968 Dec 28 15:16 flowra-mysql-source-cli
+-rwxr-xr-x 1 root root  7585064 Dec 28 15:16 flowra-studio
+-rwxr-xr-x 1 root root 29082184 Dec 28 15:16 flowra-worker
+1a61b97ee36cdd2a0bfdc363d92fabef3825c3f299ab6c9f0ecb37528b4bc846  /root/flowra-f14-5a1e1eb/delegated.sh
+5a1e1eb69b9dfc5af30d1992b4f5295cba0a17e3
