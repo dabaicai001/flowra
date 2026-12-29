@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 409,
+  "fileCount": 424,
   "groups": [
     {
       "id": "f14",
@@ -775,6 +775,12 @@
           "gitBlob": "a8dee5f141123f99a6e8dc65407ca6f81210bb97"
         },
         {
+          "path": "docs/evidence/k01/e2e-rerun-log.txt",
+          "format": "txt",
+          "bytes": 7144,
+          "gitBlob": "4a635f846979f53cfc9d4ed8bb602c719d34b5ba"
+        },
+        {
           "path": "docs/evidence/k01/environment.txt",
           "format": "txt",
           "bytes": 1926,
@@ -795,8 +801,8 @@
         {
           "path": "docs/evidence/k01/rust-test-summary.txt",
           "format": "txt",
-          "bytes": 6135,
-          "gitBlob": "7bf27c209631a3b74913328ac5511af9264e0487"
+          "bytes": 6159,
+          "gitBlob": "76e4f541b508d8c71e8cd7dfa076b9f597e87070"
         },
         {
           "path": "docs/evidence/k01/studio-form.txt",
@@ -807,8 +813,100 @@
         {
           "path": "docs/evidence/k01/summary.json",
           "format": "json",
-          "bytes": 4871,
-          "gitBlob": "907edd46d401e386870e628db4cfc1d93b8e911b"
+          "bytes": 6286,
+          "gitBlob": "a1a7d731b2652910f99070f35a04b185fe0f328c"
+        }
+      ]
+    },
+    {
+      "id": "k01-managed",
+      "title": "Kafka 托管整链与浏览器走查",
+      "section": "候选复核和后续开发",
+      "record": "docs/kafka-export.md",
+      "files": [
+        {
+          "path": "docs/evidence/k01-managed/environment.txt",
+          "format": "txt",
+          "bytes": 3838,
+          "gitBlob": "d5aeffeac6fdd23216e4d3af87a73b093fed8127"
+        },
+        {
+          "path": "docs/evidence/k01-managed/run-command.txt",
+          "format": "txt",
+          "bytes": 2422,
+          "gitBlob": "5b19123b8345f1d6e809b69fb6f854a99f83d8a5"
+        },
+        {
+          "path": "docs/evidence/k01-managed/run-log.txt",
+          "format": "txt",
+          "bytes": 11674,
+          "gitBlob": "a5654f67c36677c1cbf39633c8aaec60e1978813"
+        },
+        {
+          "path": "docs/evidence/k01-managed/summary.json",
+          "format": "json",
+          "bytes": 13324,
+          "gitBlob": "22fd82c22ec5e94d33eac5a82aef0f1672cadc75"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-mysql-missing-ledger.png",
+          "format": "png",
+          "bytes": 129198,
+          "gitBlob": "595c14c8d2bf5ec92529896a0fcc1c0e8074690d"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-mysql-narrow-dark.png",
+          "format": "png",
+          "bytes": 144783,
+          "gitBlob": "c58a776a7107dcaa69f42b28925c08dba5a4d906"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-mysql-paused.png",
+          "format": "png",
+          "bytes": 159638,
+          "gitBlob": "3e2a4776f998e726b23a3be7ad9dbf80c0c78da5"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-mysql-running.png",
+          "format": "png",
+          "bytes": 143837,
+          "gitBlob": "7e0d1c91dd2d14ee1e0a628d3b0f920e8a58b413"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-mysql-summary.png",
+          "format": "png",
+          "bytes": 97245,
+          "gitBlob": "8af76b0c29243bd7d2a565545a3f1df44eec85bc"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-pg-missing-ledger.png",
+          "format": "png",
+          "bytes": 87592,
+          "gitBlob": "26ea8b3e489dc03935051c068206b30a95b52857"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-pg-narrow-dark.png",
+          "format": "png",
+          "bytes": 144795,
+          "gitBlob": "aba11c7b315db03d877d0122c8bb6d9d954cb6e9"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-pg-paused.png",
+          "format": "png",
+          "bytes": 159720,
+          "gitBlob": "b867f122dd9c34dbc0e0e9e2c43e3d3f25a575f4"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-pg-running.png",
+          "format": "png",
+          "bytes": 145044,
+          "gitBlob": "b7784213e280f329b4f89f89d09f4f7095d9b141"
+        },
+        {
+          "path": "docs/evidence/k01-managed/wizard-pg-summary.png",
+          "format": "png",
+          "bytes": 78359,
+          "gitBlob": "74d1cee73cad954a3099537dde0d2cdb05fb5a65"
         }
       ]
     },

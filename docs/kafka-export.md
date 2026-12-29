@@ -1,13 +1,18 @@
 # K01 / K02 · 数据库变更写入 Kafka 与 Flowra JSON 按键镜像
 
-**状态：连接器本地隔离验证通过；托管整链验收、生产门禁与发布授权未完成，不是生产就绪。**
+**状态：连接器隔离与本地生产拓扑托管整链验证通过（含 Studio 向导、JSON CLI 与按键镜像作业走查）；生产门禁、独立验收与发布授权未完成，不是生产就绪。**
 
 分支 `codex/kafka-cdc-sink`（基线 `1b3afd2`）在已有 F16、F18 上增补：
 
 - **K01**：MySQL / PostgreSQL 的变更写入 Kafka，支持 Flowra JSON、Canal JSON、Debezium JSON 三种消息格式；PostgreSQL 触发器源补齐托管分页与持久化序号。
 - **K02**：独立 Rust sink 消费 Kafka 中 Flowra JSON 的共享批次，按批合并后写入 MySQL 或 PostgreSQL 的**专用镜像表**，消费位点与数据在同一目标事务提交。
 
-本轮只完成 Rust 原生连接器的隔离实测：插件由测试进程以 `native-v1` 帧直接驱动，服务运行在单台 WSL2 宿主的隔离 Docker 网络中，使用真实 TLS 的 MySQL、PostgreSQL、Kafka 与共享 PostgreSQL/RustFS。**没有**经 Coordinator/Worker 调度完成一次托管同步，也**没有**长稳、副本故障、资源上限、密钥轮换或生产性能数据，因此不改变 F16、0.2 候选 `5a1e1eb`、流式候选或发布结论。生产缺口由 [R31](p00.md) 继续跟踪。
+验证分两层，均在本地隔离环境完成：
+
+1. **连接器层**：插件由测试进程以 `native-v1` 帧直接驱动，覆盖 MySQL / PostgreSQL × 三种格式的六组组合、批量发送、账本故障重放与镜像对账。
+2. **托管层**：1 Coordinator + 2 Workers 的生产拓扑（`production` 模式、TLS/mTLS 控制面与管理面、签名 `flowra.native.v1` 策略、cgroup v2、共享 PostgreSQL/RustFS）经 `syncs.*` 与 `jobs.submit` 驱动托管同步、PostgreSQL 触发器源和按键镜像；真实浏览器通过生产模式 Studio（HTTPS + 浏览器证书 mTLS）走完向导，JSON CLI 同步走查。
+
+服务运行在单台 WSL2 宿主的隔离 Docker 网络中（Docker 网络命名空间模拟独立主机）。**没有**验证 Kafka 副本/ broker 故障、长期积压与长稳、资源耗尽、密钥轮换或生产性能，因此不改变 F16、0.2 候选 `5a1e1eb`、流式候选或发布结论。生产缺口由 [R31](p00.md) 继续跟踪。
 
 [文档中心](README.md) · [开发排期](development-plan.md) · [R31](p00.md) · [插件契约](plugins.md) · [Studio 交互](studio.md) · [AI 覆盖](ai-coverage.json)
 
@@ -21,11 +26,11 @@
 
 插件清单与表单在 `connectors/kafka-sink-rust`、`connectors/postgres-cdc-rust`、`connectors/kafka-mirror-rust`；预置表结构在 `ops/kafka-export.sql`、`ops/kafka-mirror-mysql.sql`、`ops/kafka-mirror-postgres.sql`。F16 的 Kafka 输入、Doris 输出与共享批次契约不变；新增的 Flowra JSON 输入解码只替换流作业中 Kafka 消息值的解析分支（见[边界](#边界与未验证项)）。
 
-同步向导中，事件目标的 `sink.mappingMode` 为 `event-v1`，无目标表 DDL，也不允许覆盖校准（`calibratable` 返回 `event_rebase_unsupported`）。托管界面仍按单表单分区读取：源与目标必须属于同一同步任务、同一流标识，分页变更流只允许全量加增量。向导、`syncs.save`/`syncs.test` 与 `jobs.submit` 的对接见[插件](plugins.md)、[Studio](studio.md)、[AI](ai-cli.md)；本轮对这些接线只验证了表单校验单元测试与 Studio 组件测试，未走完整托管运行。
+同步向导中，事件目标的 `sink.mappingMode` 为 `event-v1`，无目标表 DDL，也不允许覆盖校准（`calibratable` 返回 `event_rebase_unsupported`）。托管界面仍按单表单分区读取：源与目标必须属于同一同步任务、同一流标识，分页变更流只允许全量加增量。向导、`syncs.save`/`syncs.test` 与 `jobs.submit` 的对接见[插件](plugins.md)、[Studio](studio.md)、[AI](ai-cli.md)；这些接线已通过[托管整链与浏览器/CLI 走查](#托管整链与浏览器cli-走查2026-12-29production-拓扑release-构建)验证，独立验收仍待完成。
 
 ### 配置与部署
 
-每个原生连接器只从 Worker 宿主配置的环境变量读取非机密路径：`FLOWRA_NATIVE_PROFILES`（别名 JSON）、`FLOWRA_VAULT`（加密密钥库）、`FLOWRA_VAULT_KEY_FILE`（密钥文件）。地址、证书、数据库名与凭证引用写在 profile 中；凭证只以名称引用，真实值在密钥库内。生产模式拒绝回环地址；Kafka、MySQL、PostgreSQL 均校验证书与主机名，Kafka 使用 mTLS。部署方式与既有 Rust 连接器相同（[部署手册](deployment.md)）：把对应二进制改名为 `plugin.bin`，与 `plugin.toml`、`schema.json` 组成独立目录，经 `plugins.install` 安装、核对摘要并授权后启用。
+每个原生连接器只从 Worker 宿主配置的环境变量读取非机密路径：`FLOWRA_NATIVE_PROFILES`（别名 JSON）、`FLOWRA_VAULT`（加密密钥库）、`FLOWRA_VAULT_KEY_FILE`（密钥文件）。同一 profile 文件由各原生连接器共享：MySQL 连接器读取 `profiles`，本次新增连接器分别读取 `exports`、`feeds`、`mirrors`、`streams`；MySQL 连接器忽略其余段落，各段内部仍拒绝未知字段。地址、证书、数据库名与凭证引用写在 profile 中；凭证只以名称引用，真实值在密钥库内。镜像的 MySQL 目标在证书名称与连接地址不同时，可在该 `Database` 中额外填写 `server_name`（省略时按连接地址校验证书）。生产模式拒绝回环地址；Kafka、MySQL、PostgreSQL 均校验证书与主机名，Kafka 使用 mTLS。部署方式与既有 Rust 连接器相同（[部署手册](deployment.md)）：把对应二进制改名为 `plugin.bin`，与 `plugin.toml`、`schema.json` 组成独立目录，经 `plugins.install` 安装、核对摘要并授权后启用。
 
 一次 MySQL → Kafka 的目标 profile（`exports.<别名>`）关键字段：
 
@@ -154,9 +159,11 @@ bash scripts/test-kafka-export.sh
 
 `scripts/test-kafka-export.sh` 创建隔离服务、初始化密钥库与 `export_heads`，运行 `cargo test --locked -p flowra-stream-io --test kafka_export -- --ignored --nocapture`（`databases_to_kafka`），最后在目标库核对四个镜像（两个后端口 × 两条流）。
 
-### 结果（2026-12-29，工作树 K01/K02 改动）
+### 连接器隔离实测结果（2026-12-29，工作树 K01/K02 改动，debug 构建）
 
 串行重建并重跑：**1 个隔离集成测试通过（33.77 秒），四个镜像逐键比较通过**。原始输出见 [evidence/k01/e2e-log.txt](evidence/k01/e2e-log.txt)，环境见 [evidence/k01/environment.txt](evidence/k01/environment.txt)，结构化摘要见 [evidence/k01/summary.json](evidence/k01/summary.json)。
+
+为托管链路调整共享 profile 文件读取（MySQL 连接器忽略其他原生连接器的命名段落）和镜像 MySQL 目标的 `server_name` 后，同一脚本再次回归：**1 个隔离集成测试通过（38.05 秒），四个镜像逐键比较再次通过**，原始输出见 [evidence/k01/e2e-rerun-log.txt](evidence/k01/e2e-rerun-log.txt)。同期工作区检查：`cargo fmt --all -- --check`、严格 Clippy 与 `cargo test --locked --workspace` 重新通过（**391 通过，0 失败，51 被忽略**，63 个测试二进制）。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -167,6 +174,30 @@ bash scripts/test-kafka-export.sh
 | 按键镜像 | 两条流（MySQL 源 `orders0`、PostgreSQL 源 `orders3`）各产生 3,601 个键：1 个 `price=null` 的键 + 3,600 个批量键；MySQL 与 PostgreSQL 目标逐键核对 `row_key` 与文档值一致，共 4 组比较 |
 | 工作区检查 | `cargo fmt --all -- --check`；`cargo clippy --locked --workspace --all-targets -- -D warnings` 通过；`cargo test --locked --workspace` **391 通过，0 失败，51 被忽略**（需外部服务的既有集成测试；K01 集成测试由脚本显式 `--ignored` 运行） |
 | Studio 组件测试 | `npm --prefix studio-e2e run check` 通过；`node studio-e2e/kafka-form.mjs` 通过：真实表单/已安装 schema 渲染出默认 `flowra`，切换 `canal`/`debezium`/`flowra` 后回显正确，方向键可切换，浅色 1100 px 与深色 390 px 截图见 [evidence/k01/form-light.png](evidence/k01/form-light.png)、[evidence/k01/form-dark.png](evidence/k01/form-dark.png) |
+
+### 托管整链与浏览器/CLI 走查（2026-12-29，production 拓扑，release 构建）
+
+入口脚本 [scripts/test_kafka_export_cluster.py](../scripts/test_kafka_export_cluster.py)，由 `scripts/test-delegated.sh kafka-managed` 在 systemd 委派的 cgroup v2 单元内运行；浏览器用例 [studio-e2e/kafka-wizard.mjs](../studio-e2e/kafka-wizard.mjs)。环境、原始输出与截图见 [evidence/k01-managed/environment.txt](evidence/k01-managed/environment.txt)、[run-log.txt](evidence/k01-managed/run-log.txt) 与 [summary.json](evidence/k01-managed/summary.json)。
+
+拓扑：Docker 网络命名空间中运行 Coordinator 与 2 个 Worker（`worker-a`、`worker-b`）；PostgreSQL 16（TLS）、RustFS（TLS）、MySQL 8 源库与 MySQL 8 镜像目标库（TLS）、Kafka 3.9.1（KRaft 单节点，SSL 且客户端证书必需）。Flowra 为 `production` 模式，控制面与管理面启用 TLS；Worker 加载 Ed25519 签名的 `flowra.native.v1` 策略（5 个原生插件的摘要、`rust-source-v1`/`rust-sink-v1` 权限、每插件 128 MiB/s 磁盘 IO 上限）；Coordinator/Worker 位于委派 cgroup v2 单元，Worker 只在 `cpu.max`/`memory.max`/`memory.swap.max`/`memory.oom.group`/`io.max`/`cgroup.kill` 探测成功后才通告插件。测试使用一次性 CA、证书、密钥库与随机凭证，结束后清理容器、网络与临时目录。
+
+结果：**79 项检查通过，3 分 41 秒**。覆盖：
+
+| 范围 | 检查与结果 |
+| --- | --- |
+| 插件表单 | `resources get plugin` 返回 `format` 下拉选项 `flowra`（默认）、`canal`、`debezium`；镜像表单 `schema_policy=block`、`at_least_once` |
+| CLI 托管 MySQL → Kafka（Flowra JSON） | `kafka-mysql`（worker-a，分区 0）：保存草稿 → `syncs.test` 源/目标 ok（事件目标、至少一次、`ownerSync` 绑定、`snapshot-log-v1`）→ 未确认映射时 `syncs.start` 返回 `mapping_unconfirmed` → 确认映射 → 启动 → 基线 applied seq=1 → 插入/更新为 NULL/删除后 r/c/u/d 四类消息经原始 `kafka-console-consumer` 核对键与镜像 → 事件 ID 前缀等于 applied handle → 暂停 |
+| CLI 托管 MySQL → Kafka（Canal JSON） | `kafka-canal`（worker-a，分区 2）：流程同上；`INSERT/INSERT/UPDATE/DELETE`、字符串化数值、`old` 仅含变化列、删除数据为删除前镜像 |
+| CLI 托管 PostgreSQL → Kafka（Debezium JSON） | `kafka-pg`（worker-b，分区 1）：源 `discover` 返回 `ordered-feed-v1` 预检（generation 1、floor 0、next 1）；`syncs.test` 校验两端 feed 与 owner；启动后 snapshot/`c`/`u`/`d` 事件与 `source.snapshot`/`before`/`after` 核对；`syncs.pause` 后写入的新变更不发布，`syncs.resume` 后补发并核对；`syncs.diagnose` 可用 |
+| 校准门禁 | 任意目标先要预览与确认（无预览返回 `confirmation_required`）；事件目标即使 `--dry-run` 预览也返回 `event_rebase_unsupported` |
+| 镜像（`jobs.submit`） | `org.flowra.kafka.source` 原生快照作业从分区 0 读 4 条消息写入共享批次并返回 32 位句柄；`org.flowra.kafka.mirror` 分别在 worker-a（MySQL 目标）与 worker-b（PostgreSQL 目标）按批合并：`rows=4, written=1, deleted=1, replayed=0, nextOffset=4`；同一批次重发返回 `alreadyApplied=true, nextOffset=4`；两目标最终仅 1 行（`id=1, price=JSON null`），镜像游标均推进到 4 |
+| 浏览器向导（MySQL → Kafka，Debezium） | 真实 Chrome 经生产模式 Studio（HTTPS、客户端证书 mTLS、浏览器证书指纹映射 admin）新建同步 `orders_ui`（partition 3，worker-a）：填表并选 `debezium` → 首次测试因未预置账本显示 `stream_not_provisioned` → 预置 `export_heads(orders_ui, <草稿id>)` 后重测通过 → 选表、核对字段 → 保存全量加增量（`FULL`/`CRC32` 预检）→ 映射表一致、勾选事件确认 → 确认页显示 `orders / 3 · debezium · 至少一次` 与 `Rust 原生 / Rust 原生` → 启动 → 页面 `sync-applied-seq` 到 1、最近句柄 32 位十六进制 → 新增/改 NULL/删除后 Kafka 分区 3 为 r/c/u/d 且 applied=2 → 状态页暂停到“已暂停”、检查点“已确认” |
+| 浏览器向导（PostgreSQL → Kafka，Flowra JSON） | 同步 `orders_pg_ui`（partition 4，worker-b）：独立触发器源库 `kafka_source_ui`；测试同上；第三步显示“变更流预检：源代次 1 · 最早序号 0 · 下一序号 1”，`仅快照` 单选禁用；启动后分区 4 的 Flowra JSON r/c/u/d、`input=orders_pg_ui` 与 before/after 核对；暂停与截图 |
+| 截图与响应式 | 每个向导流保存 5 张真实浏览器截图：缺账本错误、确认摘要、运行中、已暂停、390 px 深色；390 px 下无横向溢出。文件见 [evidence/k01-managed](evidence/k01-managed/) |
+
+浏览器通过测试专用回环 TCP 中继从 Windows 上的 Playwright Chrome 连到 WSL 内只监听内网地址的生产模式 Studio（未暴露到局域网）；HTTPS 证书由本次临时 CA 签发，Chrome 由测试配置忽略该测试 CA 的主机校验（`ignoreHTTPSErrors`），客户端证书按页面源匹配。生产 Studio 的浏览器身份只验证了 mTLS 证书绑定（无密码/OIDC 登录）；真实登录、多用户与生产证书轮换沿用 [P03](p03.md)/[OIDC 记录](ui02.md) 的既有范围，不在本次新增验证内。
+
+说明与限制：托管层是单台宿主上的 Docker 命名空间模拟，不是独立物理机；Kafka 为单 broker、单副本、每流单分区；测试时长约 4 分钟，不是长稳或性能基线；镜像只是 `jobs.submit` 独立作业，不是常驻消费组；浏览器截图里的角色为 mTLS 映射的 admin。
 
 ### 吞吐观测（单宿主 debug 构建，不是性能验收）
 
@@ -187,15 +218,15 @@ bash scripts/test-kafka-export.sh
 
 ## 边界与未验证项
 
-- **托管整链未验证。** 向导规则（事件目标映射、`ordered-feed-v1` 需全量加增量、禁止覆盖校准）只经过 `management::sync` 的单元测试；`syncs.save/test`、Coordinator 调度、Worker 原生插件签名策略与 `cgroup` 隔离下的真实同步没有本轮运行记录。插件隔离实测由测试宿主直接驱动 `native-v1`，不替代托管验收。
-- **Studio 只验证了表单组件与截图**（`kafka-form.mjs`），未执行完整浏览器端到端向导、保存重开、启动暂停与失败恢复；AI 覆盖清单中的 `kafka.form`、`syncs.save` 等条目补入了引用与本轮测试名，但 CLI 走查需随整链验收补做。
-- **Kafka 故障与运维。** 只测了单 broker、单分区、`replication-factor=1` 与单次 Kafka 已确认/账本失败的注入；未验证 broker 重启或副本故障、长时间积压、消息超时/连接中断下的持续重试、压缩、大消息（>1 MiB）、多分区并行、消费者组 rebalance、密钥/证书轮换与配额耗尽。高吞吐表现未测。
+- **托管层是单宿主模拟，未达生产验收。** 托管整链已在 1 Coordinator + 2 Workers 的 production 拓扑中跑通（见上），但节点是同宿主 Docker 网络命名空间，不是独立主机/故障域；未在事件同步进行中强杀 Coordinator 或 Worker 验证接管/续跑，也未做 MySQL/PostgreSQL/Kafka 服务故障切换。向导规则与原生检查点的单元测试仍保留；生产验收与独立评审未完成。
+- **浏览器与 CLI 走查范围。** 真实 Chrome 经生产模式 Studio 走完两个源、两种格式的创建→失败恢复→启动→进度→暂停与截图，并验证 390 px 深色布局；仅覆盖 mTLS 证书映射的 `admin` 与 `ignoreHTTPSErrors` 下的临时测试 CA，没有验证密码/OIDC 登录、越权身份、浏览器证书轮换或不同角色界面。CLI 走查覆盖本次列出的 `plugins`、`syncs.*`、`jobs.submit` 与 `resources get job` 命令；未重跑全量 AI 覆盖审计，清单条目仍按实现者自评口径。
+- **Kafka 故障与运维。** 连接器级只测了单 broker、单分区、`replication-factor=1` 与单次 Kafka 已确认/账本失败的注入；托管层为单 broker、每流单分区、约 4 分钟的短时运行。仍未验证 broker 重启或副本故障、长时间积压、消息超时/连接中断下的持续重试、压缩、大消息（>1 MiB）、多分区并行、消费者组 rebalance、密钥/证书轮换与配额耗尽。高吞吐与性能门槛未测。
 - **长稳与资源治理。** 未执行持续运行（≥10 分钟档）或 F24 的 ≥72 小时长稳；`flowra_io.export_heads`、`flowra_io.export_pages`、共享批次 `flowra_io.batches`、`mirror_offsets/mirror_rows` 与目标镜像表尚未接入自动保留、配额、告警与回收，需按现有 P10/R29 运行面人工治理。长期堆积与进程重启后的有界性没有证据。
 - **Kafka 输出保证是至少一次。** 没有端到端精确一次；下游必须按事件 ID 去重。无 producer 幂等或事务；同批消息在 Kafka 内连续有序，但不同批次、不同分区之间不保证顺序；主键更新拆成两条独立事件，中间状态可被消费者看到。
-- **按键镜像范围。** 只接受 Flowra JSON v1 的专用批次，不直接消费 Canal/Debezium、不写任意业务表、不提供多表事务或流间原子性；每批最多 500 条（读取插件分页上限）且批体 ≤4 MiB；不附带自动重试/调度器，`apply` 失败后由上层作业重试，`jobs.submit` 未在本轮作为镜像驱动路径实测。镜像性能数字同样来自 debug 单次采样，不构成速度承诺。
+- **按键镜像范围。** 只接受 Flowra JSON v1 的专用批次，不直接消费 Canal/Debezium、不写任意业务表、不提供多表事务或流间原子性；每批最多 500 条（读取插件分页上限）且批体 ≤4 MiB；不附带自动重试/调度器，`apply` 失败后由上层作业重试。托管拓扑中已验证 `jobs.submit` 驱动的镜像路径（MySQL 与 PostgreSQL 目标各一，单个 4 事件批次 0→4 及同批重发）；连续多批推进、缺口后恢复仍以连接器级测试范围为准，未在托管层重复。镜像性能数字来自 debug 单次采样，不构成速度承诺。
 - **stream-worker 的 Flowra JSON 输入解码**（`worker/engine.rs` 接受 `version=1` 消息转成 retract 事件）已实现，但没有本轮专门测试或全链验证，不以此扩展 F16/R29 的既有结论。
 - **源端既有约束仍适用。** MySQL 源要求 InnoDB、单列整数主键（见[支持矩阵](support-matrix.md)与 P06）；PostgreSQL 源只支持上列基础标量类型，且仅验证单表单分区。F16 原有边界（Kafka 输入、Doris、共享批次容量）不因此改变。
-- 本轮是**实现者本地隔离验证**，不构成独立验收、生产就绪或发布授权；F24 未执行，原候选 `5a1e1eb` 的评审记录不变。
+- 以上连接器隔离与生产拓扑托管验证均为**实现者本地验证**，不构成独立验收、生产就绪或发布授权；F24 未执行，原候选 `5a1e1eb` 的评审记录不变。
 
 ## 回退
 

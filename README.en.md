@@ -24,7 +24,7 @@ Flowra is a distributed replication and stream processing platform written in Ru
 
 Choose **Flowra JSON v1 (default), Canal JSON or Debezium JSON** for Kafka. For a view of the latest state, a separate batch job can apply Flowra JSON to dedicated **MySQL or PostgreSQL mirror tables**. It combines changes to each key within the batch and handles deletes.
 
-All six source and format combinations passed isolated local connector tests. Delivery to Kafka is at least once, so retries can duplicate events. See [setup, format limits and measurements](docs/kafka-export.md).
+All six source and format combinations passed isolated local connector tests. Managed sync also ran end to end on a local production topology (1 Coordinator + 2 Workers, TLS/mTLS, signed native policy, cgroup v2) through the Studio wizard and the JSON CLI, and the keyed mirror ran as independent `jobs.submit` work. Delivery to Kafka is at least once, so retries can duplicate events. See [setup, format limits and measurements](docs/kafka-export.md).
 
 ## When to choose Flowra
 

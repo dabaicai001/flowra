@@ -1,0 +1,37 @@
+Managed-chain run (2026-12-29, WSL2 root, delegated cgroup v2 unit)
+
+Command
+  systemd-run --pipe --wait --collect -p Delegate=yes --working-directory=/mnt/d/flowra \
+    --setenv=TMPDIR=/root/flowra-io-test \
+    --setenv=CARGO_TARGET_DIR=/var/tmp/flowra-kafka-target \
+    --setenv=FLOWRA_P05_BIN_DIR=/var/tmp/flowra-kafka-target/release \
+    --setenv=FLOWRA_P05_RELEASE=1 --setenv=FLOWRA_P05_SKIP_BUILD=1 \
+    --setenv=FLOWRA_KAFKA_BROWSER=yes --setenv=FLOWRA_KAFKA_BROWSER_PG=yes \
+    --setenv=FLOWRA_KAFKA_EVIDENCE=/mnt/d/flowra/target/k01-evidence \
+    bash scripts/test-delegated.sh kafka-managed
+
+Result
+  K01/K02 MANAGED OK; systemd result success; service runtime 3min 41.100s.
+  79 PASS checks recorded in summary.json; run-log.txt is the sanitized stdout/stderr.
+  Browser screenshots: wizard-{mysql,pg}-{missing-ledger,summary,running,paused,narrow-dark}.png
+
+What ran
+  1. CLI-managed syncs through Coordinator + Workers:
+       kafka-mysql  MySQL (flowra-mysql-source@1.3.1) -> Kafka sink flowra JSON, worker-a
+       kafka-canal  MySQL -> Kafka sink Canal JSON, worker-a
+       kafka-pg     PostgreSQL trigger feed (flowra-postgres-cdc@0.1.0) -> Kafka sink
+                    Debezium JSON, worker-b
+     syncs.save/test/start/pause/resume/diagnose; mapping-confirmation and calibration gates;
+     raw Kafka messages read independently with kafka-console-consumer (keys and values).
+  2. Independent jobs.submit work: kafka source snapshot -> shared batch; keyed mirror
+     (flowra-kafka-mirror@0.1.0) applied on worker-a to MySQL and worker-b to PostgreSQL;
+     idempotent re-apply; final rows and cursors compared.
+  3. Real browser wizard (studio-e2e/kafka-wizard.mjs) against production flowra-studio:
+       - MySQL -> Kafka, Debezium format, stream orders_ui, partition 3, worker-a
+       - PostgreSQL -> Kafka, Flowra JSON format, stream orders_pg_ui, partition 4, worker-b
+     For each: create draft, fill plugin forms, select format, observe
+     stream_not_provisioned before ledger provisioning, re-test after provisioning,
+     select table, check columns, choose/confirm mode (PG shows ordered-feed preflight and
+     disables snapshot_only), verify mapping table and event confirmation text, start,
+     observe applied progress, publish r/c/u/d events, reopen and pause at a boundary,
+     capture light desktop (1440) and narrow dark (390) screenshots with no horizontal overflow.

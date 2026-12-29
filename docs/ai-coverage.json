@@ -29,7 +29,7 @@
     {
       "id":"kafka.form", "tasks":["K01","K02"], "surface":"resources.get plugin / sync / job",
       "fields":["form.fields[].options","checks.target.result.sink.format","result.sink.nextOffset"],
-      "test":"studio-e2e/kafka-form.mjs, scripts/test-kafka-export.sh", "evidence":"docs/kafka-export.md"
+      "test":"studio-e2e/kafka-form.mjs, scripts/test-kafka-export.sh, scripts/test_kafka_export_cluster.py, studio-e2e/kafka-wizard.mjs", "evidence":"docs/kafka-export.md, docs/evidence/k01-managed/summary.json"
     },
     {
       "id": "workflow.library", "tasks": ["UI-02a","UI-02b"],
@@ -1466,12 +1466,12 @@
         "F03a",
         "F03b"
       ],
-      "surface": "invoke jobs.submit; cli jobs submit",
+      "surface": "invoke jobs.submit; cli jobs submit；jobs.submit 驱动 Kafka 读取快照与按键镜像原生作业",
       "operation": "jobs.submit",
       "resourceType": "job",
       "mutating": true,
       "confirmation": false,
-      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart, scripts/test_kafka_export_cluster.py"
     },
     {
       "id": "jobs.submit.exchange",
@@ -1828,53 +1828,61 @@
       "resourceType": "sync",
       "mutating": true,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py, scripts/test-kafka-export.sh, studio-e2e/kafka-form.mjs"
+      "test": "scripts/test_mysql_sync.py, scripts/test-kafka-export.sh, scripts/test_kafka_export_cluster.py, studio-e2e/kafka-form.mjs, studio-e2e/kafka-wizard.mjs"
     },
     {
       "id": "syncs.test",
       "tasks": [
+        "K01",
+        "K02",
         "F13",
         "P06a",
         "P06c"
       ],
-      "surface": "flowra invoke syncs.test; POST /api/v1/syncs/{id}/test; Studio 测试连接",
+      "surface": "flowra invoke syncs.test; POST /api/v1/syncs/{id}/test; Studio 测试连接；事件目标返回 sink.format/sourceContract/ownerSync",
       "operation": "syncs.test",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_kafka_export_cluster.py, studio-e2e/kafka-wizard.mjs"
     },
     {
       "id": "syncs.start",
       "tasks": [
+        "K01",
+        "K02",
         "F13",
         "P06a",
         "P06c"
       ],
-      "surface": "flowra invoke syncs.start; POST /api/v1/syncs/{id}/start; Studio 启动",
+      "surface": "flowra invoke syncs.start; POST /api/v1/syncs/{id}/start; Studio 启动；事件目标需映射确认",
       "operation": "syncs.start",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_kafka_export_cluster.py, studio-e2e/kafka-wizard.mjs"
     },
     {
       "id": "syncs.pause",
       "tasks": [
+        "K01",
+        "K02",
         "F13",
         "P06a",
         "P06c"
       ],
-      "surface": "flowra invoke syncs.pause; POST /api/v1/syncs/{id}/pause; Studio 暂停",
+      "surface": "flowra invoke syncs.pause; POST /api/v1/syncs/{id}/pause; Studio 暂停；Kafka 事件流在批次边界暂停",
       "operation": "syncs.pause",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_kafka_export_cluster.py, studio-e2e/kafka-wizard.mjs"
     },
     {
       "id": "syncs.resume",
       "tasks": [
+        "K01",
+        "K02",
         "F13",
         "P06a",
         "P06c",
@@ -1885,7 +1893,7 @@
       "resourceType": "sync",
       "mutating": true,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py, scripts/test_kafka_export_cluster.py"
     },
     {
       "id": "syncs.stop",
@@ -1920,20 +1928,22 @@
     {
       "id": "syncs.calibrate",
       "tasks": [
+        "K01",
         "F13",
         "P06a",
         "P06c"
       ],
-      "surface": "flowra invoke syncs.calibrate --dry-run/--confirm; POST /api/v1/syncs/{id}/calibrate; Studio 校准；P06c 待确认输出时隐藏并拒绝校准",
+      "surface": "flowra invoke syncs.calibrate --dry-run/--confirm; POST /api/v1/syncs/{id}/calibrate; Studio 校准；事件目标（event-v1）即使预览也返回 event_rebase_unsupported",
       "operation": "syncs.calibrate",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": true,
-      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py, scripts/test_kafka_export_cluster.py"
     },
     {
       "id": "syncs.diagnose",
       "tasks": [
+        "K01",
         "F13",
         "P06a",
         "P06c",
@@ -1944,7 +1954,7 @@
       "resourceType": "sync",
       "mutating": false,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py, scripts/test_kafka_export_cluster.py"
     },
     {
       "id": "plugin.native",

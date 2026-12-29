@@ -1,0 +1,129 @@
+Running as unit: run-p1102-i13109.service
+TLS object store ready
+plugins installed: org.flowra.mysql.source@1.3.1, org.flowra.kafka.sink@0.1.0, org.flowra.postgres.cdc@0.1.0, org.flowra.kafka.source@0.1.0, org.flowra.kafka.mirror@0.1.0
+Certificate was added to keystore
+PASS Coordinator and two Workers registered in production mode
+PASS plugin form exposes Kafka format selector
+PASS Kafka formats are flowra (default), canal and debezium: {'component': 'select', 'default': 'flowra', 'key': 'format', 'label': 'Kafka 消息格式（JSON）', 'options': ['flowra', 'canal', 'debezium'], 'required': True}
+PASS mirror form blocks schema changes and declares at-least-once
+PASS kafka-mysql saved as draft
+PASS kafka-mysql source check ok: {"checkedAtMs": 1798538489940, "jobId": "sc-kafka-mysql-2-s", "result": {"preflight": {"checksum": "CRC32", "gtidMode": "ON", "lowerCaseTableNames": 0, "retentionSeconds": 3600, "rowImage": "FULL", "r
+PASS kafka-mysql target check ok: {"checkedAtMs": 1798538490478, "jobId": "sc-kafka-mysql-2-t", "result": {"sink": {"connected": true, "destination": "orders / 0", "feedId": "orders_mysql", "format": "flowra", "mappingMode": "event-v1
+PASS kafka-mysql target is an event sink at-least-once: {'connected': True, 'destination': 'orders / 0', 'feedId': 'orders_mysql', 'format': 'flowra', 'mappingMode': 'event-v1', 'output': {'level': 'at_least_once'}, 'ownerSync': 'kafka-mysql', 'sourceContr
+PASS kafka-mysql sink reports selected format: flowra
+PASS kafka-mysql sink bound to this sync
+PASS kafka-mysql sink uses the shared snapshot-log contract
+PASS kafka-mysql source exposes shared stage version
+PASS kafka-canal saved as draft
+PASS kafka-canal source check ok: {"checkedAtMs": 1798538491092, "jobId": "sc-kafka-canal-2-s", "result": {"preflight": {"checksum": "CRC32", "gtidMode": "ON", "lowerCaseTableNames": 0, "retentionSeconds": 3600, "rowImage": "FULL", "r
+PASS kafka-canal target check ok: {"checkedAtMs": 1798538491573, "jobId": "sc-kafka-canal-2-t", "result": {"sink": {"connected": true, "destination": "orders / 2", "feedId": "orders_canal", "format": "canal", "mappingMode": "event-v1"
+PASS kafka-canal target is an event sink at-least-once: {'connected': True, 'destination': 'orders / 2', 'feedId': 'orders_canal', 'format': 'canal', 'mappingMode': 'event-v1', 'output': {'level': 'at_least_once'}, 'ownerSync': 'kafka-canal', 'sourceContra
+PASS kafka-canal sink reports selected format: canal
+PASS kafka-canal sink bound to this sync
+PASS kafka-canal sink uses the shared snapshot-log contract
+PASS kafka-canal source exposes shared stage version
+PASS kafka-pg saved as draft
+PASS kafka-pg source check ok: {"checkedAtMs": 1798538493570, "jobId": "sc-kafka-pg-2-s", "result": {"feedId": "orders_pg", "ownerSync": "kafka-pg", "preflight": {"floor": 0, "generation": 1, "kind": "ordered-feed-v1", "next": 1, "
+PASS kafka-pg target check ok: {"checkedAtMs": 1798538494157, "jobId": "sc-kafka-pg-2-t", "result": {"sink": {"connected": true, "destination": "orders / 1", "feedId": "orders_pg", "format": "debezium", "mappingMode": "event-v1", "
+PASS kafka-pg target is an event sink at-least-once: {'connected': True, 'destination': 'orders / 1', 'feedId': 'orders_pg', 'format': 'debezium', 'mappingMode': 'event-v1', 'output': {'level': 'at_least_once'}, 'ownerSync': 'kafka-pg', 'sourceContract'
+PASS kafka-pg sink reports selected format: debezium
+PASS kafka-pg sink bound to this sync
+PASS PostgreSQL trigger source preflight reports ordered feed: {'floor': 0, 'generation': 1, 'kind': 'ordered-feed-v1', 'next': 1, 'valid': True}
+PASS Kafka sink contract matches the PostgreSQL feed
+PASS syncs.start before mapping confirmation is rejected: mapping_unconfirmed
+PASS calibration requires an explicit preview and confirmation for every target: confirmation_required
+PASS event target refuses overwrite calibration even at preview time: event_rebase_unsupported
+PASS kafka-mysql waits for mapping confirmation
+PASS kafka-mysql becomes ready after mapping confirmation
+PASS kafka-canal waits for mapping confirmation
+PASS kafka-canal becomes ready after mapping confirmation
+PASS kafka-pg waits for mapping confirmation
+PASS kafka-pg becomes ready after mapping confirmation
+PASS CLI lists the three managed syncs
+PASS syncs.start accepted kafka-mysql: running
+PASS syncs.start accepted kafka-canal: running
+PASS syncs.start accepted kafka-pg: running
+PASS kafka-mysql applied the base snapshot through the Worker: {'batches': 1, 'deleted': 0, 'lastCommitAtMs': 1798538497219, 'lastHandle': 'a51af69a90bec4ba5920b6946ec9dbe2', 'rows': 1, 'schemaVersion': 0, 'seq': 1, 'transactions': 0, 'written': 1}
+PASS kafka-canal applied the base snapshot through the Worker: {'batches': 1, 'deleted': 0, 'lastCommitAtMs': 1798538497784, 'lastHandle': '49d47aeb3154279f7d7884c74ac0080a', 'rows': 1, 'schemaVersion': 0, 'seq': 1, 'transactions': 0, 'written': 1}
+PASS kafka-pg applied the base snapshot through the Worker: {'batches': 1, 'deleted': 0, 'lastCommitAtMs': 1798538498085, 'lastHandle': 'd6c9075895e274e073046945c180ee6f', 'rows': 1, 'schemaVersion': 0, 'seq': 1, 'transactions': 0, 'written': 1}
+PASS Kafka partition 0 carries the Flowra JSON snapshot with key: {'batchSeq': 1, 'database': 'flowra_p05', 'eventId': 'a51af69a90bec4ba5920b6946ec9dbe2:0:0', 'input': 'orders_mysql', 'key': {'id': 1}, 'op': 'r', 'part': 0, 'record': {'after': {'id': 1, 'price': 10}
+PASS Kafka partition 2 carries the Canal JSON snapshot: {'data': [{'id': '1', 'price': '10'}], 'database': 'flowra_p05', 'es': 1798538497715, 'id': 0, 'isDdl': False, 'mysqlType': {'id': 'bigint', 'price': 'int'}, 'old': None, 'pkNames': ['id'], 'sql': '',
+PASS Kafka partition 1 carries the Debezium JSON snapshot: {'after': {'id': 1, 'price': 10}, 'before': None, 'op': 'r', 'source': {'db': 'kafka_source', 'name': 'orders_pg', 'schema': 'public', 'snapshot': 'true', 'table': 'orders', 'ts_ms': None}, 'transacti
+PASS Flowra JSON managed stream emits r/c/u/d with before/after images and keys: ['r', 'c', 'u', 'd']
+PASS Canal JSON managed stream emits INSERT/UPDATE/DELETE with string values and old image: ['INSERT', 'INSERT', 'UPDATE', 'DELETE']
+PASS Debezium JSON managed stream emits r/c/u/d with source metadata: ['r', 'c', 'u', 'd']
+PASS kafka-mysql applied the incremental batch: 2
+PASS kafka-mysql applied handle prefixes the event ID of its last batch: d29fcecca1932142d0ae06d91adfa63c
+PASS kafka-canal applied the incremental batch: 2
+PASS kafka-pg applied the incremental batch: 2
+PASS syncs.pause accepted: pausing
+PASS paused PostgreSQL sync does not publish the new change
+PASS syncs.resume accepted: running
+PASS resumed PostgreSQL sync publishes the change written while paused: {'after': {'id': 3, 'price': 30}, 'before': None, 'op': 'c', 'source': {'db': 'kafka_source', 'name': 'orders_pg', 'schema': 'public', 'snapshot': 'false', 'table': 'orders', 'ts_ms': None}, 'transact
+PASS syncs.diagnose is available for the event sync: ['generatedAtMs', 'issues', 'lastValid', 'live', 'recentHistory', 'status']
+PASS Kafka source native job reads the Flowra JSON partition into shared batches: {'offset': 0, 'next': 4, 'rows': 4, 'handle': '563166348de82741773e9f8fe7c515b4'}
+PASS mirror_mysql applies the coalesced batch through a Worker: {'nextOffset': 4, 'rows': 4, 'written': 1, 'deleted': 1, 'replayed': 0, 'alreadyApplied': False}
+PASS mirror_pg applies the coalesced batch through a Worker: {'nextOffset': 4, 'rows': 4, 'written': 1, 'deleted': 1, 'replayed': 0, 'alreadyApplied': False}
+PASS re-applying the confirmed mirror batch is idempotent: {'alreadyApplied': True, 'nextOffset': 4}
+PASS PostgreSQL mirror holds only the coalesced latest key: 1
+PASS PostgreSQL mirror document keeps the NULL price: 1|null
+PASS MySQL mirror holds only the coalesced latest key with JSON null: 1	1	NULL
+PASS both mirror cursors advanced to the same Kafka offset: {'mysql': '4', 'postgres': '4'}
+[browser] EVIDENCE=D:\flowra\target\k01-evidence HANDSHAKE=D:\flowra\target\k01-handshake-mysql-855b70db
+[browser] NODE_START phase=create label=mysql node=win32
+[browser] BASE=https://127.0.0.1:65277 bridge=true
+[browser] BROWSER_LAUNCHED
+[browser] CONTEXT_READY origin=https://127.0.0.1:65277 cert=true
+[browser] DRAFT_SYNC_ID=sync-47ff3a1c
+[browser] WAIT_PROVISION=orders_ui
+PASS browser ledger provisioned for orders_ui: sync-47ff3a1c
+[browser] PROVISION_ACK=1
+[browser] EVIDENCE=D:\flowra\target\k01-evidence HANDSHAKE=D:\flowra\target\k01-handshake-mysql-855b70db
+[browser] NODE_START phase=finish label=mysql node=win32
+[browser] BASE=https://127.0.0.1:61162 bridge=true
+[browser] BROWSER_LAUNCHED
+[browser] CONTEXT_READY origin=https://127.0.0.1:61162 cert=true
+[browser] UI_STARTED=sync-47ff3a1c APPLIED=1
+PASS browser-created mysql sync publishes ordered r/c/u/d events through the Worker: ['r', 'c', 'u', 'd']
+PASS browser-created MySQL sync uses the selected Debezium format
+PASS browser-created mysql sync advanced its applied sequence: {'batches': 2, 'deleted': 1, 'lastCommitAtMs': 1798538585914, 'lastHandle': '3a8a458aa3dd5b6337c60dac78796c23', 'rows': 4, 'schemaVersion': 0, 'seq': 2, 'transactions': 0, 'written': 3}
+[browser] EVIDENCE=D:\flowra\target\k01-evidence HANDSHAKE=D:\flowra\target\k01-handshake-mysql-855b70db
+[browser] NODE_START phase=status label=mysql node=win32
+[browser] BASE=https://127.0.0.1:51575 bridge=true
+[browser] BROWSER_LAUNCHED
+[browser] CONTEXT_READY origin=https://127.0.0.1:51575 cert=true
+[browser] UI_PAUSED=sync-47ff3a1c APPLIED=2
+PASS browser-created mysql sync is paused at a batch boundary: paused
+[browser] EVIDENCE=D:\flowra\target\k01-evidence HANDSHAKE=D:\flowra\target\k01-handshake-pg-bffff937
+[browser] NODE_START phase=create label=pg node=win32
+[browser] BASE=https://127.0.0.1:57319 bridge=true
+[browser] BROWSER_LAUNCHED
+[browser] CONTEXT_READY origin=https://127.0.0.1:57319 cert=true
+[browser] DRAFT_SYNC_ID=sync-81f37d29
+[browser] WAIT_PROVISION=orders_pg_ui
+PASS browser ledger provisioned for orders_pg_ui: sync-81f37d29
+[browser] PROVISION_ACK=1
+[browser] EVIDENCE=D:\flowra\target\k01-evidence HANDSHAKE=D:\flowra\target\k01-handshake-pg-bffff937
+[browser] NODE_START phase=finish label=pg node=win32
+[browser] BASE=https://127.0.0.1:63552 bridge=true
+[browser] BROWSER_LAUNCHED
+[browser] CONTEXT_READY origin=https://127.0.0.1:63552 cert=true
+[browser] UI_STARTED=sync-81f37d29 APPLIED=1
+PASS browser-created pg sync publishes ordered r/c/u/d events through the Worker: ['r', 'c', 'u', 'd']
+PASS browser-created PostgreSQL sync uses the selected Flowra JSON format
+PASS browser-created pg sync advanced its applied sequence: {'batches': 2, 'deleted': 1, 'lastCommitAtMs': 1798538639623, 'lastHandle': 'a8827fa12dcb9567fe8b28a412e368ed', 'rows': 4, 'schemaVersion': 0, 'seq': 2, 'transactions': 0, 'written': 3}
+[browser] EVIDENCE=D:\flowra\target\k01-evidence HANDSHAKE=D:\flowra\target\k01-handshake-pg-bffff937
+[browser] NODE_START phase=status label=pg node=win32
+[browser] BASE=https://127.0.0.1:57114 bridge=true
+[browser] BROWSER_LAUNCHED
+[browser] CONTEXT_READY origin=https://127.0.0.1:57114 cert=true
+[browser] UI_PAUSED=sync-81f37d29 APPLIED=2
+PASS browser-created pg sync is paused at a batch boundary: paused
+PASS Coordinator and Workers run in production mode with TLS control/management and a signed native policy
+PASS both Workers remain registered at the end of the run: ['worker-a', 'worker-b']
+K01/K02 MANAGED OK
+          Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+               Service runtime: 3min 41.100s
+             CPU time consumed: 1min 27.413s
+                   Memory peak: 743.7M (swap: 0B)
