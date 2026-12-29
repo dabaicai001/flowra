@@ -1,0 +1,84 @@
+{
+  "task": "UI-02",
+  "title": "工作流、账号与按需加载",
+  "date": "2026-12-29",
+  "branch": "codex/studio-workflow-access",
+  "baselineCommit": "1265cb5",
+  "implementationCommit": "b8a6543",
+  "status": "implementer_local_verified_pending_independent_acceptance",
+  "productionReady": false,
+  "releaseAuthorized": false,
+  "scope": "UI-02a-e: create-workflow library with complete card descriptions, account/password and OIDC production checks, role-scoped Studio navigation, draft deletion, 11 Rust batch operators, single-inventory deploy generator, and per-job pinned plugin loading up to 256 versions. Local isolated development cluster only.",
+  "environment": {
+    "host": "Windows 11",
+    "rust": "rustc 1.98.0 / cargo 1.98.0",
+    "node": "24.22.3",
+    "browser": "Playwright 1.60 Chromium",
+    "cluster": "1 Coordinator + 2 Worker on loopback development mode at 127.0.0.1:9952; worker-a reports 17 plugin versions, worker-b is pinned to MySQL source and sink (2 versions)"
+  },
+  "localChecks": {
+    "fmt": "cargo fmt --all -- --check passed",
+    "clippy": "cargo clippy --locked --workspace --all-targets -- -D warnings passed",
+    "workspaceTests": {
+      "targets": 58,
+      "passed": 377,
+      "failed": 0,
+      "ignored": 50,
+      "note": "Ignored cases remain those marked for external MySQL, HDFS, PostgreSQL and S3 environments."
+    },
+    "workflowBrowser": {
+      "command": "node studio-e2e/workflow.mjs",
+      "status": "passed",
+      "checks": [
+        "viewer, operator, designer and admin login, logout and capability assertions",
+        "designer draft deletion cancel and confirm; operator draft denial",
+        "all 11 batch operators previewed through worker-a with expected output",
+        "plugin card description and summary layout checked at 1440 and 390 widths",
+        "reference and digest details expanded and collapsed",
+        "document horizontal scroll width never exceeds viewport"
+      ],
+      "log": "workflow-browser.log"
+    },
+    "f06aBaseBrowser": "npm --prefix studio-e2e test passed",
+    "deployGenerator": "flowra-deploy examples/production/cluster.json <new dir> wrote 5 files and READY"
+  },
+  "overflowRegression": {
+    "before": {
+      "viewport": 1440,
+      "documentScrollWidth": 1440,
+      "clippedDescriptions": [
+        {"card": "org.flowra.mysql.source@1.3.1", "scrollHeight": 139, "clientHeight": 40},
+        {"card": "org.flowra.stream.sum@0.1.0", "scrollHeight": 59, "clientHeight": 40},
+        {"card": "org.flowra.mysql.sink@1.3.0", "scrollHeight": 198, "clientHeight": 40}
+      ],
+      "evidence": "library-before.png"
+    },
+    "after": {
+      "viewport": 1440,
+      "documentScrollWidth": 1440,
+      "clippedDescriptions": 0,
+      "evidence": "library.png"
+    },
+    "mobile": {
+      "viewport": 390,
+      "documentScrollWidth": 390,
+      "clippedDescriptions": 0,
+      "evidence": "mobile-dark.png"
+    },
+    "builderPicker": {
+      "viewports": [1440, 1000],
+      "clippedDescriptions": 0,
+      "cardOverflow": 0,
+      "titleOverlaps": 0,
+      "note": "Temporary draft removed after measurement."
+    }
+  },
+  "unverified": [
+    "real enterprise IdP authorization-code round trip",
+    "multi-node login and credential rotation",
+    "capacity and fault drills for R30",
+    "multi-host performance and F24 72-hour soak",
+    "independent acceptance and release authorization"
+  ],
+  "rollback": "See docs/ui02.md#升级与回退."
+}
