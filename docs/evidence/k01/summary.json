@@ -1,5 +1,8 @@
 {
-  "tasks": ["K01", "K02"],
+  "tasks": [
+    "K01",
+    "K02"
+  ],
   "record": "docs/kafka-export.md",
   "branch": "codex/kafka-cdc-sink",
   "sourceBase": "1b3afd2",
@@ -11,7 +14,10 @@
     "environment": "docs/evidence/k01/environment.txt",
     "workspaceChecks": "docs/evidence/k01/rust-test-summary.txt",
     "studioForm": "docs/evidence/k01/studio-form.txt",
-    "studioScreenshots": ["docs/evidence/k01/form-light.png", "docs/evidence/k01/form-dark.png"]
+    "studioScreenshots": [
+      "docs/evidence/k01/form-light.png",
+      "docs/evidence/k01/form-dark.png"
+    ]
   },
   "commands": [
     "cargo build --locked -p flowra -p flowra-stream-io -p flowra-mysql-source --bin flowra --bin flowra-kafka-source --bin flowra-kafka-sink --bin flowra-kafka-mirror --bin flowra-postgres-cdc --bin flowra-mysql-source",
@@ -28,36 +34,192 @@
     "mirrorComparisons": "4/4 passed (mysql and postgres targets for streams orders0 and orders3)"
   },
   "checks": [
-    {"id": "db_to_kafka_formats", "result": "passed", "detail": "MySQL and PostgreSQL sources x flowra, canal, debezium formats: snapshot, insert, update-to-null, delete, Kafka read-back of key/op/type/before/after/old/event header, restart replay alreadyApplied, format switch binding_changed, invalid batch limits"},
-    {"id": "produce_then_ledger_fault", "result": "passed", "detail": "trigger fails export_heads head update after Kafka acknowledgement: apply returns commit_unknown, inspect pending=true; retry after restart resends 2 records with same event IDs; mirror skips replay prefix (replayed=2) and writes 1 key on both MySQL and PostgreSQL"},
-    {"id": "batching", "result": "passed", "detail": "400-row continuous change: 1 Kafka produce request with batch_rows=500, 400 requests with batch_rows=1; both sources"},
-    {"id": "mirror_final_state", "result": "passed", "detail": "each of orders0 and orders3 has 3,601 mirror keys (one null-valued key plus 3,600 burst keys); row_key matches document id on both MySQL and PostgreSQL targets"}
+    {
+      "id": "db_to_kafka_formats",
+      "result": "passed",
+      "detail": "MySQL and PostgreSQL sources x flowra, canal, debezium formats: snapshot, insert, update-to-null, delete, Kafka read-back of key/op/type/before/after/old/event header, restart replay alreadyApplied, format switch binding_changed, invalid batch limits"
+    },
+    {
+      "id": "produce_then_ledger_fault",
+      "result": "passed",
+      "detail": "trigger fails export_heads head update after Kafka acknowledgement: apply returns commit_unknown, inspect pending=true; retry after restart resends 2 records with same event IDs; mirror skips replay prefix (replayed=2) and writes 1 key on both MySQL and PostgreSQL"
+    },
+    {
+      "id": "batching",
+      "result": "passed",
+      "detail": "400-row continuous change: 1 Kafka produce request with batch_rows=500, 400 requests with batch_rows=1; both sources"
+    },
+    {
+      "id": "mirror_final_state",
+      "result": "passed",
+      "detail": "each of orders0 and orders3 has 3,601 mirror keys (one null-valued key plus 3,600 burst keys); row_key matches document id on both MySQL and PostgreSQL targets"
+    }
   ],
   "throughputWindows": {
     "note": "debug build, one WSL2 host, one broker/one replica, single run; observations only, not performance acceptance",
     "unit": "microseconds",
-    "columns": ["source", "round", "rows", "kafkaRequests", "produceUs", "stageUs", "mirrorMysqlUs", "mirrorPgUs"],
+    "columns": [
+      "source",
+      "round",
+      "rows",
+      "kafkaRequests",
+      "produceUs",
+      "stageUs",
+      "mirrorMysqlUs",
+      "mirrorPgUs"
+    ],
     "rows": [
-      ["mysql", 0, 4, 0, 0, 52680, 9968, 7155],
-      ["mysql", 1, 400, 1, 285524, 27228, 35056, 30537],
-      ["mysql", 2, 400, 400, 522261, 26507, 34200, 30568],
-      ["mysql", 3, 400, 1, 27714, 26204, 38076, 31509],
-      ["mysql", 4, 400, 1, 31071, 27671, 40021, 31311],
-      ["mysql", 5, 400, 1, 27535, 23912, 39713, 31119],
-      ["mysql", 6, 1600, 4, 72148, 113278, 196319, 118638],
-      ["postgres", 0, 4, 0, 0, 56476, 7633, 6880],
-      ["postgres", 1, 400, 1, 170924, 24064, 30764, 36152],
-      ["postgres", 2, 400, 400, 412461, 31351, 33438, 32821],
-      ["postgres", 3, 400, 1, 32204, 25231, 31347, 33322],
-      ["postgres", 4, 400, 1, 28743, 30319, 37599, 36290],
-      ["postgres", 5, 400, 1, 23899, 25607, 31511, 32130],
-      ["postgres", 6, 1600, 4, 97211, 118604, 126401, 129072]
+      [
+        "mysql",
+        0,
+        4,
+        0,
+        0,
+        52680,
+        9968,
+        7155
+      ],
+      [
+        "mysql",
+        1,
+        400,
+        1,
+        285524,
+        27228,
+        35056,
+        30537
+      ],
+      [
+        "mysql",
+        2,
+        400,
+        400,
+        522261,
+        26507,
+        34200,
+        30568
+      ],
+      [
+        "mysql",
+        3,
+        400,
+        1,
+        27714,
+        26204,
+        38076,
+        31509
+      ],
+      [
+        "mysql",
+        4,
+        400,
+        1,
+        31071,
+        27671,
+        40021,
+        31311
+      ],
+      [
+        "mysql",
+        5,
+        400,
+        1,
+        27535,
+        23912,
+        39713,
+        31119
+      ],
+      [
+        "mysql",
+        6,
+        1600,
+        4,
+        72148,
+        113278,
+        196319,
+        118638
+      ],
+      [
+        "postgres",
+        0,
+        4,
+        0,
+        0,
+        56476,
+        7633,
+        6880
+      ],
+      [
+        "postgres",
+        1,
+        400,
+        1,
+        170924,
+        24064,
+        30764,
+        36152
+      ],
+      [
+        "postgres",
+        2,
+        400,
+        400,
+        412461,
+        31351,
+        33438,
+        32821
+      ],
+      [
+        "postgres",
+        3,
+        400,
+        1,
+        32204,
+        25231,
+        31347,
+        33322
+      ],
+      [
+        "postgres",
+        4,
+        400,
+        1,
+        28743,
+        30319,
+        37599,
+        36290
+      ],
+      [
+        "postgres",
+        5,
+        400,
+        1,
+        23899,
+        25607,
+        31511,
+        32130
+      ],
+      [
+        "postgres",
+        6,
+        1600,
+        4,
+        97211,
+        118604,
+        126401,
+        129072
+      ]
     ]
   },
   "workspace": {
     "fmtCheck": "passed",
     "clippyStrict": "passed",
-    "workspaceTests": {"passed": 391, "failed": 0, "ignored": 51, "binariesWithResults": 63},
+    "workspaceTests": {
+      "passed": 391,
+      "failed": 0,
+      "ignored": 51,
+      "binariesWithResults": 63
+    },
     "studioFormCheck": "passed",
     "aiCoverageJson": "parse ok"
   },
@@ -69,5 +231,11 @@
     "end-to-end exactly-once; Kafka output is at-least-once and downstream deduplication by event ID is required",
     "production performance baseline and thresholds",
     "stream-worker Flowra JSON input decode branch has no dedicated test in this round"
-  ]
+  ],
+  "regressionAfterSharedProfileChange": {
+    "file": "docs/evidence/k01/e2e-rerun-log.txt",
+    "integrationResult": "ok",
+    "durationSeconds": 38.05,
+    "mirrorComparisons": "4/4 passed"
+  }
 }

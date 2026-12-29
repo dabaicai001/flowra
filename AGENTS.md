@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-[K01 / K02](docs/kafka-export.md) 在 `codex/kafka-cdc-sink` 增补 MySQL / PostgreSQL → Kafka 与 Flowra JSON 专用镜像；连接器隔离实测已通过。R31 继续跟踪托管整链、长稳、故障与性能缺口。Kafka 输出至少一次，禁止覆盖校准。原 F16、0.2 与发布结论不变。
+[K01 / K02](docs/kafka-export.md) 在 `codex/kafka-cdc-sink` 增补 MySQL / PostgreSQL → Kafka 与 Flowra JSON 专用镜像；连接器隔离实测与本地生产拓扑（1 Coordinator + 2 Workers、TLS/mTLS、签名策略、cgroup v2）托管整链、Studio 向导与 CLI 走查均已通过（2026-12-29）。R31 继续跟踪长稳、故障切换、性能与生产准入缺口；未验收、未授权发布。Kafka 输出至少一次，禁止覆盖校准。原 F16、0.2 与发布结论不变。
 
 [0.2 冻结候选](docs/f14.md#final-review) 在 `5a1e1eb` 上已通过实现者自评。独立验收与发布授权待完成。此前 P12 授权仅限其原有范围。[F15–F23](docs/f14-f20.md) 仅按各记录的场景自评。F24 尚未执行。许可证为 [MITNC-1.0](LICENSE)，源码可用，存在主体限制。
 

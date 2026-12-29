@@ -19,9 +19,13 @@ use crate::{bounded_message, err};
 const MAX_PROFILE_FILE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProfileFile {
     pub profiles: BTreeMap<String, ProfileSource>,
+    /// Other native connectors share the Worker-configured profile file and
+    /// keep their own named sections there (for example Kafka exports,
+    /// mirrors or PostgreSQL feeds). Unknown sections are never read here.
+    #[serde(default, flatten)]
+    pub other: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

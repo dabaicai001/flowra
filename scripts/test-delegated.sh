@@ -43,4 +43,8 @@ if [[ "${1:-}" == "p06" ]]; then
     export FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1
     exec python3 -B scripts/test_p06_sync.py
 fi
+if [[ "${1:-}" == "kafka-managed" ]]; then
+    export FLOWRA_P05_RELEASE=1 FLOWRA_P05_SKIP_BUILD=1
+    exec python3 -Bu scripts/test_kafka_export_cluster.py
+fi
 cargo +stable test --locked --workspace

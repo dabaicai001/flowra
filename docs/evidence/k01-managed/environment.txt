@@ -1,0 +1,53 @@
+K01 / K02 managed-chain verification environment (2026-12-29)
+
+Host
+  WSL2 Ubuntu 26.04.1, kernel 6.18.58.1-microsoft-standard-WSL2
+  CPU: AMD Ryzen 7 7735H with Radeon Graphics (16 logical CPUs visible in WSL)
+  Memory: 13 GiB in WSL; Windows-side browser automation (Playwright + installed Google Chrome)
+
+Topology (all one disposable host; Docker simulates separate host network namespaces)
+  - Docker bridge network with 5 addressable host namespaces:
+      coordinator, worker-a, worker-b (Flowra binaries run via nsenter in their own namespace)
+      plus ordinary service containers: PostgreSQL 16, RustFS
+  - Services: postgres:16-alpine (TLS), rustfs/rustfs:latest (TLS), mysql:8.0 source
+    (ROW/FULL/CRC32+metadata binlog, TLS, require_secure_transport), mysql:8.0 mirror target
+    (TLS), apache/kafka:3.9.1 (KRaft single node, SSL listener, client auth REQUIRED)
+  - Kafka container: --cpus=2 --memory=1250m, topic orders with 6 partitions, replication
+    factor 1; client/broker certificates from a per-run openssl CA (IP SAN, clientAuth/serverAuth)
+  - Flowra mode: production. Management and control use TLS; Worker native policy is a signed
+    flowra.native.v1 document (Ed25519 signature + SHA-256 pin + dependency lock SHA-256),
+    grants cover the five installed native plugins with rust-source-v1 / rust-sink-v1 and
+    128 MiB/s disk io budget. Coordinator/Worker processes run inside a systemd delegated
+    cgroup v2 unit (scripts/test-delegated.sh kafka-managed) with TMPDIR on a real block
+    device (/dev/sdd) so the Worker advertises plugins only when OS-level isolation probes
+    (cpu.max, memory.max, memory.swap.max, memory.oom.group, io.max, cgroup.kill) succeed.
+  - Binaries: release build of flowra (CLI, coordinator, worker, studio), flowra-mysql-source,
+    flowra-mysql-sink, flowra-kafka-source, flowra-kafka-sink, flowra-kafka-mirror,
+    flowra-postgres-cdc (cargo build --locked --release -p flowra -p flowra-mysql-source
+    -p flowra-mysql-sink -p flowra-stream-io --bins).
+
+Data and triggers
+  - Shared PostgreSQL database postgres: flowra_io.batches/reservations/quota, export ledger
+    (ops/kafka-export.sql), PostgreSQL mirror tables (ops/kafka-mirror-postgres.sql).
+  - Source MySQL database flowra_p05.orders; mirror tables flowra_mirror_offsets/rows in the
+    same target MySQL instance; source PostgreSQL database kafka_source.public.orders with
+    ops/postgres-cdc.sql trigger feed; a second database kafka_source_ui for the browser sync.
+  - Encrypted Flowra vault; profile file shared by native connectors (profiles/exports/feeds/
+    mirrors/streams sections); Kafka client private key stored in the vault.
+  - Reproducible command (WSL root):
+      systemd-run --pipe --wait --collect -p Delegate=yes --working-directory=/mnt/d/flowra \
+        --setenv=TMPDIR=/root/flowra-io-test \
+        --setenv=CARGO_TARGET_DIR=/var/tmp/flowra-kafka-target \
+        --setenv=FLOWRA_P05_BIN_DIR=/var/tmp/flowra-kafka-target/release \
+        --setenv=FLOWRA_P05_RELEASE=1 --setenv=FLOWRA_P05_SKIP_BUILD=1 \
+        --setenv=FLOWRA_KAFKA_BROWSER=yes --setenv=FLOWRA_KAFKA_BROWSER_PG=yes \
+        --setenv=FLOWRA_KAFKA_EVIDENCE=/mnt/d/flowra/target/k01-evidence \
+        bash scripts/test-delegated.sh kafka-managed
+  - Browser: flowra-studio in production mode (HTTPS on the WSL address, client-certificate
+    mTLS with a browser-identity binding for admin). Windows-side Playwright Chrome reaches the
+    Studio through the test-only loopback TCP relay inside WSL; ignoreHTTPSErrors is used with
+    the per-run CA. No credentials, private keys or browser profiles are archived.
+
+Code under test
+  Branch codex/kafka-cdc-sink, base 1b3afd2 plus this round's changes (K01/K02 and the small
+  profile-sharing / MySQL server_name additions); evidence is committed with the changes.

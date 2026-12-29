@@ -24,7 +24,7 @@ Flowra 用 Rust 实现数据同步与流处理。在 Studio 里选好源表和�
 
 写 Kafka 时可选 **Flowra JSON v1（默认）、Canal JSON、Debezium JSON**。已有消费者可以按消息结构选格式。只需要最新状态时，还可把 Flowra JSON 按批写回 **MySQL 或 PostgreSQL 专用镜像表**，同一主键在一批里只落最后一次变更，删除也会生效。
 
-两种数据库源与三种格式的六种组合已通过本地隔离收发测试。Kafka 按至少一次交付，重试可能重复。回写目前是独立批次作业。详见[配置、格式边界与实测](docs/kafka-export.md)。
+两种数据库源与三种格式的六种组合已通过本地隔离收发测试；托管同步也在本地生产拓扑（1 Coordinator + 2 Workers、TLS/mTLS、签名策略、cgroup v2）中经 Studio 向导与 JSON CLI 走通，按键镜像作为独立作业经 `jobs.submit` 验证。Kafka 按至少一次交付，重试可能重复；回写目前是独立批次作业。详见[配置、格式边界与实测](docs/kafka-export.md)。
 
 ## 什么时候选 Flowra
 

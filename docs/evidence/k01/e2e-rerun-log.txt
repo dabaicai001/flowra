@@ -1,0 +1,191 @@
+Certificate was added to keystore
+  set_config
+---------------
+ public.orders
+(1 row)
+
+NOTICE:  schema "flowra_io" already exists, skipping
+NOTICE:  schema "flowra_io" already exists, skipping
+Created topic orders.
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-resource/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ libc = "0.2"
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ libc = "0.2"
+21 + [lints]
+   |
+warning: `flowra-resource` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/native-source/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-native-source` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-plugin-sdk/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+10 ~ serde_json = "1"
+11 + [lints]
+12 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+10 ~ serde_json = "1"
+11 + [lints]
+   |
+warning: `flowra-plugin-sdk` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-native-runtime/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+25 ~ libc = "0.2"
+26 + [lints]
+27 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+25 ~ libc = "0.2"
+26 + [lints]
+   |
+warning: `flowra-native-runtime` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-operators/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+13 ~ serde_json = "1"
+14 + [lints]
+15 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+13 ~ serde_json = "1"
+14 + [lints]
+   |
+warning: `flowra-operators` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/normalize-v2/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-normalize-v2` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/synthetic-source/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-synthetic-source` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-native-sdk/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+11 ~ serde_json = "1"
+12 + [lints]
+13 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+11 ~ serde_json = "1"
+12 + [lints]
+   |
+warning: `flowra-native-sdk` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/normalize/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-normalize` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/native-sink/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-native-sink` (manifest) generated 1 warning
+   Compiling flowra-stream-io v0.1.0 (/mnt/d/flowra/crates/flowra-stream-io)
+    Finished `test` profile [unoptimized] target(s) in 2.83s
+     Running tests/kafka_export.rs (/var/tmp/flowra-kafka-target/debug/build/flowra-stream-io/cf264c0d78bc1431/out/kafka_export-cf264c0d78bc1431)
+
+running 1 test
+PASS mysql=true canal snapshot+insert+update+delete+restart
+PASS mysql=true debezium snapshot+insert+update+delete+restart
+PASS mysql=true flowra snapshot+insert+update+delete+restart
+window source_mysql=true round=0 rows=4 sends=0 produce_us=0 stage_us=63661 mysql_us=11993 pg_us=8526
+window source_mysql=true round=1 rows=400 sends=1 produce_us=305148 stage_us=32794 mysql_us=39436 pg_us=34929
+window source_mysql=true round=2 rows=400 sends=400 produce_us=630392 stage_us=30664 mysql_us=38372 pg_us=32275
+window source_mysql=true round=3 rows=400 sends=1 produce_us=32306 stage_us=28673 mysql_us=48674 pg_us=39405
+window source_mysql=true round=4 rows=400 sends=1 produce_us=31998 stage_us=28976 mysql_us=41939 pg_us=34662
+window source_mysql=true round=5 rows=400 sends=1 produce_us=33308 stage_us=33720 mysql_us=47936 pg_us=36237
+window source_mysql=true round=6 rows=1600 sends=4 produce_us=92929 stage_us=150756 mysql_us=243889 pg_us=200797
+PASS orders0 post-produce ledger fault, restart, coalescing and replay
+PASS mysql=false canal snapshot+insert+update+delete+restart
+PASS mysql=false debezium snapshot+insert+update+delete+restart
+PASS mysql=false flowra snapshot+insert+update+delete+restart
+window source_mysql=false round=0 rows=4 sends=0 produce_us=0 stage_us=58578 mysql_us=10536 pg_us=7842
+window source_mysql=false round=1 rows=400 sends=1 produce_us=184044 stage_us=29316 mysql_us=37719 pg_us=36435
+window source_mysql=false round=2 rows=400 sends=400 produce_us=478234 stage_us=29061 mysql_us=32682 pg_us=33222
+window source_mysql=false round=3 rows=400 sends=1 produce_us=25786 stage_us=25496 mysql_us=34244 pg_us=32936
+window source_mysql=false round=4 rows=400 sends=1 produce_us=26802 stage_us=25929 mysql_us=35286 pg_us=35924
+window source_mysql=false round=5 rows=400 sends=1 produce_us=33787 stage_us=29498 mysql_us=41983 pg_us=44605
+window source_mysql=false round=6 rows=1600 sends=4 produce_us=117928 stage_us=131181 mysql_us=141185 pg_us=141408
+PASS orders3 post-produce ledger fault, restart, coalescing and replay
+test databases_to_kafka ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.05s
+
+PASS four mirror comparisons

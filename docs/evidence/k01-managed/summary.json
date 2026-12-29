@@ -1,0 +1,356 @@
+{
+  "task": [
+    "K01",
+    "K02"
+  ],
+  "scope": "managed sync through Coordinator/Workers; production topology; browser walkthrough",
+  "date": "2026-12-29",
+  "topology": {
+    "hosts": "Docker network namespaces: 1 Coordinator + 2 Workers; services PostgreSQL 16, RustFS, MySQL 8 source, MySQL 8 mirror target, Kafka 3.9.1 KRaft TLS/mTLS",
+    "mode": "production",
+    "isolation": "signed flowra.native.v1 policy; cgroup v2 CPU/memory/IO; TLS/mTLS control and management"
+  },
+  "checks": [
+    {
+      "name": "Coordinator and two Workers registered in production mode",
+      "detail": ""
+    },
+    {
+      "name": "plugin form exposes Kafka format selector",
+      "detail": ""
+    },
+    {
+      "name": "Kafka formats are flowra (default), canal and debezium",
+      "detail": "{'component': 'select', 'default': 'flowra', 'key': 'format', 'label': 'Kafka 消息格式（JSON）', 'options': ['flowra', 'canal', 'debezium'], 'required': True}"
+    },
+    {
+      "name": "mirror form blocks schema changes and declares at-least-once",
+      "detail": ""
+    },
+    {
+      "name": "kafka-mysql saved as draft",
+      "detail": ""
+    },
+    {
+      "name": "kafka-mysql source check ok",
+      "detail": "{\"checkedAtMs\": 1798538489940, \"jobId\": \"sc-kafka-mysql-2-s\", \"result\": {\"preflight\": {\"checksum\": \"CRC32\", \"gtidMode\": \"ON\", \"lowerCaseTableNames\": 0, \"retentionSeconds\": 3600, \"rowImage\": \"FULL\", \"r"
+    },
+    {
+      "name": "kafka-mysql target check ok",
+      "detail": "{\"checkedAtMs\": 1798538490478, \"jobId\": \"sc-kafka-mysql-2-t\", \"result\": {\"sink\": {\"connected\": true, \"destination\": \"orders / 0\", \"feedId\": \"orders_mysql\", \"format\": \"flowra\", \"mappingMode\": \"event-v1"
+    },
+    {
+      "name": "kafka-mysql target is an event sink at-least-once",
+      "detail": "{'connected': True, 'destination': 'orders / 0', 'feedId': 'orders_mysql', 'format': 'flowra', 'mappingMode': 'event-v1', 'output': {'level': 'at_least_once'}, 'ownerSync': 'kafka-mysql', 'sourceContr"
+    },
+    {
+      "name": "kafka-mysql sink reports selected format",
+      "detail": "flowra"
+    },
+    {
+      "name": "kafka-mysql sink bound to this sync",
+      "detail": ""
+    },
+    {
+      "name": "kafka-mysql sink uses the shared snapshot-log contract",
+      "detail": ""
+    },
+    {
+      "name": "kafka-mysql source exposes shared stage version",
+      "detail": ""
+    },
+    {
+      "name": "kafka-canal saved as draft",
+      "detail": ""
+    },
+    {
+      "name": "kafka-canal source check ok",
+      "detail": "{\"checkedAtMs\": 1798538491092, \"jobId\": \"sc-kafka-canal-2-s\", \"result\": {\"preflight\": {\"checksum\": \"CRC32\", \"gtidMode\": \"ON\", \"lowerCaseTableNames\": 0, \"retentionSeconds\": 3600, \"rowImage\": \"FULL\", \"r"
+    },
+    {
+      "name": "kafka-canal target check ok",
+      "detail": "{\"checkedAtMs\": 1798538491573, \"jobId\": \"sc-kafka-canal-2-t\", \"result\": {\"sink\": {\"connected\": true, \"destination\": \"orders / 2\", \"feedId\": \"orders_canal\", \"format\": \"canal\", \"mappingMode\": \"event-v1\""
+    },
+    {
+      "name": "kafka-canal target is an event sink at-least-once",
+      "detail": "{'connected': True, 'destination': 'orders / 2', 'feedId': 'orders_canal', 'format': 'canal', 'mappingMode': 'event-v1', 'output': {'level': 'at_least_once'}, 'ownerSync': 'kafka-canal', 'sourceContra"
+    },
+    {
+      "name": "kafka-canal sink reports selected format",
+      "detail": "canal"
+    },
+    {
+      "name": "kafka-canal sink bound to this sync",
+      "detail": ""
+    },
+    {
+      "name": "kafka-canal sink uses the shared snapshot-log contract",
+      "detail": ""
+    },
+    {
+      "name": "kafka-canal source exposes shared stage version",
+      "detail": ""
+    },
+    {
+      "name": "kafka-pg saved as draft",
+      "detail": ""
+    },
+    {
+      "name": "kafka-pg source check ok",
+      "detail": "{\"checkedAtMs\": 1798538493570, \"jobId\": \"sc-kafka-pg-2-s\", \"result\": {\"feedId\": \"orders_pg\", \"ownerSync\": \"kafka-pg\", \"preflight\": {\"floor\": 0, \"generation\": 1, \"kind\": \"ordered-feed-v1\", \"next\": 1, \""
+    },
+    {
+      "name": "kafka-pg target check ok",
+      "detail": "{\"checkedAtMs\": 1798538494157, \"jobId\": \"sc-kafka-pg-2-t\", \"result\": {\"sink\": {\"connected\": true, \"destination\": \"orders / 1\", \"feedId\": \"orders_pg\", \"format\": \"debezium\", \"mappingMode\": \"event-v1\", \""
+    },
+    {
+      "name": "kafka-pg target is an event sink at-least-once",
+      "detail": "{'connected': True, 'destination': 'orders / 1', 'feedId': 'orders_pg', 'format': 'debezium', 'mappingMode': 'event-v1', 'output': {'level': 'at_least_once'}, 'ownerSync': 'kafka-pg', 'sourceContract'"
+    },
+    {
+      "name": "kafka-pg sink reports selected format",
+      "detail": "debezium"
+    },
+    {
+      "name": "kafka-pg sink bound to this sync",
+      "detail": ""
+    },
+    {
+      "name": "PostgreSQL trigger source preflight reports ordered feed",
+      "detail": "{'floor': 0, 'generation': 1, 'kind': 'ordered-feed-v1', 'next': 1, 'valid': True}"
+    },
+    {
+      "name": "Kafka sink contract matches the PostgreSQL feed",
+      "detail": ""
+    },
+    {
+      "name": "syncs.start before mapping confirmation is rejected",
+      "detail": "mapping_unconfirmed"
+    },
+    {
+      "name": "calibration requires an explicit preview and confirmation for every target",
+      "detail": "confirmation_required"
+    },
+    {
+      "name": "event target refuses overwrite calibration even at preview time",
+      "detail": "event_rebase_unsupported"
+    },
+    {
+      "name": "kafka-mysql waits for mapping confirmation",
+      "detail": ""
+    },
+    {
+      "name": "kafka-mysql becomes ready after mapping confirmation",
+      "detail": ""
+    },
+    {
+      "name": "kafka-canal waits for mapping confirmation",
+      "detail": ""
+    },
+    {
+      "name": "kafka-canal becomes ready after mapping confirmation",
+      "detail": ""
+    },
+    {
+      "name": "kafka-pg waits for mapping confirmation",
+      "detail": ""
+    },
+    {
+      "name": "kafka-pg becomes ready after mapping confirmation",
+      "detail": ""
+    },
+    {
+      "name": "CLI lists the three managed syncs",
+      "detail": ""
+    },
+    {
+      "name": "syncs.start accepted kafka-mysql",
+      "detail": "running"
+    },
+    {
+      "name": "syncs.start accepted kafka-canal",
+      "detail": "running"
+    },
+    {
+      "name": "syncs.start accepted kafka-pg",
+      "detail": "running"
+    },
+    {
+      "name": "kafka-mysql applied the base snapshot through the Worker",
+      "detail": "{'batches': 1, 'deleted': 0, 'lastCommitAtMs': 1798538497219, 'lastHandle': 'a51af69a90bec4ba5920b6946ec9dbe2', 'rows': 1, 'schemaVersion': 0, 'seq': 1, 'transactions': 0, 'written': 1}"
+    },
+    {
+      "name": "kafka-canal applied the base snapshot through the Worker",
+      "detail": "{'batches': 1, 'deleted': 0, 'lastCommitAtMs': 1798538497784, 'lastHandle': '49d47aeb3154279f7d7884c74ac0080a', 'rows': 1, 'schemaVersion': 0, 'seq': 1, 'transactions': 0, 'written': 1}"
+    },
+    {
+      "name": "kafka-pg applied the base snapshot through the Worker",
+      "detail": "{'batches': 1, 'deleted': 0, 'lastCommitAtMs': 1798538498085, 'lastHandle': 'd6c9075895e274e073046945c180ee6f', 'rows': 1, 'schemaVersion': 0, 'seq': 1, 'transactions': 0, 'written': 1}"
+    },
+    {
+      "name": "Kafka partition 0 carries the Flowra JSON snapshot with key",
+      "detail": "{'batchSeq': 1, 'database': 'flowra_p05', 'eventId': 'a51af69a90bec4ba5920b6946ec9dbe2:0:0', 'input': 'orders_mysql', 'key': {'id': 1}, 'op': 'r', 'part': 0, 'record': {'after': {'id': 1, 'price': 10}"
+    },
+    {
+      "name": "Kafka partition 2 carries the Canal JSON snapshot",
+      "detail": "{'data': [{'id': '1', 'price': '10'}], 'database': 'flowra_p05', 'es': 1798538497715, 'id': 0, 'isDdl': False, 'mysqlType': {'id': 'bigint', 'price': 'int'}, 'old': None, 'pkNames': ['id'], 'sql': '',"
+    },
+    {
+      "name": "Kafka partition 1 carries the Debezium JSON snapshot",
+      "detail": "{'after': {'id': 1, 'price': 10}, 'before': None, 'op': 'r', 'source': {'db': 'kafka_source', 'name': 'orders_pg', 'schema': 'public', 'snapshot': 'true', 'table': 'orders', 'ts_ms': None}, 'transacti"
+    },
+    {
+      "name": "Flowra JSON managed stream emits r/c/u/d with before/after images and keys",
+      "detail": "['r', 'c', 'u', 'd']"
+    },
+    {
+      "name": "Canal JSON managed stream emits INSERT/UPDATE/DELETE with string values and old image",
+      "detail": "['INSERT', 'INSERT', 'UPDATE', 'DELETE']"
+    },
+    {
+      "name": "Debezium JSON managed stream emits r/c/u/d with source metadata",
+      "detail": "['r', 'c', 'u', 'd']"
+    },
+    {
+      "name": "kafka-mysql applied the incremental batch",
+      "detail": "2"
+    },
+    {
+      "name": "kafka-mysql applied handle prefixes the event ID of its last batch",
+      "detail": "d29fcecca1932142d0ae06d91adfa63c"
+    },
+    {
+      "name": "kafka-canal applied the incremental batch",
+      "detail": "2"
+    },
+    {
+      "name": "kafka-pg applied the incremental batch",
+      "detail": "2"
+    },
+    {
+      "name": "syncs.pause accepted",
+      "detail": "pausing"
+    },
+    {
+      "name": "paused PostgreSQL sync does not publish the new change",
+      "detail": ""
+    },
+    {
+      "name": "syncs.resume accepted",
+      "detail": "running"
+    },
+    {
+      "name": "resumed PostgreSQL sync publishes the change written while paused",
+      "detail": "{'after': {'id': 3, 'price': 30}, 'before': None, 'op': 'c', 'source': {'db': 'kafka_source', 'name': 'orders_pg', 'schema': 'public', 'snapshot': 'false', 'table': 'orders', 'ts_ms': None}, 'transact"
+    },
+    {
+      "name": "syncs.diagnose is available for the event sync",
+      "detail": "['generatedAtMs', 'issues', 'lastValid', 'live', 'recentHistory', 'status']"
+    },
+    {
+      "name": "Kafka source native job reads the Flowra JSON partition into shared batches",
+      "detail": "{'offset': 0, 'next': 4, 'rows': 4, 'handle': '563166348de82741773e9f8fe7c515b4'}"
+    },
+    {
+      "name": "mirror_mysql applies the coalesced batch through a Worker",
+      "detail": "{'nextOffset': 4, 'rows': 4, 'written': 1, 'deleted': 1, 'replayed': 0, 'alreadyApplied': False}"
+    },
+    {
+      "name": "mirror_pg applies the coalesced batch through a Worker",
+      "detail": "{'nextOffset': 4, 'rows': 4, 'written': 1, 'deleted': 1, 'replayed': 0, 'alreadyApplied': False}"
+    },
+    {
+      "name": "re-applying the confirmed mirror batch is idempotent",
+      "detail": "{'alreadyApplied': True, 'nextOffset': 4}"
+    },
+    {
+      "name": "PostgreSQL mirror holds only the coalesced latest key",
+      "detail": "1"
+    },
+    {
+      "name": "PostgreSQL mirror document keeps the NULL price",
+      "detail": "1|null"
+    },
+    {
+      "name": "MySQL mirror holds only the coalesced latest key with JSON null",
+      "detail": "1\t1\tNULL"
+    },
+    {
+      "name": "both mirror cursors advanced to the same Kafka offset",
+      "detail": "{'mysql': '4', 'postgres': '4'}"
+    },
+    {
+      "name": "browser ledger provisioned for orders_ui",
+      "detail": "sync-47ff3a1c"
+    },
+    {
+      "name": "browser-created mysql sync publishes ordered r/c/u/d events through the Worker",
+      "detail": "['r', 'c', 'u', 'd']"
+    },
+    {
+      "name": "browser-created MySQL sync uses the selected Debezium format",
+      "detail": ""
+    },
+    {
+      "name": "browser-created mysql sync advanced its applied sequence",
+      "detail": "{'batches': 2, 'deleted': 1, 'lastCommitAtMs': 1798538585914, 'lastHandle': '3a8a458aa3dd5b6337c60dac78796c23', 'rows': 4, 'schemaVersion': 0, 'seq': 2, 'transactions': 0, 'written': 3}"
+    },
+    {
+      "name": "browser-created mysql sync is paused at a batch boundary",
+      "detail": "paused"
+    },
+    {
+      "name": "browser ledger provisioned for orders_pg_ui",
+      "detail": "sync-81f37d29"
+    },
+    {
+      "name": "browser-created pg sync publishes ordered r/c/u/d events through the Worker",
+      "detail": "['r', 'c', 'u', 'd']"
+    },
+    {
+      "name": "browser-created PostgreSQL sync uses the selected Flowra JSON format",
+      "detail": ""
+    },
+    {
+      "name": "browser-created pg sync advanced its applied sequence",
+      "detail": "{'batches': 2, 'deleted': 1, 'lastCommitAtMs': 1798538639623, 'lastHandle': 'a8827fa12dcb9567fe8b28a412e368ed', 'rows': 4, 'schemaVersion': 0, 'seq': 2, 'transactions': 0, 'written': 3}"
+    },
+    {
+      "name": "browser-created pg sync is paused at a batch boundary",
+      "detail": "paused"
+    }
+  ],
+  "browser": [
+    {
+      "label": "mysql",
+      "phase": "create",
+      "syncId": "sync-47ff3a1c"
+    },
+    {
+      "label": "mysql",
+      "phase": "finish",
+      "syncId": "sync-47ff3a1c"
+    },
+    {
+      "label": "mysql",
+      "phase": "status",
+      "syncId": "sync-47ff3a1c"
+    },
+    {
+      "label": "pg",
+      "phase": "create",
+      "syncId": "sync-81f37d29"
+    },
+    {
+      "label": "pg",
+      "phase": "finish",
+      "syncId": "sync-81f37d29"
+    },
+    {
+      "label": "pg",
+      "phase": "status",
+      "syncId": "sync-81f37d29"
+    }
+  ],
+  "bytesPerSecondDisk": 134217728
+}

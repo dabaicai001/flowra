@@ -17,6 +17,11 @@ pub struct Database {
     ca: PathBuf,
     user_secret: String,
     password_secret: String,
+    /// Certificate DNS name when the MySQL server certificate is issued for
+    /// a name that differs from the reachable address. PostgreSQL verifies
+    /// the address itself and ignores this optional field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_name: Option<String>,
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -161,7 +166,13 @@ impl Database {
             self.database.clone(),
         );
         config.root_ca = Some(self.ca.clone());
-        config.server_name = Some(self.host.clone());
+        config.server_name = Some(
+            self.server_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&self.host)
+                .to_owned(),
+        );
         config.ssl_mode = flowra_store::MySqlSslMode::VerifyFull;
         flowra_mysql_source::binlog::build_config_pool(&config, 2).map_err(|_| "invalid_database")
     }
