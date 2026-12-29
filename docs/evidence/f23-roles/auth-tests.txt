@@ -1,0 +1,24 @@
+$ cargo test --locked --offline -p flowra --lib studio::auth::tests -- --nocapture
+timestamp: 2026-12-29T13:17:48.8690165+08:00
+   Compiling flowra v0.1.0-dev (D:\flowra\crates\flowra)
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra-491c8c1a7edf2170.lib 和对象 D:\flowra\target\debug\deps\flowra-491c8c1a7edf2170.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 03s
+     Running unittests src\lib.rs (target\debug\deps\flowra-491c8c1a7edf2170.exe)
+
+running 4 tests
+test studio::auth::tests::rejects_ambiguous_enterprise_subjects_and_plaintext ... ok
+test studio::auth::tests::oidc_ca_file_is_validated_and_loaded_at_startup ... ok
+{"event":"studio_login_denied"}
+{"event":"studio_login","identity":"alice","sso":false}
+{"event":"studio_login_denied"}
+{"event":"studio_login_denied"}
+test studio::auth::tests::production_identity_session_expiry_and_logout_are_enforced ... ok
+test studio::auth::tests::passwords_are_salted_and_verified ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 199 filtered out; finished in 8.12s
+
+exit: 0

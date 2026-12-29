@@ -1,0 +1,41 @@
+$ cargo test --locked --offline -p flowra --test processes full_worker_catalog_and_explicit_selection -- --nocapture
+timestamp: 2026-12-29T13:19:00.9213077+08:00
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_studio.lib 和对象 D:\flowra\target\debug\deps\flowra_studio.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra-studio") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra.lib 和对象 D:\flowra\target\debug\deps\flowra.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\processes-3a291b9c697db0ae.lib 和对象 D:\flowra\target\debug\deps\processes-3a291b9c697db0ae.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_coordinator.lib 和对象 D:\flowra\target\debug\deps\flowra_coordinator.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (test "processes") generated 1 warning
+warning: `flowra` (bin "flowra-coordinator") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_deploy.lib 和对象 D:\flowra\target\debug\deps\flowra_deploy.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_worker.lib 和对象 D:\flowra\target\debug\deps\flowra_worker.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra-deploy") generated 1 warning
+warning: `flowra` (bin "flowra-worker") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.11s
+     Running tests\processes.rs (target\debug\deps\processes-3a291b9c697db0ae.exe)
+
+running 1 test
+test control::plugin::full_worker_catalog_and_explicit_selection_schedule_only_the_pinned_version ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 60 filtered out; finished in 9.46s
+
+exit: 0

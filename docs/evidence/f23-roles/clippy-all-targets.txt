@@ -1,0 +1,5 @@
+$ cargo clippy --locked --offline -p flowra --all-targets -- -D warnings
+timestamp: 2026-12-29T13:19:35.3214735+08:00
+    Checking flowra v0.1.0-dev (D:\flowra\crates\flowra)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 20.79s
+exit: 0

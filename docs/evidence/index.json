@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 320,
+  "fileCount": 329,
   "groups": [
     {
       "id": "f14",
@@ -1059,6 +1059,68 @@
           "format": "json",
           "bytes": 9687,
           "gitBlob": "a5789fc0b8c60bfbfc874d8763d2695c9a064995"
+        }
+      ]
+    },
+    {
+      "id": "f23-roles",
+      "title": "角色权限矩阵与 R30 边界",
+      "section": "候选复核和后续开发",
+      "record": "docs/f23.md",
+      "files": [
+        {
+          "path": "docs/evidence/f23-roles/acceptance.json",
+          "format": "json",
+          "bytes": 15429,
+          "gitBlob": "6215199f50053a4d9a9e1ed774aa9dc00bdfa2f3"
+        },
+        {
+          "path": "docs/evidence/f23-roles/api-capabilities.txt",
+          "format": "txt",
+          "bytes": 2117,
+          "gitBlob": "7fa963adc54990996db37ea47901b8da856576a3"
+        },
+        {
+          "path": "docs/evidence/f23-roles/auth-tests.txt",
+          "format": "txt",
+          "bytes": 1208,
+          "gitBlob": "d1e2453b9bc3cdf6348df594fade69a505bcd7f0"
+        },
+        {
+          "path": "docs/evidence/f23-roles/clippy-all-targets.txt",
+          "format": "txt",
+          "bytes": 256,
+          "gitBlob": "7a02229a3695ee7fc7aa4ceb37d1d546e9cff04a"
+        },
+        {
+          "path": "docs/evidence/f23-roles/clippy-lib.txt",
+          "format": "txt",
+          "bytes": 190,
+          "gitBlob": "1cafbfff78c9c4360afd79141c10212643491365"
+        },
+        {
+          "path": "docs/evidence/f23-roles/f23-roles-tests.txt",
+          "format": "txt",
+          "bytes": 2225,
+          "gitBlob": "ea23b6145e6b5eac865163a66cec52dc87d876ea"
+        },
+        {
+          "path": "docs/evidence/f23-roles/fmt-check.txt",
+          "format": "txt",
+          "bytes": 41,
+          "gitBlob": "3dc1c11cb7d4251194fd6b93e8ff7a7be2bd220d"
+        },
+        {
+          "path": "docs/evidence/f23-roles/studio-control-tests.txt",
+          "format": "txt",
+          "bytes": 2205,
+          "gitBlob": "3b7b273d79e6f3bedb0f4c1056820f2a9298438b"
+        },
+        {
+          "path": "docs/evidence/f23-roles/worker-catalog-256.txt",
+          "format": "txt",
+          "bytes": 2109,
+          "gitBlob": "876077f8f323f6f187dadfb0fca3391dc0b2607a"
         }
       ]
     },

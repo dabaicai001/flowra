@@ -1,0 +1,238 @@
+{
+  "task": "A9b: F23/UI-02 designer/operator role matrix and R30 boundary verification",
+  "result": "passed",
+  "local_verification_only": true,
+  "production_ready": false,
+  "enterprise_idp_verified": false,
+  "r30_stress_test_performed": false,
+  "date": "2026-12-29",
+  "git_head_at_collection": "9033b7dcd75be97127d68be1d38f1578d4200c22",
+  "worktree_state": "uncommitted: crates/flowra/tests/control/f23.rs (M), docs/f23.md (M), docs/ui02.md (M), docs/evidence/f23-roles/ (new); no product source changed by this task",
+  "product_code_changed": false,
+  "changed_files": [
+    "crates/flowra/tests/control/f23.rs",
+    "docs/f23.md",
+    "docs/ui02.md",
+    "docs/evidence/f23-roles/acceptance.json",
+    "docs/evidence/f23-roles/f23-roles-tests.txt",
+    "docs/evidence/f23-roles/auth-tests.txt",
+    "docs/evidence/f23-roles/worker-catalog-256.txt",
+    "docs/evidence/f23-roles/api-capabilities.txt",
+    "docs/evidence/f23-roles/studio-control-tests.txt",
+    "docs/evidence/f23-roles/fmt-check.txt",
+    "docs/evidence/f23-roles/clippy-all-targets.txt",
+    "docs/evidence/f23-roles/clippy-lib.txt"
+  ],
+  "environment": {
+    "host_os": "Microsoft Windows 11 家庭版 10.0.26300",
+    "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
+    "cargo": "cargo 1.98.0 (797e8a9bc 2026-08-05)",
+    "concurrent_load": "WSL Ubuntu was running the A5 fault test during this batch; WSL `uptime` showed load average 1.60 / 1.97 / 1.07 before the batch started",
+    "fixture": "production-mode single Coordinator (non-loopback TLS management API + encrypted vault, no control/dispatch) + production-mode Studio (HTTPS + browser mTLS; password login with --auth-file); 4 vault-backed identities admin/viewer/designer/operator and 4 browser-certificate identities; random ports and temp dirs are cleaned up by the tests",
+    "credentials": "all tokens, passwords, session cookies and certificates are throw-away test values; none are copied into this evidence directory"
+  },
+  "role_matrix_source": {
+    "write_policy": "crates/flowra/src/management/settings.rs: CallerRole::permits_write",
+    "read_policy": "crates/flowra/src/management/server.rs: Caller::readable / Caller::restricted",
+    "operation_availability": "crates/flowra/src/management/server.rs: unavailable_reason",
+    "catalog": "crates/flowra/src/management/catalog.rs: RESOURCES / OPERATIONS (15 resource types, 37 operations)",
+    "studio_session_gate": "crates/flowra/src/studio/auth.rs + crates/flowra/src/studio.rs"
+  },
+  "checks": [
+    {
+      "name": "F23 all three tests (including the new designer/operator role matrix)",
+      "command": "cargo test --locked --offline -p flowra --test processes f23 -- --nocapture",
+      "result": "3 passed; 0 failed; 0 ignored; 58 filtered out; finished in 56.25s; exit 0",
+      "evidence": "f23-roles-tests.txt"
+    },
+    {
+      "name": "Studio auth unit tests (session expiry, logout, allow 6/min, ambiguous subjects, caFile)",
+      "command": "cargo test --locked --offline -p flowra --lib studio::auth::tests -- --nocapture",
+      "result": "4 passed; 0 failed; 0 ignored; 199 filtered out; finished in 8.12s; exit 0",
+      "evidence": "auth-tests.txt"
+    },
+    {
+      "name": "R30 boundary: 256-version Worker plugin catalogue and pinned-version scheduling",
+      "command": "cargo test --locked --offline -p flowra --test processes full_worker_catalog_and_explicit_selection -- --nocapture",
+      "result": "1 passed; 0 failed; 0 ignored; 60 filtered out; finished in 9.46s; exit 0",
+      "evidence": "worker-catalog-256.txt"
+    },
+    {
+      "name": "Existing permission/capability coverage regression",
+      "command": "cargo test --locked --offline -p flowra --test processes capabilities_resources_and_permissions_cover_the_running_process -- --nocapture",
+      "result": "1 passed; 0 failed; 0 ignored; 60 filtered out; finished in 2.51s; exit 0",
+      "evidence": "api-capabilities.txt"
+    },
+    {
+      "name": "Existing Studio control tests",
+      "command": "cargo test --locked --offline -p flowra --test processes control::studio -- --nocapture",
+      "result": "3 passed; 0 failed; 0 ignored; 58 filtered out; finished in 1.81s; exit 0",
+      "evidence": "studio-control-tests.txt"
+    },
+    {
+      "name": "Formatting",
+      "command": "cargo fmt --all -- --check",
+      "result": "exit 0",
+      "evidence": "fmt-check.txt"
+    },
+    {
+      "name": "Strict Clippy for affected targets",
+      "command": "cargo clippy --locked --offline -p flowra --all-targets -- -D warnings; cargo clippy --locked --offline -p flowra --lib -- -D warnings",
+      "result": "exit 0 both (20.79s / 1.31s)",
+      "evidence": "clippy-all-targets.txt, clippy-lib.txt"
+    }
+  ],
+  "role_matrix": {
+    "resource_types_total": 15,
+    "operations_total": 37,
+    "designer": {
+      "identity": "designer",
+      "readable_resources": ["node", "algorithm", "plugin", "draft", "operator", "plan", "job"],
+      "role_allowed_operations": [
+        "drafts.delete",
+        "drafts.save",
+        "jobs.preview",
+        "jobs.queue",
+        "jobs.validate",
+        "plans.shards",
+        "plans.validate",
+        "runs.status"
+      ],
+      "available_in_fixture": ["drafts.delete", "drafts.save", "jobs.validate", "plans.shards", "plans.validate"],
+      "dispatch_unavailable_in_fixture": ["jobs.preview", "jobs.queue", "runs.status"],
+      "permission_denied_operations": 29,
+      "verified_positive": [
+        "drafts.save created revision 1 through the TLS/vault CLI path",
+        "resources.get draft returned the saved draft; drafts.delete removed it (subsequent get: resource_not_found)",
+        "jobs.preview reached dispatch_unavailable (role allowed, no dispatch configured)",
+        "jobs.validate / plans.validate / plans.shards returned an input error rather than permission_denied",
+        "jobs.queue / runs.status reached dispatch_unavailable",
+        "resources.list for node/algorithm/plugin/draft/operator/plan/job succeeded"
+      ],
+      "verified_negative": [
+        "syncs.save/test/start/pause/resume/stop/delete/takeover/calibrate/diagnose",
+        "jobs.submit / jobs.cancel / plans.publish / plugins.install/enable/disable",
+        "process.reload / process.shutdown / process.observe / process.health / security.status",
+        "resources.list sync/process/security/event/operation, events.list, operations.status"
+      ]
+    },
+    "operator": {
+      "identity": "operator",
+      "readable_resources": ["node", "algorithm", "plugin", "sync", "job", "process"],
+      "role_allowed_operations": [
+        "jobs.cancel",
+        "jobs.queue",
+        "jobs.validate",
+        "process.health",
+        "process.observe",
+        "runs.status",
+        "syncs.diagnose",
+        "syncs.pause",
+        "syncs.resume",
+        "syncs.save",
+        "syncs.start",
+        "syncs.stop",
+        "syncs.test"
+      ],
+      "available_in_fixture": ["jobs.validate", "process.health", "process.observe", "syncs.diagnose", "syncs.save"],
+      "dispatch_unavailable_in_fixture": ["jobs.cancel", "jobs.queue", "runs.status", "syncs.pause", "syncs.resume", "syncs.start", "syncs.stop", "syncs.test"],
+      "permission_denied_operations": 24,
+      "verified_positive": [
+        "syncs.save created a sync through the TLS/vault CLI path; resources.get sync read it back; syncs.diagnose succeeded",
+        "process.health and process.observe succeeded",
+        "jobs.validate returned an input error rather than permission_denied",
+        "syncs.test/start/pause/resume/stop, jobs.cancel, jobs.queue and runs.status reached dispatch_unavailable",
+        "resources.list for node/algorithm/plugin/sync/job/process succeeded"
+      ],
+      "verified_negative": [
+        "drafts.save / drafts.delete / resources.get draft / resources.list draft/plan/operator/security/event/operation",
+        "plans.validate / plans.publish / jobs.preview / jobs.submit",
+        "syncs.delete / syncs.takeover / syncs.calibrate",
+        "plugins.install/enable/disable / process.reload / process.shutdown / security.status",
+        "events.list / operations.status"
+      ]
+    },
+    "state_unchanged_after_denials": [
+      "designer denials: sync count 0, plugin count 0, plan count 0; coordinator kept serving after denied process.shutdown",
+      "operator denials: sync count unchanged (only the operator's allowed sync), job count 0, plan count 0, draft count unchanged, admin draft still readable at revision 1, denied operator draft absent"
+    ],
+    "audit": {
+      "recorded_outcomes": [
+        "designer drafts.save ok, drafts.delete ok",
+        "designer syncs.save/plugins.install/process.shutdown/plans.publish denied permission_denied; resources.list sync denied with resourceType",
+        "designer jobs.preview error dispatch_unavailable",
+        "operator syncs.save ok, syncs.diagnose ok, syncs.test error dispatch_unavailable",
+        "operator drafts.save/drafts.delete/plans.publish/syncs.delete denied permission_denied; resources.list draft denied with resourceType; resources.get draft denied with resourceType+resourceId",
+        "all designer/operator denied events carry detail=permission_denied"
+      ],
+      "secret_hygiene": "admin/designer/operator tokens, login passwords, and the three session cookie values are absent from audit events, Studio logs, Coordinator logs, and non-login Studio responses; the Set-Cookie values only appear in the corresponding login responses"
+    },
+    "studio_password_session": {
+      "transport": "production mode Studio: HTTPS + browser mTLS + --auth-file",
+      "login": "POST /api/v1/auth/login with same-origin JSON; wrong password 401; correct password 200 and flowra_session cookie (HttpOnly, Secure, SameSite=Strict, Path=/, Max-Age=28800, 64 hex chars)",
+      "unauthenticated": "bound cert without session: GET /api/v1/studio -> 401 login_required",
+      "session_binding": "designer session cookie with operator browser certificate -> 401; tampered session token -> 401; after logout old cookie -> 401",
+      "designer_via_session": {
+        "studio_access_operations": 8,
+        "studio_readable_resources": 7,
+        "limits_maxWorkerPlugins": 256,
+        "allowed": "GET drafts, POST drafts, GET draft, POST draft delete, GET nodes/plugins; jobs.preview -> 503 dispatch_unavailable; plans.validate -> not permission_denied",
+        "denied_403": "GET syncs, POST syncs, plans.publish, jobs.submit, runs/{id}/cancel, syncs/{id}/start"
+      },
+      "operator_via_session": {
+        "studio_access_operations": 13,
+        "studio_readable_resources": 6,
+        "limits_maxWorkerPlugins": 256,
+        "allowed": "GET syncs, POST syncs, GET sync, syncs/{id}/test|start|pause|resume|stop -> 503 dispatch_unavailable; runs/{id}/cancel -> 503 dispatch_unavailable; jobs.validate -> not permission_denied",
+        "denied_403": "GET drafts, POST drafts, plans.publish, jobs.preview, syncs/{id}/delete"
+      },
+      "login_attempt_limit": "after 6 wrong passwords for operator, the 7th attempt with the correct password returned 401 and issued no session; designer could still log in and out (per-identity isolation)",
+      "logs": "studio_login >= 3, studio_login_denied >= 8, studio_logout >= 3"
+    }
+  },
+  "r30_boundaries": {
+    "verified": [
+      "256-version Worker plugin catalogue + explicit plugin_versions selection + pinned-version scheduling test re-run: 1 passed (9.46s)",
+      "Studio login attempts are capped at 6 per identity per minute end to end: 7th attempt with the correct password rejected (401, no session)",
+      "limits.maxWorkerPlugins = 256 surfaced in /api/v1/studio sessions for designer and operator",
+      "studio::auth unit tests cover 8-hour session expiry, logout, per-identity 6-attempt allow(), ambiguous subject rejection and caFile validation (4 passed, 8.12s)",
+      "session cookie TTL attribute Max-Age=28800 verified on login"
+    ],
+    "not_performed": [
+      "No load/soak/throughput test of 256 concurrent jobs, 256 plugin installs under pressure, plugin reconnect storm, or 1024 concurrent Studio sessions",
+      "Session cap 1024 is only a code constant (Auth::issue denies above 1024); not exercised end to end",
+      "8-hour session TTL and 5-minute pending TTL are not waited out in the E2E; TTL expiry is covered by the Rust unit test (created time moved past TTL), pending expiry only by code review",
+      "No 72-hour stability run (F24) and no multi-host capacity/failure measurement"
+    ]
+  },
+  "failures_and_retries": [
+    {
+      "attempt": "first compile of the new test",
+      "failure": "E0308: BTreeSet<&str> vs BTreeSet<String> in the capabilities helper",
+      "action": "insert owned Strings into the observed sets; recompiled",
+      "product_impact": "none (test-only type error)"
+    },
+    {
+      "attempt": "first execution of the new test",
+      "failure": "assertion expected syncs.save result field `syncId`, actual response field is `id` (test expectation error); all assertions before the operator Studio-session save passed",
+      "action": "assert `result.id`; reran all 3 f23 tests",
+      "product_impact": "none (the API response shape is documented/schema-defined as `id`)"
+    },
+    {
+      "attempt": "final runs",
+      "failure": "none; no timing-sensitive or intermittent failure observed under concurrent WSL A5 test load",
+      "action": "none",
+      "product_impact": "none"
+    }
+  ],
+  "not_verified": [
+    "Per-object/per-column ACL, object ownership, custom roles/permission lists, auditor role, online user/session administration or enterprise group sync (not implemented in current role model)",
+    "Positive end-to-end preview dispatch and sync test/start/pause/resume/stop through a real dispatch/Worker path; this fixture has no control/dispatch, so those calls stop at dispatch_unavailable after passing the role check. Real preview dispatch is covered by the earlier studio-e2e/workflow.mjs record, not re-run here",
+    "Browsers/UI role flows (login page, '我的权限', draft delete dialogs, preview rendering) were not re-run in this task; the new coverage is Rust process-level management API + Studio HTTP session tests. Existing F23 viewer CSRF/content-type checks were kept, but cross-site/non-JSON combinations for password sessions were not separately re-run",
+    "Real enterprise IdP (OIDC local IdP E2E is in docs/evidence/ui02/), production multi-node session stickiness/shared store (UI-02 only has a same-host two-process TCP relay check), real load balancer or TLS resumption",
+    "R30 capacity/pressure/soak metrics: no concurrent-load session cap 1024 test, no plugin reconnect storm, no 72-hour run; 256-plugin test is a functional catalogue/pinning test, not a performance test",
+    "Full workspace test suite and full workspace Clippy were not re-run by this task; only the affected flowra targets listed above were executed (fmt check was workspace-wide)",
+    "F23 streaming confirm/release audit, streaming state backup/restore and streaming alerting remain outside this increment"
+  ],
+  "index_note": "docs/evidence/f23-roles is a new evidence directory. scripts/index-evidence.mjs does not yet contain a section entry for f23-roles; lead must add the mapping and regenerate docs/evidence/index.json and README.md after staging these files. Existing evidence files were not overwritten."
+}

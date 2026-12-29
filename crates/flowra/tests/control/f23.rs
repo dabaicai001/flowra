@@ -2,6 +2,7 @@ use super::COORDINATOR;
 use flowra_security::pki::{NodeRole, PkiStore};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -170,6 +171,8 @@ struct Fixture {
     coordinator: Captured,
     admin_token: &'static str,
     viewer_token: &'static str,
+    designer_token: &'static str,
+    operator_token: &'static str,
     wrong_token: &'static str,
 }
 
@@ -185,6 +188,8 @@ fn start_secure_fixture() -> Fixture {
     let dir = temp.path();
     let admin_token = "f23-admin-vault-secret-0123456789abcdef";
     let viewer_token = "f23-viewer-vault-secret-0123456789abcdef";
+    let designer_token = "f23-designer-vault-secret-0123456789abcdef";
+    let operator_token = "f23-operator-vault-secret-0123456789abcdef";
     let wrong_token = "f23-wrong-bearer-canary-0123456789abcdef";
     let mut pki = PkiStore::init(&dir.join("pki"), "Flowra F23 Test CA", 3600).unwrap();
     let ips = [ip];
@@ -204,7 +209,13 @@ fn start_secure_fixture() -> Fixture {
         3600,
     )
     .unwrap();
-    for browser in ["browser-admin", "browser-viewer", "browser-intruder"] {
+    for browser in [
+        "browser-admin",
+        "browser-viewer",
+        "browser-designer",
+        "browser-operator",
+        "browser-intruder",
+    ] {
         pki.issue_node(
             browser,
             NodeRole::Worker,
@@ -234,6 +245,8 @@ fn start_secure_fixture() -> Fixture {
     for (name, token) in [
         ("management-admin-token", admin_token),
         ("management-viewer-token", viewer_token),
+        ("management-designer-token", designer_token),
+        ("management-operator-token", operator_token),
     ] {
         let input = format!("{token}\n");
         let (code, stdout, stderr) = run_command(
@@ -257,6 +270,8 @@ fn start_secure_fixture() -> Fixture {
     let bindings = json!([
         {"identity": "admin", "sha256": sha256_file(&dir.join("pki/nodes/browser-admin.der"))},
         {"identity": "viewer", "sha256": sha256_file(&dir.join("pki/nodes/browser-viewer.der"))},
+        {"identity": "designer", "sha256": sha256_file(&dir.join("pki/nodes/browser-designer.der"))},
+        {"identity": "operator", "sha256": sha256_file(&dir.join("pki/nodes/browser-operator.der"))},
     ]);
     fs::write(dir.join("browser.json"), bindings.to_string()).unwrap();
     let port = free_port(ip);
@@ -280,7 +295,9 @@ fn start_secure_fixture() -> Fixture {
             "vaultKeyFile": "master.key",
             "identities": {
                 "admin": {"role": "admin", "tokenSecret": "management-admin-token"},
-                "viewer": {"role": "viewer", "tokenSecret": "management-viewer-token"}
+                "viewer": {"role": "viewer", "tokenSecret": "management-viewer-token"},
+                "designer": {"role": "designer", "tokenSecret": "management-designer-token"},
+                "operator": {"role": "operator", "tokenSecret": "management-operator-token"}
             }
         }
     });
@@ -299,6 +316,8 @@ fn start_secure_fixture() -> Fixture {
         coordinator,
         admin_token,
         viewer_token,
+        designer_token,
+        operator_token,
         wrong_token,
     }
 }
@@ -389,9 +408,17 @@ fn management_call(
 }
 
 fn start_studio(fixture: &Fixture) -> (Captured, String) {
+    start_studio_inner(fixture, None)
+}
+
+fn start_studio_with_auth(fixture: &Fixture, auth_file: &Path) -> (Captured, String) {
+    start_studio_inner(fixture, Some(auth_file))
+}
+
+fn start_studio_inner(fixture: &Fixture, auth_file: Option<&Path>) -> (Captured, String) {
     let dir = fixture.dir();
     let port = free_port(fixture.ip);
-    let args = vec![
+    let mut args = vec![
         "--config".to_owned(),
         dir.join("coordinator.json").to_string_lossy().into_owned(),
         "--listen".to_owned(),
@@ -409,6 +436,10 @@ fn start_studio(fixture: &Fixture) -> (Captured, String) {
         "--browser-identities".to_owned(),
         dir.join("browser.json").to_string_lossy().into_owned(),
     ];
+    if let Some(auth_file) = auth_file {
+        args.push("--auth-file".to_owned());
+        args.push(auth_file.to_string_lossy().into_owned());
+    }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let (process, started) = Captured::spawn(STUDIO, &refs, dir);
     assert_eq!(started["event"], "studio_started", "{started}");
@@ -507,6 +538,118 @@ fn has_event(
             && event["outcome"] == outcome
             && detail.is_none_or(|detail| event["detail"] == detail)
     })
+}
+
+fn response_header(text: &str, name: &str) -> Option<String> {
+    let head = text.split("\r\n\r\n").next().unwrap_or(text);
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_owned())
+    })
+}
+
+fn session_cookie_value(text: &str) -> Option<String> {
+    let raw = response_header(text, "set-cookie")?;
+    if raw.contains("Max-Age=0") {
+        return None;
+    }
+    let first = raw.split(';').next()?.trim();
+    let value = first.strip_prefix("flowra_session=")?;
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn password_hash(dir: &Path, password: &str) -> Value {
+    let input = format!("{password}\n");
+    let (code, stdout, stderr) =
+        run_command(STUDIO, dir, &["--hash-password"], Some(input.as_bytes()));
+    assert_eq!(code, 0, "--hash-password failed: {stderr}");
+    assert!(
+        !stdout.contains(password),
+        "hash-password echoed the password"
+    );
+    serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|error| panic!("hash-password output is not JSON ({error}): {stdout:?}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn studio_session_request(
+    base: &str,
+    server_name: &str,
+    ca: &Path,
+    cert: &Path,
+    key: &Path,
+    session: Option<&str>,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    extra: &[(&str, &str)],
+) -> Result<(u16, Value, String), String> {
+    let cookie = session.map(|token| format!("flowra_session={token}"));
+    let mut headers: Vec<(&str, &str)> = vec![("Sec-Fetch-Site", "same-origin")];
+    if let Some(cookie) = &cookie {
+        headers.push(("Cookie", cookie.as_str()));
+    }
+    if body.is_some() {
+        headers.push(("Origin", base));
+    }
+    headers.extend_from_slice(extra);
+    studio_request(
+        base,
+        server_name,
+        ca,
+        Some((cert, key)),
+        method,
+        path,
+        &headers,
+        body,
+        None,
+    )
+}
+
+fn login_via_studio(
+    base: &str,
+    server_name: &str,
+    ca: &Path,
+    cert: &Path,
+    key: &Path,
+    username: &str,
+    password: &str,
+) -> Result<(u16, Value, String), String> {
+    studio_session_request(
+        base,
+        server_name,
+        ca,
+        cert,
+        key,
+        None,
+        "POST",
+        "/api/v1/auth/login",
+        Some(&json!({"username": username, "password": password})),
+        &[],
+    )
+}
+
+fn string_values(value: &Value) -> BTreeSet<String> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("expected an array, got {value}"))
+        .iter()
+        .map(|item| item.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn string_field_set(value: &Value, field: &str) -> BTreeSet<String> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("expected an array, got {value}"))
+        .iter()
+        .map(|item| item[field].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn requested_set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
 }
 
 fn has_event_target(
@@ -691,7 +834,7 @@ fn f23_tls_roles_denials_studio_and_cli_are_denied_and_audited() {
     assert_eq!(viewer_security["result"]["deploymentMode"], "production");
     assert_eq!(viewer_security["result"]["managementTls"], true);
     assert_eq!(viewer_security["result"]["vaultConfigured"], true);
-    assert_eq!(viewer_security["result"]["secretBackedIdentities"], 2);
+    assert_eq!(viewer_security["result"]["secretBackedIdentities"], 4);
 
     let (code, viewer_diagnose) = cli!(
         "viewer-syncs-diagnose",
@@ -1362,4 +1505,1773 @@ fn f23_sync_secret_canaries_never_reach_audit_errors_or_logs() {
         fixture.coordinator.stderr_text()
     );
     assert_no_secret("coordinator stdout/stderr", &coordinator_logs, &secrets);
+}
+
+#[test]
+fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
+    let mut fixture = start_secure_fixture();
+    let dir = fixture.dir().to_path_buf();
+    let admin_token = fixture.admin_token;
+    let designer_token = fixture.designer_token;
+    let operator_token = fixture.operator_token;
+
+    // Matrix source of truth: CallerRole::permits_write / Caller::readable /
+    // unavailable_reason in management/{settings,server}.rs. Keep this list in
+    // catalog order so a missing or new operation fails the count assertion.
+    let all_operations: [&str; 37] = [
+        "process.observe",
+        "process.health",
+        "jobs.queue",
+        "jobs.validate",
+        "runs.status",
+        "jobs.submit",
+        "jobs.cancel",
+        "jobs.preview",
+        "drafts.delete",
+        "drafts.save",
+        "plugins.install",
+        "plugins.enable",
+        "plugins.disable",
+        "process.reload",
+        "process.shutdown",
+        "plans.validate",
+        "plans.publish",
+        "plans.shards",
+        "checkpoints.open",
+        "checkpoints.start",
+        "checkpoints.snapshot",
+        "checkpoints.prepare",
+        "checkpoints.resolve",
+        "checkpoints.recover",
+        "checkpoints.migrate",
+        "checkpoints.ackOutput",
+        "syncs.save",
+        "syncs.test",
+        "syncs.start",
+        "syncs.pause",
+        "syncs.resume",
+        "syncs.stop",
+        "syncs.delete",
+        "syncs.takeover",
+        "syncs.calibrate",
+        "syncs.diagnose",
+        "security.status",
+    ];
+    let designer_readable = [
+        "node",
+        "algorithm",
+        "plugin",
+        "draft",
+        "operator",
+        "plan",
+        "job",
+    ];
+    let designer_available = [
+        "drafts.delete",
+        "drafts.save",
+        "jobs.validate",
+        "plans.shards",
+        "plans.validate",
+    ];
+    let designer_dispatch = ["jobs.preview", "jobs.queue", "runs.status"];
+    let designer_access = [
+        "drafts.delete",
+        "drafts.save",
+        "jobs.preview",
+        "jobs.queue",
+        "jobs.validate",
+        "plans.shards",
+        "plans.validate",
+        "runs.status",
+    ];
+    let operator_readable = ["node", "algorithm", "plugin", "sync", "job", "process"];
+    let operator_available = [
+        "jobs.validate",
+        "process.health",
+        "process.observe",
+        "syncs.diagnose",
+        "syncs.save",
+    ];
+    let operator_dispatch = [
+        "jobs.cancel",
+        "jobs.queue",
+        "runs.status",
+        "syncs.pause",
+        "syncs.resume",
+        "syncs.start",
+        "syncs.stop",
+        "syncs.test",
+    ];
+    let operator_access = [
+        "jobs.cancel",
+        "jobs.queue",
+        "jobs.validate",
+        "process.health",
+        "process.observe",
+        "runs.status",
+        "syncs.diagnose",
+        "syncs.pause",
+        "syncs.resume",
+        "syncs.save",
+        "syncs.start",
+        "syncs.stop",
+        "syncs.test",
+    ];
+
+    let cli = |identity: &str, args: &[&str], input: Option<&Value>| -> (i32, Value) {
+        let (code, value, _stdout, _stderr) = cli_at(&dir, Some(identity), args, input);
+        (code, value)
+    };
+    let denied = |label: &str, value: &Value| {
+        assert_eq!(value["ok"], false, "{label}: {value}");
+        assert_eq!(
+            value["error"]["code"], "permission_denied",
+            "{label}: {value}"
+        );
+    };
+    let dispatch_unavailable = |label: &str, value: &Value| {
+        assert_eq!(value["ok"], false, "{label}: {value}");
+        assert_eq!(
+            value["error"]["code"], "dispatch_unavailable",
+            "{label}: {value}"
+        );
+    };
+    let not_denied = |label: &str, value: &Value| {
+        assert_eq!(value["ok"], false, "{label}: {value}");
+        assert_ne!(
+            value["error"]["code"], "permission_denied",
+            "{label}: {value}"
+        );
+    };
+    let verify_caps = |label: &str,
+                       caps: &Value,
+                       role: &str,
+                       readable: &[&str],
+                       available: &[&str],
+                       dispatch: &[&str]| {
+        assert_eq!(caps["ok"], true, "{label}: {caps}");
+        assert_eq!(
+            caps["result"]["caller"],
+            json!({"identity": role, "role": role}),
+            "{label}: {caps}"
+        );
+        assert_eq!(
+            string_field_set(&caps["result"]["resources"], "type"),
+            requested_set(readable),
+            "{label} readable resources"
+        );
+        assert_eq!(
+            caps["result"]["limits"]["maxWorkerPlugins"], 256,
+            "{label} plugin catalogue limit"
+        );
+        let operations = caps["result"]["operations"].as_array().unwrap();
+        assert_eq!(
+            operations.len(),
+            all_operations.len(),
+            "{label} operation count"
+        );
+        let mut actual_available = BTreeSet::new();
+        let mut actual_dispatch = BTreeSet::new();
+        for id in all_operations {
+            let entry = operations
+                .iter()
+                .find(|entry| entry["id"] == id)
+                .unwrap_or_else(|| panic!("{label}: catalog misses {id}"));
+            let reason = entry["unavailableReason"].as_str();
+            assert_eq!(
+                entry["available"],
+                reason.is_none(),
+                "{label} {id}: {entry}"
+            );
+            match reason {
+                None => {
+                    actual_available.insert(id.to_owned());
+                }
+                Some("dispatch_unavailable") => {
+                    actual_dispatch.insert(id.to_owned());
+                }
+                Some("permission_denied") => {}
+                other => panic!("{label} {id}: unexpected unavailableReason {other:?}"),
+            }
+        }
+        assert_eq!(
+            actual_available,
+            requested_set(available),
+            "{label} available operations"
+        );
+        assert_eq!(
+            actual_dispatch,
+            requested_set(dispatch),
+            "{label} dispatch-gated operations"
+        );
+    };
+
+    // ------------------------------------------------------------------
+    // designer: TLS management API with vault-backed bearer token / CLI
+    // ------------------------------------------------------------------
+    let (designer_caps, _) = management_call(
+        &dir,
+        designer_token,
+        "capabilities",
+        json!({}),
+        "f23-roles-designer-caps",
+    );
+    verify_caps(
+        "designer",
+        &designer_caps,
+        "designer",
+        &designer_readable,
+        &designer_available,
+        &designer_dispatch,
+    );
+
+    for resource in [
+        "node",
+        "algorithm",
+        "plugin",
+        "draft",
+        "operator",
+        "plan",
+        "job",
+    ] {
+        let (value, _) = management_call(
+            &dir,
+            designer_token,
+            "resources.list",
+            json!({"resourceType": resource}),
+            &format!("f23-roles-designer-list-{resource}"),
+        );
+        assert_eq!(
+            value["ok"], true,
+            "designer cannot list {resource}: {value}"
+        );
+    }
+    for resource in ["sync", "process", "security", "event", "operation"] {
+        let (value, _) = management_call(
+            &dir,
+            designer_token,
+            "resources.list",
+            json!({"resourceType": resource}),
+            &format!("f23-roles-designer-denied-{resource}"),
+        );
+        denied(&format!("designer resources.list {resource}"), &value);
+    }
+    let (designer_events, _) = management_call(
+        &dir,
+        designer_token,
+        "events.list",
+        json!({"limit": 10}),
+        "f23-roles-designer-events-denied",
+    );
+    denied("designer events.list", &designer_events);
+    let (designer_ops_status, _) = management_call(
+        &dir,
+        designer_token,
+        "operations.status",
+        json!({"limit": 10}),
+        "f23-roles-designer-operations-denied",
+    );
+    denied("designer operations.status", &designer_ops_status);
+
+    let designer_draft = json!({
+        "id": "f23-roles-designer-draft",
+        "name": "Designer role draft",
+        "nodes": [],
+        "edges": []
+    });
+    let (code, designer_saved) = cli(
+        "designer",
+        &[
+            "invoke",
+            "drafts.save",
+            "--request-id",
+            "f23-roles-designer-save",
+            "--json",
+        ],
+        Some(&designer_draft),
+    );
+    assert_eq!(code, 0, "designer drafts.save failed: {designer_saved}");
+    assert_eq!(designer_saved["ok"], true, "{designer_saved}");
+    assert_eq!(
+        designer_saved["result"]["id"], "f23-roles-designer-draft",
+        "{designer_saved}"
+    );
+    assert_eq!(designer_saved["result"]["revision"], 1);
+    let (designer_draft_get, _) = management_call(
+        &dir,
+        designer_token,
+        "resources.get",
+        json!({"resourceType": "draft", "id": "f23-roles-designer-draft"}),
+        "f23-roles-designer-get-draft",
+    );
+    assert_eq!(designer_draft_get["ok"], true, "{designer_draft_get}");
+    assert_eq!(
+        designer_draft_get["result"]["resource"]["revision"], 1,
+        "{designer_draft_get}"
+    );
+    let (code, designer_deleted) = cli(
+        "designer",
+        &[
+            "invoke",
+            "drafts.delete",
+            "--request-id",
+            "f23-roles-designer-delete",
+            "--json",
+        ],
+        Some(&json!({"id": "f23-roles-designer-draft", "expectedRevision": 1})),
+    );
+    assert_eq!(code, 0, "designer drafts.delete failed: {designer_deleted}");
+    assert_eq!(designer_deleted["ok"], true, "{designer_deleted}");
+    assert_eq!(designer_deleted["result"]["deleted"], true);
+    let (designer_after_delete, _) = management_call(
+        &dir,
+        designer_token,
+        "resources.get",
+        json!({"resourceType": "draft", "id": "f23-roles-designer-draft"}),
+        "f23-roles-designer-get-deleted",
+    );
+    assert_eq!(
+        designer_after_delete["ok"], false,
+        "{designer_after_delete}"
+    );
+    assert_eq!(
+        designer_after_delete["error"]["code"], "resource_not_found",
+        "{designer_after_delete}"
+    );
+
+    // Allowed operations that are only gated by missing dispatch / invalid input.
+    let preview = json!({
+        "plugin": {"id": "org.flowra.example.normalize", "version": "0.1.0"},
+        "config": {"column": "name"},
+        "input": {"records": []}
+    });
+    let (code, value) = cli(
+        "designer",
+        &[
+            "invoke",
+            "jobs.preview",
+            "--request-id",
+            "f23-roles-designer-preview",
+            "--json",
+        ],
+        Some(&preview),
+    );
+    assert_ne!(code, 0);
+    dispatch_unavailable("designer jobs.preview", &value);
+    for (operation, input, label) in [
+        ("jobs.validate", json!({}), "jobs.validate"),
+        ("plans.validate", json!({}), "plans.validate"),
+        ("plans.shards", json!({}), "plans.shards"),
+        ("jobs.queue", json!({}), "jobs.queue"),
+        (
+            "runs.status",
+            json!({"runId": "f23-roles-missing-run"}),
+            "runs.status",
+        ),
+    ] {
+        let (code, value) = cli(
+            "designer",
+            &[
+                "invoke",
+                operation,
+                "--request-id",
+                &format!("f23-roles-designer-{}", operation.replace('.', "-")),
+                "--json",
+            ],
+            Some(&input),
+        );
+        assert_ne!(code, 0, "designer {label}: {value}");
+        if matches!(operation, "jobs.queue" | "runs.status") {
+            dispatch_unavailable(&format!("designer {label}"), &value);
+        } else {
+            not_denied(&format!("designer {label}"), &value);
+        }
+    }
+
+    // designer must not perform operator or admin-only writes, nor read operator data.
+    let valid_sync = json!({
+        "syncId": "f23-roles-designer-denied-sync",
+        "name": "Designer denied sync",
+        "workerId": "worker-a",
+        "source": {
+            "plugin": {"id": "org.flowra.mysql.source", "version": "1.3.1"},
+            "config": {"profile": "source-profile"}
+        },
+        "target": {
+            "plugin": {"id": "org.flowra.mysql.sink", "version": "1.3.0"},
+            "config": {"profile": "target-profile"}
+        },
+        "table": "orders"
+    });
+    for (operation, input) in [
+        ("syncs.save", valid_sync.clone()),
+        (
+            "syncs.test",
+            json!({"syncId": "f23-roles-designer-denied-sync"}),
+        ),
+        (
+            "syncs.start",
+            json!({"syncId": "f23-roles-designer-denied-sync"}),
+        ),
+        (
+            "syncs.pause",
+            json!({"syncId": "f23-roles-designer-denied-sync"}),
+        ),
+        (
+            "syncs.resume",
+            json!({"syncId": "f23-roles-designer-denied-sync"}),
+        ),
+        (
+            "syncs.stop",
+            json!({"syncId": "f23-roles-designer-denied-sync"}),
+        ),
+        (
+            "syncs.delete",
+            json!({"syncId": "f23-roles-designer-denied-sync"}),
+        ),
+        (
+            "syncs.takeover",
+            json!({"syncId": "f23-roles-designer-denied-sync"}),
+        ),
+        (
+            "syncs.calibrate",
+            json!({"syncId": "f23-roles-designer-denied-sync"}),
+        ),
+        (
+            "syncs.diagnose",
+            json!({"syncId": "f23-roles-designer-denied-sync"}),
+        ),
+        ("jobs.submit", json!({})),
+        ("jobs.cancel", json!({"runId": "f23-roles-missing-run"})),
+        ("plugins.install", json!({"path": "/nonexistent/package"})),
+        ("plugins.enable", json!({"id": "x", "version": "1.0.0"})),
+        ("plugins.disable", json!({"id": "x", "version": "1.0.0"})),
+        ("process.reload", json!({})),
+        ("process.shutdown", json!({})),
+        ("process.observe", json!({})),
+        ("process.health", json!({})),
+        ("security.status", json!({})),
+        ("plans.publish", json!({})),
+    ] {
+        let (code, value) = cli(
+            "designer",
+            &[
+                "invoke",
+                operation,
+                "--request-id",
+                &format!("f23-roles-designer-denied-{}", operation.replace('.', "-")),
+                "--json",
+            ],
+            Some(&input),
+        );
+        assert_ne!(code, 0, "designer {operation}: {value}");
+        denied(&format!("designer {operation}"), &value);
+    }
+    let (admin_syncs, _) = management_call(
+        &dir,
+        admin_token,
+        "resources.list",
+        json!({"resourceType": "sync"}),
+        "f23-roles-admin-syncs-after-designer",
+    );
+    assert_eq!(
+        admin_syncs["result"]["items"].as_array().unwrap().len(),
+        0,
+        "designer's denied syncs.save changed state: {admin_syncs}"
+    );
+    let (admin_plugins, _) = management_call(
+        &dir,
+        admin_token,
+        "resources.list",
+        json!({"resourceType": "plugin"}),
+        "f23-roles-admin-plugins-after-designer",
+    );
+    assert_eq!(
+        admin_plugins["result"]["items"].as_array().unwrap().len(),
+        0,
+        "designer's denied plugin operation changed state: {admin_plugins}"
+    );
+    let (admin_plans, _) = management_call(
+        &dir,
+        admin_token,
+        "resources.list",
+        json!({"resourceType": "plan"}),
+        "f23-roles-admin-plans-after-designer",
+    );
+    assert_eq!(
+        admin_plans["result"]["items"].as_array().unwrap().len(),
+        0,
+        "designer's denied plans.publish changed state: {admin_plans}"
+    );
+
+    // admin creates a draft used to prove operator cannot delete it.
+    let (code, admin_saved_draft) = cli(
+        "admin",
+        &[
+            "invoke",
+            "drafts.save",
+            "--request-id",
+            "f23-roles-admin-save",
+            "--json",
+        ],
+        Some(&json!({
+            "id": "f23-roles-admin-draft",
+            "name": "Admin role draft",
+            "nodes": [],
+            "edges": []
+        })),
+    );
+    assert_eq!(code, 0, "admin drafts.save failed: {admin_saved_draft}");
+    assert_eq!(admin_saved_draft["result"]["revision"], 1);
+
+    // ------------------------------------------------------------------
+    // operator: TLS management API with vault-backed bearer token / CLI
+    // ------------------------------------------------------------------
+    let (operator_caps, _) = management_call(
+        &dir,
+        operator_token,
+        "capabilities",
+        json!({}),
+        "f23-roles-operator-caps",
+    );
+    verify_caps(
+        "operator",
+        &operator_caps,
+        "operator",
+        &operator_readable,
+        &operator_available,
+        &operator_dispatch,
+    );
+
+    for resource in ["node", "algorithm", "plugin", "sync", "job", "process"] {
+        let (value, _) = management_call(
+            &dir,
+            operator_token,
+            "resources.list",
+            json!({"resourceType": resource}),
+            &format!("f23-roles-operator-list-{resource}"),
+        );
+        assert_eq!(
+            value["ok"], true,
+            "operator cannot list {resource}: {value}"
+        );
+    }
+    for resource in [
+        "draft",
+        "plan",
+        "operator",
+        "security",
+        "event",
+        "operation",
+    ] {
+        let (value, _) = management_call(
+            &dir,
+            operator_token,
+            "resources.list",
+            json!({"resourceType": resource}),
+            &format!("f23-roles-operator-denied-{resource}"),
+        );
+        denied(&format!("operator resources.list {resource}"), &value);
+    }
+    let (operator_draft_get, _) = management_call(
+        &dir,
+        operator_token,
+        "resources.get",
+        json!({"resourceType": "draft", "id": "f23-roles-admin-draft"}),
+        "f23-roles-operator-get-draft-denied",
+    );
+    denied("operator resources.get draft", &operator_draft_get);
+    let (operator_events, _) = management_call(
+        &dir,
+        operator_token,
+        "events.list",
+        json!({"limit": 10}),
+        "f23-roles-operator-events-denied",
+    );
+    denied("operator events.list", &operator_events);
+    let (operator_status, _) = management_call(
+        &dir,
+        operator_token,
+        "operations.status",
+        json!({"limit": 10}),
+        "f23-roles-operator-operations-denied",
+    );
+    denied("operator operations.status", &operator_status);
+
+    let operator_sync = json!({
+        "syncId": "f23-roles-operator-sync",
+        "name": "Operator role sync",
+        "workerId": "worker-a",
+        "source": {
+            "plugin": {"id": "org.flowra.mysql.source", "version": "1.3.1"},
+            "config": {"profile": "source-profile"}
+        },
+        "target": {
+            "plugin": {"id": "org.flowra.mysql.sink", "version": "1.3.0"},
+            "config": {"profile": "target-profile"}
+        },
+        "table": "orders"
+    });
+    let (code, operator_saved) = cli(
+        "operator",
+        &[
+            "invoke",
+            "syncs.save",
+            "--request-id",
+            "f23-roles-operator-save",
+            "--json",
+        ],
+        Some(&operator_sync),
+    );
+    assert_eq!(code, 0, "operator syncs.save failed: {operator_saved}");
+    assert_eq!(operator_saved["ok"], true, "{operator_saved}");
+    let (operator_sync_get, _) = management_call(
+        &dir,
+        operator_token,
+        "resources.get",
+        json!({"resourceType": "sync", "id": "f23-roles-operator-sync"}),
+        "f23-roles-operator-get-sync",
+    );
+    assert_eq!(operator_sync_get["ok"], true, "{operator_sync_get}");
+    let (code, operator_diagnosed) = cli(
+        "operator",
+        &[
+            "invoke",
+            "syncs.diagnose",
+            "--request-id",
+            "f23-roles-operator-diagnose",
+            "--json",
+        ],
+        Some(&json!({"syncId": "f23-roles-operator-sync"})),
+    );
+    assert_eq!(
+        code, 0,
+        "operator syncs.diagnose failed: {operator_diagnosed}"
+    );
+    assert_eq!(operator_diagnosed["ok"], true, "{operator_diagnosed}");
+    for operation in ["process.health", "process.observe"] {
+        let (code, value) = cli(
+            "operator",
+            &[
+                "invoke",
+                operation,
+                "--request-id",
+                &format!("f23-roles-operator-{}", operation.replace('.', "-")),
+                "--json",
+            ],
+            Some(&json!({})),
+        );
+        assert_eq!(code, 0, "operator {operation} failed: {value}");
+        assert_eq!(value["ok"], true, "{value}");
+    }
+    let (code, operator_validate) = cli(
+        "operator",
+        &[
+            "invoke",
+            "jobs.validate",
+            "--request-id",
+            "f23-roles-operator-validate",
+            "--json",
+        ],
+        Some(&json!({})),
+    );
+    assert_ne!(code, 0);
+    not_denied("operator jobs.validate", &operator_validate);
+    for (operation, input) in [
+        ("jobs.queue", json!({})),
+        ("runs.status", json!({"runId": "f23-roles-missing-run"})),
+        ("syncs.test", json!({"syncId": "f23-roles-operator-sync"})),
+        ("syncs.start", json!({"syncId": "f23-roles-operator-sync"})),
+        ("syncs.pause", json!({"syncId": "f23-roles-operator-sync"})),
+        ("syncs.resume", json!({"syncId": "f23-roles-operator-sync"})),
+        ("syncs.stop", json!({"syncId": "f23-roles-operator-sync"})),
+        ("jobs.cancel", json!({"runId": "f23-roles-missing-run"})),
+    ] {
+        let (code, value) = cli(
+            "operator",
+            &[
+                "invoke",
+                operation,
+                "--request-id",
+                &format!("f23-roles-operator-{}", operation.replace('.', "-")),
+                "--json",
+            ],
+            Some(&input),
+        );
+        assert_ne!(code, 0, "operator {operation}: {value}");
+        dispatch_unavailable(&format!("operator {operation}"), &value);
+    }
+    for (operation, input) in [
+        (
+            "drafts.save",
+            json!({"id": "f23-roles-operator-denied-draft", "name": "Operator denied draft", "nodes": [], "edges": []}),
+        ),
+        (
+            "drafts.delete",
+            json!({"id": "f23-roles-admin-draft", "expectedRevision": 1}),
+        ),
+        ("plans.validate", json!({})),
+        ("plans.publish", json!({})),
+        ("jobs.preview", json!({})),
+        ("jobs.submit", json!({})),
+        ("syncs.delete", json!({"syncId": "f23-roles-operator-sync"})),
+        (
+            "syncs.takeover",
+            json!({"syncId": "f23-roles-operator-sync"}),
+        ),
+        (
+            "syncs.calibrate",
+            json!({"syncId": "f23-roles-operator-sync"}),
+        ),
+        ("plugins.install", json!({"path": "/nonexistent/package"})),
+        ("plugins.enable", json!({"id": "x", "version": "1.0.0"})),
+        ("plugins.disable", json!({"id": "x", "version": "1.0.0"})),
+        ("process.reload", json!({})),
+        ("process.shutdown", json!({})),
+        ("security.status", json!({})),
+    ] {
+        let (code, value) = cli(
+            "operator",
+            &[
+                "invoke",
+                operation,
+                "--request-id",
+                &format!("f23-roles-operator-denied-{}", operation.replace('.', "-")),
+                "--json",
+            ],
+            Some(&input),
+        );
+        assert_ne!(code, 0, "operator {operation}: {value}");
+        denied(&format!("operator {operation}"), &value);
+    }
+    // Denied operator writes left state untouched; the allowed sync remains.
+    let (admin_draft_after, _) = management_call(
+        &dir,
+        admin_token,
+        "resources.get",
+        json!({"resourceType": "draft", "id": "f23-roles-admin-draft"}),
+        "f23-roles-admin-draft-after-operator",
+    );
+    assert_eq!(admin_draft_after["ok"], true, "{admin_draft_after}");
+    assert_eq!(admin_draft_after["result"]["resource"]["revision"], 1);
+    let (admin_operator_draft, _) = management_call(
+        &dir,
+        admin_token,
+        "resources.get",
+        json!({"resourceType": "draft", "id": "f23-roles-operator-denied-draft"}),
+        "f23-roles-admin-operator-draft-check",
+    );
+    assert_eq!(admin_operator_draft["ok"], false, "{admin_operator_draft}");
+    assert_eq!(
+        admin_operator_draft["error"]["code"], "resource_not_found",
+        "{admin_operator_draft}"
+    );
+    let (admin_syncs_after, _) = management_call(
+        &dir,
+        admin_token,
+        "resources.list",
+        json!({"resourceType": "sync"}),
+        "f23-roles-admin-syncs-after-operator",
+    );
+    let sync_items = admin_syncs_after["result"]["items"].as_array().unwrap();
+    assert_eq!(sync_items.len(), 1, "{admin_syncs_after}");
+    assert_eq!(sync_items[0]["id"], "f23-roles-operator-sync");
+    let (admin_plans_after, _) = management_call(
+        &dir,
+        admin_token,
+        "resources.list",
+        json!({"resourceType": "plan"}),
+        "f23-roles-admin-plans-after-operator",
+    );
+    assert_eq!(
+        admin_plans_after["result"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "operator's denied plans.publish changed state: {admin_plans_after}"
+    );
+    let (admin_jobs_after, _) = management_call(
+        &dir,
+        admin_token,
+        "resources.list",
+        json!({"resourceType": "job"}),
+        "f23-roles-admin-jobs-after-operator",
+    );
+    assert_eq!(
+        admin_jobs_after["result"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "operator's denied jobs.preview/jobs.submit changed state: {admin_jobs_after}"
+    );
+
+    // ------------------------------------------------------------------
+    // Studio production HTTPS + browser mTLS + password session
+    // ------------------------------------------------------------------
+    let designer_password = "f23-designer-login-secret-2026";
+    let operator_password = "f23-operator-login-secret-2026";
+    let accounts = json!({
+        "accounts": {
+            "designer": {"password": password_hash(&dir, designer_password)},
+            "operator": {"password": password_hash(&dir, operator_password)}
+        }
+    });
+    let accounts_path = dir.join("accounts.json");
+    fs::write(&accounts_path, accounts.to_string()).unwrap();
+    let ca = dir.join("pki/ca-bundle.pem");
+    let designer_cert = dir.join("pki/nodes/browser-designer.der");
+    let designer_key = dir.join("pki/nodes/browser-designer.key");
+    let operator_cert = dir.join("pki/nodes/browser-operator.der");
+    let operator_key = dir.join("pki/nodes/browser-operator.key");
+    let (mut studio, studio_base) = start_studio_with_auth(&fixture, &accounts_path);
+    let mut studio_texts: Vec<String> = Vec::new();
+    let mut authenticated_texts: Vec<String> = Vec::new();
+
+    // Without a login session the Studio API is gated even with a bound cert.
+    let (status, body, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        None,
+        "GET",
+        "/api/v1/studio",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"]["code"], "login_required", "{body}");
+    studio_texts.push(text);
+    let (status, options, text) = studio_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        Some((&designer_cert, &designer_key)),
+        "GET",
+        "/api/v1/auth/options",
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{options}");
+    assert_eq!(options, json!({"ok": true, "sso": false, "password": true}));
+    studio_texts.push(text);
+
+    // designer: one wrong password, then a real login and session.
+    let (status, body, text) = login_via_studio(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        "designer",
+        "wrong-designer-password",
+    )
+    .unwrap();
+    assert_eq!(status, 401, "{body}");
+    assert!(session_cookie_value(&text).is_none());
+    studio_texts.push(text);
+    let (status, body, login_text) = login_via_studio(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        "designer",
+        designer_password,
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"ok": true}));
+    let designer_session =
+        session_cookie_value(&login_text).expect("designer login set no session");
+    let login_cookie = response_header(&login_text, "set-cookie").unwrap();
+    for attribute in [
+        "HttpOnly",
+        "Path=/",
+        "SameSite=Strict",
+        "Max-Age=28800",
+        "Secure",
+    ] {
+        assert!(
+            login_cookie.contains(attribute),
+            "designer login cookie misses {attribute}: {login_cookie}"
+        );
+    }
+    assert_eq!(designer_session.len(), 64, "session token length");
+
+    let (status, designer_boot, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "GET",
+        "/api/v1/studio",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{designer_boot}");
+    assert_eq!(designer_boot["ok"], true);
+    assert_eq!(
+        designer_boot["result"]["caller"],
+        json!({"identity": "designer", "role": "designer"}),
+        "{designer_boot}"
+    );
+    assert_eq!(designer_boot["result"]["loginEnabled"], true);
+    assert_eq!(designer_boot["result"]["target"]["identity"], "designer");
+    assert_eq!(designer_boot["result"]["limits"]["maxWorkerPlugins"], 256);
+    assert_eq!(
+        string_values(&designer_boot["result"]["access"]),
+        requested_set(&designer_access),
+        "designer session access differs from the role matrix: {designer_boot}"
+    );
+    assert_eq!(
+        string_values(&designer_boot["result"]["readable"]),
+        requested_set(&designer_readable),
+        "designer session readable resources differ from the role matrix"
+    );
+    authenticated_texts.push(text);
+
+    let (status, designer_drafts, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "GET",
+        "/api/v1/drafts",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{designer_drafts}");
+    authenticated_texts.push(text);
+    let (status, session_draft, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "POST",
+        "/api/v1/drafts",
+        Some(&json!({"name": "Designer session draft", "nodes": [], "edges": []})),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        status, 200,
+        "designer session could not create a draft: {session_draft}"
+    );
+    assert_eq!(session_draft["ok"], true);
+    let session_draft_id = session_draft["result"]["id"].as_str().unwrap().to_owned();
+    assert!(session_draft_id.starts_with("draft-"), "{session_draft}");
+    assert_eq!(session_draft["result"]["revision"], 1);
+    authenticated_texts.push(text);
+    let (status, session_draft_get, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "GET",
+        &format!("/api/v1/drafts/{session_draft_id}"),
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{session_draft_get}");
+    authenticated_texts.push(text);
+    let (status, session_draft_deleted, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "POST",
+        &format!("/api/v1/drafts/{session_draft_id}/delete"),
+        Some(&json!({"expectedRevision": 1, "requestId": "f23-roles-designer-session-delete"})),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        status, 200,
+        "designer session could not delete a draft: {session_draft_deleted}"
+    );
+    assert_eq!(session_draft_deleted["result"]["deleted"], true);
+    authenticated_texts.push(text);
+    let (status, session_draft_gone, _) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "GET",
+        &format!("/api/v1/drafts/{session_draft_id}"),
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 404, "{session_draft_gone}");
+    assert_eq!(session_draft_gone["error"]["code"], "resource_not_found");
+
+    let (status, body, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "POST",
+        "/api/v1/jobs/preview",
+        Some(&preview),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["code"], "dispatch_unavailable", "{body}");
+    authenticated_texts.push(text);
+    for (method, path, body, expected_status, label) in [
+        ("GET", "/api/v1/nodes", None, 200, "designer nodes"),
+        ("GET", "/api/v1/plugins", None, 200, "designer plugins"),
+    ] {
+        let (status, value, text) = studio_session_request(
+            &studio_base,
+            "studio.internal",
+            &ca,
+            &designer_cert,
+            &designer_key,
+            Some(&designer_session),
+            method,
+            path,
+            body,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(status, expected_status, "{label}: {value}");
+        assert_eq!(value["ok"], true, "{label}: {value}");
+        authenticated_texts.push(text);
+    }
+    let (status, queue, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "GET",
+        "/api/v1/scheduling/queue",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 503, "{queue}");
+    assert_eq!(queue["error"]["code"], "dispatch_unavailable", "{queue}");
+    authenticated_texts.push(text);
+    let (status, plans_validate, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "POST",
+        "/api/v1/plans/validate",
+        Some(&json!({})),
+        &[],
+    )
+    .unwrap();
+    assert_ne!(
+        status, 403,
+        "designer plans.validate was denied: {plans_validate}"
+    );
+    assert_ne!(plans_validate["error"]["code"], "permission_denied");
+    authenticated_texts.push(text);
+    for (method, path, body, label) in [
+        ("GET", "/api/v1/syncs", None, "designer GET syncs"),
+        (
+            "POST",
+            "/api/v1/syncs",
+            Some(valid_sync.clone()),
+            "designer POST syncs",
+        ),
+        (
+            "POST",
+            "/api/v1/plans/publish",
+            Some(json!({})),
+            "designer plans.publish",
+        ),
+        (
+            "POST",
+            "/api/v1/jobs/submit",
+            Some(json!({})),
+            "designer jobs.submit",
+        ),
+        (
+            "POST",
+            "/api/v1/runs/f23-roles-missing-run/cancel",
+            Some(json!({})),
+            "designer jobs.cancel",
+        ),
+        (
+            "POST",
+            "/api/v1/syncs/f23-roles-operator-sync/start",
+            Some(json!({})),
+            "designer syncs.start",
+        ),
+    ] {
+        let (status, value, text) = studio_session_request(
+            &studio_base,
+            "studio.internal",
+            &ca,
+            &designer_cert,
+            &designer_key,
+            Some(&designer_session),
+            method,
+            path,
+            body.as_ref(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(status, 403, "{label}: {value}");
+        assert_eq!(
+            value["error"]["code"], "permission_denied",
+            "{label}: {value}"
+        );
+        authenticated_texts.push(text);
+    }
+    // Session is bound to the browser certificate and cannot be replayed with
+    // another bound identity or a tampered token.
+    let (status, body, _) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        Some(&designer_session),
+        "GET",
+        "/api/v1/studio",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        status, 401,
+        "designer session worked with operator cert: {body}"
+    );
+    assert_eq!(body["error"]["code"], "login_required");
+    let flipped = if designer_session.ends_with('0') {
+        '1'
+    } else {
+        '0'
+    };
+    let tampered = format!("{}{flipped}", &designer_session[..63]);
+    let (status, body, _) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&tampered),
+        "GET",
+        "/api/v1/studio",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 401, "tampered session token accepted: {body}");
+    assert_eq!(body["error"]["code"], "login_required");
+    let (status, body, logout_text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "POST",
+        "/api/v1/auth/logout",
+        Some(&json!({})),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"ok": true}));
+    assert!(
+        response_header(&logout_text, "set-cookie")
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    studio_texts.push(logout_text);
+    let (status, body, _) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_session),
+        "GET",
+        "/api/v1/studio",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 401, "designer session survived logout: {body}");
+    assert_eq!(body["error"]["code"], "login_required");
+
+    // operator: real login and session; role matrix through the Studio proxy.
+    let (status, body, login_text) = login_via_studio(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        "operator",
+        operator_password,
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"ok": true}));
+    assert!(
+        response_header(&login_text, "set-cookie")
+            .unwrap()
+            .contains("Secure")
+    );
+    let operator_session =
+        session_cookie_value(&login_text).expect("operator login set no session");
+    let (status, operator_boot, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        Some(&operator_session),
+        "GET",
+        "/api/v1/studio",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{operator_boot}");
+    assert_eq!(
+        operator_boot["result"]["caller"],
+        json!({"identity": "operator", "role": "operator"}),
+        "{operator_boot}"
+    );
+    assert_eq!(operator_boot["result"]["loginEnabled"], true);
+    assert_eq!(operator_boot["result"]["target"]["identity"], "operator");
+    assert_eq!(operator_boot["result"]["limits"]["maxWorkerPlugins"], 256);
+    assert_eq!(
+        string_values(&operator_boot["result"]["access"]),
+        requested_set(&operator_access),
+        "operator session access differs from the role matrix: {operator_boot}"
+    );
+    assert_eq!(
+        string_values(&operator_boot["result"]["readable"]),
+        requested_set(&operator_readable),
+        "operator session readable resources differ from the role matrix"
+    );
+    authenticated_texts.push(text);
+
+    let (status, sync_list, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        Some(&operator_session),
+        "GET",
+        "/api/v1/syncs",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{sync_list}");
+    assert_eq!(sync_list["result"]["items"].as_array().unwrap().len(), 1);
+    authenticated_texts.push(text);
+    let operator_session_sync = json!({
+        "syncId": "f23-roles-operator-session-sync",
+        "name": "Operator session sync",
+        "workerId": "worker-a",
+        "source": {
+            "plugin": {"id": "org.flowra.mysql.source", "version": "1.3.1"},
+            "config": {"profile": "source-profile"}
+        },
+        "target": {
+            "plugin": {"id": "org.flowra.mysql.sink", "version": "1.3.0"},
+            "config": {"profile": "target-profile"}
+        },
+        "table": "orders"
+    });
+    let (status, sync_saved, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        Some(&operator_session),
+        "POST",
+        "/api/v1/syncs",
+        Some(&operator_session_sync),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        status, 200,
+        "operator session could not save a sync: {sync_saved}"
+    );
+    assert_eq!(sync_saved["ok"], true, "{sync_saved}");
+    assert_eq!(
+        sync_saved["result"]["id"],
+        "f23-roles-operator-session-sync"
+    );
+    authenticated_texts.push(text);
+    let (status, sync_get, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        Some(&operator_session),
+        "GET",
+        "/api/v1/syncs/f23-roles-operator-session-sync",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{sync_get}");
+    authenticated_texts.push(text);
+    for (action, body) in [
+        ("test", json!({})),
+        ("start", json!({})),
+        ("pause", json!({})),
+        ("resume", json!({})),
+        ("stop", json!({})),
+    ] {
+        let (status, value, text) = studio_session_request(
+            &studio_base,
+            "studio.internal",
+            &ca,
+            &operator_cert,
+            &operator_key,
+            Some(&operator_session),
+            "POST",
+            &format!("/api/v1/syncs/f23-roles-operator-session-sync/{action}"),
+            Some(&body),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(status, 503, "operator session syncs.{action}: {value}");
+        assert_eq!(value["error"]["code"], "dispatch_unavailable", "{value}");
+        authenticated_texts.push(text);
+    }
+    let (status, cancel_body, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        Some(&operator_session),
+        "POST",
+        "/api/v1/runs/f23-roles-missing-run/cancel",
+        Some(&json!({})),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 503, "{cancel_body}");
+    assert_eq!(
+        cancel_body["error"]["code"], "dispatch_unavailable",
+        "{cancel_body}"
+    );
+    authenticated_texts.push(text);
+    let (status, validate_body, text) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        Some(&operator_session),
+        "POST",
+        "/api/v1/jobs/validate",
+        Some(&json!({})),
+        &[],
+    )
+    .unwrap();
+    assert_ne!(
+        status, 403,
+        "operator jobs.validate was denied: {validate_body}"
+    );
+    assert_ne!(validate_body["error"]["code"], "permission_denied");
+    authenticated_texts.push(text);
+
+    let drafts_before = {
+        let (value, _) = management_call(
+            &dir,
+            admin_token,
+            "resources.list",
+            json!({"resourceType": "draft"}),
+            "f23-roles-admin-drafts-before-operator-session",
+        );
+        value["result"]["items"].as_array().unwrap().len()
+    };
+    for (method, path, body, expected_status, expected_code, label) in [
+        (
+            "GET",
+            "/api/v1/drafts",
+            None,
+            403,
+            "permission_denied",
+            "operator GET drafts",
+        ),
+        (
+            "POST",
+            "/api/v1/drafts",
+            Some(json!({"name": "Operator session denied draft", "nodes": [], "edges": []})),
+            403,
+            "permission_denied",
+            "operator POST drafts",
+        ),
+        (
+            "POST",
+            "/api/v1/plans/publish",
+            Some(json!({})),
+            403,
+            "permission_denied",
+            "operator plans.publish",
+        ),
+        (
+            "POST",
+            "/api/v1/jobs/preview",
+            Some(preview.clone()),
+            403,
+            "permission_denied",
+            "operator jobs.preview",
+        ),
+        (
+            "POST",
+            "/api/v1/syncs/f23-roles-operator-session-sync/delete",
+            Some(json!({})),
+            403,
+            "permission_denied",
+            "operator syncs.delete",
+        ),
+    ] {
+        let (status, value, text) = studio_session_request(
+            &studio_base,
+            "studio.internal",
+            &ca,
+            &operator_cert,
+            &operator_key,
+            Some(&operator_session),
+            method,
+            path,
+            body.as_ref(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(status, expected_status, "{label}: {value}");
+        assert_eq!(value["error"]["code"], expected_code, "{label}: {value}");
+        authenticated_texts.push(text);
+    }
+    let drafts_after = {
+        let (value, _) = management_call(
+            &dir,
+            admin_token,
+            "resources.list",
+            json!({"resourceType": "draft"}),
+            "f23-roles-admin-drafts-after-operator-session",
+        );
+        value["result"]["items"].as_array().unwrap().len()
+    };
+    assert_eq!(
+        drafts_before, drafts_after,
+        "operator session created a draft"
+    );
+    let (status, body, _) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        Some(&operator_session),
+        "POST",
+        "/api/v1/auth/logout",
+        Some(&json!({})),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    let (status, body, _) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        Some(&operator_session),
+        "GET",
+        "/api/v1/studio",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 401, "operator session survived logout: {body}");
+
+    // R30 boundary: six failed logins exhaust the per-identity budget; the
+    // seventh attempt with the correct password is rejected and sets no session.
+    for attempt in 1..=6 {
+        let (status, value, text) = login_via_studio(
+            &studio_base,
+            "studio.internal",
+            &ca,
+            &operator_cert,
+            &operator_key,
+            "operator",
+            "wrong-operator-password",
+        )
+        .unwrap();
+        assert_eq!(status, 401, "operator wrong attempt {attempt}: {value}");
+        assert!(session_cookie_value(&text).is_none());
+    }
+    let (status, value, limited_text) = login_via_studio(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &operator_cert,
+        &operator_key,
+        "operator",
+        operator_password,
+    )
+    .unwrap();
+    assert_eq!(
+        status, 401,
+        "7th operator login was not rate-limited: {value}"
+    );
+    assert!(session_cookie_value(&limited_text).is_none());
+    // The budget is per identity: designer can still sign in and out.
+    let (status, body, login_text) = login_via_studio(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        "designer",
+        designer_password,
+    )
+    .unwrap();
+    assert_eq!(
+        status, 200,
+        "designer login was affected by operator lockout: {body}"
+    );
+    let designer_relogin =
+        session_cookie_value(&login_text).expect("designer relogin set no session");
+    let (status, body, _) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_relogin),
+        "GET",
+        "/api/v1/studio",
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    let (status, _, _) = studio_session_request(
+        &studio_base,
+        "studio.internal",
+        &ca,
+        &designer_cert,
+        &designer_key,
+        Some(&designer_relogin),
+        "POST",
+        "/api/v1/auth/logout",
+        Some(&json!({})),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(status, 200);
+
+    studio.stop();
+    let studio_logs = format!("{}\n{}", studio.stdout_text(), studio.stderr_text());
+    assert!(
+        studio_logs.matches("\"event\":\"studio_login\"").count() >= 3,
+        "Studio did not log the three successful logins: {studio_logs}"
+    );
+    assert!(
+        studio_logs
+            .matches("\"event\":\"studio_login_denied\"")
+            .count()
+            >= 8,
+        "Studio did not log the failed login attempts: {studio_logs}"
+    );
+    assert!(
+        studio_logs.matches("\"event\":\"studio_logout\"").count() >= 3,
+        "Studio did not log logouts: {studio_logs}"
+    );
+
+    // ------------------------------------------------------------------
+    // Audit trail and secret hygiene
+    // ------------------------------------------------------------------
+    let (code, audit_page, _, _) = cli_at(
+        &dir,
+        Some("admin"),
+        &["events", "list", "--limit", "200", "--json"],
+        None,
+    );
+    assert_eq!(code, 0, "{audit_page}");
+    let events = audit_page["result"]["items"].as_array().unwrap();
+    for (identity, operation, outcome) in [
+        ("designer", "drafts.save", "ok"),
+        ("designer", "drafts.delete", "ok"),
+        ("designer", "syncs.save", "denied"),
+        ("designer", "plugins.install", "denied"),
+        ("designer", "process.shutdown", "denied"),
+        ("designer", "plans.publish", "denied"),
+        ("designer", "resources.list", "denied"),
+        ("operator", "syncs.save", "ok"),
+        ("operator", "syncs.diagnose", "ok"),
+        ("operator", "syncs.test", "error"),
+        ("operator", "drafts.save", "denied"),
+        ("operator", "drafts.delete", "denied"),
+        ("operator", "plans.publish", "denied"),
+        ("operator", "syncs.delete", "denied"),
+        ("operator", "resources.list", "denied"),
+    ] {
+        assert!(
+            has_event(events, identity, operation, outcome, None),
+            "missing audit event {identity}/{operation}/{outcome}"
+        );
+    }
+    assert!(
+        has_event(
+            events,
+            "designer",
+            "resources.list",
+            "denied",
+            Some("permission_denied")
+        ),
+        "designer resource denial audit lacks detail"
+    );
+    assert!(
+        has_event_target(events, "designer", "resources.list", "denied", "sync", None),
+        "designer sync list denial audit lacks resource type"
+    );
+    assert!(
+        has_event_target(
+            events,
+            "operator",
+            "resources.list",
+            "denied",
+            "draft",
+            None
+        ),
+        "operator draft list denial audit lacks resource type"
+    );
+    assert!(
+        has_event_target(
+            events,
+            "operator",
+            "resources.get",
+            "denied",
+            "draft",
+            Some("f23-roles-admin-draft")
+        ),
+        "operator draft get denial audit lacks resource type/id"
+    );
+    assert!(
+        has_event(
+            events,
+            "operator",
+            "syncs.test",
+            "error",
+            Some("dispatch_unavailable")
+        ),
+        "operator syncs.test dispatch_unavailable audit missing"
+    );
+    assert!(
+        has_event(
+            events,
+            "designer",
+            "jobs.preview",
+            "error",
+            Some("dispatch_unavailable")
+        ),
+        "designer jobs.preview dispatch_unavailable audit missing"
+    );
+    assert!(
+        events
+            .iter()
+            .filter(|event| {
+                (event["identity"] == "designer" || event["identity"] == "operator")
+                    && event["outcome"] == "denied"
+            })
+            .all(|event| event["detail"] == "permission_denied"),
+        "designer/operator denied audit contains an unexpected detail"
+    );
+
+    fixture.coordinator.stop();
+    let coordinator_logs = format!(
+        "{}\n{}",
+        fixture.coordinator.stdout_text(),
+        fixture.coordinator.stderr_text()
+    );
+    let audit_text = serde_json::to_string(&audit_page).unwrap();
+    let studio_response_text = studio_texts.join("\n");
+    let authenticated_response_text = authenticated_texts.join("\n");
+    let session_tokens = [
+        designer_session.as_str(),
+        operator_session.as_str(),
+        designer_relogin.as_str(),
+    ];
+    let mut forbidden_in_logs: Vec<&str> = vec![
+        admin_token,
+        designer_token,
+        operator_token,
+        designer_password,
+        operator_password,
+    ];
+    forbidden_in_logs.extend(session_tokens);
+    assert_no_secret(
+        "audit + Studio logs + Coordinator logs",
+        &format!("{audit_text}\n{studio_logs}\n{coordinator_logs}"),
+        &forbidden_in_logs,
+    );
+    assert_no_secret(
+        "authenticated Studio responses",
+        &authenticated_response_text,
+        &[
+            admin_token,
+            designer_token,
+            operator_token,
+            designer_password,
+            operator_password,
+            designer_session.as_str(),
+            operator_session.as_str(),
+            designer_relogin.as_str(),
+        ],
+    );
+    assert_no_secret(
+        "pre-login Studio responses",
+        &studio_response_text,
+        &[
+            admin_token,
+            designer_token,
+            operator_token,
+            designer_password,
+            operator_password,
+        ],
+    );
 }

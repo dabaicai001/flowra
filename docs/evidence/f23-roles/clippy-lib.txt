@@ -1,0 +1,4 @@
+$ cargo clippy --locked --offline -p flowra --lib -- -D warnings
+timestamp: 2026-12-29T13:19:56.3952793+08:00
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.31s
+exit: 0
