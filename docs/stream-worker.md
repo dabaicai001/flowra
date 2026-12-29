@@ -208,6 +208,34 @@ python3 -B scripts/test_stream_faults.py --suite all
 - Coordinator 故障仅在开发拓扑验证；生产拓扑（共享 metadata/对象存储、签名策略、cgroup、1C+3W）下的 Coordinator 杀进程/重启未跑。没有自动故障检测、自动重调度、Coordinator 高可用或租约接管；旧 run 的自动重排是既有调度器行为，本轮只记录并用取消+重提验证恢复。
 - 大状态仅 keyed-sum 状态与 16 MiB run 行上限；未验证 500 行/4 MiB 输出、8 分片、状态迁移/升级、10 分钟持续/F24 72 小时长稳或吞吐。不得据此宣称生产就绪。
 
+## 生产拓扑扩缩容与状态迁移（A7，2026-12-29）
+
+[test_stream_scale.py](../scripts/test_stream_scale.py) 复用 [test_stream_prod.py](../scripts/test_stream_prod.py) 的 production 拓扑夹具（1 Coordinator + 3 Worker 的 Docker 网络命名空间、非回环地址、mTLS、Ed25519 签名 native 策略、共享 PostgreSQL 16 + RustFS、真实 cgroup v2 委派与签名校验；每个 Worker 配置 `slots=2, cpuMillis=2000, memoryMiB=1024`，每个分片/standby/控制作业 `1 slot/1000m/512MiB`），经 `jobs.submit` 驱动两个流。证据：[summary.json](evidence/stream-scale/summary.json)、[run.txt](evidence/stream-scale/run.txt)、[environment.txt](evidence/stream-scale/environment.txt)、[regression.txt](evidence/stream-scale/regression.txt)、[iteration-frozen-page-timeout.txt](evidence/stream-scale/iteration-frozen-page-timeout.txt)（失败迭代记录）。最终 `--suite all` **20 项检查通过**，脚本内部 35.95 秒，systemd 单元 38.500 秒，CPU 14.903 秒，内存峰值 407.6 MiB。复现：
+
+```sh
+cd /mnt/d/flowra
+FLOWRA_P05_BIN_DIR=/root/flowra-f20-target/release \
+FLOWRA_STREAM_SCALE_SUMMARY=/root/flowra-e2e/stream-scale-summary.json \
+python3 -B scripts/test_stream_scale.py --suite all
+```
+
+**lookup 缓存迁移（1→2→1）。** `lookup` 流使用 `SELECT o.*, r.name FROM orders o LEFT JOIN LOOKUP regions r ON o.region = r.id FETCH PROFILE catalog`，维表为独立 `dims.public.regions`。gen1/units=1（worker-a）处理两笔订单后缓存键 `[1]`/`[2]` 位于分片 0；随后删除维表行（缓存失效时 LEFT JOIN 只能得到 null）。先提交 gen2/units=2/unit=1 的 standby 作业，再提交 gen1 `rescale`（units=2，worker-c）→ epoch 2；旧 gen1 作业结束，gen2 unit0 在 worker-a、standby unit1 在 worker-b 启动，状态中分片 0 键 `[[1]]`、分片 1 键 `[[2]]`。再写入两笔订单：输出仍使用迁移后的缓存名 east/west（维表行已删除），6 条输出与独立期望逐条一致。再 `rescale` gen2→units=1（worker-c）→ epoch 3，旧 gen2 作业结束，gen3 unit0 的分片 0 合并键 `[[1],[2]]`；此时提交 gen2 的旧代次作业得到 `Failed` + `stale_generation`，位点保持 `next=6, sent=6`；随后写入最后两笔订单，6 条输出仍用缓存名且无重复/缺口；取消运行作业后 advisory lock 归零。
+
+**tumbling window 状态/定时器迁移与故障（1→2→4、drain/resume、杀 Worker）。** `win` 流使用 `SELECT region, SUM(amount) FROM orders GROUP BY region, TUMBLE(ts,60000)`；窗口在 60 秒结束时刻触发，输出顺序为所属分片、定时时间戳、首次注册顺序（用文档化的 SHA-256 key-group 哈希独立计算 key→unit 与期望事件）：
+
+- gen1/units=1：4 条窗口 0 事件（east 10+20、west 5、north 7）缓冲出 3 个定时器、0 输出（`next=4, sent=0`），分片 0 的 keyed map 为 east=30/west=5/north=7。
+- 预置 gen2/units=2/unit1 standby + `rescale` gen1→units2 → epoch 2：west 迁到分片 0，east+north 迁到分片 1（各 1/2 个定时器）；再缓冲窗口 1 的 4 条事件，六个定时器均在。
+- 预置 gen3/units=4/unit2、unit3 两个 standby（worker-c）+ `rescale` gen2→units4 → epoch 3；gen3 unit0/unit1 在 worker-a/worker-b 启动。状态为：分片 0 west（2 个定时器，sum 5/2）、分片 1 空、分片 2 east+north（4 个定时器，sum 30/5 与 7/3）、分片 3 空——六个定时器与全部键完整迁移。旧代次 gen2 作业被 `stale_generation` 拒绝。
+- 写入 watermark 130000（源记录 8）：由迁移后的定时器触发窗口 0/1，按分片/定时顺序精确输出 6 条：west-0=5、west-1=2、east-0=30、north-0=7、east-1=5、north-1=3；触发后定时器与窗口 sum 清空，四分片 watermark 均为 130000。
+- `drain` gen3 → epoch 4、`paused=true`，gen3 各分片作业结束；暂停期间写入窗口 2 的三条事件（east 100、west 200、north 300）与 watermark 200000（源记录 9..12），1 秒内 `next` 保持 9、`sent` 保持 6；`resume` gen4 → epoch 5、`paused=false`，启动 gen5 四个分片作业后准确输出窗口 2 三条（west 200、north 300、east 100，sourceSeq 12），`sent=9`。
+- 故障：写入窗口 3 三条事件与 watermark 300000（源记录 13..16）前，SIGKILL 持有分片 3 的 worker-c；被杀分片作业进入既有调度器的 `Recovering` 状态，测试显式 `jobs.cancel` 旧分片作业并在确认剩余 3 个 advisory lock 后才注入下一页。分片 0 冻结页面（本次为三条窗口 3 事件，watermark 作为下一页；`next=13`、`sent=9`、`page=3`、`parts=[part,part,part,null]`），outbox 保持 9 行——冻结页不可见、未提交。在 worker-b 提交 gen5/unit3 替换作业后，冻结页提交，随后 watermark 页触发窗口 3；最终 `next=17, sent=12`，12 条输出与独立期望逐条一致，定时器/keyed map 清空、四分片 watermark=300000、`page` 为空、`parts=[null,null,null,null]`。取消全部在跑分片作业后 advisory lock 归零（槽位/资源释放）。
+
+**边界与未验证项：**
+- 单宿主 Docker 网络命名空间模拟，不是独立物理机/机架/可用区；1 Coordinator、单 PostgreSQL、单 RustFS；3 Worker×2 slots。仅覆盖 lookup 1→2→1 与 window 1→2→4（含 drain/resume）；未覆盖 8 分片/units>4、并发多流资源竞争、生产拓扑下的 rollback 控制动作（R29 开发拓扑与 F21 引擎测试覆盖回滚/区间连接缓冲迁移，本轮未在生产拓扑复跑 interval JOIN）。
+- lookup 未配置 TTL/水位过期，也未发送维表 delete/retract 失效消息；缓存迁移通过“删除维表行后仍命中缓存名”验证。window 仅固定 60 秒窗口、不允许迟到，未断言 late 端口、500 行/4 MiB 输出边界或状态迁移/升级。
+- 故障注入为 SIGKILL worker-c（持有分片 3）后显式取消旧作业并在 worker-b 重提；观察到既有调度器将中断作业置为 `Recovering`，但本轮未实现也不依赖自动重调度（B1）；未强制覆盖 standby 超时、页提交中途杀 Worker 或 Coordinator 故障。cgroup/TLS/签名状态未在本脚本重新采样，沿用 A3/A5 同一 production 夹具与 A3 证据。
+- 无性能基线或 ≥10 分钟长稳；Windows 9952 评审服务同时运行，时间仅作功能记录。不得据此宣称生产就绪或 F24 完成。
+
 ## PostgreSQL 逐键对账与受控修复
 
 由维护者在源所在库安装 [postgres-reconcile.sql](../ops/postgres-reconcile.sql)。只用于**已备份、明确允许修复的独立镜像**。远程目标应先按共同位点导入隔离表，结果由维护者复核后另行切换。禁止向日常 Worker 授权。函数使用调用者权限，需有源及 feed 读取、表锁及镜像写入权限。两个表主键与列签名须一致，拒绝源表自身、触发器、外键、规则、生成列、RLS 及不支持的类型。每侧至多 100000 行。锁会阻塞写入，使用维护窗口、READ COMMITTED、短事务和外部语句时限。
@@ -224,7 +252,7 @@ SELECT flowra_cdc.reconcile('audit.orders_copy', 1, 120);
 - [真实 PostgreSQL 用例](../scripts/test_stream_worker.py)使用 Ubuntu 24.04 WSL2、Docker PostgreSQL 16、TLS、临时 vault、委派 cgroup v2、1 Coordinator 和 2 Worker。开发拓扑两片分别由 Studio HTTP 与 CLI 提交。验证缓存、权限、超时、杀插件进程、配额回滚、跨页恢复、切换待命、旧代拒绝、镜像修复和旧确认拒绝。运行命令见 [CI](../.github/workflows/rust.yml) 的 studio 作业。
 - [背压用例](../scripts/test_stream_transfer.py)使用 1 Coordinator、3 Worker、共享 PostgreSQL 和 RustFS，两个数据身份通过 mTLS 直传。在 65536 字节窗口延迟 ACK，Chromium 核对 A 有背压、B 为零，确认后另一笔发送完成。初测空共享目录误报 catalog_corrupt，已修复并保留空目录断言。有插件的 Worker 协商 v9，未注册插件时无直传样本。普通浏览器用例覆盖等待调度、取消和移动布局。
 - [全链真实服务用例](../scripts/test_stream_e2e.py)（2026-12-29）在 Ubuntu 26.04 WSL2、Docker 29.1.3、PostgreSQL 16-alpine、Kafka 3.9.1 mTLS、Doris 4.1.5 all-in-one（BE 前 TLS 终结）上，以独立的 `flowra-stream-worker`、`flowra-doris-sink`、`flowra-stream-settle` 进程验证 Kafka 输入→常驻 `continuous-v1`（`page_rows=2`、单分片）→共享批次→Doris 交付→自动确认/回收。**23 项检查通过，110.9 秒**；证据 [summary.json](evidence/stream-e2e/summary.json)、[run.txt](evidence/stream-e2e/run.txt)、[environment.txt](evidence/stream-e2e/environment.txt)、[regression.txt](evidence/stream-e2e/regression.txt)（含构建、Rust 单测、严格 Clippy、F16 54 项与 PostgreSQL 流 41 项同版回归）。复现：`CARGO_TARGET_DIR=/root/flowra-f20-target cargo build --locked --release -p flowra-stream-io --bins`；把 `flowra`、`flowra-stream-worker`、`flowra-stream-settle`、`flowra-doris-sink` 放入同一目录后执行 `FLOWRA_F16_BIN_DIR=<目录> FLOWRA_E2E_SUMMARY=<摘要路径> python3 scripts/test_stream_e2e.py`。覆盖：角色权限与运行时越权拒绝、Kafka mTLS 无证书拒绝、6 条输入形成 3 个两行批次、`--max` 有界自动确认、`Label Already Exists` 阻断（重复运行仍阻断且 outbox 与 Doris 行数不变）、人工核对后用 `confirm_output` 恢复、强杀 stream-worker 后共享检查点续跑（无缺重）、`partial_load` 阻断且严格表为空。该用例由测试宿主直接驱动 native-v1 进程并按轮续期，未走 Coordinator/Worker 生产拓扑（[流式新候选 A3](streaming-candidate.md)）；A3 生产拓扑下 PostgreSQL CDC→stream-worker 的调度与杀 Worker 恢复基线见上节。所有数据为一次性合成数据，不构成生产就绪。
-- 开发控制面和共享存储夹具不能证明生产多主机、性能或跨区容灾。2026-12-29 已用真实 Kafka mTLS、Doris 4.1.5 与独立 sink/settler 进程验证单分片直接 native-v1 驱动下的正常交付、重复 label、partial_load 与 stream-worker 强杀重启恢复；并在 A3 生产拓扑（1C+3W、production、mTLS、签名策略、cgroup v2、共享 PostgreSQL/RustFS）下验证 PostgreSQL CDC→stream-worker 的 `jobs.submit` 调度、杀 Worker 后人工重提交恢复与旧代次拒绝（见上节）。A5 已补单实例 PostgreSQL 故障/只读/网络黑洞有界失败、开发拓扑 Coordinator 杀进程停写与重提恢复、接近 16 MiB 运行状态边界（见上节）；仍未验证真实主备提升与 IP 切换、生产拓扑 Coordinator 故障与高可用、自动重调度（B1）、Kafka+Doris 与 A3 生产拓扑的组合、多分片与扩缩容、500 行/4 MiB 输出边界、Doris 多 BE 与提交超时后的自动恢复、settler 单例/租约与异常告警（A10）、任意状态格式升级、独立生产拓扑下的迁移和 F24 的 72 小时综合长稳。无新性能基线，不作吞吐或外部精确一次承诺。
+- 开发控制面和共享存储夹具不能证明生产多主机、性能或跨区容灾。2026-12-29 已用真实 Kafka mTLS、Doris 4.1.5 与独立 sink/settler 进程验证单分片直接 native-v1 驱动下的正常交付、重复 label、partial_load 与 stream-worker 强杀重启恢复；并在 A3 生产拓扑（1C+3W、production、mTLS、签名策略、cgroup v2、共享 PostgreSQL/RustFS）下验证 PostgreSQL CDC→stream-worker 的 `jobs.submit` 调度、杀 Worker 后人工重提交恢复与旧代次拒绝（见上节）。A5 已补单实例 PostgreSQL 故障/只读/网络黑洞有界失败、开发拓扑 Coordinator 杀进程停写与重提恢复、接近 16 MiB 运行状态边界；A7 已补生产拓扑 lookup 1→2→1 缓存迁移、tumbling window 1→2→4 状态/定时器迁移、standby/rescale/drain/resume、旧代次拒绝与杀 Worker 冻结页重提恢复（均见上节）；仍未验证生产拓扑 rollback/interval JOIN/8 分片、真实主备提升与 IP 切换、生产拓扑 Coordinator 故障与高可用、自动重调度（B1）、Kafka+Doris 与 A3 生产拓扑的组合、500 行/4 MiB 输出边界、Doris 多 BE 与提交超时后的自动恢复、settler 单例/租约与异常告警（A10）、任意状态格式升级、独立生产拓扑下的迁移和 F24 的 72 小时综合长稳。无新性能基线，不作吞吐或外部精确一次承诺。
 
 Windows 上 Rust 格式、严格 Clippy、工作区构建通过。串行工作区测试 367 通过，0 失败，50 个标记忽略的用例未计入通过数。Linux TLS 与调度脚本 41 项通过（19.82 秒）。Studio 语法检查和 Chromium 21 张界面截图流程通过，慢读另测 1 张。首次浏览器用例预期运行后拒绝，实测无授权的制品未被注册，作业等待调度，已按实际状态复核原因和取消。新增 AI 任务映射时范围清单未同步、区间连接夹具使用非对称边界的两次失败均已修正，保留原严格校验。远端结果按提交另查。
 

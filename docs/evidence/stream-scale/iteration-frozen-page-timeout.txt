@@ -1,0 +1,53 @@
+Running as unit: flowra-stream-scale-633dc120.service
+[scale] bin=/root/flowra-f20-target/release suite=window cgroupRoot=/sys/fs/cgroup/system.slice/flowra-stream-scale-633dc120.service
+ok  shared PostgreSQL metadata store carries runtime records for the production run
+ok  shared RustFS object store holds the stream-worker artifact under its content digest
+[scale] window/timer scenario
+ok  window gen1 buffers three timers and keyed sums without output before a watermark
+ok  window scale-out 1->2 redistributes keyed sums and timers to the owning shards
+ok  window scale-out 2->4 preserves all keys/timers across four shards (west->0, east+north->2)
+ok  window stale generation-2 job is rejected with stale_generation
+ok  watermark 130000 emits window 0 and window 1 in unit/timer order from migrated timers
+ok  fired timers and window sums are cleared; all four shards advanced to watermark 130000
+ok  paused stream holds window-2 events and watermark without advancing
+ok  drain/resume preserved window-2 timers; resume emits three exact outputs once
+Error response from daemon: No such container: flowra-p07-00c90a610a-coordinator
+Error response from daemon: No such container: flowra-p07-00c90a610a-worker-a
+Error response from daemon: No such container: flowra-p07-00c90a610a-worker-b
+Error response from daemon: No such container: flowra-p07-00c90a610a-worker-c
+Error response from daemon: No such container: flowra-p07-00c90a610a-pg
+Error response from daemon: No such container: flowra-p07-00c90a610a-s3
+Error response from daemon: network flowra-p07-00c90a610a not found
+exit status 1
+Traceback (most recent call last):
+  File "/mnt/d/flowra/scripts/test_stream_scale.py", line 1032, in <module>
+    main()
+    ~~~~^^
+  File "/mnt/d/flowra/scripts/test_stream_scale.py", line 994, in main
+    topology.run()
+    ~~~~~~~~~~~~^^
+  File "/mnt/d/flowra/scripts/test_stream_prod.py", line 187, in run
+    self.exercise()
+    ~~~~~~~~~~~~~^^
+  File "/mnt/d/flowra/scripts/test_stream_scale.py", line 325, in exercise
+    self.window_scenario()
+    ~~~~~~~~~~~~~~~~~~~~^^
+  File "/mnt/d/flowra/scripts/test_stream_scale.py", line 850, in window_scenario
+    self.wait_until(
+    ~~~~~~~~~~~~~~~^
+        lambda: (lambda state: state["next"] == 13
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+        "frozen page with shard 3 missing",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/mnt/d/flowra/scripts/test_stream_prod.py", line 210, in wait_until
+    raise TimeoutError(f"{label}: {last}")
+TimeoutError: frozen page with shard 3 missing: None
+          Finished with result: exit-code
+Main processes terminated with: code=exited, status=1/FAILURE
+               Service runtime: 56.535s
+             CPU time consumed: 17.832s
+                   Memory peak: 410.4M (swap: 0B)
+run-exit=0

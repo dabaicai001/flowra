@@ -1,0 +1,171 @@
+A7 production-topology scaling/standby/state-migration evidence — 2026-12-29
+==========================================================================
+
+Task: task-9 / streaming candidate gap A7 (local real-service scope only).
+Base commit for the running code: 811b827 (B2 performance baseline commit);
+A7 made no Rust changes. Working tree changes are uncommitted:
+scripts/test_stream_scale.py, docs/evidence/stream-scale/**, docs/stream-worker.md.
+Host: WSL2 Ubuntu 26.04.1, kernel 6.18.58.1-microsoft-standard-WSL2, Docker
+29.1.3, systemd 259, rustc/cargo 1.100.1. The Windows host also ran the 9952
+review service (~6-9% of one core); timings below are functional, not
+performance measurements. See environment.txt.
+
+Binaries (SHA-256):
+  flowra 4e073a10…, flowra-coordinator 3605e3da…, flowra-worker d8af66a6…,
+  flowra-stream-worker 397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad
+  (the A5 timeout-fixed worker; same as docs/evidence/stream-faults/environment.txt).
+
+1) Command and result
+   cd /mnt/d/flowra
+   FLOWRA_P05_BIN_DIR=/root/flowra-f20-target/release \
+   FLOWRA_STREAM_SCALE_SUMMARY=/root/flowra-e2e/stream-scale-summary.json \
+   python3 -B scripts/test_stream_scale.py --suite all
+   => {"ok": true, "checks": 20, "suite": "all", "durationSeconds": 35.95};
+      systemd unit 38.500 s, CPU 14.903 s, memory peak 407.6 MiB.
+   Archive: summary.json (all checks + details), run.txt (stdout).
+   The script self-delegates into `systemd-run --pipe --wait --collect -p
+   Delegate=yes` and reuses test_stream_prod.StreamTopology (imported with
+   --delegated present). It starts 1 Coordinator + 3 Workers as Docker network
+   namespaces on a private bridge, real PostgreSQL 16 (TLS) and RustFS (TLS),
+   production mode, mutual TLS control/management, Ed25519-signed native
+   policy verified per plugin launch, and the A3 shared-storage checks.
+   Each Worker is configured with slots=2, cpuMillis=2000, memoryMiB=1024;
+   each shard/standby/control job requests 1 slot/1000 m/512 MiB, so shard
+   jobs, standby jobs and control jobs can coexist. No cgroup/TLS-status
+   sampling was repeated in this script; those are covered by A3/A5 and the
+   same production fixture is used here (jobs ran under the signed policy and
+   shared metadata/object stores).
+
+2) Lookup-join cache migration, 1 -> 2 -> 1 (9 checks incl. two shared checks)
+   Stream `lookup`: SQL `SELECT o.*, r.name FROM orders o LEFT JOIN LOOKUP
+   regions r ON o.region = r.id FETCH PROFILE catalog`; source is an
+   append-only envelope CDC feed; dimension table dims.public.regions holds
+   (1,'east',1000),(2,'west',2000).
+   - Generation 1, units=1, job on worker-a: two orders resolve east/west and
+     the cache holds entries keyed [1] and [2] in shard 0.
+   - The dimension rows were then DELETEd, so any later cache miss would
+     yield a NULL lookup rather than the cached name.
+   - Standby job generation 2/units 2/unit 1 was submitted before the
+     generation-1 `rescale` control job (units 2) submitted on worker-c.
+     Epoch 2/units 2 became active; the old generation-1 job completed; a new
+     generation-2 unit-0 job started on worker-a and the standby unit-1 job
+     started on worker-b. State entries: shard 0 [[1]], shard 1 [[2]] — the
+     cache was split by key group, not copied.
+   - Two more orders produced outputs with names east/west from the migrated
+     cache despite the deleted dimension rows (LEFT JOIN would have produced
+     a null name on a miss). Six total outputs were checked event by event.
+   - `rescale` generation 2 -> units 1 on worker-c: epoch 3/units 1; old
+     generation-2 jobs completed; generation-3 unit-0 job on worker-a shows
+     entries [[1],[2]] consolidated in shard 0.
+   - A stale generation-2 job submitted after the scale-in failed with
+     state=Failed and error.code=stale_generation; stream stayed epoch 3,
+     units 1, next=6, sent=6.
+   - Two further orders produced cached east/west outputs; all six outputs
+     were contiguous, ordered 0..5 and matched the independent expectation
+     (sourceSeq, main row and lookup name). Running jobs were then cancelled
+     and the stream's advisory lock count returned to zero.
+
+3) Tumbling-window state/timer migration and recovery (11 checks incl. two shared)
+   Stream `win`: SQL `SELECT region, SUM(amount) FROM orders GROUP BY region,
+   TUMBLE(ts,60000)`; envelope CDC feed; window size 60 s, no allowed lateness.
+   Timers fire at windowEnd; multi-unit output order is owning unit, then
+   timer timestamp, then first-registration order; key->unit was computed
+   independently from the documented SHA-256 flowra-keygroup hash (128 key
+   groups); expected events were generated from that ordering.
+   - Generation 1, units=1, worker-a: four events in window 0 (east 10+20,
+     west 5, north 7) buffered with three timers at 60000 and no output
+     (next=4, sent=0); shard 0 maps east=30/west=5/north=7.
+   - Standby gen 2/units 2/unit 1 + `rescale` gen 1 -> units 2: epoch 2;
+     timers/sums moved to west->shard 0 and east+north->shard 1.
+     Four window-1 events (east 1+4, west 2, north 3) were buffered:
+     next=8, sent=0, six timers total.
+   - Standbys gen 3/units 4/unit 2 and unit 3 on worker-c + `rescale` gen 2 ->
+     units 4: epoch 3; new gen-3 units 0/1 on worker-a/worker-b. State showed
+     shard 0 (west: two timers, sums 5 and 2), shard 1 empty, shard 2
+     (east+north: four timers; sums 30/5 and 7/3), shard 3 empty — six timers
+     preserved across the 2->4 migration. A stale gen-2 job was rejected with
+     stale_generation.
+   - Watermark 130000 (source record 8) fired windows 0 and 1 from the
+     migrated timers: six outputs in exact order west-0(5), west-1(2),
+     east-0(30), north-0(7), east-1(5), north-1(3); timers and window sums
+     were cleared and all four shards recorded watermark 130000.
+   - `drain` gen 3 -> epoch 4, paused=true; all gen-3 shard jobs completed;
+     while paused, three window-2 events (east 100, west 200, north 300) and
+     watermark 200000 (records 9..12) were appended and held: next stayed 9,
+     sent stayed 6 for 1 s. `resume` gen 4 -> epoch 5, paused=false; four
+     gen-5 shard jobs were started and produced three window-2 outputs
+     (west 200, north 300, east 100 at sourceSeq 12) exactly once; sent=9.
+   - Fault: three window-3 events and watermark 300000 (records 13..16) were
+     queued; worker-c (holding shard 3) was SIGKILLed after window-2 outputs.
+     The killed shard job entered state `Recovering` (existing scheduler
+     behaviour); the suite explicitly cancelled that run and waited for
+     three remaining advisory locks before feeding the page. Shard 0 froze
+     the page, shards 0/1/2 prepared it, and the state stayed at next=13,
+     sent=9, page length 3 (the three window-3 events; the watermark arrived
+     as the next page), parts [prepared, prepared, prepared, null], with no
+     outbox change — the frozen page was not visible and nothing committed.
+     A replacement gen-5/unit-3 job on worker-b committed the frozen page,
+     and the following watermark page fired window 3: final next=17, sent=12,
+     all timers/sums cleared, watermark 300000 on all four shards, page empty
+     and parts [null,null,null,null]. The complete 12-output sequence matched
+     the independent expectation; no gaps or duplicates.
+   - All remaining shard jobs were cancelled and the stream advisory locks
+     returned to zero (slot/resource release).
+
+4) Iterations and failures (no product assertion was relaxed)
+   - Window run 1 failed when the test expected north on shard 1 at units=4;
+     the documented key-group hash places west on 0 and east+north on 2
+     (shards 1 and 3 empty). The test expectations in run 2 were still
+     missing west's two timers on shard 0; corrected from the state snapshot.
+   - Window run 3 failed the frozen-page wait. The killed shard job was in
+     state `Recovering`; the page could not be observed as frozen because
+     the existing scheduler put the interrupted run into recovery. The suite
+     now records that state, explicitly cancels the old shard-3 job (manual
+     takeover, as in A5), then feeds the page.
+   - Window run 4/5 failed the same wait because the frozen page contained the
+     three window-3 events and the watermark arrived as a separate page, and
+     because Run.parts entries are prepared-part objects (or null), not
+     booleans in the persisted state. The predicate was corrected to check
+     next=13, page length 3 or 4, the first three parts non-null, shard 3
+     null, and sent=9; run 6 passed 13/13.
+   - The lookup run's checks all passed on the first attempt; its process
+     exited with a cleanup traceback because main() closed the topology a
+     second time after StreamTopology.run() had already closed it. The
+     duplicate close was removed (run logs of that iteration are not
+     archived; the final `all` run has the clean log).
+   - A failed window iteration log is retained as
+     iteration-frozen-page-timeout.txt (run 4: timeout waiting for the frozen
+     page, before the predicate correction).
+
+5) Not covered / limits
+   - Single WSL2 host with Docker network namespaces, not independent physical
+     hosts, racks or zones; one Coordinator, one PostgreSQL and one RustFS
+     instance; no Coordinator/primary/RustFS failure in this suite.
+   - 3 Workers with slots=2; one Coordinator. Scale scenarios cover 1->2->1
+     (lookup) and 1->2->4 plus drain/resume (window). No 8-shard/units>4
+     layout, no concurrent multi-stream resource pressure, no rollback
+     control action in this production topology (R29's development topology
+     and F21 engine tests cover rollback/interval-buffer migration in
+     isolation; interval JOIN was not exercised here).
+   - Lookup: no TTL/watermark expiry, no lookup delete/retract invalidation
+     messages; the cached-value test deletes dimension rows before scaling
+     and checks that cached names still appear. No dimension SQL failure
+     recovery in this suite.
+   - Window: fixed 60 s tumbling windows, no allowed lateness, no late-port
+     assertions, no 500-row/4 MiB output boundary; production run
+     `iterations` repeated several controls in one stream.
+   - Fault injection is SIGKILL of worker-c (holder of shard 3) while a
+     generation-5 page is pending, with explicit cancellation of the
+     interrupted job and manual replacement on worker-b. The existing
+     scheduler's `Recovering` state was observed; no automatic scheduling
+     (B1) was implemented or relied upon for correctness. Standby timeout
+     paths and a kill during a page commit were not forced.
+   - cgroup/TLS/security status was not re-sampled in this script; the same
+     production topology, signed policy, shared PG/RustFS and cgroup
+     delegation as A3/A5 were used, with jobs only starting after signed
+     policy authorization. No performance baseline or ≥10-minute soak; the
+     Windows 9952 review service ran concurrently. Not production readiness;
+     F24 remains unexecuted.
+   - docs/evidence/README.md and index.json are not modified by this task;
+     the lead regenerates the evidence index and updates
+     docs/streaming-candidate.md.

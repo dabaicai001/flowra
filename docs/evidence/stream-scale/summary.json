@@ -1,0 +1,687 @@
+{
+ "ok": true,
+ "checks": [
+  "shared PostgreSQL metadata store carries runtime records for the production run",
+  "shared RustFS object store holds the stream-worker artifact under its content digest",
+  "lookup baseline: two orders resolve cached dimension names",
+  "lookup scale-out 1->2 moves dimension cache entries to the owning shards",
+  "after 1->2 migration, cached east/west names survive deleted dimension rows",
+  "lookup scale-in 2->1 consolidates both cache entries into shard 0",
+  "lookup stale generation-2 job is rejected with stale_generation",
+  "after 2->1 migration, all six outputs use the migrated cached names exactly once",
+  "lookup stream ends at epoch 3/units 1/next 6 with no stale write",
+  "window gen1 buffers three timers and keyed sums without output before a watermark",
+  "window scale-out 1->2 redistributes keyed sums and timers to the owning shards",
+  "window scale-out 2->4 preserves all keys/timers across four shards (west->0, east+north->2)",
+  "window stale generation-2 job is rejected with stale_generation",
+  "watermark 130000 emits window 0 and window 1 in unit/timer order from migrated timers",
+  "fired timers and window sums are cleared; all four shards advanced to watermark 130000",
+  "paused stream holds window-2 events and watermark without advancing",
+  "drain/resume preserved window-2 timers; resume emits three exact outputs once",
+  "after killing the Worker holding shard 3, the frozen page stays uncommitted and invisible",
+  "replacement shard 3 commits the frozen window-3 page once; all twelve outputs are exact",
+  "final window state is empty of timers/sums, page empty, epoch 5/units 4/next 17/sent 12"
+ ],
+ "topology": {
+  "coordinators": 1,
+  "workers": 3,
+  "workerNames": [
+   "worker-a",
+   "worker-b",
+   "worker-c"
+  ],
+  "simulation": "Docker bridge network namespaces on one WSL2 host",
+  "network": {
+   "name": "flowra-p07-600c32b0bc",
+   "subnet": "172.23.0.0/16",
+   "hosts": {
+    "coordinator": "172.23.0.10",
+    "worker-a": "172.23.0.11",
+    "worker-b": "172.23.0.12",
+    "worker-c": "172.23.0.13"
+   },
+   "services": {
+    "postgres": "172.23.0.20",
+    "rustfs": "172.23.0.21"
+   }
+  },
+  "sharedRuntimeStorage": true,
+  "rustfsImage": "rustfs/rustfs:latest",
+  "rustfsImageId": "sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620",
+  "slotsPerWorker": 2,
+  "cpuMillisPerWorker": 2000,
+  "memoryMiBPerWorker": 1024,
+  "perUnit": {
+   "slots": 1,
+   "cpuMillis": 1000,
+   "memoryMiB": 512
+  },
+  "policy": {
+   "format": "flowra.native.v1",
+   "grants": [
+    {
+     "artifact": {
+      "id": "org.flowra.stream.worker",
+      "version": "0.1.1",
+      "digest": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad"
+     },
+     "permission": "rust-source-v1",
+     "platform": "linux-x86_64",
+     "disk": {
+      "major": 8,
+      "minor": 48,
+      "bytesPerSecond": 134217728
+     }
+    }
+   ],
+   "dependencyLockSha256": "036b401891a7b55a6d98661f52b9e7c79c05e604872d31fdcd655c538e8b4cc1"
+  }
+ },
+ "artifacts": {
+  "binaries": {
+   "flowra": "4e073a1038f8ad0a5b7b94f56f365da3cca716e4ab2b9b121f9348013afa3a7c",
+   "flowra-coordinator": "3605e3da6f29a3ea15ec22aa0eb4df6101d6d84af60f5ba257a0f34b2a0658dc",
+   "flowra-worker": "d8af66a6d3ecfc5eb2782419510a90353b538f6a4cb14ee821b682451d27af39",
+   "flowra-stream-worker": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad"
+  },
+  "plugin": {
+   "id": "org.flowra.stream.worker",
+   "version": "0.1.1",
+   "digest": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad"
+  },
+  "policySha256": "d8c8fec629ba3a8414cfd9b549904b4fa12ee191c20960079c45325d0ef927df"
+ },
+ "sharedStorage": {
+  "metadataTables": "flowra_audit,flowra_commit_decisions,flowra_idempotency,flowra_jobs,flowra_object_refs,flowra_plans,flowra_runtime_records,flowra_schema_migrations,flowra_store_meta,flowra_sync_tasks",
+  "runtimeRecords": 18,
+  "s3Listing": {
+   "status": 0,
+   "stderr": "",
+   "head": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>flowrasp</Name><Prefix>streamprod</Prefix><MaxKeys>1000</MaxKeys><KeyCount>1</KeyCount><IsTruncated>false</IsTruncated><Contents><ETag>\"ed80005dd828eef4e93244600c4bd0d5\"</ETag><Key>streamprod/flowra/objects/v1/plugin-package/397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad</Key><LastModified>2026-12-29T06:50:48.302Z</LastModified><Size>14436952</Size><StorageClass>STANDARD</StorageClass></Contents></ListBucketResult>"
+  }
+ },
+ "details": {
+  "lookupInitialEntries": {
+   "0": [
+    [
+     1
+    ],
+    [
+     2
+    ]
+   ]
+  },
+  "lookupAfterScaleOut": {
+   "entries": {
+    "0": [
+     [
+      1
+     ]
+    ],
+    "1": [
+     [
+      2
+     ]
+    ]
+   },
+   "timers": {
+    "0": [],
+    "1": []
+   },
+   "epoch": 2,
+   "units": 2,
+   "next": 2,
+   "sent": 2
+  },
+  "lookupAfterScaleIn": {
+   "entries": {
+    "0": [
+     [
+      1
+     ],
+     [
+      2
+     ]
+    ]
+   },
+   "epoch": 3,
+   "units": 1
+  },
+  "lookupStale": {
+   "state": "Failed",
+   "error": {
+    "code": "stale_generation"
+   }
+  },
+  "lookupPassed": true,
+  "lookupBudgets": {
+   "outputBuckets": 6,
+   "orders": 6,
+   "dimensionRowsDeletedBeforeMigration": true
+  },
+  "windowGen1": {
+   "timers": {
+    "0": [
+     [
+      [
+       "east"
+      ],
+      60000
+     ],
+     [
+      [
+       "west"
+      ],
+      60000
+     ],
+     [
+      [
+       "north"
+      ],
+      60000
+     ]
+    ]
+   },
+   "maps": {
+    "0": [
+     [
+      [
+       "east"
+      ],
+      "window_sum",
+      [
+       [
+        "0",
+        30
+       ]
+      ]
+     ],
+     [
+      [
+       "west"
+      ],
+      "window_sum",
+      [
+       [
+        "0",
+        5
+       ]
+      ]
+     ],
+     [
+      [
+       "north"
+      ],
+      "window_sum",
+      [
+       [
+        "0",
+        7
+       ]
+      ]
+     ]
+    ]
+   },
+   "next": 4,
+   "sent": 0
+  },
+  "windowGen2": {
+   "timers": {
+    "0": [
+     [
+      [
+       "west"
+      ],
+      60000
+     ]
+    ],
+    "1": [
+     [
+      [
+       "east"
+      ],
+      60000
+     ],
+     [
+      [
+       "north"
+      ],
+      60000
+     ]
+    ]
+   },
+   "maps": {
+    "0": [
+     [
+      [
+       "west"
+      ],
+      "window_sum",
+      [
+       [
+        "0",
+        5
+       ]
+      ]
+     ]
+    ],
+    "1": [
+     [
+      [
+       "east"
+      ],
+      "window_sum",
+      [
+       [
+        "0",
+        30
+       ]
+      ]
+     ],
+     [
+      [
+       "north"
+      ],
+      "window_sum",
+      [
+       [
+        "0",
+        7
+       ]
+      ]
+     ]
+    ]
+   },
+   "epoch": 2,
+   "units": 2
+  },
+  "windowGen3": {
+   "timers": {
+    "0": [
+     [
+      [
+       "west"
+      ],
+      60000
+     ],
+     [
+      [
+       "west"
+      ],
+      120000
+     ]
+    ],
+    "1": [],
+    "2": [
+     [
+      [
+       "east"
+      ],
+      60000
+     ],
+     [
+      [
+       "east"
+      ],
+      120000
+     ],
+     [
+      [
+       "north"
+      ],
+      60000
+     ],
+     [
+      [
+       "north"
+      ],
+      120000
+     ]
+    ],
+    "3": []
+   },
+   "maps": {
+    "0": [
+     [
+      [
+       "west"
+      ],
+      "window_sum",
+      [
+       [
+        "0",
+        5
+       ],
+       [
+        "60000",
+        2
+       ]
+      ]
+     ]
+    ],
+    "1": [],
+    "2": [
+     [
+      [
+       "east"
+      ],
+      "window_sum",
+      [
+       [
+        "0",
+        30
+       ],
+       [
+        "60000",
+        5
+       ]
+      ]
+     ],
+     [
+      [
+       "north"
+      ],
+      "window_sum",
+      [
+       [
+        "0",
+        7
+       ],
+       [
+        "60000",
+        3
+       ]
+      ]
+     ]
+    ],
+    "3": []
+   },
+   "epoch": 3,
+   "units": 4
+  },
+  "windowStale": {
+   "state": "Failed",
+   "error": {
+    "code": "stale_generation"
+   }
+  },
+  "windowOutputs1": [
+   {
+    "sourceSeq": 8,
+    "port": "output",
+    "record": {
+     "region": "west",
+     "windowStart": 0,
+     "windowEnd": 60000,
+     "sum": 5
+    }
+   },
+   {
+    "sourceSeq": 8,
+    "port": "output",
+    "record": {
+     "region": "west",
+     "windowStart": 60000,
+     "windowEnd": 120000,
+     "sum": 2
+    }
+   },
+   {
+    "sourceSeq": 8,
+    "port": "output",
+    "record": {
+     "region": "east",
+     "windowStart": 0,
+     "windowEnd": 60000,
+     "sum": 30
+    }
+   },
+   {
+    "sourceSeq": 8,
+    "port": "output",
+    "record": {
+     "region": "north",
+     "windowStart": 0,
+     "windowEnd": 60000,
+     "sum": 7
+    }
+   },
+   {
+    "sourceSeq": 8,
+    "port": "output",
+    "record": {
+     "region": "east",
+     "windowStart": 60000,
+     "windowEnd": 120000,
+     "sum": 5
+    }
+   },
+   {
+    "sourceSeq": 8,
+    "port": "output",
+    "record": {
+     "region": "north",
+     "windowStart": 60000,
+     "windowEnd": 120000,
+     "sum": 3
+    }
+   }
+  ],
+  "windowAfterWatermark1": {
+   "timers": {
+    "0": [],
+    "1": [],
+    "2": [],
+    "3": []
+   },
+   "maps": {
+    "0": [],
+    "1": [],
+    "2": [],
+    "3": []
+   },
+   "watermarks": [
+    130000,
+    130000,
+    130000,
+    130000
+   ]
+  },
+  "windowOutputs2": [
+   {
+    "sourceSeq": 12,
+    "port": "output",
+    "record": {
+     "region": "west",
+     "windowStart": 120000,
+     "windowEnd": 180000,
+     "sum": 200
+    }
+   },
+   {
+    "sourceSeq": 12,
+    "port": "output",
+    "record": {
+     "region": "east",
+     "windowStart": 120000,
+     "windowEnd": 180000,
+     "sum": 100
+    }
+   },
+   {
+    "sourceSeq": 12,
+    "port": "output",
+    "record": {
+     "region": "north",
+     "windowStart": 120000,
+     "windowEnd": 180000,
+     "sum": 300
+    }
+   }
+  ],
+  "killedShardRunBeforeCancel": {
+   "state": "Recovering",
+   "assignments": [
+    {
+     "session": "ece48ba68e6afa3097bb306e62d15da5",
+     "stage": "Running",
+     "unit": 0,
+     "worker": "worker-c"
+    }
+   ],
+   "error": null
+  },
+  "windowFrozenObserved": [
+   {
+    "next": 13,
+    "sent": 9,
+    "page": 3,
+    "parts": [
+     true,
+     true,
+     true,
+     false
+    ],
+    "epoch": 5,
+    "paused": false
+   }
+  ],
+  "u3RunAfterCancel": {
+   "algorithm": {
+    "id": "balanced",
+    "version": "1"
+   },
+   "assignments": [],
+   "capability": "plugin",
+   "cursor": null,
+   "effectivePriority": "normal",
+   "enqueuedAtMs": 1798527068685,
+   "event": "job",
+   "generation": 1,
+   "job_id": "win-g5-u3",
+   "operation": "snapshot",
+   "perUnit": {
+    "cpuMillis": 1000,
+    "memoryMiB": 512,
+    "slots": 1
+   },
+   "placement": {
+    "mode": "required",
+    "workerIds": [
+     "worker-c"
+    ]
+   },
+   "plugin": {
+    "digest": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad",
+    "id": "org.flowra.stream.worker",
+    "version": "0.1.1"
+   },
+   "pool": "default",
+   "previous": [
+    {
+     "session": "ece48ba68e6afa3097bb306e62d15da5",
+     "stage": "Running",
+     "unit": 0,
+     "worker": "worker-c"
+    }
+   ],
+   "priority": "normal",
+   "rejected": [],
+   "run_id": "8b666024ed23a33da08ac8683f8b4ea5",
+   "state": "Cancelled",
+   "timeoutMs": 60000,
+   "units": 1,
+   "waitedMs": 4719
+  },
+  "windowFrozenPage": {
+   "next": 13,
+   "sent": 9,
+   "page": 3,
+   "parts": [
+    true,
+    true,
+    true,
+    false
+   ],
+   "outboxRows": 9,
+   "killedWorker": "worker-c"
+  },
+  "windowOutputs3": [
+   {
+    "sourceSeq": 16,
+    "port": "output",
+    "record": {
+     "region": "west",
+     "windowStart": 180000,
+     "windowEnd": 240000,
+     "sum": 7
+    }
+   },
+   {
+    "sourceSeq": 16,
+    "port": "output",
+    "record": {
+     "region": "north",
+     "windowStart": 180000,
+     "windowEnd": 240000,
+     "sum": 8
+    }
+   },
+   {
+    "sourceSeq": 16,
+    "port": "output",
+    "record": {
+     "region": "east",
+     "windowStart": 180000,
+     "windowEnd": 240000,
+     "sum": 9
+    }
+   }
+  ],
+  "windowFinal": {
+   "epoch": 5,
+   "units": 4,
+   "next": 17,
+   "sent": 12,
+   "timers": {
+    "0": [],
+    "1": [],
+    "2": [],
+    "3": []
+   },
+   "maps": {
+    "0": [],
+    "1": [],
+    "2": [],
+    "3": []
+   },
+   "watermarks": [
+    300000,
+    300000,
+    300000,
+    300000
+   ],
+   "parts": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "page": 0
+  },
+  "windowPassed": true,
+  "windowBudgets": {
+   "watermarks": [
+    130000,
+    200000,
+    300000
+   ],
+   "cdcSourceRecords": 17,
+   "outputs": 12,
+   "killedWorker": "worker-c",
+   "replacementJob": "win-g5-u3-recover"
+  }
+ },
+ "durationSeconds": 35.95,
+ "checksTotal": 20
+}

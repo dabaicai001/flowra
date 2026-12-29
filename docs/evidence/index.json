@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 393,
+  "fileCount": 398,
   "groups": [
     {
       "id": "f14",
@@ -1521,6 +1521,44 @@
           "format": "json",
           "bytes": 22722,
           "gitBlob": "9e8131da5ca9ea0e53e621ad854e6fbc3b485f97"
+        }
+      ]
+    },
+    {
+      "id": "stream-scale",
+      "title": "流式扩缩容与状态迁移（A7）",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-worker.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-scale/environment.txt",
+          "format": "txt",
+          "bytes": 1261,
+          "gitBlob": "02011a540f580e0b6bcc01e2eb97c0473d6e064f"
+        },
+        {
+          "path": "docs/evidence/stream-scale/iteration-frozen-page-timeout.txt",
+          "format": "txt",
+          "bytes": 2842,
+          "gitBlob": "89e2fb437fd187eb04deb5178e654c7e226b940a"
+        },
+        {
+          "path": "docs/evidence/stream-scale/regression.txt",
+          "format": "txt",
+          "bytes": 11255,
+          "gitBlob": "022feb3063bf5f717b867f228df4174345255ca3"
+        },
+        {
+          "path": "docs/evidence/stream-scale/run.txt",
+          "format": "txt",
+          "bytes": 2313,
+          "gitBlob": "6595a5182ddb5a8fead6fa1cd982dfef2ed8fea7"
+        },
+        {
+          "path": "docs/evidence/stream-scale/summary.json",
+          "format": "json",
+          "bytes": 12386,
+          "gitBlob": "37cad4076c4d1958e8acaa0f150e04c6a2b76911"
         }
       ]
     },

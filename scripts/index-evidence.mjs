@@ -29,6 +29,7 @@ const sections = {
     'f23-roles': '角色权限矩阵与 R30 边界',
     'stream-faults': '流式故障与恢复语义（A5）',
     'stream-perf': '流式性能基线（B2）',
+    'stream-scale': '流式扩缩容与状态迁移（A7）',
   },
   '生产整改与故障演练': {
     p00: '风险基线',
@@ -73,6 +74,7 @@ const records = {
   'f17-fresh': 'f17', 'stream-e2e': 'stream-worker', 'stream-prod': 'stream-worker',
   'f23-roles': 'f23',
   'stream-faults': 'stream-worker',
+  'stream-scale': 'stream-worker',
 };
 const groups = new Map();
 for (const [section, entries] of Object.entries(sections)) {
