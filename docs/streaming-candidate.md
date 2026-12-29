@@ -1,7 +1,7 @@
 # 流式新候选（准备中）：范围、缺口台账与未验证项
 
 > **状态：准备中，不是生产就绪。**
-> - 分支：`codex/streaming-release-candidate`（基线 `main` `1265cb5` + UI-02 提交；本文件按 2026-12-29 13:50 的候选工作树核对，task-1/task-3/task-5/task-6/task-8 已提交并归档证据；B2 进行中）。
+> - 分支：`codex/streaming-release-candidate`（基线 `main` `1265cb5` + UI-02 提交；本文件按 2026-12-29 14:40 的候选工作树核对，task-1/task-3/task-5/task-6/task-7/task-8 已提交并归档证据）。
 > - 旧 0.2 候选：`5a1e1eb` 及其评审记录不变，不因本候选扩展而改判。
 > - F24 未执行；独立验收与发布授权未完成。
 > - 本文件是新候选范围、缺口台账与未验证项的真值；旧文档待同步处见 §6（本文件不修改旧文档）。
@@ -51,11 +51,13 @@
 
 | A5 流式故障与恢复语义（2026-12-29） | [summary.json](evidence/stream-faults/summary.json)（31/31 checks，systemd 80.714 秒）、[run.txt](evidence/stream-faults/run.txt)、[prefix-pg.txt](evidence/stream-faults/prefix-pg.txt)（修复前 12 项）、[prefix-blackhole.txt](evidence/stream-faults/prefix-blackhole.txt)（修复前无限阻塞）、[coord-auto-advance.txt](evidence/stream-faults/coord-auto-advance.txt)、[脚本](../scripts/test_stream_faults.py)；单实例 PostgreSQL 连接终止/重启/提交中断/只读均快速 fail-stop 且原子回滚；网络黑洞修复后 20s 返回 `stream_store_unavailable`；大状态 16,677,547 B 提交成功、下一页 `stream_state_full` 整页回滚、status/drain 可用；Coordinator 开发拓扑被杀后 0.26s 停写、重启后旧 run 状态 + 取消重提恢复；R29 41 项与 A3 21 项同版回归 | 无真实主备/复制/提升/IP 切换；黑洞只覆盖 worker→单个 PostgreSQL 存储调用；Coordinator 仅开发拓扑（无共享存储/签名策略/cgroup），无自动重调度（B1）；大状态仅 keyed-sum 16 MiB run 行，未覆盖 500 行/4 MiB 输出、8 分片与状态迁移；未做 10 分钟持续/F24/性能 |
 
+| B2 性能基线（2026-12-29，attempt 5） | [summary.json](evidence/stream-perf/summary.json)、[rounds](evidence/stream-perf/rounds/)、[原始数据说明](evidence/stream-perf/README.md)、[脚本](../scripts/bench_stream.py)、[方法/结果](stream-perf.md)；1C+3W production 拓扑、真实 PostgreSQL CDC→stream-worker→outbox、合成消费者调用真实 `confirm_output`；18 项检查通过；稳态（3×2000 行，目标 100 rows/s）中位输入 77.96/outbox 77.42 rows/s，P50/P95/P99 275/537/697 ms；单事务 6000 行突发 2.463s 排空，outbox 2523 rows/s；插件 CPU 1.49–1.80% 单核、峰值 RSS 10.2–10.5 MiB；暂停 0.890s | 单 WSL2 宿主、单分片/单活跃 Worker、服务端合成源；延迟含 20 ms 监控采样；未覆盖 Doris/Kafka/settle、多分片扩展、故障接管/恢复、长稳（F24）；没有冻结回归阈值；4 次完整运行 P99 抖动 338–1326 ms（含尝试 2–4 留档），不作生产吞吐/SLA/“高性能”结论 |
+
 **已提交但未纳入本轮证据 / 不在范围**：
 
 - task-2 已停止（SQL 滑动/会话窗口不做）；F19 后端保留，不进入本轮前端交付。
 - 旧 0.2 候选事实不变：`5a1e1eb` 的 F14 自评范围、P12c 授权范围与旧支持矩阵不因本文件扩展。
-- 生产拓扑、主库/Coordinator 故障、大状态、自动故障调度、性能基线、跨区、流式备份恢复、F24 长稳都仍**未验证**，见 §3–§5。
+- 生产拓扑、主库/Coordinator 故障、大状态、自动故障调度、跨区、流式备份恢复、F24 长稳仍**未验证**（B2 仅提供单宿主、单分片、无 Doris/Kafka/故障的性能基线，不是生产吞吐或 SLA），见 §3–§5。
 
 ## 3. 缺口台账：A / B / C
 
@@ -82,7 +84,7 @@
 | ID | 事项与验收判据 | 依赖 | 本机 WSL/Docker |
 | --- | --- | --- | --- |
 | B1 | **自动故障调度与监督（stream + settler）**：检测失联、取消旧作业、按同 generation/unit 重提到合格 Worker、退避、避免重复 unit；settler 单例/租约/重启；不得自动推进位点/输出。判据：杀 Worker/停 settler 自动恢复、无重/丢失、审计可查。证据：[stream-worker.md:97](stream-worker.md#L97)、[test_stream_worker.py:350-368](../scripts/test_stream_worker.py#L350-L368)。 | A5、A4 | 是 |
-| B2 | **性能基线与饱和**：固定参考环境，预热 + ≥3 轮稳态 + 饱和；吞吐、P50/P95/P99、CPU、峰值 RSS、在途/背压、分片扩展、确认/结算延迟、恢复耗时；预注册阈值与回归门禁。证据：[stream-worker.md:89](stream-worker.md#L89)。 | A3、A4 | 是（WSL 结果不外推生产硬件） |
+| B2 | **本地单宿主基线已记录（2026-12-29 attempt 5，18 checks，稳态约 75–80 rows/s、稳态 P99 697 ms、单事务 6000 行 2.46s 排空；非生产 SLA；未含 Doris/Kafka/扩展/故障；阈值未冻结）**：**性能基线与饱和**：固定参考环境，预热 + ≥3 轮稳态 + 饱和；吞吐、P50/P95/P99、CPU、峰值 RSS、在途/背压、分片扩展、确认/结算延迟、恢复耗时；预注册阈值与回归门禁。证据：[stream-worker.md:89](stream-worker.md#L89)。 | A3、A4 | 是（WSL 结果不外推生产硬件） |
 | B3 | **压测/极限/混沌**：16 MiB 状态、500 行/4 MiB 输出、8 分片、100k CDC、1,024 批、高速率、重复扩缩容、lookup 超时、Doris partial、Kafka broker 重启、主库切换、磁盘满/GC、时钟偏移、多流公平。证据：[stream-worker.md:59](stream-worker.md#L59)、[store.rs:21-28,95-124](../crates/flowra-stream-io/src/worker/store.rs#L21-L28)。 | A5、A11 | 是 |
 | B4 | **F24 准备**：按 §4 完成脚本、逐分钟采样、告警、阈值预注册、续跑监督、runbook、1–6 小时 dry-run；不得写 72 小时通过。 | A10、A11 | 是 |
 | B5 | **R30 容量/故障与多节点**：512 版本/256 per Worker、>768 聚合分页、重连/重载风暴、会话 1024/过期、多副本粘性；[ui02.md:64](ui02.md#L64)、[plugin.rs:61-112](../crates/flowra/tests/control/plugin.rs#L61-L112)。 | task-3 | 是（多副本入口需配置） |
@@ -119,7 +121,7 @@
 即使 A 档完成，以下仍需在发布说明/支持矩阵保留；未完成项不得写成通过：
 
 - **候选门禁**：新候选尚无独立/用户验收与发布授权；旧 `5a1e1eb` 自评与 P12c 授权不适用于新候选；F24 未执行。
-- **流式运行时**：现有流式证据为单分片/短窗口（A3：1C+3W production 拓扑、单分片、10 条 CDC→11 条输出、约 15 秒；R29：1C+2W 开发拓扑、600 秒/600 行）；A5 补单实例 PostgreSQL 故障/只读、网络黑洞 20s 有界、16 MiB run 行边界和开发拓扑 Coordinator 被杀后的停写/重提；真实主备提升/IP 切换、生产拓扑 Coordinator 故障/自动重调度、500 行/4 MiB 输出、8 分片状态迁移、性能、跨区、72 小时仍未验；输出为至少一次 + 确认，不宣称端到端精确一次；计划/绑定不可原地变更；目标分片需预置，无自动故障调度；需全部分片在线，缺片会停。
+- **流式运行时**：现有流式证据为单分片/短窗口（A3：1C+3W production 拓扑、单分片、10 条 CDC→11 条输出、约 15 秒；R29：1C+2W 开发拓扑、600 秒/600 行）；A5 补单实例 PostgreSQL 故障/只读、网络黑洞 20s 有界、16 MiB run 行边界和开发拓扑 Coordinator 被杀后的停写/重提；B2 给单宿主、单分片、无 Doris/Kafka/故障的吞吐/延迟/资源基线（稳态约 75–80 rows/s、P99 697 ms、单事务 6000 行 2.46s 排空，四轮 P99 338–1326 ms 抖动，不是生产吞吐或 SLA）；真实主备提升/IP 切换、生产拓扑 Coordinator 故障/自动重调度、500 行/4 MiB 输出、8 分片状态迁移、多分片扩展、跨区、72 小时仍未验；输出为至少一次 + 确认，不宣称端到端精确一次；计划/绑定不可原地变更；目标分片需预置，无自动故障调度；需全部分片在线，缺片会停。
 - **Kafka/Doris**：consumer-group 再分配未验；Doris BE 需 TLS 终结代理、禁止跟随带凭据重定向（[f14-f20.md:42](f14-f20.md#L42)）；Doris 多 BE/超时/未知提交恢复未验；settler 的 HA/审计/运维未完成（B1/A10）；自动确认/回收只在 task-1 的真实服务切片验证（23/23，见 §2），`Label Already Exists` 仍需人工对账，`apply` 与 `confirm` 非原子（[stream-worker.md](stream-worker.md#交付自动确认与回收维护面)）。
 - **F16/F18**：Kafka 为单分区/显式 offset；PostgreSQL 为触发器 CDC，快照/增量各 100,000 行，超限回滚源写入，rebase/镜像修复人工执行，不是逻辑复制，无自动数据级校验（[stream-capacity.md:33-44](stream-capacity.md#L33-L44)、[stream-worker.md:76-83](stream-worker.md#L76-L83)）。
 - **F19/F15**：SQL 为受限语法（单聚合/连接、无 WHERE/子查询/ORDER BY 等；[f19.md:244](f19.md#L244)）；前端入口隐藏；滑动/会话 SQL 不做；F15 滑动/会话仅原引擎/WASM；维表缓存不持久，重试可能读到新值（[stream-worker.md:55](stream-worker.md#L55)）。
@@ -157,4 +159,4 @@
   1. 方案 2 中“SQL 纳入”的对外表述：当前仅 Worker 受限 SQL 后端，前端 SQL 计划入口隐藏。
   2. F22 现有实测仅 MySQL 同步；若本轮不补流式跨区（A8），发布说明与支持矩阵必须限定。
   3. F22 元数据主库切换是否在本轮拓扑重跑；不跑则保留“引用 P09/P11/P12c”的披露。
-- 任务边界：task-1（Kafka→worker→Doris 交付/确认）、task-3（本地 OIDC IdP/多节点）、task-5（A3 生产拓扑基线）、task-6（A5 故障/恢复语义）与 task-8（A9b 角色矩阵/R30 边界）已完成本地切片并归档证据；**B2（task-7）在 A5 环境清空后启动；A6–A8、A10、A11、B1、B3、B4 与 UI-02 生产 IdP/多节点验证仍待推进**。
+- 任务边界：task-1（Kafka→worker→Doris 交付/确认）、task-3（本地 OIDC IdP/多节点）、task-5（A3 生产拓扑基线）、task-6（A5 故障/恢复语义）、task-7（B2 性能基线）与 task-8（A9b 角色矩阵/R30 边界）已完成本地切片并归档证据；**A6–A8、A10、A11、B1、B3、B4 与 UI-02 生产 IdP/多节点验证仍待推进**；F24 未执行。

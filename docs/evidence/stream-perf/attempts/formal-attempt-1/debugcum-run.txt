@@ -1,0 +1,60 @@
+[bench-stream] preflight {"capturedAt": "2026-12-29T05:57:56+00:00", "selfPid": 1114, "otherLoadProcesses": [], "containers": ["artex-artex-1\tartex:local\tUp 2 seconds", "artex-artex-runner-1\tartex-runner:local\tUp 2 seconds (health: starting)", "artex-postgres-1\tpostgres:16-alpine\tUp 2 seconds (health: starting)"], "loadavg": "0.58 0.68 0.46 1/476 1133", "meminfo": "MemTotal:       14153596 kB\nMemFree:        12136232 kB\nMemAvailable:   13198468 kB\nBuffers:           75556 kB", "note": "Other Flowra containers/processes listed here mean the run is not an isolated baseline."}
+Running as unit: flowra-stream-perf-335d2de2.service
+[bench-stream] profile=debugcum out=/root/flowra-e2e/stream-perf-debugcum bin=/root/flowra-f20-target/release
+[bench-stream] profile=debugcum workspace=/root/flowra-io-test/flowra-stream-perf-uuptyxho bin=/root/flowra-f20-target/release
+ok  shared PostgreSQL metadata store carries runtime records for the production run
+ok  shared RustFS object store holds the stream-worker artifact under its content digest
+ok  continuous-v1 stream job is Running on worker-a in the production topology
+ok  stream plugin runs as a single process inside the delegated cgroup v2 subtree
+ok  worker-a records native_authorized for the signed stream-worker artifact
+[bench-stream] round warmup kind=warmup rows=1500 batch=1 sleep_ms=10
+[bench-stream] round warmup caught up: sent 0->1500, next 0->1500
+[bench-stream] round steady-1 kind=steady rows=2000 batch=1 sleep_ms=10
+[bench-stream] round steady-1 caught up: sent 1500->3500, next 1500->3500
+[bench-stream] round steady-2 kind=steady rows=2000 batch=1 sleep_ms=10
+[bench-stream] round steady-2 caught up: sent 3500->5500, next 3500->5500
+[bench-stream] round steady-3 kind=steady rows=2000 batch=1 sleep_ms=10
+[bench-stream] round steady-3 caught up: sent 5500->7500, next 5500->7500
+[bench-stream] round saturation kind=saturation rows=6000 batch=50 sleep_ms=0
+[bench-stream] catch-up diagnostics {"tag": "saturation", "targetSent": 13500, "targetNext": 13500, "streamRun": {"version": 1, "plan": "a0efc456bced66831321fa08f39226ac8d4ba77bf6743d6f2d48f9a9a7d825b4", "epoch": 1, "units": 1, "next": 10150, "sent": 10150, "paused": false, "target": null, "states": [{"encoding": "flowra-state@1", "keyedLists": [], "keyedMaps": [], "keyedValues": [{"key": ["east"], "name": "sum", "stateId": "orders_stream/aggregate", "value": 139590}, {"key": ["west"], "name": "sum", "stateId": "orders_stream/aggregate", "value": 137106}, {"key": ["north"], "name": "sum", "stateId": "orders_stream/aggregate", "value": 139545}, {"key": ["south"], "name": "sum", "stateId": "orders_stream/aggregate", "value": 137024}], "nextTimerSeq": 0, "operatorLists": [], "scope": {"sharding": {"algorithm": "flowra-keygroup", "keyGroups": 128, "units": 1, "version": 1}, "unit": 0}, "timers": [], "watermark": null}], "page": [], "parts": [null], "previous": null}, "runId": "0b3fba8139cae4bbf2c3475364ee851a", "runRecord": {"algorithm": {"id": "balanced", "version": "1"}, "assignments": [{"session": "82034bb72195be983ca606459d269a99", "stage": "Running", "unit": 0, "worker": "worker-a"}], "capability": "plugin", "cursor": null, "effectivePriority": "normal", "enqueuedAtMs": 1798523883830, "error": {"code": "staging_quota_exceeded"}, "event": "job", "generation": 1, "job_id": "bench-stream", "operation": "snapshot", "perUnit": {"cpuMillis": 1000, "memoryMiB": 512, "slots": 1}, "placement": {"mode": "required", "workerIds": ["worker-a"]}, "plugin": {"digest": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad", "id": "org.flowra.stream.worker", "version": "0.1.1"}, "pool": "default", "previous": [], "priority": "normal", "rejected": [], "run_id": "0b3fba8139cae4bbf2c3475364ee851a", "state": "Failed", "timeoutMs": 900000, "units": 1, "waitedMs": 142162}, "pluginPids": [], "advisoryLocks": 0, "inputRows": "13500", "workerALogTail": "{\"console\":false,\"control_address\":\"172.23.0.10:18502\",\"event\":\"started\",\"management_address\":\"172.23.0.11:18501\",\"management_api\":{\"connections\":0,\"controller\":{\"errors\":0,\"lastTickAtMs\":0,\"lastTickDurationMs\":0.0,\"maxTickDurationMs\":0.0,\"running\":false,\"scanErrors\":0,\"scanFailed\":false,\"scanUs\":0,\"ticks\":0},\"deadlineExceeded\":0,\"inFlight\":0,\"maxObservedInFlight\":0,\"queueCapacity\":64,\"rejectedBusy\":0,\"rejectedShutdown\":0,\"requests\":0,\"workers\":8},\"max_pending\":null,\"node_id\":\"worker-a\",\"role\":\"worker\",\"timestamp_ms\":1798523882688}\n{\"artifact\":{\"digest\":\"397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad\",\"id\":\"org.flowra.stream.worker\",\"version\":\"0.1.1\"},\"event\":\"native_authorized\"}\n", "coordinatorLogTail": "{\"epoch\":1,\"event\":\"coordinator_elected\",\"node\":\"coordinator\"}\n{\"console\":false,\"control_address\":\"172.23.0.10:18502\",\"event\":\"started\",\"management_address\":\"172.23.0.10:18501\",\"management_api\":{\"connections\":0,\"controller\":{\"errors\":0,\"lastTickAtMs\":0,\"lastTickDurationMs\":0.0,\"maxTickDurationMs\":0.0,\"running\":true,\"scanErrors\":0,\"scanFailed\":false,\"scanUs\":0,\"ticks\":0},\"deadlineExceeded\":0,\"inFlight\":0,\"maxObservedInFlight\":0,\"queueCapacity\":64,\"rejectedBusy\":0,\"rejectedShutdown\":0,\"requests\":0,\"workers\":8},\"max_pending\":1024,\"node_id\":\"coordinator\",\"role\":\"coordinator\",\"timestamp_ms\":1798523882280}\n"}
+Traceback (most recent call last):
+  File "/mnt/d/flowra/scripts/bench_stream.py", line 1408, in main
+    topology.run()
+    ~~~~~~~~~~~~^^
+  File "/mnt/d/flowra/scripts/test_stream_prod.py", line 187, in run
+    self.exercise()
+    ~~~~~~~~~~~~~^^
+  File "/mnt/d/flowra/scripts/bench_stream.py", line 407, in exercise
+    self.run_benchmark()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/mnt/d/flowra/scripts/bench_stream.py", line 946, in run_benchmark
+    self.run_round(
+    ~~~~~~~~~~~~~~^
+        "saturation",
+        ^^^^^^^^^^^^^
+    ...<4 lines>...
+        sleep_ms=saturation.get("sleep_ms", 0),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/mnt/d/flowra/scripts/bench_stream.py", line 826, in run_round
+    self.wait_until(
+    ~~~~~~~~~~~~~~~^
+        lambda: (lambda current: current is not None and current["sent"] >= target_sent
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<2 lines>...
+        f"{tag} outbox catch-up",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/mnt/d/flowra/scripts/test_stream_prod.py", line 210, in wait_until
+    raise TimeoutError(f"{label}: {last}")
+TimeoutError: saturation outbox catch-up: None
+[bench-stream] evidence written to /root/flowra-e2e/stream-perf-debugcum
+{"ok": false, "error": "TimeoutError('saturation outbox catch-up: None')", "out": "/root/flowra-e2e/stream-perf-debugcum", "rounds": 0, "durationSeconds": 150.88}
+[bench-stream] keeping workspace /root/flowra-io-test/flowra-stream-perf-uuptyxho
+          Finished with result: exit-code
+Main processes terminated with: code=exited, status=1/FAILURE
+               Service runtime: 3min 1.912s
+             CPU time consumed: 34.795s
+                   Memory peak: 217.2M (swap: 0B)

@@ -1,0 +1,13 @@
+{
+  "capturedAt": "2026-12-29 14:14:38 +08:00",
+  "cpuPercentSamples": [
+    4.75,
+    9.16,
+    9.6,
+    10.14
+  ],
+  "freeMemMB": 10726.6,
+  "totalMemMB": 28356.9,
+  "flowraOrCargoOrRust": [],
+  "note": "Windows host idle sample immediately before formal attempt 3 (batch-6000 burst saturation); WSL stopped; 8 review Flowra processes stopped"
+}

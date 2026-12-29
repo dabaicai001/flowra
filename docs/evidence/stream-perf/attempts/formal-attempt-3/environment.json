@@ -1,0 +1,26 @@
+{
+ "capturedAt": "2026-12-29T06:17:16+00:00",
+ "uname": "Linux localhost 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 ",
+ "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+ "kernel": "6.18.58.1-microsoft-standard-WSL2",
+ "machine": "x86_64",
+ "cpuModel": "AMD Ryzen 7 7735H with Radeon Graphics",
+ "logicalCpus": 16,
+ "memTotalBytes": 14493274112,
+ "loadavg": "1.67 1.02 0.62 1/414 6917",
+ "cgroup": "0::/system.slice/flowra-stream-perf-cd928631.service/harness",
+ "wsl": "Linux version 6.18.58.1-microsoft-standard-WSL2 (root@6869314ecc53) (gcc (GCC) 13.2.0, GNU ld (GNU Binutils) 2.41) #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026",
+ "git": {
+  "head": "1a569bf8fe7789087154411c40fb876ab99b3aa7",
+  "branch": "codex/streaming-release-candidate",
+  "describe": "1a569bf 2026-12-29 13:32:56 +0800 Bound stream store calls and cover fault-recovery boundaries",
+  "status": "?? chat.txt\n?? docs/evidence/stream-perf/\n?? scripts/__pycache__/\n?? scripts/bench_stream.py"
+ },
+ "docker": {
+  "serverVersion": "29.1.3",
+  "images": {
+   "postgres:16-alpine": "sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
+   "rustfs/rustfs:latest": "sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
+  }
+ }
+}

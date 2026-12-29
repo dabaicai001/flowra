@@ -1,0 +1,7 @@
+task-7 B2 formal attempt 2 (complete run, saturation not overloaded; superseded by attempt 3)
+capturedAt: 2026-12-29 14:08-14:11 +08:00
+command: FLOWRA_P05_BIN_DIR=/root/flowra-f20-target/release python3 -B scripts/bench_stream.py --profile formal --out /mnt/d/flowra/docs/evidence/stream-perf
+topology: A3 StreamTopology, 1 Coordinator + 3 Workers, production TLS/mTLS, shared PostgreSQL + RustFS, cgroup v2; real trigger CDC -> stream-worker -> stream_runs/stream_outputs; per-round confirm/release maintenance after verification.
+result: ok=true; warmup 1500 rows, steady 3 x 2000 rows (target 100 rows/s), saturation 6000 rows batch=500.
+observation: steady rounds were consistent; saturation batch=500 reached input ~1170 rows/s / outbox ~1284 rows/s with max backlog 0 and post-producer 0.263 s, i.e. offered load did not exceed service capacity and therefore was not a saturated queue. This is retained as an honest run, not counted as the final saturation baseline.
+follow-up: attempt 3 uses the same topology/steady parameters with a single 6000-row source transaction burst so all rows become visible at once and the queue/drain behavior is measured; keep both attempts.

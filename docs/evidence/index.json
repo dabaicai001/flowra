@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 345,
+  "fileCount": 393,
   "groups": [
     {
       "id": "f14",
@@ -1225,6 +1225,302 @@
           "format": "json",
           "bytes": 4700,
           "gitBlob": "1d63ffd461e8c2128fb7ddedc296304cbb4ce838"
+        }
+      ]
+    },
+    {
+      "id": "stream-perf",
+      "title": "流式性能基线（B2）",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-perf.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-perf/README.md",
+          "format": "md",
+          "bytes": 2545,
+          "gitBlob": "66df2b896f3b355f64d2436463469d6a9e2ca384"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/debugcum-run.txt",
+          "format": "txt",
+          "bytes": 7193,
+          "gitBlob": "22fc09583d1679d5c8612f0e62e58dd37a32f8b2"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/debugcum-summary.json",
+          "format": "json",
+          "bytes": 50343,
+          "gitBlob": "024347d70cc14cf7098abcd335320105ac2f049e"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/environment.json",
+          "format": "json",
+          "bytes": 22429,
+          "gitBlob": "ac72a0af82c68ed2741be989b41599a7e21f10cf"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/environment.txt",
+          "format": "txt",
+          "bytes": 22255,
+          "gitBlob": "b4c1b2353dc4e463e51d7d31a7a686249af31fb0"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/failure.txt",
+          "format": "txt",
+          "bytes": 1799,
+          "gitBlob": "cf7fef2fb5a7caf6de7b8b47f883f8dbf52824e3"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "3c4e3fe994d1acbcd352885116023e7bebd7397f"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/summary.json",
+          "format": "json",
+          "bytes": 50326,
+          "gitBlob": "a938dd85704b341dbd994e4ada8f1dedf0c172b0"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/NOTE.txt",
+          "format": "txt",
+          "bytes": 1181,
+          "gitBlob": "e7204717b1150cb3f7ccbba66533612350199da3"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/environment.json",
+          "format": "json",
+          "bytes": 22428,
+          "gitBlob": "e3387c80f2422e3909b8cf10b4cdd06f821b693f"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/environment.txt",
+          "format": "txt",
+          "bytes": 22254,
+          "gitBlob": "56b393d5c3e94456ffb3e12ecd1abcdfd794451e"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/host-idle-before-formal.json",
+          "format": "json",
+          "bytes": 319,
+          "gitBlob": "b7fd41aaf1a2f163056b24e64167d6e84e1b8e76"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "d9adc1baf34ba13f3f7af13d21a7bbe7491c5516"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/summary.json",
+          "format": "json",
+          "bytes": 64311,
+          "gitBlob": "440077e13917822a2ef2f201cd8e9e2b04f2d5e7"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/NOTE.txt",
+          "format": "txt",
+          "bytes": 904,
+          "gitBlob": "921fdc8a32136ebd6bda0761ffdc144f1496d9ea"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/environment.json",
+          "format": "json",
+          "bytes": 1322,
+          "gitBlob": "d3267116db5bfa05b6b7f3850180f071c53eb1b5"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/environment.txt",
+          "format": "txt",
+          "bytes": 1148,
+          "gitBlob": "740efb24873fbf4a96ee86950ae206044a124bae"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/host-idle-before-formal-attempt3.json",
+          "format": "json",
+          "bytes": 348,
+          "gitBlob": "e50df9ca7f762636897d7b9891ba4b1055dd2d55"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "e63fb01b483767aa77ee90bf571a0bedb376045f"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/summary.json",
+          "format": "json",
+          "bytes": 22107,
+          "gitBlob": "3a60b56bc08c1980c530777b52cc67ab4f8465b7"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/NOTE.txt",
+          "format": "txt",
+          "bytes": 1019,
+          "gitBlob": "f86d1b73c88b200be33fbff08fcb87ec8e35e346"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/environment.json",
+          "format": "json",
+          "bytes": 1322,
+          "gitBlob": "7dd90b4ed4d2ecfc3879721ea87d693ee9720292"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/environment.txt",
+          "format": "txt",
+          "bytes": 1148,
+          "gitBlob": "308c5fd4bb234d2b3138518d3f6aa67440f1e45b"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/host-idle-before-formal-attempt4.json",
+          "format": "json",
+          "bytes": 320,
+          "gitBlob": "5a1819a2a5d599a5e9993357f4f91000df451088"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "0c04a8eef76511a63eb4d3f5a8b4901e9bc65a35"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/summary.json",
+          "format": "json",
+          "bytes": 22726,
+          "gitBlob": "01245831f44404b2fe4603090ca75ae125343047"
+        },
+        {
+          "path": "docs/evidence/stream-perf/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/environment.json",
+          "format": "json",
+          "bytes": 1322,
+          "gitBlob": "c486f6cecc31247582d9f90667a55c033ab31f68"
+        },
+        {
+          "path": "docs/evidence/stream-perf/environment.txt",
+          "format": "txt",
+          "bytes": 3814,
+          "gitBlob": "68c3347bc4e73a52ef873bcd5f7382894a7ffc71"
+        },
+        {
+          "path": "docs/evidence/stream-perf/host-idle-before-formal-attempt3.json",
+          "format": "json",
+          "bytes": 348,
+          "gitBlob": "e50df9ca7f762636897d7b9891ba4b1055dd2d55"
+        },
+        {
+          "path": "docs/evidence/stream-perf/host-idle-before-formal-attempt4.json",
+          "format": "json",
+          "bytes": 320,
+          "gitBlob": "5a1819a2a5d599a5e9993357f4f91000df451088"
+        },
+        {
+          "path": "docs/evidence/stream-perf/host-idle-before-formal-attempt5.json",
+          "format": "json",
+          "bytes": 343,
+          "gitBlob": "8b2194dda59af5bacc861363b39fb45c3f9c3927"
+        },
+        {
+          "path": "docs/evidence/stream-perf/host-idle-before-formal.json",
+          "format": "json",
+          "bytes": 319,
+          "gitBlob": "b7fd41aaf1a2f163056b24e64167d6e84e1b8e76"
+        },
+        {
+          "path": "docs/evidence/stream-perf/idle-before.json",
+          "format": "json",
+          "bytes": 644,
+          "gitBlob": "b24d50493ccda5804936fbd8520fcc16b23c1d0c"
+        },
+        {
+          "path": "docs/evidence/stream-perf/idle-wsl-before-formal.txt",
+          "format": "txt",
+          "bytes": 459,
+          "gitBlob": "f8592ea829ecd1f81452ae70a1fd6bc643a57e73"
+        },
+        {
+          "path": "docs/evidence/stream-perf/precleanup.json",
+          "format": "json",
+          "bytes": 3178,
+          "gitBlob": "7e6af0343aa8b037d47df56d438f14a55b58e5bd"
+        },
+        {
+          "path": "docs/evidence/stream-perf/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "8e07d7b21a2d0bb6cf7c950c5fc6f3024756be4f"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/saturation.json",
+          "format": "json",
+          "bytes": 899135,
+          "gitBlob": "c1c21d14df107f06475c9b42481e4cfa1bc9c2ef"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/steady-1.json",
+          "format": "json",
+          "bytes": 555976,
+          "gitBlob": "8fe599eeeae1dc8820d6036cf34ea412f29cf025"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/steady-2.json",
+          "format": "json",
+          "bytes": 561180,
+          "gitBlob": "9cb2e6c90b9312823fab30c993cc50c651114b32"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/steady-3.json",
+          "format": "json",
+          "bytes": 551536,
+          "gitBlob": "7f9440ecd7e86443337bbd89d90a6ce8e3c640ba"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/warmup.json",
+          "format": "json",
+          "bytes": 435281,
+          "gitBlob": "af3b0d9634c6f264effed31656a32a6a538e09a3"
+        },
+        {
+          "path": "docs/evidence/stream-perf/run.txt",
+          "format": "txt",
+          "bytes": 3772,
+          "gitBlob": "d991950ff5c75576dd457dfda3723ffd588acc67"
+        },
+        {
+          "path": "docs/evidence/stream-perf/summary.json",
+          "format": "json",
+          "bytes": 22722,
+          "gitBlob": "9e8131da5ca9ea0e53e621ad854e6fbc3b485f97"
         }
       ]
     },

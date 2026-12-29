@@ -1,0 +1,722 @@
+{
+ "task": "B2 stream performance baseline",
+ "profile": "formal",
+ "status": "ok",
+ "ok": true,
+ "error": null,
+ "startedAt": "2026-12-29T06:15:12+00:00",
+ "durationSeconds": 117.93,
+ "candidate": {
+  "branch": "codex/streaming-release-candidate",
+  "head": "1a569bf8fe7789087154411c40fb876ab99b3aa7",
+  "gitStatusShort": "?? chat.txt\n?? docs/evidence/stream-perf/\n?? scripts/__pycache__/\n?? scripts/bench_stream.py",
+  "binDir": "/root/flowra-f20-target/release",
+  "binaries": {
+   "flowra": {
+    "sha256": "4e073a1038f8ad0a5b7b94f56f365da3cca716e4ab2b9b121f9348013afa3a7c",
+    "mtime": "2026-12-29T04:20:25.501735+00:00"
+   },
+   "flowra-coordinator": {
+    "sha256": "3605e3da6f29a3ea15ec22aa0eb4df6101d6d84af60f5ba257a0f34b2a0658dc",
+    "mtime": "2026-12-29T04:20:25.549735+00:00"
+   },
+   "flowra-worker": {
+    "sha256": "d8af66a6d3ecfc5eb2782419510a90353b538f6a4cb14ee821b682451d27af39",
+    "mtime": "2026-12-29T04:20:25.573735+00:00"
+   },
+   "flowra-stream-worker": {
+    "sha256": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad",
+    "mtime": "2026-12-29T05:14:31.730832+00:00"
+   }
+  },
+  "plugin": {
+   "id": "org.flowra.stream.worker",
+   "version": "0.1.1",
+   "digest": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad"
+  },
+  "policySha256": "d8c8fec629ba3a8414cfd9b549904b4fa12ee191c20960079c45325d0ef927df",
+  "note": "binaries were built from the checked-out source tree; SHA-256 and mtime are authoritative for this run"
+ },
+ "topology": {
+  "coordinators": 1,
+  "workers": 3,
+  "workerNames": [
+   "worker-a",
+   "worker-b",
+   "worker-c"
+  ],
+  "simulation": "Docker bridge network namespaces on one WSL2 host",
+  "network": null,
+  "sharedRuntimeStorage": true,
+  "sharedStreamStaging": "PostgreSQL database stage on container pg",
+  "postgresImage": "postgres:16-alpine",
+  "rustfsImage": "rustfs/rustfs:latest",
+  "rustfsImageId": "sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620",
+  "nodesOnline": [
+   "worker-a",
+   "worker-b",
+   "worker-c"
+  ],
+  "cgroup": {
+   "pid": 3001,
+   "cgroup": "/system.slice/flowra-stream-perf-cd928631.service/flowra-2869-e23c1b552b55519a",
+   "root": "/sys/fs/cgroup/system.slice/flowra-stream-perf-cd928631.service",
+   "files": {
+    "cgroup.procs": "3001",
+    "cgroup.type": "domain",
+    "cpu.max": "100000 100000",
+    "cpu.stat": "usage_usec 49323\nuser_usec 45213\nsystem_usec 4110\nnice_usec 0\nnr_periods 6\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0",
+    "memory.max": "536870912",
+    "memory.swap.max": "0",
+    "memory.oom.group": "1",
+    "memory.current": "1937408",
+    "memory.peak": "2224128",
+    "memory.events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0",
+    "io.max": "8:48 rbps=134217728 wbps=134217728 riops=max wiops=max",
+    "io.stat": "8:48"
+   },
+   "exe": "/root/flowra-io-test/flowra-native-2L0F9d/connector.exe",
+   "cmdline": "/root/flowra-io-test/flowra-native-2L0F9d/connector.exe"
+  }
+ },
+ "workload": {
+  "stream": "orders_stream",
+  "source": "PostgreSQL trigger CDC on sales.public.orders (ops/postgres-cdc.sql)",
+  "sql": "SELECT region, SUM(amount) FROM orders GROUP BY region",
+  "sqlKey": "id",
+  "units": 1,
+  "pageRows": 64,
+  "pollMs": 50,
+  "runMs": 5000,
+  "timeoutMs": 900000,
+  "producer": "server-side PL/pgSQL bench_produce: INSERT rows, COMMIT per batch, pg_sleep pacing",
+  "warmup": {
+   "rows": 1500,
+   "rate": 100,
+   "batch": 1
+  },
+  "steady": [
+   {
+    "rows": 2000,
+    "rate": 100,
+    "batch": 1
+   },
+   {
+    "rows": 2000,
+    "rate": 100,
+    "batch": 1
+   },
+   {
+    "rows": 2000,
+    "rate": 100,
+    "batch": 1
+   }
+  ],
+  "saturation": {
+   "rows": 6000,
+   "batch": 6000,
+   "sleep_ms": 0
+  },
+  "monitorIntervalMs": 20,
+  "resourceIntervalMs": 200,
+  "latencyDefinition": "observed_at (first stage.bench_samples sample with stream_runs.sent > output seq) minus inserted_at recorded inside the source transaction; includes page accumulation, worker polling, processing, PostgreSQL commit and monitor sampling interval",
+  "throughputDefinition": "inputRowsPerSecond = rows / (bench_produce finished_at - started_at); outboxRowsPerSecond = rows / (last observed - first observed); both from DB clock",
+  "backlogDefinition": "max over monitor samples of inserted rows (bench_input inserted_at <= sample time) minus stream_runs.sent",
+  "consumerMaintenance": "Between rounds the benchmark acts as a synthetic consumer after verifying the staged rows: it calls flowra_io.confirm_output for head batches in order (bench_confirm_all) and releases them. This keeps the 1,024-batch staging cap from stopping the workload; confirmation time is outside the measured round window and no Doris target is involved."
+ },
+ "method": {
+  "platform": "WSL2/Linux + Docker production topology; A3 StreamTopology reused",
+  "rawData": "rounds/*.json contains per-row latency rows, monitor samples and resource samples",
+  "percentiles": "linear interpolation on sorted per-row values",
+  "clock": "PostgreSQL clock_timestamp() on the same service container; no Windows timing",
+  "notProductionClaim": true,
+  "limits": [
+   "single WSL2 host, shared kernel/disk; Docker network namespaces simulate hosts",
+   "three Workers online but the benchmark stream uses one unit; multi-unit scaling is not measured",
+   "measurement includes PostgreSQL source-trigger and staging work, stream worker, monitor sampling and one host's scheduling noise; it is not a production SLA",
+   "Doris delivery, settle process, Kafka input and primary-failover paths are not part of this baseline (see A3/A5 and task-1/task-3)",
+   "outbox confirmation/release is benchmark maintenance between rounds; it is not a measured output-commit path and does not verify a Doris target",
+   "drain/pause is measured once at the end; failure/Coordinator recovery timing is covered by A3/A5, not here"
+  ]
+ },
+ "environment": {
+  "capturedAt": "2026-12-29T06:17:16+00:00",
+  "uname": "Linux localhost 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 ",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "kernel": "6.18.58.1-microsoft-standard-WSL2",
+  "machine": "x86_64",
+  "cpuModel": "AMD Ryzen 7 7735H with Radeon Graphics",
+  "logicalCpus": 16,
+  "memTotalBytes": 14493274112,
+  "loadavg": "1.67 1.02 0.62 1/414 6917",
+  "cgroup": "0::/system.slice/flowra-stream-perf-cd928631.service/harness",
+  "wsl": "Linux version 6.18.58.1-microsoft-standard-WSL2 (root@6869314ecc53) (gcc (GCC) 13.2.0, GNU ld (GNU Binutils) 2.41) #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026",
+  "git": {
+   "head": "1a569bf8fe7789087154411c40fb876ab99b3aa7",
+   "branch": "codex/streaming-release-candidate",
+   "describe": "1a569bf 2026-12-29 13:32:56 +0800 Bound stream store calls and cover fault-recovery boundaries",
+   "status": "?? chat.txt\n?? docs/evidence/stream-perf/\n?? scripts/__pycache__/\n?? scripts/bench_stream.py"
+  },
+  "docker": {
+   "serverVersion": "29.1.3",
+   "images": {
+    "postgres:16-alpine": "sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
+    "rustfs/rustfs:latest": "sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
+   }
+  }
+ },
+ "preflight": {
+  "capturedAt": "2026-12-29T06:15:11+00:00",
+  "selfPid": 1285,
+  "otherLoadProcesses": [],
+  "containers": [
+   "artex-artex-1\tartex:local\tUp 21 seconds",
+   "artex-artex-runner-1\tartex-runner:local\tUp 21 seconds (healthy)",
+   "artex-postgres-1\tpostgres:16-alpine\tUp 21 seconds (healthy)"
+  ],
+  "loadavg": "0.43 0.60 0.44 1/417 1304",
+  "meminfo": "MemTotal:       14153588 kB\nMemFree:        12207484 kB\nMemAvailable:   13306200 kB\nBuffers:           76552 kB",
+  "note": "Other Flowra containers/processes listed here mean the run is not an isolated baseline."
+ },
+ "rounds": [
+  {
+   "tag": "warmup",
+   "kind": "warmup",
+   "rows": 1500,
+   "batch": 1,
+   "sleepMs": 10,
+   "rateTargetRowsPerSecond": 100,
+   "producerSeconds": 18.328,
+   "inputRowsPerSecond": 81.842,
+   "outboxRowsPerSecond": 81.169,
+   "effectiveRowsPerSecond": 80.758,
+   "postProducerSeconds": 0.255,
+   "latencyMs": {
+    "count": 1500,
+    "minMs": 18.0,
+    "p50Ms": 56.5,
+    "p95Ms": 279.05,
+    "p99Ms": 305.02,
+    "maxMs": 358.0,
+    "meanMs": 128.441
+   },
+   "firstObservedAtMs": 1798524921005,
+   "lastObservedAtMs": 1798524939485,
+   "firstInsertedAtMs": 1798524920911,
+   "maxBacklogRows": 28,
+   "maxInflightRows": 0,
+   "samples": 918,
+   "resource": {
+    "cpuPercent": {
+     "plugin": 6.48,
+     "nodes": {
+      "coordinator": 7.29,
+      "worker-a": 1.24,
+      "worker-b": 1.13,
+      "worker-c": 1.19
+     },
+     "hostLoad1Max": 0.85,
+     "flowraTotal": 17.33
+    },
+    "peakRssBytes": {
+     "pluginPeakBytes": 10436608,
+     "nodesPeakBytes": {
+      "coordinator": 61669376,
+      "worker-a": 46882816,
+      "worker-b": 17674240,
+      "worker-c": 17358848
+     }
+    },
+    "cgroup": {
+     "peakMemoryBytes": 3366912,
+     "cpuPercent": 6.48,
+     "cpuUsageUsecFirst": 55239,
+     "cpuUsageUsecLast": 1254911
+    },
+    "sampleCount": 92
+   },
+   "outbox": {
+    "batchCount": 574,
+    "batchBytes": 214140,
+    "rows": 1500,
+    "afterConfirm": "0|0|0"
+   },
+   "rawFile": "rounds/warmup.json",
+   "producerStdout": "",
+   "producerStderr": "",
+   "monitorStdout": "",
+   "monitorStderr": ""
+  },
+  {
+   "tag": "steady-1",
+   "kind": "steady",
+   "rows": 2000,
+   "batch": 1,
+   "sleepMs": 10,
+   "rateTargetRowsPerSecond": 100,
+   "producerSeconds": 24.865,
+   "inputRowsPerSecond": 80.434,
+   "outboxRowsPerSecond": 80.942,
+   "effectiveRowsPerSecond": 79.532,
+   "postProducerSeconds": 0.3,
+   "latencyMs": {
+    "count": 2000,
+    "minMs": 136.0,
+    "p50Ms": 236.0,
+    "p95Ms": 342.05,
+    "p99Ms": 416.01,
+    "maxMs": 483.0,
+    "meanMs": 239.569
+   },
+   "firstObservedAtMs": 1798524941012,
+   "lastObservedAtMs": 1798524965721,
+   "firstInsertedAtMs": 1798524940574,
+   "maxBacklogRows": 0,
+   "maxInflightRows": 0,
+   "samples": 1240,
+   "resource": {
+    "cpuPercent": {
+     "plugin": 1.63,
+     "nodes": {
+      "coordinator": 7.7,
+      "worker-a": 1.4,
+      "worker-b": 1.28,
+      "worker-c": 1.32
+     },
+     "hostLoad1Max": 1.1,
+     "flowraTotal": 13.33
+    },
+    "peakRssBytes": {
+     "pluginPeakBytes": 10485760,
+     "nodesPeakBytes": {
+      "coordinator": 61669376,
+      "worker-a": 46882816,
+      "worker-b": 17674240,
+      "worker-c": 17358848
+     }
+    },
+    "cgroup": {
+     "peakMemoryBytes": 3416064,
+     "cpuPercent": 1.65,
+     "cpuUsageUsecFirst": 1263013,
+     "cpuUsageUsecLast": 1677590
+    },
+    "sampleCount": 124
+   },
+   "outbox": {
+    "batchCount": 165,
+    "batchBytes": 290165,
+    "rows": 2000,
+    "afterConfirm": "0|0|0"
+   },
+   "rawFile": "rounds/steady-1.json",
+   "producerStdout": "",
+   "producerStderr": "",
+   "monitorStdout": "",
+   "monitorStderr": ""
+  },
+  {
+   "tag": "steady-2",
+   "kind": "steady",
+   "rows": 2000,
+   "batch": 1,
+   "sleepMs": 10,
+   "rateTargetRowsPerSecond": 100,
+   "producerSeconds": 25.063,
+   "inputRowsPerSecond": 79.799,
+   "outboxRowsPerSecond": 80.051,
+   "effectiveRowsPerSecond": 79.095,
+   "postProducerSeconds": 0.235,
+   "latencyMs": {
+    "count": 2000,
+    "minMs": 137.0,
+    "p50Ms": 229.0,
+    "p95Ms": 305.0,
+    "p99Ms": 342.0,
+    "maxMs": 394.0,
+    "meanMs": 230.528
+   },
+   "firstObservedAtMs": 1798524966916,
+   "lastObservedAtMs": 1798524991900,
+   "firstInsertedAtMs": 1798524966614,
+   "maxBacklogRows": 0,
+   "maxInflightRows": 0,
+   "samples": 1245,
+   "resource": {
+    "cpuPercent": {
+     "plugin": 1.66,
+     "nodes": {
+      "coordinator": 7.68,
+      "worker-a": 1.35,
+      "worker-b": 1.23,
+      "worker-c": 1.31
+     },
+     "hostLoad1Max": 1.42,
+     "flowraTotal": 13.23
+    },
+    "peakRssBytes": {
+     "pluginPeakBytes": 10493952,
+     "nodesPeakBytes": {
+      "coordinator": 61669376,
+      "worker-a": 46882816,
+      "worker-b": 17674240,
+      "worker-c": 17358848
+     }
+    },
+    "cgroup": {
+     "peakMemoryBytes": 3448832,
+     "cpuPercent": 1.65,
+     "cpuUsageUsecFirst": 1684534,
+     "cpuUsageUsecLast": 2100920
+    },
+    "sampleCount": 125
+   },
+   "outbox": {
+    "batchCount": 171,
+    "batchBytes": 290171,
+    "rows": 2000,
+    "afterConfirm": "0|0|0"
+   },
+   "rawFile": "rounds/steady-2.json",
+   "producerStdout": "",
+   "producerStderr": "",
+   "monitorStdout": "",
+   "monitorStderr": ""
+  },
+  {
+   "tag": "steady-3",
+   "kind": "steady",
+   "rows": 2000,
+   "batch": 1,
+   "sleepMs": 10,
+   "rateTargetRowsPerSecond": 100,
+   "producerSeconds": 25.321,
+   "inputRowsPerSecond": 78.986,
+   "outboxRowsPerSecond": 78.79,
+   "effectiveRowsPerSecond": 78.024,
+   "postProducerSeconds": 0.324,
+   "latencyMs": {
+    "count": 2000,
+    "minMs": 134.0,
+    "p50Ms": 231.0,
+    "p95Ms": 310.05,
+    "p99Ms": 338.0,
+    "maxMs": 377.0,
+    "meanMs": 232.257
+   },
+   "firstObservedAtMs": 1798524993053,
+   "lastObservedAtMs": 1798525018437,
+   "firstInsertedAtMs": 1798524992804,
+   "maxBacklogRows": 0,
+   "maxInflightRows": 0,
+   "samples": 1262,
+   "resource": {
+    "cpuPercent": {
+     "plugin": 1.62,
+     "nodes": {
+      "coordinator": 7.81,
+      "worker-a": 1.47,
+      "worker-b": 1.35,
+      "worker-c": 1.39
+     },
+     "hostLoad1Max": 1.74,
+     "flowraTotal": 13.64
+    },
+    "peakRssBytes": {
+     "pluginPeakBytes": 10498048,
+     "nodesPeakBytes": {
+      "coordinator": 61669376,
+      "worker-a": 46882816,
+      "worker-b": 17674240,
+      "worker-c": 17358848
+     }
+    },
+    "cgroup": {
+     "peakMemoryBytes": 3481600,
+     "cpuPercent": 1.64,
+     "cpuUsageUsecFirst": 2107613,
+     "cpuUsageUsecLast": 2532983
+    },
+    "sampleCount": 128
+   },
+   "outbox": {
+    "batchCount": 172,
+    "batchBytes": 290492,
+    "rows": 2000,
+    "afterConfirm": "0|0|0"
+   },
+   "rawFile": "rounds/steady-3.json",
+   "producerStdout": "",
+   "producerStderr": "",
+   "monitorStdout": "",
+   "monitorStderr": ""
+  },
+  {
+   "tag": "saturation",
+   "kind": "saturation",
+   "rows": 6000,
+   "batch": 6000,
+   "sleepMs": 0,
+   "rateTargetRowsPerSecond": null,
+   "producerSeconds": 3.71,
+   "inputRowsPerSecond": 1617.251,
+   "outboxRowsPerSecond": 2460.025,
+   "effectiveRowsPerSecond": 966.028,
+   "postProducerSeconds": 2.511,
+   "latencyMs": {
+    "count": 6000,
+    "minMs": 2512.0,
+    "p50Ms": 3080.0,
+    "p95Ms": 3631.0,
+    "p99Ms": 3742.0,
+    "maxMs": 3772.0,
+    "meanMs": 3104.48
+   },
+   "firstObservedAtMs": 1798525023399,
+   "lastObservedAtMs": 1798525025838,
+   "firstInsertedAtMs": 1798525019627,
+   "maxBacklogRows": 0,
+   "maxInflightRows": 0,
+   "samples": 316,
+   "resource": {
+    "cpuPercent": {
+     "plugin": 5.85,
+     "nodes": {
+      "coordinator": 7.59,
+      "worker-a": 1.42,
+      "worker-b": 1.27,
+      "worker-c": 1.27
+     },
+     "hostLoad1Max": 1.74,
+     "flowraTotal": 17.4
+    },
+    "peakRssBytes": {
+     "pluginPeakBytes": 11079680,
+     "nodesPeakBytes": {
+      "coordinator": 61669376,
+      "worker-a": 46882816,
+      "worker-b": 17674240,
+      "worker-c": 17358848
+     }
+    },
+    "cgroup": {
+     "peakMemoryBytes": 4386816,
+     "cpuPercent": 5.92,
+     "cpuUsageUsecFirst": 2537747,
+     "cpuUsageUsecLast": 2911794
+    },
+    "sampleCount": 32
+   },
+   "outbox": {
+    "batchCount": 94,
+    "batchBytes": 889094,
+    "rows": 6000,
+    "afterConfirm": "0|0|0"
+   },
+   "rawFile": "rounds/saturation.json",
+   "producerStdout": "",
+   "producerStderr": "",
+   "monitorStdout": "",
+   "monitorStderr": ""
+  }
+ ],
+ "summary": {
+  "warmup": [
+   {
+    "tag": "warmup",
+    "rows": 1500,
+    "batch": 1,
+    "inputRowsPerSecond": 81.842,
+    "outboxRowsPerSecond": 81.169,
+    "latencyMs": {
+     "count": 1500,
+     "minMs": 18.0,
+     "p50Ms": 56.5,
+     "p95Ms": 279.05,
+     "p99Ms": 305.02,
+     "maxMs": 358.0,
+     "meanMs": 128.441
+    },
+    "maxBacklogRows": 28,
+    "postProducerSeconds": 0.255,
+    "rawFile": "rounds/warmup.json"
+   }
+  ],
+  "steady": {
+   "rounds": 3,
+   "perRound": [
+    {
+     "tag": "steady-1",
+     "rows": 2000,
+     "batch": 1,
+     "inputRowsPerSecond": 80.434,
+     "outboxRowsPerSecond": 80.942,
+     "latencyMs": {
+      "count": 2000,
+      "minMs": 136.0,
+      "p50Ms": 236.0,
+      "p95Ms": 342.05,
+      "p99Ms": 416.01,
+      "maxMs": 483.0,
+      "meanMs": 239.569
+     },
+     "maxBacklogRows": 0,
+     "postProducerSeconds": 0.3,
+     "rawFile": "rounds/steady-1.json"
+    },
+    {
+     "tag": "steady-2",
+     "rows": 2000,
+     "batch": 1,
+     "inputRowsPerSecond": 79.799,
+     "outboxRowsPerSecond": 80.051,
+     "latencyMs": {
+      "count": 2000,
+      "minMs": 137.0,
+      "p50Ms": 229.0,
+      "p95Ms": 305.0,
+      "p99Ms": 342.0,
+      "maxMs": 394.0,
+      "meanMs": 230.528
+     },
+     "maxBacklogRows": 0,
+     "postProducerSeconds": 0.235,
+     "rawFile": "rounds/steady-2.json"
+    },
+    {
+     "tag": "steady-3",
+     "rows": 2000,
+     "batch": 1,
+     "inputRowsPerSecond": 78.986,
+     "outboxRowsPerSecond": 78.79,
+     "latencyMs": {
+      "count": 2000,
+      "minMs": 134.0,
+      "p50Ms": 231.0,
+      "p95Ms": 310.05,
+      "p99Ms": 338.0,
+      "maxMs": 377.0,
+      "meanMs": 232.257
+     },
+     "maxBacklogRows": 0,
+     "postProducerSeconds": 0.324,
+     "rawFile": "rounds/steady-3.json"
+    }
+   ],
+   "median": {
+    "inputRowsPerSecond": 79.799,
+    "outboxRowsPerSecond": 80.051,
+    "p50Ms": 231.0,
+    "p95Ms": 310.05,
+    "p99Ms": 342.0,
+    "maxBacklogRows": 0.0,
+    "maxInflightRows": 0.0,
+    "pluginCpuPercent": 1.63,
+    "flowraTotalCpuPercent": 13.33,
+    "pluginPeakRssBytes": 10493952.0,
+    "cgroupPeakMemoryBytes": 3448832.0
+   },
+   "ranges": {
+    "inputRowsPerSecond": [
+     78.986,
+     80.434
+    ],
+    "p99Ms": [
+     338.0,
+     416.01
+    ]
+   }
+  },
+  "saturation": [
+   {
+    "tag": "saturation",
+    "rows": 6000,
+    "batch": 6000,
+    "inputRowsPerSecond": 1617.251,
+    "outboxRowsPerSecond": 2460.025,
+    "latencyMs": {
+     "count": 6000,
+     "minMs": 2512.0,
+     "p50Ms": 3080.0,
+     "p95Ms": 3631.0,
+     "p99Ms": 3742.0,
+     "maxMs": 3772.0,
+     "meanMs": 3104.48
+    },
+    "maxBacklogRows": 0,
+    "postProducerSeconds": 2.511,
+    "rawFile": "rounds/saturation.json"
+   }
+  ],
+  "correctness": {
+   "outputRows": 13500,
+   "insertedRows": 13500,
+   "outboxBatches": 1176,
+   "checks": [
+    "shared PostgreSQL metadata store carries runtime records for the production run",
+    "shared RustFS object store holds the stream-worker artifact under its content digest",
+    "continuous-v1 stream job is Running on worker-a in the production topology",
+    "stream plugin runs as a single process inside the delegated cgroup v2 subtree",
+    "worker-a records native_authorized for the signed stream-worker artifact",
+    "warmup: outstanding batches tile 0..1499 and are confirmed/released before the next round",
+    "steady-1: outstanding batches tile 1500..3499 and are confirmed/released before the next round",
+    "steady-2: outstanding batches tile 3500..5499 and are confirmed/released before the next round",
+    "steady-3: outstanding batches tile 5500..7499 and are confirmed/released before the next round",
+    "saturation: outstanding batches tile 7500..13499 and are confirmed/released before the next round",
+    "outbox rows across confirmed rounds tile every output and source sequence 0..N-1",
+    "every output event equals the independently computed running per-region retract SUM",
+    "every inserted source row was consumed exactly once and staged once",
+    "every round was confirmed/released through the maintenance path; staging is empty at the end",
+    "single-unit generation and layout stayed stable during the benchmark",
+    "job remains Running on worker-a before the pause probe",
+    "final stream state per region equals the source table SUM after all inserts",
+    "drain advances to paused generation 2 and preserves staged outputs"
+   ],
+   "pauseProbe": {
+    "seconds": 0.879,
+    "runId": "40875ddce668acdb540b08b35e3e5b28",
+    "sentBefore": 13500,
+    "sentAfter": 13500,
+    "epoch": 2
+   }
+  },
+  "artifacts": {
+   "roundFiles": [
+    "rounds/warmup.json",
+    "rounds/steady-1.json",
+    "rounds/steady-2.json",
+    "rounds/steady-3.json",
+    "rounds/saturation.json"
+   ],
+   "preflight": "preflight.json",
+   "summary": "summary.json"
+  }
+ },
+ "checks": [
+  "shared PostgreSQL metadata store carries runtime records for the production run",
+  "shared RustFS object store holds the stream-worker artifact under its content digest",
+  "continuous-v1 stream job is Running on worker-a in the production topology",
+  "stream plugin runs as a single process inside the delegated cgroup v2 subtree",
+  "worker-a records native_authorized for the signed stream-worker artifact",
+  "warmup: outstanding batches tile 0..1499 and are confirmed/released before the next round",
+  "steady-1: outstanding batches tile 1500..3499 and are confirmed/released before the next round",
+  "steady-2: outstanding batches tile 3500..5499 and are confirmed/released before the next round",
+  "steady-3: outstanding batches tile 5500..7499 and are confirmed/released before the next round",
+  "saturation: outstanding batches tile 7500..13499 and are confirmed/released before the next round",
+  "outbox rows across confirmed rounds tile every output and source sequence 0..N-1",
+  "every output event equals the independently computed running per-region retract SUM",
+  "every inserted source row was consumed exactly once and staged once",
+  "every round was confirmed/released through the maintenance path; staging is empty at the end",
+  "single-unit generation and layout stayed stable during the benchmark",
+  "job remains Running on worker-a before the pause probe",
+  "final stream state per region equals the source table SUM after all inserts",
+  "drain advances to paused generation 2 and preserves staged outputs"
+ ],
+ "rawRoundsWritten": true,
+ "artifacts": {
+  "binaries.sha256": "binaries.sha256",
+  "environment.json": "environment.json",
+  "environment.txt": "environment.txt",
+  "rounds/": "rounds/"
+ }
+}

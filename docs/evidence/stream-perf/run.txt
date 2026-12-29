@@ -1,0 +1,42 @@
+[bench-stream] preflight {"capturedAt": "2026-12-29T06:22:54+00:00", "selfPid": 1288, "otherLoadProcesses": [], "containers": ["artex-artex-1\tartex:local\tUp 22 seconds", "artex-artex-runner-1\tartex-runner:local\tUp 22 seconds (healthy)", "artex-postgres-1\tpostgres:16-alpine\tUp 22 seconds (healthy)"], "loadavg": "0.85 1.07 0.77 1/416 1308", "meminfo": "MemTotal:       14153588 kB\nMemFree:        12183724 kB\nMemAvailable:   13286768 kB\nBuffers:           77264 kB", "note": "Other Flowra containers/processes listed here mean the run is not an isolated baseline."}
+Running as unit: flowra-stream-perf-4c720f14.service
+[bench-stream] profile=formal out=/mnt/d/flowra/docs/evidence/stream-perf bin=/root/flowra-f20-target/release
+[bench-stream] profile=formal workspace=/root/flowra-io-test/flowra-stream-perf-8li5npef bin=/root/flowra-f20-target/release
+ok  shared PostgreSQL metadata store carries runtime records for the production run
+ok  shared RustFS object store holds the stream-worker artifact under its content digest
+ok  continuous-v1 stream job is Running on worker-a in the production topology
+ok  stream plugin runs as a single process inside the delegated cgroup v2 subtree
+ok  worker-a records native_authorized for the signed stream-worker artifact
+[bench-stream] round warmup kind=warmup rows=1500 batch=1 sleep_ms=10
+ok  warmup: outstanding batches tile 0..1499 and are confirmed/released before the next round
+[bench-stream] round warmup caught up: sent 0->1500, next 0->1500
+[bench-stream] round steady-1 kind=steady rows=2000 batch=1 sleep_ms=10
+ok  steady-1: outstanding batches tile 1500..3499 and are confirmed/released before the next round
+[bench-stream] round steady-1 caught up: sent 1500->3500, next 1500->3500
+[bench-stream] round steady-2 kind=steady rows=2000 batch=1 sleep_ms=10
+ok  steady-2: outstanding batches tile 3500..5499 and are confirmed/released before the next round
+[bench-stream] round steady-2 caught up: sent 3500->5500, next 3500->5500
+[bench-stream] round steady-3 kind=steady rows=2000 batch=1 sleep_ms=10
+ok  steady-3: outstanding batches tile 5500..7499 and are confirmed/released before the next round
+[bench-stream] round steady-3 caught up: sent 5500->7500, next 5500->7500
+[bench-stream] round saturation kind=saturation rows=6000 batch=6000 sleep_ms=0
+ok  saturation: outstanding batches tile 7500..13499 and are confirmed/released before the next round
+[bench-stream] round saturation caught up: sent 7500->13500, next 7500->13500
+ok  outbox rows across confirmed rounds tile every output and source sequence 0..N-1
+ok  every output event equals the independently computed running per-region retract SUM
+ok  every inserted source row was consumed exactly once and staged once
+ok  every round was confirmed/released through the maintenance path; staging is empty at the end
+ok  single-unit generation and layout stayed stable during the benchmark
+ok  job remains Running on worker-a before the pause probe
+ok  final stream state per region equals the source table SUM after all inserts
+ok  drain advances to paused generation 2 and preserves staged outputs
+[bench-stream] evidence written to /mnt/d/flowra/docs/evidence/stream-perf
+{"ok": true, "error": null, "out": "/mnt/d/flowra/docs/evidence/stream-perf", "rounds": 5, "durationSeconds": 120.78}
+          Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+               Service runtime: 2min 12.631s
+             CPU time consumed: 27.236s
+                   Memory peak: 269M (swap: 0B)
+BENCH_EXIT=
+
+# wrapper note: systemd-run reported Finished with result: success; summary.json ok=true. The shell BENCH_EXIT line above was blank because the wrapper variable was not populated; process exit status was 0.

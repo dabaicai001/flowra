@@ -1,0 +1,9 @@
+task-7 B2 formal attempt 1 (failed; preserved for the failure record)
+time: 2026-12-29 13:46-13:54 +08:00
+command: FLOWRA_P05_BIN_DIR=/root/flowra-f20-target/release python3 -B scripts/bench_stream.py --profile formal --out /mnt/d/flowra/docs/evidence/stream-perf
+topology: A3 production topology (1 Coordinator + 3 Workers, TLS/mTLS, shared PostgreSQL/RustFS, signed policy, cgroup v2, real PostgreSQL trigger CDC -> stream-worker -> outbox)
+result: warmup (1500 rows) and steady-1..3 (3 x 2000 rows) caught up; saturation (6000 rows, batch=50) did not reach sent/next target within the 300 s catch-up wait; script exited 1 at ~414 s. Raw rounds were not aggregated because the script exited before bench_summary; summary.json preserves the error and environment.
+root cause (confirmed by debugcum reproduction, debugcum-run.txt / debugcum-summary.json):
+  the benchmark never confirmed/released staged outputs, so the per-stream 1,024-batch staging cap was reached; the job failed with error staging_quota_exceeded, stream sent = next = 10150, and the worker stopped as designed. This was a benchmark-harness limitation, not a product defect or the stream-worker's real throughput limit.
+fix: each round now verifies its outstanding batch range, acts as a synthetic consumer, calls the real flowra_io.confirm_output for head batches in order (bench_confirm_all), and verifies staging is empty (0|0|0) before the next round; confirmation time is outside the measured round window. No product code was changed.
+follow-up: attempts 2-5 completed successfully; attempt 2 was a non-saturated batch-500 run; attempts 3-5 used a single 6000-row source transaction burst for overload. Attempts 2-4 keep summary/notes only (large raw round files removed); attempt 5 is the main evidence in this directory.

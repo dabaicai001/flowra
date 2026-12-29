@@ -28,6 +28,7 @@ const sections = {
     'stream-prod': '流式 production 拓扑基线（1C+3W）',
     'f23-roles': '角色权限矩阵与 R30 边界',
     'stream-faults': '流式故障与恢复语义（A5）',
+    'stream-perf': '流式性能基线（B2）',
   },
   '生产整改与故障演练': {
     p00: '风险基线',
