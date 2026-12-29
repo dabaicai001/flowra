@@ -907,34 +907,34 @@
       "record": "docs/f17.md",
       "files": [
         {
-          "path": "docs/evidence/f17-fresh/17-sql.png",
+          "path": "docs/evidence/f17-fresh/17-sql-deferred.png",
           "format": "png",
-          "bytes": 115252,
-          "gitBlob": "afbb42f3f7b8abf62ef808e6d859f1b3a8851af4"
+          "bytes": 83406,
+          "gitBlob": "2c0f60eec33946471086a2c6d1a6d3c3ebed6967"
         },
         {
           "path": "docs/evidence/f17-fresh/18-stream.png",
           "format": "png",
-          "bytes": 150433,
-          "gitBlob": "5f0bb7814f8d1f82e9c87ce553889c12e78a397b"
+          "bytes": 150811,
+          "gitBlob": "c771a34d64c38b1aa6b47adf7d122f6994b7c6c1"
         },
         {
           "path": "docs/evidence/f17-fresh/19-graph-mobile.png",
           "format": "png",
-          "bytes": 98688,
-          "gitBlob": "0c91fb708d82cde7e22a090a861aae03e29c324e"
+          "bytes": 97292,
+          "gitBlob": "e0d35cc988b36693e8b8b50546877949248373b2"
         },
         {
           "path": "docs/evidence/f17-fresh/result.json",
           "format": "json",
           "bytes": 243,
-          "gitBlob": "26335d3557679275a3beee76d7fc299676592608"
+          "gitBlob": "37dbef2cd5069b730defa782c25080221e5e6968"
         },
         {
           "path": "docs/evidence/f17-fresh/run.txt",
           "format": "txt",
           "bytes": 448,
-          "gitBlob": "8d81e581a90c1a3e10fcdcaf2b03922b61aaff48"
+          "gitBlob": "00cd6f5e468501c8e578d297a6e7c53eb1adab83"
         }
       ]
     },
