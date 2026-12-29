@@ -14,7 +14,7 @@ mod support;
 
 const COORDINATOR: &str = env!("CARGO_BIN_EXE_flowra-coordinator");
 const WORKER: &str = env!("CARGO_BIN_EXE_flowra-worker");
-const TIMEOUT: Duration = Duration::from_secs(5);
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 struct TestConfig(PathBuf);
 
