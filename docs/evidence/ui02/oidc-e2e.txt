@@ -1,0 +1,176 @@
+Flowra UI-02 OIDC local IdP end-to-end verification
+workspace: D:\flowra\run\oidc-e2e-39496-6b5d61
+studio binary: D:\flowra\target\debug\flowra-studio.exe
+studio listen IP: 198.18.0.1
+test IdP issuer: https://127.0.0.1:56158 (RS256, PKCE S256, HTTPS with temporary CA)
+
+== Single Studio: OIDC authorization-code + PKCE end to end ==
+[PASS] main.options_advertises_sso
+       expected: "200 {ok:true, sso:true, password:false}"
+       observed: {"status": 200, "body": {"ok": true, "password": false, "sso": true}}
+[PASS] main.anonymous_browser_rejected
+       expected: "TLS client certificate required; no HTTP response without one"
+       observed: {"result": "TLS/client-certificate failure: RemoteDisconnected"}
+[PASS] main.unauthenticated_api_401
+       expected: "401 login_required before login"
+       observed: {"status": 401, "body": {"error": {"code": "login_required"}, "ok": false}}
+[PASS] main.authorize_request_shape
+       expected: "303 to IdP with response_type=code, PKCE S256 challenge, state and nonce; IdP redirects with code"
+       observed: {"sso_status": 303, "authorize_params": {"response_type": "code", "client_id": "flowra-studio-oidc-e2e", "redirect_uri": "https://198.18.0.1:56159/api/v1/auth/callback", "scope": "openid", "code_challenge_method": "S256"}, "code_challenge_len": 43, "state_present": true, "nonce_present": true}
+[PASS] main.browser_binding_cookie_attributes
+       expected: "flowra_oidc HttpOnly; Path=/; SameSite=Lax; Secure; Max-Age=300"
+       observed: {"set_cookie_attributes": ["HttpOnly", "Path=/", "SameSite=Lax", "Secure", "Max-Age=300"]}
+[PASS] main.state_mismatch_rejected
+       expected: "303 /?login=failed, no session, no token exchange for wrong state"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_requests": 0}
+[PASS] main.state_single_use
+       expected: "retry with the original state after a mismatch also fails (pending consumed once)"
+       observed: {"status": 303, "location": "/?login=failed", "token_requests": 0}
+[PASS] main.state_mismatch_audited
+       expected: "two studio_oidc_denied events, no studio_login"
+       observed: {"events": ["studio_oidc_denied", "studio_oidc_denied"]}
+[PASS] main.missing_binding_cookie_rejected
+       expected: "callback without flowra_oidc cookie fails before code exchange"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_requests": 0, "binding_cookie_present": true}
+[PASS] main.binding_cookie_required_for_callback
+       expected: "same code+state succeeds only when the binding cookie is sent back"
+       observed: {"status": 303, "location": "/", "session_cookie_issued": true, "token_requests": 1}
+[PASS] main.callback_identity_mismatch_rejected
+       expected: "bob's client certificate cannot complete alice's pending sign-in; no token exchange"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_requests": 0}
+[PASS] main.identity_mismatch_consumes_pending
+       expected: "alice's original callback cannot be reused after the failed cross-identity attempt"
+       observed: {"status": 303, "location": "/?login=failed"}
+[PASS] main.login_success
+       expected: "303 '/' + flowra_session; token exchange uses client auth, matching redirect_uri and PKCE S256"
+       observed: {"sso_status": 303, "idp_authorize_status": 302, "callback_status": 303, "callback_location": "/", "session_cookie_issued": true, "token_request": {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": true, "issued": true, "rejected": null, "detail": null, "claims_check": {"nonce_matches_authorize": true, "issuer_matches_provider": true, "audience_matches_client": true, "subject_matches_alice": true, "expired": false, "signing_key": "good"}}}
+[PASS] main.session_cookie_attributes
+       expected: "flowra_session HttpOnly; Path=/; SameSite=Strict; Max-Age=28800; Secure"
+       observed: {"attributes": ["HttpOnly", "Path=/", "SameSite=Strict", "Max-Age=28800", "Secure"]}
+[PASS] main.state_nonce_pkce_unique_per_attempt
+       expected: "state, nonce and PKCE challenge differ between sign-in attempts"
+       observed: {"state": true, "nonce": true, "challenge": true}
+[PASS] main.pkce_s256_verified_by_idp
+       expected: "IdP recomputes base64url(sha256(code_verifier)) and matches the authorize challenge"
+       observed: {"code_verifier_present": true, "pkce_s256_match": true}
+[PASS] main.login_event
+       expected: "studio_login {identity:alice, sso:true}"
+       observed: {"events": [{"event": "studio_login", "identity": "alice", "sso": true}]}
+[PASS] main.authenticated_session_reaches_proxy
+       expected: "503 management_not_configured (session accepted; no Coordinator in this fixture)"
+       observed: {"status": 503, "body": {"apiVersion": "v1", "error": {"code": "management_not_configured", "kind": "invalid", "message": "config has no management section; use a config generated for F05a or add management", "retryable": false}, "ok": false, "requestId": null}}
+[PASS] main.bogus_session_cookie_401
+       expected: "401 login_required for an unknown session token"
+       observed: {"status": 401, "body": {"error": {"code": "login_required"}, "ok": false}}
+[PASS] main.cross_site_request_rejected
+       expected: "403 permission_denied for Sec-Fetch-Site: cross-site even with a valid session"
+       observed: {"status": 403, "body": {"error": {"code": "permission_denied", "kind": "denied"}, "ok": false}}
+[PASS] main.origin_mismatch_rejected
+       expected: "403 permission_denied for mismatched Origin on a state-changing POST"
+       observed: {"status": 403, "body": {"error": {"code": "permission_denied", "kind": "denied"}, "ok": false}}
+[PASS] main.non_json_post_rejected
+       expected: "403 permission_denied for non-JSON POST"
+       observed: {"status": 403, "body": {"error": {"code": "permission_denied", "kind": "denied"}, "ok": false}}
+[PASS] main.session_survives_blocked_writes
+       expected: "session remains valid after rejected CSRF/logout attempts (503 from proxy)"
+       observed: {"status": 503}
+[PASS] main.logout_success
+       expected: "200 {ok:true} and flowra_session cleared with Max-Age=0"
+       observed: {"status": 200, "body": {"ok": true}, "set_cookie_attributes": ["HttpOnly", "Path=/", "SameSite=Strict", "Max-Age=0", "Secure"]}
+[PASS] main.logout_invalidates_session
+       expected: "old session cookie rejected with 401 after logout"
+       observed: {"status": 401, "body": {"error": {"code": "login_required"}, "ok": false}}
+[PASS] main.logout_event
+       expected: "studio_logout {identity:alice}"
+       observed: {"events": [{"event": "studio_logout", "identity": "alice"}, {"event": "studio_login_denied"}]}
+[PASS] main.logout_idempotent
+       expected: "200 {ok:true} for logout without a session"
+       observed: {"status": 200, "body": {"ok": true}}
+[PASS] main.nonce_mismatch_rejected
+       expected: "ID token with nonce_matches_authorize=False is rejected; 303 /?login=failed and studio_oidc_denied"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_request": {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": true, "issued": true, "rejected": null, "detail": null, "claims_check": {"nonce_matches_authorize": false, "issuer_matches_provider": true, "audience_matches_client": true, "subject_matches_alice": true, "expired": false, "signing_key": "good"}}, "events": ["studio_oidc_denied"]}
+[PASS] main.issuer_mismatch_rejected
+       expected: "ID token with issuer_matches_provider=False is rejected; 303 /?login=failed and studio_oidc_denied"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_request": {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": true, "issued": true, "rejected": null, "detail": null, "claims_check": {"nonce_matches_authorize": true, "issuer_matches_provider": false, "audience_matches_client": true, "subject_matches_alice": true, "expired": false, "signing_key": "good"}}, "events": ["studio_oidc_denied"]}
+[PASS] main.audience_mismatch_rejected
+       expected: "ID token with audience_matches_client=False is rejected; 303 /?login=failed and studio_oidc_denied"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_request": {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": true, "issued": true, "rejected": null, "detail": null, "claims_check": {"nonce_matches_authorize": true, "issuer_matches_provider": true, "audience_matches_client": false, "subject_matches_alice": true, "expired": false, "signing_key": "good"}}, "events": ["studio_oidc_denied"]}
+[PASS] main.subject_mismatch_rejected
+       expected: "ID token with subject_matches_alice=False is rejected; 303 /?login=failed and studio_oidc_denied"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_request": {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": true, "issued": true, "rejected": null, "detail": null, "claims_check": {"nonce_matches_authorize": true, "issuer_matches_provider": true, "audience_matches_client": true, "subject_matches_alice": false, "expired": false, "signing_key": "good"}}, "events": ["studio_oidc_denied"]}
+[PASS] main.bad_signature_rejected
+       expected: "ID token with signing_key='bad' is rejected; 303 /?login=failed and studio_oidc_denied"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_request": {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": true, "issued": true, "rejected": null, "detail": null, "claims_check": {"nonce_matches_authorize": true, "issuer_matches_provider": true, "audience_matches_client": true, "subject_matches_alice": true, "expired": false, "signing_key": "bad"}}, "events": ["studio_oidc_denied"]}
+[PASS] main.expired_token_rejected
+       expected: "ID token with expired=True is rejected; 303 /?login=failed and studio_oidc_denied"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_request": {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": true, "issued": true, "rejected": null, "detail": null, "claims_check": {"nonce_matches_authorize": true, "issuer_matches_provider": true, "audience_matches_client": true, "subject_matches_alice": true, "expired": true, "signing_key": "good"}}, "events": ["studio_oidc_denied"]}
+[PASS] main.negative_cases_relogin_resets_attempts
+       expected: "a successful login after each rejected claim resets the per-identity attempt counter"
+       observed: {"relogins_ok": [true, true, true, true, true, true]}
+[PASS] main.pkce_mismatch_rejected
+       expected: "IdP rejects a mismatched S256 verifier with invalid_grant; Studio redirects to /?login=failed"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_request": {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": false, "issued": false, "rejected": "invalid_grant", "detail": "pkce_mismatch"}, "events": ["studio_oidc_denied"]}
+[PASS] main.token_endpoint_error_rejected
+       expected: "token endpoint 400 invalid_grant fails closed to /?login=failed"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_request": {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": true, "issued": false, "rejected": "invalid_grant", "detail": "scenario_token_error"}}
+[PASS] main.code_reuse_rejected
+       expected: "IdP rejects a replayed authorization code with invalid_grant; no new session"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "token_requests": [{"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": true, "code_verifier_present": true, "pkce_s256_match": true, "issued": true, "rejected": null, "detail": null, "claims_check": {"nonce_matches_authorize": true, "issuer_matches_provider": true, "audience_matches_client": true, "subject_matches_alice": true, "expired": false, "signing_key": "good"}}, {"client_auth": "basic", "grant_type": "authorization_code", "redirect_uri_matches": false, "code_verifier_present": true, "pkce_s256_match": false, "issued": false, "rejected": "invalid_grant", "detail": "code_reused"}]}
+[PASS] main.failed_exchange_consumes_pending
+       expected: "flow 2's pending entry is consumed even when the token exchange fails"
+       observed: {"status": 303, "location": "/?login=failed"}
+[PASS] main.existing_session_survives_failed_login
+       expected: "flow 1's session remains valid after flow 2 fails (503 from proxy)"
+       observed: {"status": 503}
+[PASS] main.callback_replay_rejected
+       expected: "replaying a consumed callback URL fails without a new token exchange"
+       observed: {"status": 303, "location": "/?login=failed"}
+[PASS] main.per_identity_attempt_limit
+       expected: "6 SSO attempts per identity per minute allowed; the 7th is rejected before the IdP"
+       observed: {"attempts_observed": 7, "first_six_reached_idp": true, "seventh_location": "/?login=failed", "idp_authorize_requests": 6}
+[PASS] logs.main_no_secrets
+       expected: "client secret and session/binding cookie values absent from Studio stdout/stderr"
+       observed: {"leaked": [], "log_bytes": 1828}
+
+== Single Studio: CA trust is explicit and fail-closed ==
+[PASS] ca.no-ca_rejected
+       expected: "Studio trusts only built-in public roots; temp CA is not trusted; no session, discovery endpoint never reached"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "idp_discovery_requests_delta": 0, "events": ["studio_oidc_denied"]}
+[PASS] ca.wrong-ca_rejected
+       expected: "Studio trusts a different CA; IdP certificate is not trusted; no session, discovery endpoint never reached"
+       observed: {"status": 303, "location": "/?login=failed", "session_cookie_issued": false, "idp_discovery_requests_delta": 0, "events": ["studio_oidc_denied"]}
+
+== Two Studio nodes + TCP pass-through relay: session is process-local ==
+[PASS] multinode.sticky_login_and_session
+       expected: "sticky relay sends SSO, callback and API request to node A: login succeeds, session accepted (503)"
+       observed: {"relay_backends": ["A", "A", "A"], "callback_status": 303, "session_cookie_issued": true, "proxy_status": 503}
+[PASS] multinode.session_created_on_node_a_only
+       expected: "node A logs studio_login; node B has none"
+       observed: {"nodeA_events": ["studio_login"], "nodeB_events": []}
+[PASS] multinode.nonsticky_login_fails
+       expected: "SSO on node A and callback on node B: node B does not know the binding/pending state; login fails"
+       observed: {"relay_backends": ["A", "B"], "callback_status": 303, "callback_location": "/?login=failed", "session_cookie_issued": false, "token_requests_delta": 0, "nodeB_oidc_denied_delta": 1}
+[PASS] multinode.nonsticky_session_drops
+       expected: "session cookie issued by A is unknown to B: proxy request routed to B returns 401; direct A returns 503"
+       observed: {"relay_backends": ["A", "A", "B"], "session_cookie_issued": true, "proxy_status": 401, "proxy_error": "login_required", "direct_node_a_status": 503, "direct_node_b_status": 401}
+[PASS] multinode.node_b_independent_login
+       expected: "sticky relay pinned to B: login succeeds on B, B accepts, A rejects the same cookie"
+       observed: {"relay_backends": ["B", "B", "B"], "session_cookie_issued": true, "proxy_status": 503, "direct_node_a_status": 401, "direct_node_b_status": 503}
+[PASS] multinode.restart_invalidates_node_sessions
+       expected: "after node B restarts, its old session returns 401; node A's own session is still accepted (503)"
+       observed: {"node_b_after_restart_status": 401, "node_a_session_status": 503}
+[PASS] multinode.restarted_node_accepts_new_login
+       expected: "fresh login on the restarted node B succeeds and its session is accepted (503)"
+       observed: {"session_cookie_issued": true, "proxy_status": 503}
+
+== Single Studio: process restart invalidates sessions ==
+[PASS] main.restart_invalidates_session
+       expected: "session accepted before restart (503) is rejected after restart (401)"
+       observed: {"session_cookie_issued": true, "before_status": 503, "after_status": 401}
+[PASS] main.relogin_after_restart
+       expected: "fresh sign-in after restart works and is accepted (503)"
+       observed: {"session_cookie_issued": true, "status": 503}
+
+Summary: 53/53 checks passed in 7.32s
+Cleanup: {"studios_stopped": ["no-ca", "wrong-ca", "nodeA", "nodeB", "main-restart"], "ports_released": {"127.0.0.1:56158": true, "198.18.0.1:56159": true, "198.18.0.1:64056": true, "198.18.0.1:64059": true, "198.18.0.1:64062": true, "198.18.0.1:64063": true, "198.18.0.1:64064": true}, "all_ports_released": true, "temp_removed": true}
+evidence written: D:\flowra\docs\evidence\ui02\oidc-e2e.json and oidc-e2e.txt

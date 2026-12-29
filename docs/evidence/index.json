@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 299,
+  "fileCount": 301,
   "groups": [
     {
       "id": "f14",
@@ -1849,6 +1849,18 @@
           "format": "png",
           "bytes": 169261,
           "gitBlob": "0eb474877017f70fe45b39362c18d9f664337caf"
+        },
+        {
+          "path": "docs/evidence/ui02/oidc-e2e.json",
+          "format": "json",
+          "bytes": 34872,
+          "gitBlob": "dbe6c8f44c10c2cb18d2470a296c8c8e3ce4e045"
+        },
+        {
+          "path": "docs/evidence/ui02/oidc-e2e.txt",
+          "format": "txt",
+          "bytes": 17813,
+          "gitBlob": "9fe5dcb1cd549daa8dd7e7761d4535441b19496d"
         },
         {
           "path": "docs/evidence/ui02/verification.json",
