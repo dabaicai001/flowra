@@ -1,0 +1,6 @@
+npm warn Unknown user config "sass_binary_site". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> flowra-studio-e2e@0.1.0 test
+> node run.mjs
+
+{"ok":true,"flow":"F06a Studio browser acceptance","base":"http://127.0.0.1:54662","draftId":"draft-6da6f5f08e903fb7a05c1459","previewJob":"preview-731701dfd83386deceb5e91d1aa10ec7","evidenceDir":"run\\candidate-f17\\shots2","screenshots":19}

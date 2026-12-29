@@ -23,6 +23,7 @@ const sections = {
     f21: '分片迁移',
     f22: '容灾切换',
     f23: '权限、审计与回滚',
+    'f17-fresh': '画布、SQL 与订单预览复验',
   },
   '生产整改与故障演练': {
     p00: '风险基线',
@@ -64,6 +65,7 @@ const sections = {
 };
 const records = {
   p02a: 'p02', p06a: 'p06', 'p06-timeout-fix': 'f14', 'p07-studio': 'p07',
+  'f17-fresh': 'f17',
 };
 const groups = new Map();
 for (const [section, entries] of Object.entries(sections)) {

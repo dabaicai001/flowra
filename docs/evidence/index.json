@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 294,
+  "fileCount": 299,
   "groups": [
     {
       "id": "f14",
@@ -897,6 +897,44 @@
           "format": "txt",
           "bytes": 1401,
           "gitBlob": "9e1166c309dcf0e2ae3c9c468ac45dfa8f4dab50"
+        }
+      ]
+    },
+    {
+      "id": "f17-fresh",
+      "title": "画布、SQL 与订单预览复验",
+      "section": "候选复核和后续开发",
+      "record": "docs/f17.md",
+      "files": [
+        {
+          "path": "docs/evidence/f17-fresh/17-sql.png",
+          "format": "png",
+          "bytes": 115252,
+          "gitBlob": "afbb42f3f7b8abf62ef808e6d859f1b3a8851af4"
+        },
+        {
+          "path": "docs/evidence/f17-fresh/18-stream.png",
+          "format": "png",
+          "bytes": 150433,
+          "gitBlob": "5f0bb7814f8d1f82e9c87ce553889c12e78a397b"
+        },
+        {
+          "path": "docs/evidence/f17-fresh/19-graph-mobile.png",
+          "format": "png",
+          "bytes": 98688,
+          "gitBlob": "0c91fb708d82cde7e22a090a861aae03e29c324e"
+        },
+        {
+          "path": "docs/evidence/f17-fresh/result.json",
+          "format": "json",
+          "bytes": 243,
+          "gitBlob": "26335d3557679275a3beee76d7fc299676592608"
+        },
+        {
+          "path": "docs/evidence/f17-fresh/run.txt",
+          "format": "txt",
+          "bytes": 448,
+          "gitBlob": "8d81e581a90c1a3e10fcdcaf2b03922b61aaff48"
         }
       ]
     },
