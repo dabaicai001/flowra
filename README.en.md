@@ -4,9 +4,33 @@
 
 [简体中文](README.md) · **English** · [Deployment](docs/deployment.md#production) · [Docs](docs/README.md) · [Test evidence](docs/evidence/README.md) · [AI guide](llms.txt)
 
-Flowra is a distributed stream processing and change data capture (CDC) platform written in Rust. Use Studio to configure a MySQL snapshot, follow binlog changes and inspect the last checkpoint. The JSON CLI exposes the same permission model to automation.
+**Data sync has cost us enough sleep.**
 
-**Release status** · The MySQL replication candidate for 0.2 passed an implementer review at [`5a1e1eb`](docs/f14.md#final-review). Independent acceptance and release authorization are pending. See [release readiness](docs/release-readiness.md) and [known limits](docs/support-matrix.md).
+It’s 2 a.m. The job is running again. The alerts have cleared. One message in the team chat still has no reply.
+
+> “Did all those price changes go through? If we replay the batch, will the orders we deleted come back?”
+
+We built Flowra so the person on call can answer with evidence and get back to sleep.
+
+Flowra is a distributed stream processing and data replication platform written in Rust. For **MySQL → MySQL** replication, a single Studio job takes a snapshot and continues with change data capture (CDC). You can check lag, inspect checkpoints and see which writes still need confirmation. The JSON CLI gives automation the same permissions as the user running it.
+
+## When to choose Flowra
+
+If you need to keep two order tables in sync, Flowra handles binlog consumption, the handoff from snapshot to CDC and deduplication at the destination. This path runs without Kafka or Flink. You still need shared storage and dedicated Worker processes.
+
+| Project | Typical use case | Flowra 0.2 candidate |
+| --- | --- | --- |
+| [Canal](https://github.com/alibaba/canal) | Subscribe to the MySQL binlog and forward changes to applications or a message queue | Commits order changes and the batch ledger entry in one MySQL transaction |
+| [Apache Flink](https://flink.apache.org/what-is-flink/flink-applications/) / [Flink CDC](https://github.com/apache/flink-cdc) | Configure database replication and schema evolution with Flink CDC or compute event-time windows with Flink | Lets you map tables and select nodes in Studio. Incompatible schema changes halt writes for review |
+| [Debezium](https://github.com/debezium/debezium) | Publish database changes through Kafka Connect for multiple independent consumers | Tracks commits at the destination and checks which batches have already landed during recovery |
+| [DataX](https://github.com/alibaba/DataX) | Move data between different systems in offline batches | Follows inserts, updates and deletes after the snapshot in the same job |
+| [Apache SeaTunnel](https://github.com/apache/seatunnel) | Build batch and streaming pipelines across systems using a wide range of connectors | Focuses on MySQL replication with per-job Worker placement, resource limits and per-table recovery |
+
+**Before you choose** · The 0.2 candidate requires InnoDB source tables with a single-column integer primary key. Tables commit independently, with no cross-table atomicity. See the [support matrix](docs/support-matrix.md) for all requirements.
+
+## Release status
+
+**MySQL replication candidate for 0.2** · [`5a1e1eb`](docs/f14.md#final-review) passed an implementer review. [Independent acceptance and release authorization](docs/release-readiness.md) are pending.
 
 **Streaming candidate (in preparation)** · The streaming canvas, Kafka, Doris, PostgreSQL CDC and continuous stream tasks are being brought into a new candidate; scope, the A/B/C gap ledger and unverified items are tracked in the [streaming candidate ledger](docs/streaming-candidate.md). The 0.2 candidate `5a1e1eb` is unchanged; the F24 72-hour soak has not run and independent acceptance and release authorization remain open.
 
@@ -14,7 +38,9 @@ Flowra is a distributed stream processing and change data capture (CDC) platform
 
 1. **Studio** lets you choose tables, check field mappings and set placement rules. The Coordinator validates the plan and schedules it.
 2. **Workers** run versioned plugins, split snapshots by primary key and exchange batches directly. The Coordinator stays out of the record path.
-3. **Recovery** uses shared checkpoints and a target transaction ledger. A binlog gap stops replication for reconciliation. Tables commit independently.
+3. **Recovery** starts from a shared checkpoint. If the destination commits a batch but the acknowledgment gets lost, the Worker checks the target ledger on retry and avoids writing that batch again. A binlog gap stops replication for reconciliation.
+
+In [one failover drill](docs/f14.md#final-review) on the 0.2 candidate, the test ran continuous writes for 10 minutes in isolated Docker containers on one host and forcibly stopped the active Coordinator twice. After failover, a check of [all 600 updates](docs/evidence/f14/p10-600s.json) found **zero discrepancies**.
 
 ## Deployment and operation
 

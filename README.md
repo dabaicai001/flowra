@@ -4,9 +4,33 @@
 
 **简体中文** · [English](README.en.md) · [生产部署](docs/deployment.md#production) · [文档中心](docs/README.md) · [测试数据](docs/evidence/README.md) · [AI 导航](llms.txt)
 
-Flowra 是用 Rust 编写的分布式流处理与数据同步平台。你可以在 Studio 里配置 MySQL 全量快照，接着从 binlog 捕获增量变更（CDC），查看同步延迟和最近的检查点。自动化工具可以通过 JSON CLI 在相同权限下操作。
+**天下苦数据同步久矣！**
 
-**版本状态** · 0.2 MySQL 同步候选 [`5a1e1eb`](docs/f14.md#final-review) 已通过实现者自评，仍待独立验收和发布授权。查看[预发布评审清单](docs/release-readiness.md)和[已知限制](docs/support-matrix.md)。
+凌晨两点，任务恢复了，告警也消了。群里还有一句话没人敢回。
+
+> “刚才那批订单，改过的价都对了吗？删掉的那几笔，重跑一遍会不会又回来了？”
+
+我们做 Flowra，就是想让值班的人能有凭有据地回答这句话，然后安心回去睡觉。
+
+Flowra 是用 Rust 编写的分布式流处理与数据同步平台。做 **MySQL → MySQL** 同步时，你可以在 Studio 里用一个作业完成全量快照和增量变更捕获（CDC），查看延迟、检查点和待确认的写入。自动化工具可以通过 JSON CLI 在相同权限下操作。
+
+## 什么时候选 Flowra
+
+如果你要把订单表持续同步到另一个 MySQL 库，Flowra 负责读取 binlog、衔接全量与增量、在目标端去重。你无需自己编写消费程序，也无需为这条链路部署 Kafka 或 Flink。Flowra 本身需要共享存储和独立 Worker。
+
+| 方案 | 适合的任务 | Flowra 0.2 候选的取舍 |
+| --- | --- | --- |
+| [Canal](https://github.com/alibaba/canal) | 订阅 MySQL binlog，把变更分发给业务系统或消息队列 | 直接写入目标 MySQL，在同一事务中提交订单变更和批次账本 |
+| [Apache Flink](https://flink.apache.org/what-is-flink/flink-applications/) / [Flink CDC](https://github.com/apache/flink-cdc) | 用 Flink CDC 配置整库同步和表结构演进，或用 Flink 做事件时间窗口计算 | 在 Studio 配置表映射和运行节点。遇到不兼容的表结构变更时停写，待人工处理 |
+| [Debezium](https://github.com/debezium/debezium) | 通过 Kafka Connect 发布数据库变更，供多个下游独立消费 | 直接跟踪目标库的提交结果，恢复时核对哪些批次已经写入 |
+| [DataX](https://github.com/alibaba/DataX) | 在异构数据源之间离线批量搬运数据 | 全量快照完成后继续跟踪新增、修改和删除，无需另起增量任务 |
+| [Apache SeaTunnel](https://github.com/apache/seatunnel) | 用多种连接器搭建跨系统的批处理和流处理任务 | 聚焦 MySQL 到 MySQL 的同步，可按作业指定 Worker 和资源配额，按表独立恢复 |
+
+**选型前请确认**　0.2 候选要求源表使用 InnoDB 和单列整数主键。多表独立提交，不保证跨表原子性。完整条件见[支持矩阵](docs/support-matrix.md)。
+
+## 版本状态
+
+**0.2 MySQL 同步候选** · [`5a1e1eb`](docs/f14.md#final-review) 已通过实现者自评，仍待[独立验收和发布授权](docs/release-readiness.md)。
 
 **流式新候选（准备中）** · 流式画布、Kafka、Doris、PostgreSQL CDC 与常驻流任务已纳入新候选范围；状态、A/B/C 缺口台账与未验证项见[流式新候选台账](docs/streaming-candidate.md)。旧 0.2 候选 `5a1e1eb` 不变，F24 的 ≥72 小时长稳未执行，独立验收与发布授权未完成。
 
@@ -14,7 +38,9 @@ Flowra 是用 Rust 编写的分布式流处理与数据同步平台。你可以�
 
 1. **配置**　在 Studio 选择订单表、检查字段映射，指定可运行的节点和资源。Coordinator 校验计划并分配作业。
 2. **执行**　独立 Worker 运行固定版本的插件，按主键范围分片读取快照，随后跟踪订单的修改和删除。记录在 Worker 之间直接传输。
-3. **恢复**　根据共享检查点和目标事务账本恢复处理。遇到 binlog 缺口时停写并提示校准。多表按表独立提交。
+3. **恢复**　Worker 从共享检查点恢复。如果目标库已提交、确认消息却没送达，重试时 Worker 会核对目标账本，已提交的批次不会再写一遍。遇到 binlog 缺口时停写并提示校准。
+
+在 0.2 候选的[一次故障演练](docs/f14.md#final-review)中，测试程序在单台主机的 Docker 隔离环境中持续写入 10 分钟，期间两次强制终止主 Coordinator。接管后逐笔核对 [600 次更新](docs/evidence/f14/p10-600s.json)，**差异为 0**。
 
 ## 部署与运行
 
