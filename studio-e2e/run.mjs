@@ -248,6 +248,8 @@ async function main() {
     const shot = async (name) => {
       assert(!/undefined|\[object Object\]/.test(await page.locator("body").innerText()), `invalid text on ${name}`);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `horizontal overflow on ${name}`);
+      assert((await page.locator(".graph .graph").count()) === 0, `nested graph on ${name}`);
+      assert((await page.locator('[aria-label="选择上游"]').count()) <= 1, `duplicate upstream selector on ${name}`);
       if (evidenceDir) screenshots++;
       if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, name), fullPage: true });
     };

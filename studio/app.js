@@ -2024,9 +2024,15 @@ async function cancelPreview(nodeId) {
 
 function renderNodeStripRefresh() {
   const existing = document.querySelector("[data-testid='node-strip']");
-  if (!existing || !state.draft) return;
+  const graph = existing?.closest(".graph");
+  if (!existing || !graph || !state.draft) return;
+  const view = graph.querySelector(".graph-scroll");
+  const left = view?.scrollLeft ?? 0, top = view?.scrollTop ?? 0;
   const replacement = renderNodeStrip();
-  existing.replaceWith(replacement);
+  if (!replacement) { graph.remove(); return; }
+  graph.replaceWith(replacement);
+  const next = replacement.querySelector(".graph-scroll");
+  if (next) { next.scrollLeft = left; next.scrollTop = top; }
 }
 
 async function removeNode(nodeId) {
