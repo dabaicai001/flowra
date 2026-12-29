@@ -1,0 +1,76 @@
+{
+  "commit": "5d49ec260e5ddf973aaafe6cb7a66240c71a705c",
+  "os": "WSL2 Ubuntu 24.04",
+  "postgres": "16.16 TLS (Docker)",
+  "mode": "development",
+  "units": 1,
+  "coordinators": 1,
+  "workers": 2,
+  "windowSeconds": 600,
+  "sourceRatePerSecond": 1,
+  "fault": "kill worker-a at 300s, cancel first job, submit replacement on worker-b",
+  "hashesSha256": {
+    "flowra-stream-worker": "d6ac851241ff20105376d17c43924c5feaa9329a7069a2e482defefc4eb90b8e",
+    "flowra-worker": "a17c0d1fbab9c444fd15c6016f04fd25831bb69a560f33a69e3c2ccd2eeb2a5a",
+    "flowra-coordinator": "fd0a9ba909d52c5cf594b69aa923afbfa5e0d1ca992426be17d770d3c7ca7c42"
+  },
+  "samples": [
+    {
+      "elapsed": 59.06,
+      "written": 60,
+      "committed": 60
+    },
+    {
+      "elapsed": 119.06,
+      "written": 120,
+      "committed": 120
+    },
+    {
+      "elapsed": 179.07,
+      "written": 180,
+      "committed": 180
+    },
+    {
+      "elapsed": 239.06,
+      "written": 240,
+      "committed": 240
+    },
+    {
+      "elapsed": 299.07,
+      "written": 300,
+      "committed": 300
+    },
+    {
+      "elapsed": 359.05,
+      "written": 360,
+      "committed": 360
+    },
+    {
+      "elapsed": 419.07,
+      "written": 420,
+      "committed": 420
+    },
+    {
+      "elapsed": 479.06,
+      "written": 480,
+      "committed": 480
+    },
+    {
+      "elapsed": 539.06,
+      "written": 540,
+      "committed": 540
+    },
+    {
+      "elapsed": 599.07,
+      "written": 600,
+      "committed": 600
+    }
+  ],
+  "verified": "ordered staged outputs including sourceSeq, seq, port, main and lookup fields",
+  "differences": 0,
+  "result": {
+    "ok": true,
+    "checks": 45,
+    "seconds": 625.88
+  }
+}

@@ -28,6 +28,18 @@ pub struct ReferenceRunner {
     processed: usize,
 }
 
+/// Only invoked for a cache miss in an explicitly configured lookup join.
+/// The key is an object keyed by the dimension columns. Only an authoritative
+/// empty result may return None; errors abort the page.
+pub type Lookup<'a> = dyn FnMut(&str, &Value) -> Result<Option<Value>, EngineError> + 'a;
+
+fn unavailable(_: &str, _: &Value) -> Result<Option<Value>, EngineError> {
+    Err(EngineError::new(
+        "lookup_unavailable",
+        "no Worker lookup resolver",
+    ))
+}
+
 enum WindowStep {
     Buffered,
     Late,
@@ -53,6 +65,8 @@ impl ReferenceRunner {
                     "flowra.change-input"
                         | "flowra.keyed-sum"
                         | "flowra.tumbling-window"
+                        | "flowra.interval-join"
+                        | "flowra.lookup-join"
                         | "flowra.changelog-encode"
                         | "flowra.append-sink"
                         | "flowra.changelog-sink"
@@ -101,6 +115,16 @@ impl ReferenceRunner {
 
     /// Feed records into a built-in logical input node.
     pub fn feed(&mut self, node_id: &str, records: &[Value]) -> Result<(), EngineError> {
+        self.feed_with_lookup(node_id, records, &mut unavailable)
+    }
+
+    /// The caller owns the transaction and discards the runner on any failure.
+    pub fn feed_with_lookup(
+        &mut self,
+        node_id: &str,
+        records: &[Value],
+        resolver: &mut Lookup<'_>,
+    ) -> Result<(), EngineError> {
         let node = self.nodes.get(node_id).cloned().ok_or_else(|| {
             EngineError::new(
                 "unknown_node",
@@ -133,7 +157,7 @@ impl ReferenceRunner {
                     validate_upsert_record(record)?;
                 }
             }
-            self.emit(node_id, record.clone())?;
+            self.emit(node_id, record.clone(), resolver)?;
         }
         Ok(())
     }
@@ -202,7 +226,32 @@ impl ReferenceRunner {
             row.insert("windowStart".to_owned(), json!(start));
             row.insert("windowEnd".to_owned(), json!(end));
             row.insert("sum".to_owned(), json!(sum));
-            self.emit(&node.id, Value::Object(row))?;
+            self.emit(&node.id, Value::Object(row), &mut unavailable)?;
+        }
+        // Event-time retention: prune join buffers and lookup TTL entries once
+        // the watermark has moved past their expiry instant. Nodes are visited
+        // in stable node-ID order.
+        let join_nodes: Vec<CompiledNode> = self
+            .nodes
+            .values()
+            .filter(|node| {
+                matches!(
+                    node.operator.as_ref().map(|operator| operator.id.as_str()),
+                    Some("flowra.interval-join" | "flowra.lookup-join")
+                )
+            })
+            .cloned()
+            .collect();
+        for node in join_nodes {
+            match node.operator.as_ref().map(|operator| operator.id.as_str()) {
+                Some("flowra.interval-join") => {
+                    prune_interval_join(&mut self.state, &node, timestamp_ms)?;
+                }
+                Some("flowra.lookup-join") => {
+                    prune_lookup_join(&mut self.state, &node, timestamp_ms)?;
+                }
+                _ => {}
+            }
         }
         Ok(count)
     }
@@ -212,7 +261,9 @@ impl ReferenceRunner {
         &self.outputs
     }
 
-    /// Late records observed by tumbling-window nodes, keyed by node ID.
+    /// Late records observed by tumbling-window and interval-join nodes, keyed
+    /// by node ID. A record is late once the watermark has moved past the
+    /// instant at which it can still contribute to a result.
     pub fn late(&self) -> &BTreeMap<String, Vec<Value>> {
         &self.late
     }
@@ -242,7 +293,12 @@ impl ReferenceRunner {
         Ok(())
     }
 
-    fn emit(&mut self, from: &str, record: Value) -> Result<(), EngineError> {
+    fn emit(
+        &mut self,
+        from: &str,
+        record: Value,
+        resolver: &mut Lookup<'_>,
+    ) -> Result<(), EngineError> {
         let targets = self.downstream.get(from).cloned().unwrap_or_default();
         if targets.is_empty() {
             self.outputs
@@ -252,12 +308,18 @@ impl ReferenceRunner {
             return Ok(());
         }
         for target in targets {
-            self.deliver(&target, record.clone())?;
+            self.deliver(from, &target, record.clone(), resolver)?;
         }
         Ok(())
     }
 
-    fn deliver(&mut self, node_id: &str, record: Value) -> Result<(), EngineError> {
+    fn deliver(
+        &mut self,
+        from: &str,
+        node_id: &str,
+        record: Value,
+        resolver: &mut Lookup<'_>,
+    ) -> Result<(), EngineError> {
         self.bump()?;
         let node = self.nodes.get(node_id).cloned().ok_or_else(|| {
             EngineError::new(
@@ -287,7 +349,7 @@ impl ReferenceRunner {
                     EngineError::new("invalid_plan", "encoder node has no input mode")
                 })?;
                 let encoded = encode_changelog(input_mode, &record)?;
-                self.emit(node_id, encoded)
+                self.emit(node_id, encoded, resolver)
             }
             "flowra.keyed-sum" => {
                 let input_mode = self.plan.input_mode(node_id).ok_or_else(|| {
@@ -295,7 +357,7 @@ impl ReferenceRunner {
                 })?;
                 let produced = keyed_sum_step(&mut self.state, &node, input_mode, &record)?;
                 for item in produced {
-                    self.emit(node_id, item)?;
+                    self.emit(node_id, item, resolver)?;
                 }
                 Ok(())
             }
@@ -309,12 +371,57 @@ impl ReferenceRunner {
                     Ok(())
                 }
             },
+            "flowra.interval-join" => {
+                match interval_join_step(&mut self.state, &node, from, &record)? {
+                    JoinOutcome::Outputs(outputs) => {
+                        for output in outputs {
+                            self.emit(node_id, output, resolver)?;
+                        }
+                    }
+                    JoinOutcome::Late => {
+                        self.late
+                            .entry(node_id.to_owned())
+                            .or_default()
+                            .push(record);
+                    }
+                }
+                Ok(())
+            }
+            "flowra.lookup-join" => {
+                let input_mode = self
+                    .nodes
+                    .get(from)
+                    .and_then(|source| source.produces)
+                    .ok_or_else(|| {
+                        EngineError::new(
+                            "invalid_plan",
+                            format!("lookup-join input '{from}' has no change mode"),
+                        )
+                    })?;
+                let JoinOutcome::Outputs(outputs) =
+                    lookup_join_step(&mut self.state, &node, from, input_mode, &record, resolver)?
+                else {
+                    return Err(EngineError::new(
+                        "invalid_plan",
+                        "lookup-join cannot emit late output",
+                    ));
+                };
+                for output in outputs {
+                    self.emit(node_id, output, resolver)?;
+                }
+                Ok(())
+            }
             other => Err(EngineError::new(
                 "reference_operator_unavailable",
                 format!("reference runner does not implement operator '{other}'"),
             )),
         }
     }
+}
+
+enum JoinOutcome {
+    Outputs(Vec<Value>),
+    Late,
 }
 
 fn invalid_record(message: impl Into<String>) -> EngineError {
@@ -685,6 +792,554 @@ fn window_step(
     state.keyed_map_put(&node.state_id, &key, "window_sum", &window_key, json!(new))?;
     state.register_event_timer(&node.state_id, &key, timer_at)?;
     Ok(WindowStep::Buffered)
+}
+
+// ---------------------------------------------------------------------------
+// Join operators and event-time retention
+// ---------------------------------------------------------------------------
+
+fn optional_config_fields(
+    node: &CompiledNode,
+    key: &str,
+) -> Result<Option<Vec<String>>, EngineError> {
+    let config = operator_config(node)?;
+    match config.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(_)) => Ok(Some(config_fields(node, key)?)),
+        Some(_) => Err(EngineError::new(
+            "invalid_operator_config",
+            format!("operator config '{key}' must be an array of field names"),
+        )),
+    }
+}
+
+fn optional_config_string(node: &CompiledNode, key: &str) -> Result<Option<String>, EngineError> {
+    let config = operator_config(node)?;
+    match config.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(EngineError::new(
+            "invalid_operator_config",
+            format!("operator config '{key}' must be a string"),
+        )),
+    }
+}
+
+fn optional_config_integer(node: &CompiledNode, key: &str) -> Result<Option<i64>, EngineError> {
+    let config = operator_config(node)?;
+    match config.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_i64().map(Some).ok_or_else(|| {
+            EngineError::new(
+                "invalid_operator_config",
+                format!("operator config '{key}' must be an integer"),
+            )
+        }),
+    }
+}
+
+/// Project the configured key fields out of one row. Missing fields are
+/// explicit record errors instead of being treated as null keys.
+fn join_key_values(row: &Map<String, Value>, fields: &[String]) -> Result<Value, EngineError> {
+    let mut values = Vec::with_capacity(fields.len());
+    for field in fields {
+        let Some(value) = row.get(field) else {
+            return Err(invalid_record(format!(
+                "record is missing join key field '{field}'"
+            )));
+        };
+        values.push(value.clone());
+    }
+    Ok(Value::Array(values))
+}
+
+fn replace_operator_list(
+    state: &mut StateStore,
+    state_id: &str,
+    name: &str,
+    items: Vec<Value>,
+) -> Result<(), EngineError> {
+    state.operator_list_clear(state_id, name)?;
+    for item in items {
+        state.operator_list_add(state_id, name, item)?;
+    }
+    Ok(())
+}
+
+/// Apply one append record to an interval join. The new record is matched
+/// against the opposite buffer in arrival order; matched pairs are emitted in
+/// that same order. A record whose event time is older than the retention
+/// window goes to the observable late output and never touches join state.
+fn interval_join_step(
+    state: &mut StateStore,
+    node: &CompiledNode,
+    from: &str,
+    record: &Value,
+) -> Result<JoinOutcome, EngineError> {
+    let left_input = config_string(node, "leftInput")?;
+    let right_input = config_string(node, "rightInput")?;
+    let left_key = config_fields(node, "leftKey")?;
+    let right_key = config_fields(node, "rightKey")?;
+    let left_time = config_string(node, "leftTime")?;
+    let right_time = config_string(node, "rightTime")?;
+    let bound_ms = config_integer(node, "boundMs")?;
+    let lateness_ms = config_integer(node, "allowedLatenessMs")?;
+    let is_left = if from == left_input {
+        true
+    } else if from == right_input {
+        false
+    } else {
+        return Err(EngineError::new(
+            "invalid_plan",
+            format!(
+                "join node '{}' received input from '{from}', which is neither leftInput nor rightInput",
+                node.id
+            ),
+        ));
+    };
+    let (own_key, other_key, own_time, own_buffer, other_buffer) = if is_left {
+        (&left_key, &right_key, &left_time, "left_rows", "right_rows")
+    } else {
+        (
+            &right_key,
+            &left_key,
+            &right_time,
+            "right_rows",
+            "left_rows",
+        )
+    };
+    let Some(row) = record.as_object() else {
+        return Err(invalid_record(
+            "interval-join input records must be JSON objects",
+        ));
+    };
+    let key_values = join_key_values(row, own_key)?;
+    let event_time = integer_field(row, own_time)?;
+    let expiry = event_time
+        .checked_add(bound_ms)
+        .and_then(|value| value.checked_add(lateness_ms))
+        .ok_or_else(|| invalid_record("event time is outside the supported join range"))?;
+    if let Some(watermark) = state.watermark()
+        && watermark > expiry
+    {
+        return Ok(JoinOutcome::Late);
+    }
+    let mut outputs = Vec::new();
+    for entry in state.operator_list(&node.state_id, other_buffer)? {
+        let Some(stored) = entry.as_object() else {
+            return Err(EngineError::new(
+                "invalid_state",
+                "interval-join buffer entry must be an object",
+            ));
+        };
+        let other_time = stored.get("time").and_then(Value::as_i64).ok_or_else(|| {
+            EngineError::new(
+                "invalid_state",
+                "interval-join buffer entry requires integer 'time'",
+            )
+        })?;
+        let Some(other_row) = stored.get("row").and_then(Value::as_object) else {
+            return Err(EngineError::new(
+                "invalid_state",
+                "interval-join buffer entry requires object 'row'",
+            ));
+        };
+        if join_key_values(other_row, other_key)? != key_values {
+            continue;
+        }
+        let distance = (i128::from(event_time) - i128::from(other_time)).abs();
+        if distance > i128::from(bound_ms) {
+            continue;
+        }
+        outputs.push(if is_left {
+            json!({"left": record.clone(), "right": Value::Object(other_row.clone())})
+        } else {
+            json!({"left": Value::Object(other_row.clone()), "right": record.clone()})
+        });
+    }
+    state.operator_list_add(
+        &node.state_id,
+        own_buffer,
+        json!({"row": record.clone(), "time": event_time}),
+    )?;
+    Ok(JoinOutcome::Outputs(outputs))
+}
+
+/// Remove buffered interval-join rows whose matching window has fully closed:
+/// a row with event time `t` can no longer produce a new pair once the
+/// watermark is greater than `t + boundMs + allowedLatenessMs`.
+fn prune_interval_join(
+    state: &mut StateStore,
+    node: &CompiledNode,
+    watermark: i64,
+) -> Result<(), EngineError> {
+    let bound_ms = config_integer(node, "boundMs")?;
+    let lateness_ms = config_integer(node, "allowedLatenessMs")?;
+    for name in ["left_rows", "right_rows"] {
+        let entries = state.operator_list(&node.state_id, name)?.to_vec();
+        let original_len = entries.len();
+        let mut kept = Vec::with_capacity(original_len);
+        for entry in entries {
+            let Some(stored) = entry.as_object() else {
+                return Err(EngineError::new(
+                    "invalid_state",
+                    "interval-join buffer entry must be an object",
+                ));
+            };
+            let event_time = stored.get("time").and_then(Value::as_i64).ok_or_else(|| {
+                EngineError::new(
+                    "invalid_state",
+                    "interval-join buffer entry requires integer 'time'",
+                )
+            })?;
+            let expiry = event_time
+                .checked_add(bound_ms)
+                .and_then(|value| value.checked_add(lateness_ms))
+                .ok_or_else(|| {
+                    EngineError::new(
+                        "invalid_state",
+                        "interval-join buffer event time is outside the supported range",
+                    )
+                })?;
+            if watermark <= expiry {
+                kept.push(entry);
+            }
+        }
+        if kept.len() != original_len {
+            replace_operator_list(state, &node.state_id, name, kept)?;
+        }
+    }
+    Ok(())
+}
+
+fn project_row(row: &Map<String, Value>, fields: Option<&[String]>) -> Result<Value, EngineError> {
+    let Some(fields) = fields else {
+        return Ok(Value::Object(row.clone()));
+    };
+    let mut projected = Map::new();
+    for field in fields {
+        let Some(value) = row.get(field) else {
+            return Err(invalid_record(format!(
+                "record is missing projected field '{field}'"
+            )));
+        };
+        projected.insert(field.clone(), value.clone());
+    }
+    Ok(Value::Object(projected))
+}
+
+fn lookup_entry_expired(
+    time: i64,
+    ttl_ms: i64,
+    watermark: Option<i64>,
+) -> Result<bool, EngineError> {
+    let expiry = time
+        .checked_add(ttl_ms)
+        .ok_or_else(|| invalid_record("lookup event time is outside the supported TTL range"))?;
+    Ok(watermark.is_some_and(|watermark| expiry < watermark))
+}
+
+fn lookup_remove(
+    state: &mut StateStore,
+    node: &CompiledNode,
+    key: &Value,
+) -> Result<(), EngineError> {
+    let entries = state.operator_list(&node.state_id, "entries")?.to_vec();
+    let original_len = entries.len();
+    let mut kept = Vec::with_capacity(original_len);
+    for entry in entries {
+        let Some(stored) = entry.as_object() else {
+            return Err(EngineError::new(
+                "invalid_state",
+                "lookup-join entry must be an object",
+            ));
+        };
+        if stored.get("key") == Some(key) {
+            continue;
+        }
+        kept.push(entry);
+    }
+    if kept.len() != original_len {
+        replace_operator_list(state, &node.state_id, "entries", kept)?;
+    }
+    Ok(())
+}
+
+/// Insert or update one lookup entry. An entry whose event time is already
+/// expired at the current watermark is removed/not stored: the resulting
+/// lookup state contains only live entries.
+fn lookup_put(
+    state: &mut StateStore,
+    node: &CompiledNode,
+    key: Value,
+    row: Map<String, Value>,
+    time: Option<i64>,
+    ttl_ms: Option<i64>,
+) -> Result<(), EngineError> {
+    if let (Some(time), Some(ttl_ms)) = (time, ttl_ms)
+        && lookup_entry_expired(time, ttl_ms, state.watermark())?
+    {
+        return lookup_remove(state, node, &key);
+    }
+    let entry = match time {
+        Some(time) => json!({"key": key, "row": Value::Object(row), "time": time}),
+        None => json!({"key": key, "row": Value::Object(row)}),
+    };
+    let entries = state.operator_list(&node.state_id, "entries")?;
+    let position = entries
+        .iter()
+        .position(|item| item.as_object().and_then(|stored| stored.get("key")) == Some(&key));
+    match position {
+        Some(index) => {
+            state.operator_list_update(&node.state_id, "entries", index, entry)?;
+        }
+        None => {
+            state.operator_list_add(&node.state_id, "entries", entry)?;
+        }
+    }
+    Ok(())
+}
+
+fn lookup_upsert_step(
+    state: &mut StateStore,
+    node: &CompiledNode,
+    record: &Value,
+    right_key: &[String],
+    right_time: Option<&str>,
+    ttl_ms: Option<i64>,
+) -> Result<(), EngineError> {
+    validate_upsert_record(record)?;
+    let object = record.as_object().expect("validated upsert object");
+    let op = object
+        .get("op")
+        .and_then(Value::as_str)
+        .expect("validated upsert op");
+    let key_object = object
+        .get("key")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid_record("upsert change requires a key object"))?;
+    let key = join_key_values(key_object, right_key)?;
+    if op == "delete" {
+        return lookup_remove(state, node, &key);
+    }
+    let after = object
+        .get("after")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid_record("upsert insert/update change requires an after image"))?;
+    if join_key_values(after, right_key)? != key {
+        return Err(invalid_record(
+            "upsert after image key fields do not match the change key",
+        ));
+    }
+    let event_time = match right_time {
+        Some(field) => Some(integer_field(after, field)?),
+        None => None,
+    };
+    lookup_put(state, node, key, after.clone(), event_time, ttl_ms)
+}
+
+fn lookup_retract_step(
+    state: &mut StateStore,
+    node: &CompiledNode,
+    record: &Value,
+    right_key: &[String],
+    right_time: Option<&str>,
+    ttl_ms: Option<i64>,
+) -> Result<(), EngineError> {
+    let (before, after) = validate_retract_record(record)?;
+    if let Some(before) = before {
+        let key = join_key_values(before, right_key)?;
+        lookup_remove(state, node, &key)?;
+    }
+    if let Some(after) = after {
+        let key = join_key_values(after, right_key)?;
+        let event_time = match right_time {
+            Some(field) => Some(integer_field(after, field)?),
+            None => None,
+        };
+        lookup_put(state, node, key, after.clone(), event_time, ttl_ms)?;
+    }
+    Ok(())
+}
+
+/// Apply one lookup-join input record. Main inputs emit at most one joined row;
+/// lookup changelog inputs only update the TTL-managed lookup state and never
+/// rewrite previously emitted rows (no retroactive correction).
+fn lookup_join_step(
+    state: &mut StateStore,
+    node: &CompiledNode,
+    from: &str,
+    input_mode: ChangeMode,
+    record: &Value,
+    resolver: &mut Lookup<'_>,
+) -> Result<JoinOutcome, EngineError> {
+    let left_input = config_string(node, "leftInput")?;
+    let right_input = config_string(node, "rightInput")?;
+    let left_key = config_fields(node, "leftKey")?;
+    let right_key = config_fields(node, "rightKey")?;
+    let right_time = optional_config_string(node, "rightTime")?;
+    let ttl_ms = optional_config_integer(node, "ttlMs")?;
+    if ttl_ms.is_some() != right_time.is_some() {
+        return Err(EngineError::new(
+            "invalid_operator_config",
+            "lookup-join ttlMs and rightTime must be configured together",
+        ));
+    }
+    let on_miss = config_string(node, "onMiss")?;
+    let left_fields = optional_config_fields(node, "leftFields")?;
+    let right_fields = optional_config_fields(node, "rightFields")?;
+    if from == left_input {
+        let Some(row) = record.as_object() else {
+            return Err(invalid_record(
+                "lookup-join main input records must be JSON objects",
+            ));
+        };
+        let key = join_key_values(row, &left_key)?;
+        let mut hit: Option<Map<String, Value>> = None;
+        for entry in state.operator_list(&node.state_id, "entries")? {
+            let Some(stored) = entry.as_object() else {
+                return Err(EngineError::new(
+                    "invalid_state",
+                    "lookup-join entry must be an object",
+                ));
+            };
+            if stored.get("key") != Some(&key) {
+                continue;
+            }
+            let event_time = stored.get("time").and_then(Value::as_i64);
+            if let (Some(event_time), Some(ttl_ms)) = (event_time, ttl_ms)
+                && lookup_entry_expired(event_time, ttl_ms, state.watermark())?
+            {
+                break;
+            }
+            let Some(lookup_row) = stored.get("row").and_then(Value::as_object) else {
+                return Err(EngineError::new(
+                    "invalid_state",
+                    "lookup-join entry requires object 'row'",
+                ));
+            };
+            hit = Some(lookup_row.clone());
+            break;
+        }
+        let main = project_row(row, left_fields.as_deref())?;
+        if hit.is_none()
+            && let Some(profile) = node.config["lookupProfile"].as_str()
+        {
+            let columns = key
+                .as_array()
+                .ok_or_else(|| invalid_record("invalid join key"))?;
+            let query = Value::Object(
+                right_key
+                    .iter()
+                    .cloned()
+                    .zip(columns.iter().cloned())
+                    .collect(),
+            );
+            if let Some(value) = resolver(profile, &query)? {
+                let row = value
+                    .as_object()
+                    .ok_or_else(|| invalid_record("lookup returned an invalid row"))?;
+                if join_key_values(row, &right_key)? != key {
+                    return Err(invalid_record("lookup returned a different key"));
+                }
+                let time = right_time
+                    .as_deref()
+                    .map(|field| integer_field(row, field))
+                    .transpose()?;
+                // A current DB hit is visible to this record. Expired rows must
+                // not survive in the cache or be read from a restored snapshot.
+                project_row(row, right_fields.as_deref())?;
+                lookup_put(state, node, key, row.clone(), time, ttl_ms)?;
+                hit = Some(row.clone());
+            }
+        }
+        let lookup = match hit {
+            Some(lookup_row) => project_row(&lookup_row, right_fields.as_deref())?,
+            None if on_miss == "skip" => return Ok(JoinOutcome::Outputs(Vec::new())),
+            None => Value::Null,
+        };
+        Ok(JoinOutcome::Outputs(vec![
+            json!({"main": main, "lookup": lookup}),
+        ]))
+    } else if from == right_input {
+        match input_mode {
+            ChangeMode::Upsert => {
+                lookup_upsert_step(
+                    state,
+                    node,
+                    record,
+                    &right_key,
+                    right_time.as_deref(),
+                    ttl_ms,
+                )?;
+            }
+            ChangeMode::Retract => {
+                lookup_retract_step(
+                    state,
+                    node,
+                    record,
+                    &right_key,
+                    right_time.as_deref(),
+                    ttl_ms,
+                )?;
+            }
+            ChangeMode::Append => {
+                return Err(EngineError::new(
+                    "invalid_plan",
+                    "lookup-join lookup input must carry upsert or retract changes",
+                ));
+            }
+        }
+        Ok(JoinOutcome::Outputs(Vec::new()))
+    } else {
+        Err(EngineError::new(
+            "invalid_plan",
+            format!(
+                "join node '{}' received input from '{from}', which is neither leftInput nor rightInput",
+                node.id
+            ),
+        ))
+    }
+}
+
+/// Remove lookup entries whose TTL elapsed before the new watermark. A lookup
+/// entry with event time `t` and TTL `d` is live while `t + d >= watermark`.
+fn prune_lookup_join(
+    state: &mut StateStore,
+    node: &CompiledNode,
+    watermark: i64,
+) -> Result<(), EngineError> {
+    let Some(ttl_ms) = optional_config_integer(node, "ttlMs")? else {
+        // Without a TTL the lookup table is only changed by changelog input.
+        return Ok(());
+    };
+    let entries = state.operator_list(&node.state_id, "entries")?.to_vec();
+    let original_len = entries.len();
+    let mut kept = Vec::with_capacity(original_len);
+    for entry in entries {
+        let Some(stored) = entry.as_object() else {
+            return Err(EngineError::new(
+                "invalid_state",
+                "lookup-join entry must be an object",
+            ));
+        };
+        let event_time = stored.get("time").and_then(Value::as_i64).ok_or_else(|| {
+            EngineError::new("invalid_state", "lookup-join entry requires integer 'time'")
+        })?;
+        let expiry = event_time.checked_add(ttl_ms).ok_or_else(|| {
+            EngineError::new(
+                "invalid_state",
+                "lookup-join entry event time is outside the supported TTL range",
+            )
+        })?;
+        if watermark <= expiry {
+            kept.push(entry);
+        }
+    }
+    if kept.len() != original_len {
+        replace_operator_list(state, &node.state_id, "entries", kept)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

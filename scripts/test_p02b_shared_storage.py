@@ -202,7 +202,7 @@ def ok_invoke(config: Path, operation: str, payload: object, request_id: str | N
     return response["result"]
 
 
-def main() -> int:
+def main(*, transfer_test=None) -> int:
     if os.name == "nt":
         raise SystemExit("run this script in WSL/Linux where Docker and Unix sockets are available")
     docker = shutil.which("docker")
@@ -338,6 +338,8 @@ def main() -> int:
             path.write_text(json.dumps(config, indent=2))
             worker_paths[name] = path
 
+        if transfer_test:
+            transfer_test.configure(pki, worker_paths)
         logs = workspace / "logs"
         logs.mkdir()
         for directory in dirs.values():
@@ -366,6 +368,10 @@ def main() -> int:
 
         wait_for(nodes, 45, "coordinator and three workers to register")
         checks += 1
+
+        if transfer_test:
+            transfer_test.verify(coordinator_path)
+            return 0
 
         # P09: a second process with the wrong node identity must fail before
         # it can report standby readiness, even with a valid leader online.

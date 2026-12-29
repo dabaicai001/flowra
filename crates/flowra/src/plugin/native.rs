@@ -344,6 +344,19 @@ pub(super) fn start(
             .into_iter()
             .filter_map(|name| std::env::var_os(name).map(|value| (name.to_owned(), value)))
             .collect();
+            // Both the submitted configuration and the native response must
+            // opt in. Never repeat a sink or a managed checkpoint operation.
+            let continuous = kind == PluginKind::Source
+                && request.operation == "snapshot"
+                && request.config["session_mode"] == "continuous-v1";
+            if continuous {
+                if request.input.get("rangePlan").is_some()
+                    || assignment.as_ref().is_none_or(|(f, _)| f.sync_id.is_some())
+                {
+                    return Err(PluginError::new("continuous_assignment_required"));
+                }
+                environment.push(("FLOWRA_NATIVE_RENEWAL".to_owned(), "1".into()));
+            }
             if let Some((fence, amount)) = &assignment {
                 let context = tokio::time::timeout(
                     limits.timeout,
@@ -394,9 +407,52 @@ pub(super) fn start(
             {
                 return Err(PluginError::new("assignment_expired"));
             }
-            let result = tokio::time::timeout(limits.timeout, run(&mut session, kind, request))
-                .await
-                .unwrap_or_else(|_| Err(PluginError::new("native_timeout")));
+            let result = if !continuous {
+                tokio::time::timeout(limits.timeout, run(&mut session, kind, request))
+                    .await
+                    .unwrap_or_else(|_| Err(PluginError::new("native_timeout")))
+            } else {
+                let mut rounds = 0u64;
+                loop {
+                    let started = tokio::time::Instant::now();
+                    let call = tokio::time::timeout(
+                        limits.timeout,
+                        run(&mut session, kind, request.clone()),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err(PluginError::new("native_timeout")));
+                    let mut reply = match call {
+                        Ok(reply) => reply,
+                        Err(error) => break Err(error),
+                    };
+                    rounds = rounds.saturating_add(1);
+                    match reply.get("renewSession").and_then(Value::as_bool) {
+                        Some(false) => {
+                            reply["sessionRounds"] = Value::from(rounds);
+                            break Ok(reply);
+                        }
+                        Some(true) => {}
+                        None => break Err(PluginError::new("invalid_renewal")),
+                    }
+                    // No tight loop even if a trusted source returns early.
+                    tokio::time::sleep_until(started + std::time::Duration::from_secs(1)).await;
+                    let (fence, amount) = assignment
+                        .as_ref()
+                        .ok_or_else(|| PluginError::new("continuous_assignment_required"))?;
+                    tokio::time::timeout(
+                        limits.timeout,
+                        fence.verify(shared.as_deref(), *amount, &record.form),
+                    )
+                    .await
+                    .map_err(|_| PluginError::new("assignment_unavailable"))??;
+                    if let Some(approval) = &grant.approval {
+                        approval.check()?;
+                    }
+                    if tokio::time::Instant::now() >= *fence.deadline.borrow() {
+                        break Err(PluginError::new("assignment_expired"));
+                    }
+                }
+            };
             session.shutdown().await;
             result
         };

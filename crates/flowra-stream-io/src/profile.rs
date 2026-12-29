@@ -7,23 +7,26 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Database {
     host: String,
     port: u16,
     database: String,
+    #[serde(skip_serializing)]
     ca: PathBuf,
     user_secret: String,
     password_secret: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Endpoint {
     Kafka {
         brokers: Vec<String>,
+        #[serde(skip_serializing)]
         ca: PathBuf,
+        #[serde(skip_serializing)]
         certificate: PathBuf,
         key_secret: String,
         topic: String,
@@ -49,6 +52,7 @@ pub struct Profile {
     pub stream: String,
     pub batches: Database,
     pub endpoint: Endpoint,
+    pub worker: Option<crate::worker::Policy>,
 }
 
 pub fn read(path: &Path) -> Result<Vec<u8>> {

@@ -1,5 +1,10 @@
 # Studio 交互设计
 
+[文档中心](README.md) · [设计语言](#studio-design-system) · [新建同步](#新建同步) · [画布](#f14-f20-studio-canvas) · [插件契约](plugins.md) · [运行语义](streaming-cdc.md)
+
+<details>
+<summary>按版本查阅实现变化与兼容性说明</summary>
+
 同步向导第五步从草稿读取 `pollIntervalMs`，在现有提示区强调增量轮询的最短等待。新建默认为 50 ms，详情按任务实际值显示。保持现有语义色、焦点顺序和窄屏折行。[浏览器回归](../studio-e2e/p06.mjs)核对启动前后两个读数。
 
 [P11](p11.md) 同步列表明确标注批次确认耗时。详情沿用 `sync-metric-grid` 及系统语义色，增加源提交至确认、日志位点差。空闲、旧插件或无时间戳时缺测值显示横线，检测到倒退时显示“时钟异常”。不新增可聚焦项。窄屏、键盘焦点、待确认重试和恢复见[浏览器回归](../studio-e2e/p06.mjs)。
@@ -8,17 +13,19 @@
 
 [P01a](p01.md) 的原生插件沿用目录与动态表单（已通过本地与远端 CI 验收，仅宿主侧）。编辑器只提供受限预览；F13 同步向导使用历史进程协议，[P06c](p06c.md) 已在同一向导接入 Rust 原生插件配对、检查点与待确认重试（仅本地开发范围验收，不代表生产就绪）。P03、P06 共同验收逐用户认证、连接和预览权限、撤权与审计（R16）尚未完成。
 
-**F14–F20 开发进展（2026-12-28，开发中、尚未验收、无发布授权）：** 编辑器新增节点画布、上游选择与“使用上游预览”；未打开草稿的起始页新增“用 SQL 创建聚合计划”折叠面板；集群节点页在 Worker 上报直传计数时显示诊断。以下仅记录当前本地实现与限制，F14–F20 未验收，F24 的 72 小时综合长稳未执行；工作范围见 [F14–F20 工作记录](f14-f20.md)。
+</details>
 
-[首页](../README.md) · [插件契约](plugins.md) · [运行语义](streaming-cdc.md)
+编辑器支持节点画布与上游预览，未打开草稿时可用 SQL 创建聚合计划。集群节点页在 Worker 上报直传计数时显示诊断。这些功能的验证范围见[联合记录](f14-f20.md)，不纳入 0.2。
 
-Studio 是计划中的默认操作入口。用户完成首次同步时无需终端、SQL 或手写配置文件。首屏优先展示需要处理的异常和创建任务入口，已有任务按异常、等待资源、运行中、已暂停、已完成筛选。
+Studio 是浏览器操作入口。用户完成首次同步时无需终端、SQL 或手写配置文件。首屏优先展示需要处理的异常和创建任务入口，已有任务按异常、等待资源、运行中、已暂停、已完成筛选。
 
-[F06](f06.md) 已交付本地节点编辑、插件目录、草稿、受限数据预览和集群节点列表。[F06a](f06a.md) 新增运行设置、只读分配试算和调度队列。[F07](f07.md) 已在真实 Chromium 中复核页面流程、页面与 AI 的双向一致性、只读身份和断连恢复；组件部署与界面故障定位见[部署手册](deployment.md)和[排障手册](troubleshooting.md)。[F13](f13.md) 已交付本机单表同步的五步向导、进度与延迟、暂停恢复、校准范围预览与诊断。[P07](p07.md) 增加 Rust 多表群组向导、逐表检查与群组详情。凭证管理、多输入连线编辑、画布内发布与更完整的停止/删除流程仍在规划中；单上游节点画布与 SQL 计划入口已有本地开发实现（尚未验收），见下文。
+[F06](f06.md) 已交付本地节点编辑、插件目录、草稿、受限数据预览和集群节点列表。[F06a](f06a.md) 新增运行设置、只读分配试算和调度队列。[F07](f07.md) 已在真实 Chromium 中复核页面流程、页面与 AI 的双向一致性、只读身份和断连恢复；组件部署与界面故障定位见[部署手册](deployment.md)和[排障手册](troubleshooting.md)。[F13](f13.md) 已交付本机单表同步的五步向导、进度与延迟、暂停恢复、校准范围预览与诊断。[P07](p07.md) 增加 Rust 多表群组向导、逐表检查与群组详情。排空、停止和回收站见 [P10](p10.md)。单上游节点画布与 SQL 计划入口的本地验证见 [F17](f17.md) 与 [F19](f19.md)。
 
 <a id="studio-design-system"></a>
 
 ## Studio 设计语言（Linear / shadcn 风格，前端强制规范）
+
+[原生作业](stream-worker.md)使用现有卡片、字段、按钮和状态令牌，折叠面板内用关联标签标明快照标识或批次句柄、时限和写入确认。仅管理员显示，单节点约束失败就地提示，状态区使用 role=status。原生流作业通过动态表单的运行模式选择 once 或 continuous-v1。每次提交后取消勾选，轮询至终态或卡片离开页面。集群节点按节点与会话比较直传背压增量，用文字显示在途、峰值、发送和失败数，未收到样本时不填零。移动宽度 390 px、深浅主题和等待取消路径由浏览器用例核对。
 
 Studio 前端（UI-01，2026-12-25）按用户确认的第一种方案改用 **Linear 的紧凑工具界面 + shadcn/ui 的中性色令牌**。实现位于 [studio/app.css](../studio/app.css)（原生 CSS 变量与响应式规则）、[studio/index.html](../studio/index.html)（应用壳与内嵌图标库）和 [studio/app.js](../studio/app.js)（图标、外观初始化与页面交互）。不引入 React、Tailwind 或第二套组件库；图标是随页面打包的 `lucide-static@1.96.0` SVG symbol 子集（ISC/MIT 许可保留在页面中），无 CDN、外网请求或运行时下载。编辑器、草稿、节点、调度队列、F13 同步向导与 P06c 原生同步页面共用这一套令牌和组件。
 
@@ -139,9 +146,9 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 
 <a id="f14-f20-studio-canvas"></a>
 
-### 节点画布、上游预览与 SQL 计划（F14–F20 开发中，尚未验收）
+### 节点画布、上游预览与 SQL 计划（开发版）
 
-以下交互只在本地开发范围实现，**F14–F20 尚未验收，无发布授权**；源码见 [studio/app.js](../studio/app.js) 与 [studio/app.css](../studio/app.css)。
+以下交互只在本地开发范围实现，验证范围见 [F17](f17.md) 和 [F19](f19.md)，无发布授权；源码见 [studio/app.js](../studio/app.js) 与 [studio/app.css](../studio/app.css)。
 
 - **画布与键盘移动**。草稿有节点时，编辑器顶部显示“任务画布”（`section[aria-label="任务画布"]`）和可滚动绘图区 `.graph-scroll`（最大高度 292px）；无节点时不渲染画布或工具栏，右侧保持“选择插件，添加第一个节点”空状态。节点是绝对定位按钮 `.node-pill`，默认从 `x=20+220×序号、y=28` 排布，布局缺失或越界时钳制到 12–4096。连线由 `aria-hidden` 的 SVG 曲线绘制，不单独进入 Tab 顺序；节点按钮保留 `aria-pressed` 表示选中，Enter/空格选择节点并在右侧显示表单。仅管理员（`canWrite()`）可拖动节点（主指针，移动超过 4px 才更新）或用方向键每次移动 12px；位置写入草稿 `node.position = {x,y}` 并标脏，需“保存草稿”持久化。只读身份不绑定移动，不能拖动或改位。
 - **位置不是计划语义**。`node.position` 只是布局：`plans.validate`/`plans.publish` 接受但忽略它，不进行布局校验，也不让其进入计划摘要、不可变版本或状态身份（[计划编译](../crates/flowra/src/plan/mod.rs)）。移动节点不应被当作语义变更。
@@ -159,7 +166,7 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 | `GET /api/v1/plugins`、`GET /api/v1/plugins/{id@version}` | 获取插件摘要、目录 `revision` 与表单字段 | 条目沿用插件目录协议；目录描述读取不执行插件代码 |
 | `GET /api/v1/nodes` | 集群 Worker 节点列表 | 展示资源池、标签、能力、资源与已注册插件快照 |
 | `GET /api/v1/drafts`、`POST /api/v1/drafts`、`GET/PUT /api/v1/drafts/{id}` | 列出、新建、读取、保存草稿 | 通过 `resources.list/get draft` 与 `invoke drafts.save`；`PUT` 必须带 `expectedRevision`，冲突返回 `draft_conflict` |
-| `POST /api/v1/plans/validate`、`POST /api/v1/plans/publish` | SQL 聚合计划校验与发布（F14–F20 开发中，尚未验收） | 经 `plans.validate`/`plans.publish`；publish 需 `requestId`；不创建草稿、不启动作业、不执行插件；viewer 可校验，发布仅管理员 |
+| `POST /api/v1/plans/validate`、`POST /api/v1/plans/publish` | SQL 聚合计划校验与发布（开发版） | 经 `plans.validate`/`plans.publish`；publish 需 `requestId`；不创建草稿、不启动作业、不执行插件；viewer 可校验，发布仅管理员 |
 | `POST /api/v1/jobs/validate` | 校验插件作业草稿与当前调度约束 | 不创建作业、不占用资源；错误码和 `/config/...` / `/input/records/...` 路径回显到表单字段 |
 | `POST /api/v1/jobs/preview` | 提交受限只读预览作业 | 服务端分配 `preview-*` jobId；`transform` 输入最多 100 条；仅启用且已注册 Worker 的 source/transform 经调度执行；无目标写入 |
 | `GET /api/v1/jobs/{id}`、`GET /api/v1/runs/{runId}` | 查询预览/运行状态与等待原因 | 页面轮询；Worker 恢复后等待作业可继续，不静默放宽节点约束 |
@@ -189,7 +196,7 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 
 <a id="f14-f20-transfer-diagnostics"></a>
 
-### 集群节点直传诊断（F14–F20 开发中，尚未验收）
+### 集群节点直传诊断（开发版）
 
 当节点对象带有 `execution.transfer` 时，节点卡片在资源指标下方显示 `aria-label="直传诊断"` 的通知块：第一行“直传背压累计 N 次”，第二行“在途 X B · 峰值 Y B · 已发送 Z B · 失败 K 次”，依次对应 `backpressure`、`inFlightBytes`、`peakInFlightBytes`、`remoteBytes`、`failures`。`backpressure > 0` 时改用警告样式并追加“刷新节点比较计数增量。若持续增长，检查接收端读取速度及网络。”；为 0 时只显示普通通知。该模块没有单独的加载占位；字段缺失（未配置直传、未协商到 v9 或旧版 Worker）时不显示该块，也不显示 0。
 

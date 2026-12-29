@@ -1,0 +1,6 @@
+{
+  "jobId": "trim-cli",
+  "plugin": { "id": "org.flowra.example.normalize", "version": "0.1.0" },
+  "config": { "column": "name" },
+  "input": { "records": [{ "id": 1, "name": "  Ada  " }] }
+}

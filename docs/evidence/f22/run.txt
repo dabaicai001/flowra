@@ -1,0 +1,16 @@
+Running as unit: run-p1205-i31926.service; invocation ID: 242b59ad53454044852aa8939905a67a
+TLS object store ready on shared network
+7 Docker network hosts ready
+baseline {'rows': 12000, 'seq': 1, 'epoch': 1, 'leader': 'coordinator'}
+pending output {'checkpointId': 2, 'seq': 1}
+takeover {'old': 'coordinator', 'new': 'coord-c', 'epoch': 2, 'takeoverSeconds': 8.161, 'pendingAtNewLeader': True}
+partition commit {'seconds': 2.62, 'oldAlive': True}
+former leader regression {'old': 'coordinator', 'oldEpoch': 1, 'new': 'coord-c', 'newEpoch': 2, 'exitCode': 1, 'leaseLost': {'epoch': 1, 'event': 'coordinator_lease_lost', 'node': 'coordinator', 'reason': 'deadline_before_renewal', 'renewalMs': 0, 'timeoutMs': 2250}, 'resumeToExitSeconds': 0.245, 'staleApiAttempts': [{'index': 0, 'exitCode': 4, 'ok': False, 'error': 'service_unavailable', 'response': '{"apiVersion": "v1", "error": {"code": "service_unavailable", "details": {"nodeId": "coordinator", "role": "coordinator"}, "kind": "unavailable", "message": "management API connection closed while writing", "retryable": true}, "ok": false, "requestId": "f22-stale-0"}'}, {'index': 1, 'exitCode': 4, 'ok': False, 'error': 'service_unavailable', 'response': '{"apiVersion": "v1", "error": {"code": "service_unavailable", "details": {"nodeId": "coordinator", "role": "coordinator"}, "kind": "unavailable", "message": "management API connection closed while writing", "retryable": true}, "ok": false, "requestId": "f22-stale-1"}'}, {'index': 2, 'exitCode': 4, 'ok': False, 'error': 'service_unavailable', 'response': '{"apiVersion": "v1", "error": {"code": "service_unavailable", "details": {"nodeId": "coordinator", "role": "coordinator"}, "kind": "unavailable", "message": "management API connection closed while writing", "retryable": true}, "ok": false, "requestId": "f22-stale-2"}'}], 'staleApiCommitted': False, 'syncStatusAfter': 'running', 'leaseRow': {'epoch': 2, 'owner': 'coord-c'}, 'epochGuardAtTakeover': {'oldEpochRows': 0, 'currentEpochRows': 1}}
+leader kill {'old': 'coord-c', 'new': 'coord-b', 'epoch': 3, 'takeoverSeconds': 9.446, 'reconcileSeconds': 12.055}
+{'takeoverLimitSeconds': 30.0, 'reconcileLimitSeconds': 120.0, 'takeoverSeconds': [8.161, 9.446], 'reconcileSeconds': [11.888, 12.055], 'thresholds': 'P09/P11/P12c: takeover <=30 s, reconcile/restore <=120 s', 'metadataPrimarySwitch': 'not re-run in F22; accepted P09 R19, P11 restore and P12c storage evidence is referenced'}
+F22 cross-zone verification passed 4 3
+          Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+               Service runtime: 1min 18.439s
+             CPU time consumed: 29.700s
+                   Memory peak: 747.5M (swap: 0B)

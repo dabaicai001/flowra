@@ -1,0 +1,261 @@
+{
+  "task": "F22",
+  "topology": {
+    "model": "one Docker bridge carrying three logical /24 blocks (AZ-A, AZ-B, shared TLS services); each node's network namespace drops the other AZ block with OUTPUT iptables",
+    "dockerSubnet": "172.23.0.0/16",
+    "zones": {
+      "az-a": {
+        "subnet": "172.23.10.0/24",
+        "nodes": [
+          "coordinator",
+          "worker-a",
+          "worker-b"
+        ]
+      },
+      "az-b": {
+        "subnet": "172.23.11.0/24",
+        "nodes": [
+          "coord-b",
+          "coord-c",
+          "worker-c",
+          "worker-d"
+        ]
+      },
+      "shared": {
+        "subnet": "172.23.12.0/24",
+        "nodes": [
+          "PostgreSQL 16",
+          "RustFS",
+          "MySQL 8 source",
+          "MySQL 8 target"
+        ]
+      }
+    },
+    "coordinators": {
+      "coordinator": "az-a",
+      "coord-b": "az-b",
+      "coord-c": "az-b"
+    },
+    "workerZones": {
+      "worker-a": "az-a",
+      "worker-b": "az-a",
+      "worker-c": "az-b",
+      "worker-d": "az-b"
+    },
+    "taskWorkers": [
+      "worker-c",
+      "worker-d"
+    ],
+    "coordinatorLeaseMs": 9000,
+    "workers": 4,
+    "rows": 12000,
+    "taskShards": 4,
+    "services": "TLS PostgreSQL/RustFS/MySQL x2 on shared network; production mode and mTLS",
+    "note": "host-local Docker netns/L2 isolation with logical address blocks; not separate Docker bridges or physical AZs; does not infer physical host, rack or AZ failure"
+  },
+  "network": {
+    "commands": [
+      "docker network create flowra-f22-<id>",
+      "addresses: coordinator/worker-a/worker-b in <prefix>.10.x; coord-b/coord-c/worker-c/worker-d in <prefix>.11.x; PG/RustFS/MySQL in <prefix>.12.x",
+      "for each AZ-A node: nsenter -t <pid> -n iptables -w -I OUTPUT 1 -d <prefix>.11.0/24 -m comment --comment flowra-f22-dc181ccf-az-cut -j DROP",
+      "for each AZ-B node: nsenter -t <pid> -n iptables -w -I OUTPUT 1 -d <prefix>.10.0/24 -m comment --comment flowra-f22-dc181ccf-az-cut -j DROP"
+    ],
+    "beforePartition": {
+      "crossZoneAtoB": true,
+      "crossZoneBtoA": true,
+      "sharedFromA": true,
+      "sharedFromB": true
+    },
+    "duringPartition": {
+      "crossZoneAtoB": false,
+      "crossZoneBtoA": false,
+      "sharedFromA": true,
+      "sharedFromB": true
+    },
+    "afterHeal": {
+      "crossZoneAtoB": true,
+      "crossZoneBtoA": true,
+      "sharedFromA": true,
+      "sharedFromB": true
+    },
+    "healedSeconds": 1.356
+  },
+  "pending": {
+    "checkpointId": 2,
+    "pendingOutputObserved": true,
+    "retainedAtNewLeader": true,
+    "pendingOutputAtNewLeader": true,
+    "resolvedOnce": true,
+    "effectsForPending": 1,
+    "targetLabel": "f22-pending"
+  },
+  "faults": [
+    {
+      "stage": "az_partition_and_old_leader_freeze",
+      "old": "coordinator",
+      "oldEpoch": 1,
+      "new": "coord-c",
+      "epoch": 2,
+      "takeoverSeconds": 8.161,
+      "reconcileSeconds": 11.888,
+      "partitionCommitSeconds": 2.62,
+      "oldLeaderExitCode": 1,
+      "allWorkersAfterHeal": true
+    },
+    {
+      "stage": "leader_sigkill_and_restart",
+      "old": "coord-c",
+      "oldEpoch": 2,
+      "new": "coord-b",
+      "epoch": 3,
+      "takeoverSeconds": 9.446,
+      "reconcileSeconds": 12.055,
+      "oldLeaderRestartedAsStandby": true
+    }
+  ],
+  "staleLeader": {
+    "old": "coordinator",
+    "oldEpoch": 1,
+    "new": "coord-c",
+    "newEpoch": 2,
+    "exitCode": 1,
+    "leaseLost": {
+      "epoch": 1,
+      "event": "coordinator_lease_lost",
+      "node": "coordinator",
+      "reason": "deadline_before_renewal",
+      "renewalMs": 0,
+      "timeoutMs": 2250
+    },
+    "resumeToExitSeconds": 0.245,
+    "staleApiAttempts": [
+      {
+        "index": 0,
+        "exitCode": 4,
+        "ok": false,
+        "error": "service_unavailable",
+        "response": "{\"apiVersion\": \"v1\", \"error\": {\"code\": \"service_unavailable\", \"details\": {\"nodeId\": \"coordinator\", \"role\": \"coordinator\"}, \"kind\": \"unavailable\", \"message\": \"management API connection closed while writing\", \"retryable\": true}, \"ok\": false, \"requestId\": \"f22-stale-0\"}"
+      },
+      {
+        "index": 1,
+        "exitCode": 4,
+        "ok": false,
+        "error": "service_unavailable",
+        "response": "{\"apiVersion\": \"v1\", \"error\": {\"code\": \"service_unavailable\", \"details\": {\"nodeId\": \"coordinator\", \"role\": \"coordinator\"}, \"kind\": \"unavailable\", \"message\": \"management API connection closed while writing\", \"retryable\": true}, \"ok\": false, \"requestId\": \"f22-stale-1\"}"
+      },
+      {
+        "index": 2,
+        "exitCode": 4,
+        "ok": false,
+        "error": "service_unavailable",
+        "response": "{\"apiVersion\": \"v1\", \"error\": {\"code\": \"service_unavailable\", \"details\": {\"nodeId\": \"coordinator\", \"role\": \"coordinator\"}, \"kind\": \"unavailable\", \"message\": \"management API connection closed while writing\", \"retryable\": true}, \"ok\": false, \"requestId\": \"f22-stale-2\"}"
+      }
+    ],
+    "staleApiCommitted": false,
+    "syncStatusAfter": "running",
+    "leaseRow": {
+      "epoch": 2,
+      "owner": "coord-c"
+    },
+    "epochGuardAtTakeover": {
+      "oldEpochRows": 0,
+      "currentEpochRows": 1
+    }
+  },
+  "rto": {
+    "takeoverLimitSeconds": 30.0,
+    "reconcileLimitSeconds": 120.0,
+    "takeoverSeconds": [
+      8.161,
+      9.446
+    ],
+    "reconcileSeconds": [
+      11.888,
+      12.055
+    ],
+    "thresholds": "P09/P11/P12c: takeover <=30 s, reconcile/restore <=120 s",
+    "metadataPrimarySwitch": "not re-run in F22; accepted P09 R19, P11 restore and P12c storage evidence is referenced"
+  },
+  "rpo": {
+    "confirmedBatchesLost": 0,
+    "confirmedUpdatesLost": 0,
+    "duplicateExternalEffects": 0,
+    "duplicateTargetWrites": 0,
+    "differences": 0,
+    "finalAppliedSeq": 4,
+    "ledger": {
+      "batches": 4,
+      "distinctHandles": 4,
+      "maxSeq": 4
+    },
+    "externalUpdates": 3,
+    "confirmedSeqBeforeKill": 3,
+    "confirmedEffectsBeforeKill": 2,
+    "note": "RPO=0 applies to confirmed durable batches before each injected failure; the pending output was unconfirmed and completed exactly once after recovery"
+  },
+  "standbyRestarted": true,
+  "leaseRowAfterRecovery": {
+    "epoch": 3,
+    "owner": "coord-b"
+  },
+  "coordinatorEvents": {
+    "coordinator": [
+      {
+        "event": "coordinator_elected",
+        "node": "coordinator",
+        "epoch": 1
+      },
+      {
+        "event": "coordinator_lease_lost",
+        "node": "coordinator",
+        "epoch": 1,
+        "reason": "deadline_before_renewal",
+        "renewalMs": 0
+      },
+      {
+        "event": "coordinator_standby",
+        "node": "coordinator"
+      }
+    ],
+    "coord-b": [
+      {
+        "event": "coordinator_standby",
+        "node": "coord-b"
+      },
+      {
+        "event": "coordinator_elected",
+        "node": "coord-b",
+        "epoch": 3
+      }
+    ],
+    "coord-c": [
+      {
+        "event": "coordinator_standby",
+        "node": "coord-c"
+      },
+      {
+        "event": "coordinator_elected",
+        "node": "coord-c",
+        "epoch": 2
+      },
+      {
+        "event": "coordinator_standby",
+        "node": "coord-c"
+      }
+    ]
+  },
+  "plugins": {
+    "source": {
+      "id": "org.flowra.mysql.source",
+      "version": "1.3.1"
+    },
+    "sink": {
+      "id": "org.flowra.mysql.sink",
+      "version": "1.3.0"
+    }
+  },
+  "differences": 0,
+  "externalUpdates": 3,
+  "rows": 12000,
+  "ledgerSeq": 4
+}

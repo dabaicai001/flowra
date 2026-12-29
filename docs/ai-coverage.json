@@ -23,7 +23,7 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11"
+    "P10", "P11", "F17", "F19", "F21"
   ],
   "readables": [
     {
@@ -1295,17 +1295,18 @@
     {
       "id": "plugin.native",
       "tasks": [
-        "P01a"
+        "P01a", "F17", "F19", "F21"
       ],
-      "surface": "resources get job and resources get plugin",
+      "surface": "resources get job and resources get plugin, Studio native job status and stream checkpoint summary",
       "resourceType": "job",
       "fields": [
         "plugin.digest",
         "result.records",
         "result.sink",
+        "result.snapshot",
         "error.code"
       ],
-      "test": "control::plugin::native_rust_source_and_sink_run_without_python_and_release_slots_after_crash"
+      "test": "control::plugin::native_rust_source_and_sink_run_without_python_and_release_slots_after_crash, scripts/test_stream_worker.py"
     },
     {
       "id": "security.config-summary",
@@ -1895,9 +1896,9 @@
     {
       "id": "plugin.native",
       "tasks": [
-        "P01a"
+        "P01a", "F17", "F19", "F21"
       ],
-      "surface": "jobs.submit with pinned Rust plugin, read with pageSize/limit or required Worker apply",
+      "surface": "jobs.submit with pinned Rust plugin, read with pageSize/limit or required Worker apply/snapshot, Studio POST /api/v1/jobs/submit",
       "operation": "jobs.submit",
       "resourceType": "job",
       "mutating": true,

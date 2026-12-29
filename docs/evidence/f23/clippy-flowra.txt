@@ -1,0 +1,3 @@
+    Blocking waiting for file lock on package cache
+    Checking flowra v0.1.0-dev (D:\flowra\crates\flowra)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 21.39s

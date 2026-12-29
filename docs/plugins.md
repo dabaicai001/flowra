@@ -1,5 +1,14 @@
 # 插件契约与扩展设计
 
+[文档中心](README.md) · [算子样例](#stream-sum-plugin) · [Rust 连接器](p07.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)
+
+<details>
+<summary>按版本查阅实现变化与兼容性说明</summary>
+
+[org.flowra.stream.worker 0.1.1](stream-worker.md)是 rust-source-v1 原生包。只接受 snapshot，snapshotId 绑定共享流名。管理员通过插件配置传受限 SQL、分片与控制动作，连接策略只由 Worker 配置。禁止以预览调用写操作。
+
+原生快照扩展 `continuous-v1` 由配置显式选择。仅限独立原生源作业，不支持托管同步、范围快照和写入端。宿主向已获分配的进程提供 `FLOWRA_NATIVE_RENEWAL=1`。每次调用按原时限返回 snapshot 和布尔值 renewSession，缺字段报 invalid_renewal。返回 true 时宿主间隔至少一秒再次调用，每轮检查授权、租约和已有共享分配，旧宿主缺少能力标志时报 renewal_host_required。返回 false 时作业结束并报告 sessionRounds。旧包和未启用的配置继续执行单次调用。
+
 [P12c](p12c.md) 在生产 Worker 强制 `flowra.native.v1` 签名授权。保留原插件协议与目录制品标识，不自动升级任务。独立部署签名和信任文件，运行中撤权时保留待确认决议。
 
 Rust MySQL 源 1.3.1 兼容目标 1.3.0，保持对象格式不变。活跃日志完整事务边界提前结束时，整个窗口最多重连三次，每次核验实例身份和原区间。未完成事务、待处理 GTID、文件变化或次数耗尽返回 binlog_gap。参见 [P12b](p12b.md)。
@@ -18,7 +27,7 @@ Rust MySQL 源 1.3.1 兼容目标 1.3.0，保持对象格式不变。活跃日�
 
 [范围协议及兼容性](p07-shards.md) 规定源 `discover` 的 `groupVersion`、`rangeVersion` 和 `snapshot` 的三阶段 `rangePlan`，目标 `test` 的 `sink.requireEmptyVersion` 和受管 `apply` 的 `requireEmpty`。启用新特性必须显式选择支持的源、目标清单和摘要。旧任务保持既有固定版本。插件只接受宿主授权的[直传配置](p07-transfer.md)，不接受作业自填的网络端点和私钥。现有 SDK、native-v1、单表输出语义不变。
 
-[项目首页](../README.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)
+</details>
 
 > **P00 生产就绪转向（2026-12-23）：本文 F10–F13 的 `python-source-v1` / `python-sink-v1` 受信进程接口、`connectors/` 下的 Python 实现与相关测试，只记录本地开发阶段已交付原型，不是生产插件路线。** 正式 source、sink、transform 与后续算子/连接器以 Rust 为默认和首选：纯计算走 Rust→WASM 沙箱；受信连接器为 Rust 常驻原生进程/批量会话（P01）。MySQL 源与目标将由 P04/P05 用 Rust 重写，P01 落实 OS 级资源隔离与无 Python 运行时依赖。**生产路径、回退方案与生产验收不得依赖 Python 解释器**；跨主机 TLS、共享持久存储与多 Worker 分片分别由 P02–P07 交付。详见 [P00 生产就绪专项审查](p00.md) 与[整改排期](development-plan.md#p-remediation)。F14 已暂停。
 
@@ -32,7 +41,7 @@ Rust MySQL 源 1.3.1 兼容目标 1.3.0，保持对象格式不变。活跃日�
 
 每个作业分配按实际 `cpuMillis`/`memoryMiB` 建立 OS 硬隔离：Linux 为独立 cgroup v2 叶组（CPU、内存、交换分区与核准整盘的读写 `io.max`，Worker 异常退出由同机 reaper 清理整组；内核拒绝在分区或伪设备上设置 `io.max`），Windows 为挂起加入的 Job Object（CPU/内存硬上限和进程树回收；Windows 不支持磁盘限速，带磁盘配额的授权在 Windows 拒绝）。`control.native_policy` 由部署方在 Worker 配置目录之外独立维护，与协调端 `control.production` 配合阻止历史 Python；它不是生产部署开关。Linux CI 用独立委派的 cgroup v2 子树验证，磁盘测试要求目录位于真实块设备（可用 `FLOWRA_IO_TEST_DIR` 指定；测试经 `/sys/dev/block` 解析包含该目录的整盘号）。
 
-目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。[F06](f06.md) 已实现动态表单；F10–F12 增加显式 Worker 授权的受信 Python 进程接口，F12 起 `sink` 类型经 `python-sink-v1` 可执行并声明 `output_level`（见 [F12](f12.md)）。CDC、聚合、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注；F14–F20 开发中提供了一个仅在单次有界预览内运行的 `stream.sum` 聚合插件（见第 4 节，尚未验收），不代表这些目标已经交付。当前实现细节和逐项实测见 [F05](f05.md)。
+目标是让第三方开发者编写数据源、算子和输出实现，用户安装后能在相应页面配置。**F05 已实现纯计算 SDK v1 的 `source` 与 `transform`**：严格清单和表单校验、本地共享目录、不可变版本与 SHA-256 摘要、wasmi WASM 隔离执行、权限白名单、示例数据源与转换算子，以及按插件摘要调度的有界 Worker 作业。[F06](f06.md) 已实现动态表单；F10–F12 增加显式 Worker 授权的受信 Python 进程接口，F12 起 `sink` 类型经 `python-sink-v1` 可执行并声明 `output_level`（见 [F12](f12.md)）。CDC、聚合、状态检查点和生产级 Hub 服务仍是目标设计，文中明确标注；F14–F20 开发中提供了一个仅在单次有界预览内运行的 `stream.sum` 聚合插件（见第 4 节和 [F15](f15.md)），不代表这些目标已经交付。当前实现细节和逐项实测见 [F05](f05.md)。
 
 ## 1. 从描述到表单
 
@@ -140,14 +149,14 @@ F05 提供了这条路径的目录、调度、Worker 和结果部分：本地共
 
 <a id="stream-sum-plugin"></a>
 
-### `org.flowra.stream.sum@0.1.0`（transform，F14–F20 开发中，尚未验收）
+### `org.flowra.stream.sum@0.1.0`（transform，开发版有界预览）
 
 [`connectors/stream-sum`](../connectors/stream-sum) 是一个 `transform` 插件（`placement=operators`、`category=流计算`、`sdk_version=1`，无 `permissions`）。仓库不提交 WASM 产物：`node scripts/build-stream.mjs` 编译 `flowra-stream` 为 `wasm32-unknown-unknown`，并把清单、表单与 `plugin.wasm` 复制到 `<CARGO_TARGET_DIR 或 target>/packages/stream-sum`，之后按普通插件目录安装、启用，并在 Worker 执行 `reload`。
 
 - **表单与配置**：字段为 `key`（主键字段）、`group`（分组字段）、`value`（整数求和字段）、`time`（事件时间字段，UTC 毫秒）、`window`（`changes`/`tumbling`/`sliding`/`session`）、`size`、`step`、`lateness`（毫秒）和 `partitions`（1–64）。配置按既有 SDK 表单校验补齐默认值后交给插件；插件拒绝未知键与不满足窗口约束的值。各字段语义、取值范围和窗口计算见[流计算与 CDC](streaming-cdc.md#f14-f20-stream-sum)。
 - **输入**：操作只能是 `transform`，输入仍为 `{"records":[...]}`，单批最多 1024 条（`jobs.preview` 对 transform 另限 100 条）。每条记录是 `{partition?, op?, before?, after?, ts?}` 变更事件；`changes` 模式使用 `{before, after}` 镜像，窗口模式用 `watermark`、`idle`、`end` 控制事件时间。缺省 `op=change`，`partition` 仅在 `partitions=1` 时可省略。
 - **输出**：`{"records":[...]}`，最多 1024 条。`changes` 模式输出 `{before, after}` 撤回对，窗口模式输出 `{<group>: 分组值, sum, windowStart, windowEnd}`，无法应用的迟到变更输出 `{op:"late", watermark, change}`。预览结束时插件自动为未结束分区追加 `end`，关闭剩余窗口。
-- **限制**：仅在单次有界预览中运行；没有跨预览/跨批状态、常驻会话、检查点或恢复接线，不能声称生产可用。库内有 `Engine::snapshot`/`restore` 状态原语，但未通过当前插件入口暴露或接入 Worker；F14–F20 尚未验收，无发布授权。
+- **限制**：仅在单次有界预览中运行；没有跨预览/跨批状态、常驻会话、检查点或恢复接线，不能声称生产可用。库内有 `Engine::snapshot`/`restore` 状态原语，但未通过当前插件入口暴露或接入 Worker；持续运行的独立插件见[流作业记录](stream-worker.md)，无发布授权。
 
 Source 的连接测试、模式发现、分片枚举、限速读取，CDC 的全量切分和日志位置，以及 Sink 的幂等写入和事务句柄是协议后续职责，不属于 F05 的纯计算子集；F14–F20 的 `stream.sum` 只在单次请求内维护累加/撤回/窗口状态，仍未接入跨请求状态编码、检查点或迁移/拒绝规则。跨版本状态编码也尚未实现；未来接入持久状态时必须同时声明状态编码版本和迁移或拒绝规则。
 
@@ -208,7 +217,7 @@ F13 的 Coordinator 与 Studio 不写死插件 ID。通用同步控制器只依�
 
 ## P06e 目标事务栅栏（已通过本地开发范围验收，不代表生产就绪）
 
-P06e 已通过本地与远端 CI 的本地开发范围验收（P06 父项未验收）。 把 Worker 侧校验推进到目标 MySQL 事务内：托管同步目标步骤经共享记录核验后，Worker 原生宿主向目标插件子进程只注入非秘密环境变量 `FLOWRA_NATIVE_SYNC_FENCE`（JSON `{syncId,generation,attempt}`）；它不是任务配置、控制帧字段或凭证，`native-v1` 与插件控制协议 v8 均不改变。`apply`/`rebase` 先以 (generation, attempt) 字典序单调推进目标库 `_flowra_sink_fences(sink_id, sync_id, generation, attempt)`，再在同一个 InnoDB 事务中于读取账本和写业务行前 `SELECT ... FOR UPDATE` 复核令牌与所有者。低于当前栅栏的旧代次/旧尝试、或尝试接管同一目标的其它同步 ID 分别返回 `stale_generation`、`sink_fence_owner_mismatch`，且不写入目标行或账本；同一当前令牌的重放仍返回 `alreadyApplied`。新令牌的 claim 会等待已持有栅栏行锁的旧事务提交或回滚，旧令牌在 claim 之后无法再进入写入事务。`inspect`/`test` 保持只读，未携带该环境变量的普通直连插件调用维持原行为，不属于托管同步保证。固定旧产物 `1.0.0` 的已发布任务不会静默获得该栅栏，需安装 `1.0.1` 并新建任务；回退到 `1.0.0` 时 `_flowra_sink_fences` 留作惰性表，不删除账本或数据。详见 [P06e](p06e.md)。
+P06e 已通过本地与远端 CI 的本地开发范围验收，父项范围见 [P06f](p06f.md)。把 Worker 侧校验推进到目标 MySQL 事务内：托管同步目标步骤经共享记录核验后，Worker 原生宿主向目标插件子进程只注入非秘密环境变量 `FLOWRA_NATIVE_SYNC_FENCE`（JSON `{syncId,generation,attempt}`）；它不是任务配置、控制帧字段或凭证，`native-v1` 与插件控制协议 v8 均不改变。`apply`/`rebase` 先以 (generation, attempt) 字典序单调推进目标库 `_flowra_sink_fences(sink_id, sync_id, generation, attempt)`，再在同一个 InnoDB 事务中于读取账本和写业务行前 `SELECT ... FOR UPDATE` 复核令牌与所有者。低于当前栅栏的旧代次/旧尝试、或尝试接管同一目标的其它同步 ID 分别返回 `stale_generation`、`sink_fence_owner_mismatch`，且不写入目标行或账本；同一当前令牌的重放仍返回 `alreadyApplied`。新令牌的 claim 会等待已持有栅栏行锁的旧事务提交或回滚，旧令牌在 claim 之后无法再进入写入事务。`inspect`/`test` 保持只读，未携带该环境变量的普通直连插件调用维持原行为，不属于托管同步保证。固定旧产物 `1.0.0` 的已发布任务不会静默获得该栅栏，需安装 `1.0.1` 并新建任务；回退到 `1.0.0` 时 `_flowra_sink_fences` 留作惰性表，不删除账本或数据。详见 [P06e](p06e.md)。
 
 P06f 把 P05 已实现但此前未进入同步向导动态表单的 `ledger_retention_batches` 正式加入 `org.flowra.mysql.sink@1.0.2` 的表单（number，默认 0；正数在同一成功目标事务内裁剪旧账本批次与旧审计）。托管目标配置因此可由 `syncs.save` 固定保留批次数，并在 10 分钟持续同步中验证目标账本与业务表有界；这是 P10 完整生命周期治理之前的批次级基础裁剪，不替代对象/快照/历史/暂存 GC。P06f 同时补齐源快照中强杀、源 DDL `schema_changed` 后目标补列并校准恢复、持续写入期间 Coordinator 重启与目标触发器故障后的原决议恢复；详见 [P06f](p06f.md)。
 

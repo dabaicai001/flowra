@@ -1,0 +1,131 @@
+   Compiling flowra-store v0.1.0-dev (D:\flowra\crates\flowra-store)
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_store-276eb782a8d64438.lib 和对象 D:\flowra\target\debug\deps\flowra_store-276eb782a8d64438.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra-store` (lib test) generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\hdfs_security-b32ae0c67130d1ab.lib 和对象 D:\flowra\target\debug\deps\hdfs_security-b32ae0c67130d1ab.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra-store` (test "hdfs_security") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\hdfs_live-7ed2e53acd7d272b.lib 和对象 D:\flowra\target\debug\deps\hdfs_live-7ed2e53acd7d272b.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra-store` (test "hdfs_live") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\mysql_live-f4561196be81e7e2.lib 和对象 D:\flowra\target\debug\deps\mysql_live-f4561196be81e7e2.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra-store` (test "mysql_live") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\runtime_records_live-8822e22a4c1b9471.lib 和对象 D:\flowra\target\debug\deps\runtime_records_live-8822e22a4c1b9471.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra-store` (test "runtime_records_live") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\p02a_live-3408d34c2d66951e.lib 和对象 D:\flowra\target\debug\deps\p02a_live-3408d34c2d66951e.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra-store` (test "p02a_live") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 32.37s
+     Running unittests src\lib.rs (target\debug\deps\flowra_store-276eb782a8d64438.exe)
+
+running 36 tests
+test hdfs::protocol_tests::validate_origins_and_paths ... ok
+test hdfs::tests::hdfs_config_validation_rejects_bad_values ... ok
+test hdfs::tests::hdfs_path_encoding_is_segment_safe ... ok
+test hdfs::tests::hdfs_remote_exception_parsing ... ok
+test metadata::tests::advisory_keys_are_stable_and_distinct ... ok
+test metadata::tests::config_debug_redacts_password ... ok
+test metadata::tests::config_validation_rejects_bad_values ... ok
+test hdfs::protocol_tests::create_must_send_the_body_before_publish ... ok
+test metadata::tests::migration_checksums_change_with_sql ... ok
+test mysql::tests::mysql_config_debug_redacts_password ... ok
+test mysql::tests::mysql_config_rejects_bad_values ... ok
+test mysql::tests::mysql_migration_checksums_are_stable_and_change_with_sql ... ok
+test mysql::tests::mysql_tls_config_enforces_custom_ca_server_name_and_remote_tls ... ok
+test object::tests::canonical_json_is_order_independent_but_value_sensitive ... ok
+test object::tests::digest_validation_is_strict ... ok
+test object::tests::object_keys_are_versioned_by_kind_and_digest ... ok
+test records::tests::list_contract_model_orders_prefixes_and_pages ... ok
+test records::tests::mutation_validation_rejects_invalid_input_and_missing_delete_expectation ... ok
+test records::tests::order_clauses_are_explicit_and_backend_aware ... ok
+test records::tests::page_limits_and_offsets_are_bounded ... ok
+test cache::tests::cache_survives_clear_and_repairs_corruption ... ok
+test records::tests::prefix_matching_is_case_sensitive_and_matches_empty_prefix ... ok
+test records::tests::scope_and_key_validation_is_bounded_and_control_free ... ok
+test metadata::tests::input_validation_rejects_oversized_and_control_values ... ok
+test s3::tests::config_rejects_bad_endpoints_and_limits ... ok
+test s3::tests::config_rejects_plaintext_without_explicit_acknowledgement ... ok
+test s3::tests::debug_redacts_credentials ... ok
+test s3::tests::retry_delay_is_exponential_and_capped ... ok
+test records::tests::stored_record_validation_rejects_wrong_scope_key_prefix_and_value ... ok
+test s3::tests::signing_is_deterministic_for_a_fixed_clock ... ok
+test s3::tests::xml_helpers_parse_failures_and_upload_ids ... ok
+test records::tests::prefix_and_value_bounds_are_validated ... ok
+test cache::tests::cache_evicts_oldest_entries_to_stay_bounded ... ok
+test transfer::tests::cross_worker_tls_reuses_ordered_connections_and_evicts ... ok
+test transfer::tests::rejects_out_of_order_oversized_remote_publish_and_corrupt_payload ... ok
+test transfer::tests::stalled_reader_holds_one_window_until_deadline ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.72s
+
+     Running tests\hdfs_live.rs (target\debug\deps\hdfs_live-7ed2e53acd7d272b.exe)
+
+running 2 tests
+test hdfs_objects_are_content_addressed_atomic_idempotent_and_verified ... ignored, requires real FLOWRA_P02A_HDFS_NAMENODE
+test hdfs_retries_transient_get_and_handles_lost_create_or_rename_responses ... ignored, requires real FLOWRA_P02A_HDFS_NAMENODE
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\hdfs_security.rs (target\debug\deps\hdfs_security-b32ae0c67130d1ab.exe)
+
+running 1 test
+test https_rotates_rejects_expired_credentials_and_never_downgrades ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+     Running tests\mysql_live.rs (target\debug\deps\mysql_live-f4561196be81e7e2.exe)
+
+running 7 tests
+test mysql_commit_decisions_are_final_idempotent_fenced_and_atomic ... ignored, requires real MySQL 8 via FLOWRA_P02A_MYSQL_*
+test mysql_idempotency_begin_complete_abandon_and_recovery ... ignored, requires real MySQL 8 via FLOWRA_P02A_MYSQL_*
+test mysql_migration_resumes_and_audit_cursor_waits_for_commit ... ignored, requires disposable MySQL 8
+test mysql_migrations_rollback_version_checks_and_tamper_rejection ... ignored, requires real MySQL 8 via FLOWRA_P02A_MYSQL_*
+test mysql_multiple_connections_contend_atomically ... ignored, requires real MySQL 8 via FLOWRA_P02A_MYSQL_*
+test mysql_plans_jobs_sync_and_audit_are_durable_and_idempotent ... ignored, requires real MySQL 8 via FLOWRA_P02A_MYSQL_*
+test mysql_tls_custom_ca_and_credential_rotation_rebuild_pool ... ignored, requires real MySQL 8 TLS plus FLOWRA_P03_MYSQL_*
+
+test result: ok. 0 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\p02a_live.rs (target\debug\deps\p02a_live-3408d34c2d66951e.exe)
+
+running 9 tests
+test metadata_commit_decision_is_final_idempotent_fenced_and_atomic ... ignored, requires real FLOWRA_P02A_PG_* PostgreSQL
+test metadata_idempotency_begin_complete_abandon_and_recovery ... ignored, requires real FLOWRA_P02A_PG_* PostgreSQL
+test metadata_migrations_rollback_preserves_base_and_rebinds_object_refs ... ignored, requires real FLOWRA_P02A_PG_* PostgreSQL
+test metadata_multiple_connections_contend_atomically ... ignored, requires real FLOWRA_P02A_PG_* PostgreSQL
+test metadata_plans_jobs_sync_and_audit_are_durable_and_idempotent ... ignored, requires real FLOWRA_P02A_PG_* PostgreSQL
+test metadata_rejects_migration_checksum_tamper_and_newer_format ... ignored, requires real FLOWRA_P02A_PG_* PostgreSQL
+test s3_corruption_rejected_version_checked_and_cache_rebuildable ... ignored, requires real FLOWRA_P02A_S3_* services
+test s3_multipart_partial_failure_retries_and_aborts_without_publication ... ignored, requires real FLOWRA_P02A_S3_* services
+test s3_objects_are_content_addressed_idempotent_and_verified ... ignored, requires real FLOWRA_P02A_S3_* services
+
+test result: ok. 0 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\runtime_records_live.rs (target\debug\deps\runtime_records_live-8822e22a4c1b9471.exe)
+
+running 3 tests
+test mysql_runtime_records_are_atomic_versioned_and_persistent ... ignored, requires real MySQL 8 via FLOWRA_P02A_MYSQL_*
+test postgres_coordinator_takeover_fences_old_writes_and_release ... ignored, requires real FLOWRA_P02A_PG_* PostgreSQL
+test postgres_runtime_records_are_atomic_versioned_and_persistent ... ignored, requires real FLOWRA_P02A_PG_* PostgreSQL
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests flowra_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

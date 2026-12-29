@@ -1135,7 +1135,7 @@ fn shard_preview_is_deterministic_and_reports_precise_errors() {
 fn builtin_catalog_and_planning_defaults_are_machine_readable() {
     let values = builtin_operator_values();
     let items = values.as_array().unwrap();
-    assert_eq!(items.len(), 6);
+    assert_eq!(items.len(), 8);
     let sum = items
         .iter()
         .find(|item| item["id"] == "flowra.keyed-sum")
@@ -1158,6 +1158,29 @@ fn builtin_catalog_and_planning_defaults_are_machine_readable() {
     );
     assert!(operator_resource("flowra.tumbling-window@2").is_none());
     assert!(operator_resource("flowra.keyed-sum").is_none());
+    let interval_join = items
+        .iter()
+        .find(|item| item["id"] == "flowra.interval-join")
+        .unwrap();
+    assert_eq!(interval_join["version"], 1);
+    assert_eq!(interval_join["resourceId"], "flowra.interval-join@1");
+    assert_eq!(interval_join["accepts"], json!(["append"]));
+    assert_eq!(interval_join["produces"], "append");
+    assert_eq!(interval_join["stateful"], true);
+    assert_eq!(interval_join["inputs"], 2);
+    let lookup_join = items
+        .iter()
+        .find(|item| item["id"] == "flowra.lookup-join")
+        .unwrap();
+    assert_eq!(lookup_join["version"], 1);
+    assert_eq!(lookup_join["resourceId"], "flowra.lookup-join@1");
+    assert_eq!(
+        lookup_join["accepts"],
+        json!(["append", "upsert", "retract"])
+    );
+    assert_eq!(lookup_join["produces"], "append");
+    assert_eq!(lookup_join["stateful"], true);
+    assert_eq!(lookup_join["inputs"], 2);
 
     let defaults = planning_defaults();
     assert_eq!(defaults["stateSchemaVersion"], 1);
@@ -1165,4 +1188,547 @@ fn builtin_catalog_and_planning_defaults_are_machine_readable() {
     assert_eq!(defaults["sharding"]["keyGroups"], 128);
     assert_eq!(defaults["limits"]["maxNodes"], MAX_PLAN_NODES);
     assert_eq!(defaults["limits"]["maxUnits"], MAX_SHARD_UNITS);
+}
+
+#[test]
+fn join_operator_configuration_and_bindings_are_strictly_validated() {
+    let one = |node: Value| json!({"taskId": "t", "nodes": [node]});
+    let interval_base = json!({
+        "leftInput": "src",
+        "rightInput": "src2",
+        "leftKey": ["k"],
+        "rightKey": ["k2"],
+        "leftTime": "ts",
+        "rightTime": "ts2",
+        "boundMs": 1000
+    });
+    let lookup_base = json!({
+        "leftInput": "src",
+        "rightInput": "src2",
+        "leftKey": ["k"],
+        "rightKey": ["k2"]
+    });
+    let with = |base: &Value, key: &str, value: Value| {
+        let mut config = base.clone();
+        config[key] = value;
+        config
+    };
+    let without = |base: &Value, key: &str| {
+        let mut config = base.clone();
+        config.as_object_mut().unwrap().remove(key);
+        config
+    };
+    let interval = |config: Value| one(builtin_node("join", "flowra.interval-join", 1, config));
+    let lookup = |config: Value| one(builtin_node("join", "flowra.lookup-join", 1, config));
+
+    let cases: Vec<(Value, &str, &str)> = vec![
+        (
+            interval(with(&interval_base, "extra", json!(true))),
+            "unknown_field",
+            "/nodes/0/config/extra",
+        ),
+        (
+            interval(without(&interval_base, "leftInput")),
+            "required_field",
+            "/nodes/0/config/leftInput",
+        ),
+        (
+            interval(with(&interval_base, "leftInput", json!(7))),
+            "invalid_type",
+            "/nodes/0/config/leftInput",
+        ),
+        (
+            interval(with(&interval_base, "leftInput", json!("bad id"))),
+            "invalid_config",
+            "/nodes/0/config/leftInput",
+        ),
+        (
+            interval(with(&interval_base, "rightInput", json!("src"))),
+            "invalid_config",
+            "/nodes/0/config/rightInput",
+        ),
+        (
+            interval(without(&interval_base, "leftKey")),
+            "required_field",
+            "/nodes/0/config/leftKey",
+        ),
+        (
+            interval(with(&interval_base, "leftKey", json!([]))),
+            "invalid_config",
+            "/nodes/0/config/leftKey",
+        ),
+        (
+            interval(with(&interval_base, "rightKey", json!(["a", "b"]))),
+            "invalid_config",
+            "/nodes/0/config/rightKey",
+        ),
+        (
+            interval(without(&interval_base, "leftTime")),
+            "required_field",
+            "/nodes/0/config/leftTime",
+        ),
+        (
+            interval(without(&interval_base, "rightTime")),
+            "required_field",
+            "/nodes/0/config/rightTime",
+        ),
+        (
+            interval(without(&interval_base, "boundMs")),
+            "required_field",
+            "/nodes/0/config/boundMs",
+        ),
+        (
+            interval(with(&interval_base, "boundMs", json!(-1))),
+            "invalid_config",
+            "/nodes/0/config/boundMs",
+        ),
+        (
+            interval(with(&interval_base, "boundMs", json!(MAX_RETENTION_MS + 1))),
+            "invalid_config",
+            "/nodes/0/config/boundMs",
+        ),
+        (
+            interval(with(&interval_base, "boundMs", json!(1.5))),
+            "invalid_type",
+            "/nodes/0/config/boundMs",
+        ),
+        (
+            interval(with(&interval_base, "allowedLatenessMs", json!(-1))),
+            "invalid_config",
+            "/nodes/0/config/allowedLatenessMs",
+        ),
+        (
+            interval(with(
+                &interval_base,
+                "allowedLatenessMs",
+                json!(MAX_RETENTION_MS + 1),
+            )),
+            "invalid_config",
+            "/nodes/0/config/allowedLatenessMs",
+        ),
+        (
+            lookup(with(&lookup_base, "extra", json!(1))),
+            "unknown_field",
+            "/nodes/0/config/extra",
+        ),
+        (
+            lookup(without(&lookup_base, "rightInput")),
+            "required_field",
+            "/nodes/0/config/rightInput",
+        ),
+        (
+            lookup(with(&lookup_base, "rightInput", json!("src"))),
+            "invalid_config",
+            "/nodes/0/config/rightInput",
+        ),
+        (
+            lookup(with(&lookup_base, "rightKey", json!(["a", "b"]))),
+            "invalid_config",
+            "/nodes/0/config/rightKey",
+        ),
+        (
+            lookup(with(&lookup_base, "onMiss", json!("drop"))),
+            "invalid_config",
+            "/nodes/0/config/onMiss",
+        ),
+        (
+            lookup(with(&lookup_base, "onMiss", json!(1))),
+            "invalid_type",
+            "/nodes/0/config/onMiss",
+        ),
+        (
+            lookup(with(&lookup_base, "ttlMs", json!(0))),
+            "invalid_config",
+            "/nodes/0/config/ttlMs",
+        ),
+        (
+            lookup(with(&lookup_base, "ttlMs", json!(-5))),
+            "invalid_config",
+            "/nodes/0/config/ttlMs",
+        ),
+        (
+            lookup(with(&lookup_base, "ttlMs", json!(MAX_RETENTION_MS + 1))),
+            "invalid_config",
+            "/nodes/0/config/ttlMs",
+        ),
+        (
+            lookup(with(&lookup_base, "ttlMs", json!(1000))),
+            "required_field",
+            "/nodes/0/config/rightTime",
+        ),
+        (
+            lookup(with(&lookup_base, "rightTime", json!("ts"))),
+            "invalid_config",
+            "/nodes/0/config/rightTime",
+        ),
+        (
+            lookup(with(&lookup_base, "leftFields", json!([]))),
+            "invalid_config",
+            "/nodes/0/config/leftFields",
+        ),
+        (
+            lookup(with(&lookup_base, "rightFields", json!(["a", "a"]))),
+            "invalid_config",
+            "/nodes/0/config/rightFields",
+        ),
+    ];
+    for (value, code, path) in cases {
+        let error = error(&value);
+        assert_eq!(error.code, code, "{value}: {error:?}");
+        assert_eq!(error.path, path, "{value}: {error:?}");
+    }
+
+    let source_config = |mode: &str| {
+        if mode == "append" {
+            json!({"mode": "append"})
+        } else {
+            json!({"mode": mode, "key": ["id"]})
+        }
+    };
+    let graph = |nodes: Vec<Value>, edges: Vec<Value>| json!({"taskId": "joins", "nodes": nodes, "edges": edges});
+    let interval_config = |left: &str, right: &str| {
+        json!({
+            "leftInput": left,
+            "rightInput": right,
+            "leftKey": "order_id",
+            "rightKey": "order_id",
+            "leftTime": "ts",
+            "rightTime": "ts",
+            "boundMs": 60000
+        })
+    };
+    let lookup_config = |left: &str, right: &str| {
+        json!({
+            "leftInput": left,
+            "rightInput": right,
+            "leftKey": "region",
+            "rightKey": "id"
+        })
+    };
+    // Valid interval join with both append inputs.
+    let valid_interval = graph(
+        vec![
+            builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+            builtin_node(
+                "shipments",
+                "flowra.change-input",
+                1,
+                source_config("append"),
+            ),
+            builtin_node(
+                "join",
+                "flowra.interval-join",
+                1,
+                interval_config("orders", "shipments"),
+            ),
+            builtin_node("out", "flowra.append-sink", 1, json!({})),
+        ],
+        vec![
+            json!({"from": "orders", "to": "join"}),
+            json!({"from": "shipments", "to": "join"}),
+            json!({"from": "join", "to": "out"}),
+        ],
+    );
+    let compiled = compile(&valid_interval).unwrap();
+    let join = compiled
+        .nodes
+        .iter()
+        .find(|node| node.id == "join")
+        .unwrap();
+    assert_eq!(join.accepts, vec![ChangeMode::Append]);
+    assert_eq!(join.produces, Some(ChangeMode::Append));
+    assert!(join.stateful);
+    assert_eq!(join.config["boundMs"], json!(60000));
+    assert_eq!(join.config["allowedLatenessMs"], json!(0));
+
+    // Valid lookup join with an upsert lookup input.
+    let valid_lookup = graph(
+        vec![
+            builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+            builtin_node("regions", "flowra.change-input", 1, source_config("upsert")),
+            builtin_node(
+                "join",
+                "flowra.lookup-join",
+                1,
+                lookup_config("orders", "regions"),
+            ),
+            builtin_node("out", "flowra.append-sink", 1, json!({})),
+        ],
+        vec![
+            json!({"from": "orders", "to": "join"}),
+            json!({"from": "regions", "to": "join"}),
+            json!({"from": "join", "to": "out"}),
+        ],
+    );
+    let compiled = compile(&valid_lookup).unwrap();
+    let join = compiled
+        .nodes
+        .iter()
+        .find(|node| node.id == "join")
+        .unwrap();
+    assert_eq!(
+        join.accepts,
+        vec![ChangeMode::Append, ChangeMode::Upsert, ChangeMode::Retract]
+    );
+    assert_eq!(join.produces, Some(ChangeMode::Append));
+    assert_eq!(join.config["onMiss"], json!("skip"));
+    assert!(join.config.get("ttlMs").is_none());
+    assert!(join.config.get("rightTime").is_none());
+
+    // A retract lookup input is also valid.
+    let retract_lookup = graph(
+        vec![
+            builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+            builtin_node(
+                "regions",
+                "flowra.change-input",
+                1,
+                source_config("retract"),
+            ),
+            builtin_node(
+                "join",
+                "flowra.lookup-join",
+                1,
+                lookup_config("orders", "regions"),
+            ),
+            builtin_node("out", "flowra.append-sink", 1, json!({})),
+        ],
+        vec![
+            json!({"from": "orders", "to": "join"}),
+            json!({"from": "regions", "to": "join"}),
+            json!({"from": "join", "to": "out"}),
+        ],
+    );
+    assert!(compile(&retract_lookup).is_ok());
+
+    // Mode, arity, binding and unknown-input errors.
+    let binding_cases: Vec<(Value, &str, &str)> = vec![
+        (
+            graph(
+                vec![
+                    builtin_node("orders", "flowra.change-input", 1, source_config("retract")),
+                    builtin_node(
+                        "shipments",
+                        "flowra.change-input",
+                        1,
+                        source_config("append"),
+                    ),
+                    builtin_node(
+                        "join",
+                        "flowra.interval-join",
+                        1,
+                        interval_config("orders", "shipments"),
+                    ),
+                    builtin_node("out", "flowra.append-sink", 1, json!({})),
+                ],
+                vec![
+                    json!({"from": "orders", "to": "join"}),
+                    json!({"from": "shipments", "to": "join"}),
+                    json!({"from": "join", "to": "out"}),
+                ],
+            ),
+            "unsupported_change_mode",
+            "/edges/0",
+        ),
+        (
+            graph(
+                vec![
+                    builtin_node("orders", "flowra.change-input", 1, source_config("retract")),
+                    builtin_node("regions", "flowra.change-input", 1, source_config("upsert")),
+                    builtin_node(
+                        "join",
+                        "flowra.lookup-join",
+                        1,
+                        lookup_config("orders", "regions"),
+                    ),
+                    builtin_node("out", "flowra.append-sink", 1, json!({})),
+                ],
+                vec![
+                    json!({"from": "orders", "to": "join"}),
+                    json!({"from": "regions", "to": "join"}),
+                    json!({"from": "join", "to": "out"}),
+                ],
+            ),
+            "unsupported_change_mode",
+            "/edges/0",
+        ),
+        (
+            graph(
+                vec![
+                    builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+                    builtin_node("regions", "flowra.change-input", 1, source_config("append")),
+                    builtin_node(
+                        "join",
+                        "flowra.lookup-join",
+                        1,
+                        lookup_config("orders", "regions"),
+                    ),
+                    builtin_node("out", "flowra.append-sink", 1, json!({})),
+                ],
+                vec![
+                    json!({"from": "orders", "to": "join"}),
+                    json!({"from": "regions", "to": "join"}),
+                    json!({"from": "join", "to": "out"}),
+                ],
+            ),
+            "unsupported_change_mode",
+            "/edges/1",
+        ),
+        (
+            graph(
+                vec![
+                    builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+                    builtin_node("regions", "flowra.change-input", 1, source_config("upsert")),
+                    builtin_node(
+                        "join",
+                        "flowra.lookup-join",
+                        1,
+                        lookup_config("ghost", "regions"),
+                    ),
+                    builtin_node("out", "flowra.append-sink", 1, json!({})),
+                ],
+                vec![
+                    json!({"from": "orders", "to": "join"}),
+                    json!({"from": "regions", "to": "join"}),
+                    json!({"from": "join", "to": "out"}),
+                ],
+            ),
+            "unknown_node",
+            "/nodes/2/config/leftInput",
+        ),
+        (
+            graph(
+                vec![
+                    builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+                    builtin_node("regions", "flowra.change-input", 1, source_config("upsert")),
+                    builtin_node(
+                        "shipments",
+                        "flowra.change-input",
+                        1,
+                        source_config("append"),
+                    ),
+                    builtin_node(
+                        "join",
+                        "flowra.lookup-join",
+                        1,
+                        lookup_config("orders", "regions"),
+                    ),
+                    builtin_node("out", "flowra.append-sink", 1, json!({})),
+                ],
+                vec![
+                    json!({"from": "orders", "to": "join"}),
+                    json!({"from": "shipments", "to": "join"}),
+                    json!({"from": "join", "to": "out"}),
+                ],
+            ),
+            "invalid_join_input",
+            "/edges/1",
+        ),
+        (
+            graph(
+                vec![
+                    builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+                    builtin_node("regions", "flowra.change-input", 1, source_config("upsert")),
+                    builtin_node(
+                        "join",
+                        "flowra.lookup-join",
+                        1,
+                        lookup_config("orders", "regions"),
+                    ),
+                    builtin_node("out", "flowra.append-sink", 1, json!({})),
+                ],
+                vec![
+                    json!({"from": "orders", "to": "join"}),
+                    json!({"from": "join", "to": "out"}),
+                ],
+            ),
+            "missing_input",
+            "/nodes/2",
+        ),
+        (
+            graph(
+                vec![
+                    builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+                    builtin_node("regions", "flowra.change-input", 1, source_config("upsert")),
+                    builtin_node(
+                        "shipments",
+                        "flowra.change-input",
+                        1,
+                        source_config("append"),
+                    ),
+                    builtin_node(
+                        "join",
+                        "flowra.lookup-join",
+                        1,
+                        lookup_config("orders", "regions"),
+                    ),
+                    builtin_node("out", "flowra.append-sink", 1, json!({})),
+                ],
+                vec![
+                    json!({"from": "orders", "to": "join"}),
+                    json!({"from": "regions", "to": "join"}),
+                    json!({"from": "shipments", "to": "join"}),
+                    json!({"from": "join", "to": "out"}),
+                ],
+            ),
+            "too_many_inputs",
+            "/nodes/3",
+        ),
+        (
+            graph(
+                vec![
+                    builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+                    builtin_node(
+                        "shipments",
+                        "flowra.change-input",
+                        1,
+                        source_config("append"),
+                    ),
+                    builtin_node(
+                        "join",
+                        "flowra.interval-join",
+                        1,
+                        interval_config("orders", "shipments"),
+                    ),
+                    builtin_node("out", "flowra.append-sink", 1, json!({})),
+                ],
+                vec![json!({"from": "orders", "to": "join"})],
+            ),
+            "missing_input",
+            "/nodes/2",
+        ),
+        (
+            graph(
+                vec![
+                    builtin_node("orders", "flowra.change-input", 1, source_config("append")),
+                    builtin_node(
+                        "shipments",
+                        "flowra.change-input",
+                        1,
+                        source_config("append"),
+                    ),
+                    builtin_node(
+                        "join",
+                        "flowra.interval-join",
+                        1,
+                        interval_config("orders", "shipments"),
+                    ),
+                    builtin_node("out", "flowra.append-sink", 1, json!({})),
+                ],
+                vec![
+                    json!({"from": "orders", "to": "join"}),
+                    json!({"from": "orders", "to": "join"}),
+                    json!({"from": "shipments", "to": "join"}),
+                    json!({"from": "join", "to": "out"}),
+                ],
+            ),
+            "duplicate_edge",
+            "/edges/1",
+        ),
+    ];
+    for (value, code, path) in binding_cases {
+        let error = error(&value);
+        assert_eq!(error.code, code, "{value}: {error:?}");
+        assert_eq!(error.path, path, "{value}: {error:?}");
+    }
 }

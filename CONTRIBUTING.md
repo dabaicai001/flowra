@@ -4,7 +4,13 @@
 
 ## 当前贡献范围
 
-F14 暂停，优先完成[生产整改](docs/p00.md)。[P01a](docs/p01.md) 已通过宿主侧验收；其 Linux 原生进程测试仍需独立委派的 cgroup v2（CI 使用 `scripts/test-delegated.sh` 在 systemd 委派单元内执行）；Linux 磁盘限速测试要求 `FLOWRA_IO_TEST_DIR` 或工作目录位于真实块设备而非 tmpfs/9p，并将文件系统设备解析到整盘号。请先核对排期中的前置任务，提交时注明任务编号、验证结果和回退办法。欢迎提出具体业务场景，例如某张表没有主键、更新时更换了分组字段，或某个 Worker 因网络中断失去租约。
+先核对[预发布评审](docs/release-readiness.md)和[风险清单](docs/p00.md)。[P01a](docs/p01.md) 已通过宿主侧验收；其 Linux 原生进程测试仍需独立委派的 cgroup v2（CI 使用 `scripts/test-delegated.sh` 在 systemd 委派单元内执行）；Linux 磁盘限速测试要求 `FLOWRA_IO_TEST_DIR` 或工作目录位于真实块设备而非 tmpfs/9p，并将文件系统设备解析到整盘号。请先核对排期中的前置任务，提交时注明任务编号、验证结果和回退办法。欢迎提出具体业务场景，例如某张表没有主键、更新时更换了分组字段，或某个 Worker 因网络中断失去租约。
+
+## 文档和测试数据
+
+新增用户入口时同步更新中英文首页、[文档中心](docs/README.md)和受影响的操作手册。当前版本与历史记录分开维护，机器入口见 [llms.txt](llms.txt)。
+
+原始测试材料按任务归档到 [docs/evidence](docs/evidence/README.md)。保留失败、重试和对照记录。暂存材料与复核记录后，运行 `node scripts/index-evidence.mjs`，再运行 `node scripts/index-evidence.mjs --check`，将两份生成的索引随本次改动提交。新分组在脚本中登记名称与记录路径。
 
 ## Rust 检查
 

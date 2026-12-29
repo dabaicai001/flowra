@@ -177,7 +177,7 @@ fn plan_catalog_and_builtin_contracts_are_discoverable() {
         assert!(operations.contains(&id), "missing operation {id}");
     }
     let operators = result["streamOperators"].as_array().unwrap();
-    assert_eq!(operators.len(), 6);
+    assert_eq!(operators.len(), 8);
     let sum = operators
         .iter()
         .find(|item| item["id"] == "flowra.keyed-sum")
@@ -267,7 +267,7 @@ fn plan_catalog_and_builtin_contracts_are_discoverable() {
         ],
         None,
     );
-    assert_eq!(next["result"]["items"].as_array().unwrap().len(), 4);
+    assert_eq!(next["result"]["items"].as_array().unwrap().len(), 6);
     assert_eq!(next["result"]["hasMore"], false);
     let detail = ok_cli(
         &dir,
@@ -1315,7 +1315,7 @@ fn worker_has_no_planning_operations() {
         &["resources", "list", "operator", "--json"],
         None,
     );
-    assert_eq!(operators["result"]["items"].as_array().unwrap().len(), 6);
+    assert_eq!(operators["result"]["items"].as_array().unwrap().len(), 8);
     let (code, missing) = run_cli(
         &dir,
         "worker-a.json",

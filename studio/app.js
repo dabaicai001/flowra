@@ -197,6 +197,7 @@ const api = {
   queue: (cursor) => apiRequest("GET", `/api/v1/scheduling/queue?cursor=${encodeURIComponent(cursor)}`),
   placement: (spec) => apiRequest("POST", "/api/v1/jobs/placement-preview", spec),
   validate: (spec) => apiRequest("POST", "/api/v1/jobs/validate", spec),
+  submit: (spec) => apiRequest("POST", "/api/v1/jobs/submit", spec),
   preview: (spec) => apiRequest("POST", "/api/v1/jobs/preview", spec),
   cancelRun: (runId, requestId) => apiRequest("POST", `/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { requestId }),
   syncs: (cursor = null) => apiRequest("GET", `/api/v1/syncs?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
@@ -973,7 +974,7 @@ function renderNodePanel() {
       h("button", { class: "btn primary", type: "button", id: "btn-preview", "data-testid": "preview-button", onClick: () => startPreview(node.id) }, icon("play"), h("span", { id: "preview-label", text: "运行预览" }))),
     renderSampleInput(node, detail, sample),
     h("div", { class: "preview-panel", id: "preview-container", "data-testid": "preview-panel" }));
-  const setup = h("div", { class: "setup" }, panel, renderSettings(),
+  const setup = h("div", { class: "setup" }, panel, renderSettings(), nativeJobPanel(node, detail, summary),
     h("div", { class: "validation-block", id: "validation-summary", role: "status", "data-testid": "validation-summary" }),
     h("div", { class: "row" },
       h("button", { class: "btn ghost", id: "btn-validate", "data-testid": "validate-button", onClick: () => validateAndUpdate(node.id) }, icon("check"), h("span", { id: "validate-label", text: "校验配置" })),
@@ -1002,6 +1003,78 @@ function policyText(policy) {
   const names = placement.workerIds?.join("、") || "";
   const tags = Object.entries(placement.labels || {}).map(([k,v]) => `${k}=${v}`).join(", ");
   return `${pool} · ${modes[placement.mode]} ${names}${tags ? " · " + tags : ""} · ${priorities[priority]}优先级 · ${algorithmName(algorithm)} v${algorithm.version}`;
+}
+
+// Real native executions use jobs.submit and never share the preview action,
+// preview result store or preview validation. The server enforces role and pin.
+function nativeJobPanel(node, detail, summary) {
+  const source = detail.type === "source";
+  if (!canWrite() || ![detail, summary].some(p => p?.permissions?.includes(source ? "rust-source-v1" : "rust-sink-v1"))) return null;
+  const key = h("input", { class: "input mono", required: true, maxlength: 64, "data-testid": "native-input" });
+  const timeout = h("input", { class: "input", type: "number", min: 1000, max: 86400000, required: true, value: 60000 });
+  const approve = h("input", { type: "checkbox", required: true });
+  const output = h("div", { class: "field wide", role: "status", "data-testid": "native-status" });
+  const submit = h("button", { class: "btn primary", type: "submit", text: "提交作业", "data-testid": "native-submit" });
+  const history = h("div", { class: "field wide" });
+  function track(id, job) {
+    const box = h("div", { class: "notice" });
+    history.prepend(box);
+    const refresh = async () => {
+      if (!box.isConnected) return;
+      try { show((await api.job(id)).result.resource); }
+      catch (e) { box.replaceChildren(id, e.message, h("button", { class: "btn small", text: "刷新状态", onClick: refresh })); }
+    };
+    function show(record) {
+      box.replaceChildren(h("div", { class: "mono", text: id }), h("strong", { text: previewStateLabel(record.state) }));
+      if (record.reason) box.append(waitReasonText(record.reason));
+      if (record.error) box.append(h("pre", { text: JSON.stringify(record.error, null, 2) }));
+      if (record.result) renderResult(box, record.result);
+      if (!isTerminal(record.state)) {
+        if (record.run_id) box.append(h("button", { type: "button", class: "btn small danger", text: "取消作业", onClick: async () => {
+          try { await api.cancelRun(record.run_id, "cancel-" + randomHex(12)); }
+          catch (e) { output.textContent = e.message; }
+        }}));
+        setTimeout(refresh, 1500);
+      }
+    }
+    if (job) show(job); else refresh();
+  }
+  const form = h("form", { class: "form-grid", onSubmit: async event => {
+    event.preventDefault();
+    if (!canWrite() || !validPolicy() || submit.disabled) return;
+    const policy = structuredClone(state.draft.scheduling);
+    if (policy.placement.mode !== "required" || policy.placement.workerIds?.length !== 1) {
+      output.textContent = "请在调度设置中选择「仅限指定节点」，并指定一个 Worker。";
+      return;
+    }
+    const jobId = "native-" + randomHex(12);
+    const spec = { ...policy, jobId, timeoutMs: timeout.valueAsNumber,
+      plugin: { id: node.plugin.id, version: node.plugin.version }, config: structuredClone(node.config || {}),
+      operation: source ? "snapshot" : "apply", input: source ? { snapshotId: key.value.trim() } : { batch: key.value.trim() } };
+    submit.disabled = true;
+    approve.checked = false;
+    output.textContent = "校验作业中…";
+    let sent = false;
+    try {
+      await api.validate(spec);
+      if (!form.isConnected) return;
+      sent = true;
+      const answer = await api.submit({ ...spec, requestId: jobId });
+      output.textContent = "作业已提交";
+      track(jobId, answer.result);
+    } catch (e) {
+      output.textContent = [e.code, e.path, e.message, sent ? "请核对作业状态后再操作。" : ""].filter(Boolean).join(" ");
+      if (sent) track(jobId);
+    } finally { submit.disabled = false; }
+  }},
+    h("label", { class: "field" }, source ? "快照标识" : "共享批次句柄", key),
+    h("label", { class: "field" }, "作业时限（毫秒）", timeout),
+    h("label", { class: "row" }, approve, source ? "确认执行并写入共享状态" : "确认写入目标"),
+    submit, output);
+  return h("details", { class: "card card-pad", "data-testid": "native-job" },
+    h("summary", { text: source ? "运行原生快照作业" : "执行原生写入作业" }),
+    h("p", { class: "small muted", text: detail.description || summary?.description || "使用上方配置和调度策略执行作业。" }),
+    form, history);
 }
 
 function validPolicy() {
@@ -1967,7 +2040,7 @@ function renderNodes() {
         h("div", { class: "node-identity" }, h("span", { class: "node-avatar", "aria-hidden": "true" }, icon("dns", 24)), h("h3", { class: "mono", text: node.id })),
         h("span", { class: "badge ok" }, icon("check", 14), h("span", { text: "在线" }))),
       metrics,
-      node.execution?.transfer && transferDiagnostics(node.execution.transfer),
+      node.execution?.transfer && transferDiagnostics(node),
       h("dl", { class: "kv" },
         h("dt", { text: "资源池" }), h("dd", { text: resources.pool || "—" }),
         h("dt", { text: "标签" }), h("dd", { class: "chip-list" }, ...(Object.entries(labels).length ? Object.entries(labels).map(([key, value]) => h("span", { class: "badge", text: `${key}:${value}` })) : [h("span", { class: "muted", text: "无" })])),
@@ -1980,12 +2053,20 @@ function renderNodes() {
   viewEl.appendChild(grid);
 }
 
-function transferDiagnostics(sample) {
-  const busy = sample.backpressure > 0;
+const transferSamples = new Map();
+function transferDiagnostics(node) {
+  const sample = node.execution.transfer;
+  const previous = transferSamples.get(node.id);
+  const comparable = previous && previous.session === node.session && sample.backpressure >= previous.count;
+  const delta = comparable ? sample.backpressure - previous.count : null;
+  transferSamples.set(node.id, { session: node.session, count: sample.backpressure });
+  if (transferSamples.size > 1024) transferSamples.delete(transferSamples.keys().next().value);
+  const busy = delta === null ? sample.backpressure > 0 : delta > 0;
   return h("section", { class: busy ? "notice warn" : "notice", "aria-label": "直传诊断" },
     h("div", {}, h("strong", { text: "直传背压累计 " + sample.backpressure + " 次" }),
       h("div", { text: `在途 ${sample.inFlightBytes} B · 峰值 ${sample.peakInFlightBytes} B · 已发送 ${sample.remoteBytes} B · 失败 ${sample.failures} 次` }),
-      busy && h("span", { text: "刷新节点比较计数增量。若持续增长，检查接收端读取速度及网络。" })));
+      h("span", { text: delta === null ? "下次刷新将比较本会话的背压增量。" : node.id + " 较上次刷新新增 " + delta + " 次背压。" }),
+      busy && h("span", { text: "检查接收端读取速度及网络。" })));
 }
 
 /* ------------------------------- Sync ------------------------------- */

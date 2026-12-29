@@ -734,6 +734,20 @@ fn handle_line(
     }
     if !valid_request_id(&envelope.request_id) {
         let response = error_response(&correlation, &ApiError::invalid("invalid_request_id"), None);
+        // Never persist the caller-supplied invalid value. Record only the
+        // fixed operation name and correlation placeholder so malformed
+        // authenticated or anonymous attempts remain visible in the audit.
+        record_simple_audit(
+            store,
+            runtime,
+            "anonymous",
+            "envelope",
+            &correlation,
+            None,
+            "error",
+            Some("invalid_request_id"),
+            false,
+        );
         return (response, None);
     }
     let Some(caller) = authenticate(tokens, &envelope.token, settings.tls.is_some()) else {
@@ -756,11 +770,31 @@ fn handle_line(
     } else {
         &envelope.kind
     };
+    // For a resource read, carry only the sanitized, caller-supplied target
+    // hint. It is used only by the early restricted-reader denial below; the
+    // normal handlers build their own audit records after parsing params.
+    let pending_resource_type =
+        matches!(envelope.kind.as_str(), "resources.list" | "resources.get")
+            .then(|| {
+                envelope.params["resourceType"]
+                    .as_str()
+                    .map(sanitize_label)
+                    .filter(|value| !value.is_empty())
+            })
+            .flatten();
+    let pending_resource_id = (envelope.kind == "resources.get")
+        .then(|| {
+            envelope.params["id"]
+                .as_str()
+                .map(sanitize_label)
+                .filter(|value| !value.is_empty())
+        })
+        .flatten();
     let pending = Audit {
         operation: sanitize_label(operation),
         request_id: Some(correlation.clone()),
-        resource_type: None,
-        resource_id: None,
+        resource_type: pending_resource_type,
+        resource_id: pending_resource_id,
         outcome: "error",
         detail: None,
         dry_run: envelope.params["dryRun"].as_bool().unwrap_or(false),

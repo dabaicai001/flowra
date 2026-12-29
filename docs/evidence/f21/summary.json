@@ -1,0 +1,137 @@
+{
+  "task": "F21",
+  "title": "排空、扩缩容、键组与定时器迁移",
+  "acceptanceTarget": "不同并行度间迁移并复核键集合、状态、窗口输出和资源释放",
+  "scope": "Library-level deterministic migration of keyed state, event-time timers and watermark between sharding layouts; plus unit tests and documentation. Not an online rescale of running streaming tasks.",
+  "status": "implementation and local tests complete; pending lead review and acceptance; not accepted; no release authorization",
+  "date": "2026-12-28",
+  "branch": "codex/f14-f20-streaming",
+  "baseCommit": "c4cbcaa",
+  "worktree": "uncommitted; contains other concurrent task changes. This task only adds crates/flowra/src/plan/rescale.rs, appends pub mod rescale; to crates/flowra/src/plan/mod.rs, and adds docs/f21.md plus docs/evidence/f21/**.",
+  "environment": {
+    "os": "Windows 11",
+    "cargo": "1.98.0",
+    "rustc": "1.98.0"
+  },
+  "changedFiles": [
+    "crates/flowra/src/plan/rescale.rs (new)",
+    "crates/flowra/src/plan/mod.rs (+ pub mod rescale;)",
+    "docs/f21.md (new)",
+    "docs/evidence/f21/** (new)"
+  ],
+  "api": {
+    "rescale": "pub fn rescale(sources: &[StateStore], target: &ShardingSpec) -> Result<Vec<StateStore>, EngineError>",
+    "rescale_snapshots": "pub fn rescale_snapshots(snapshots: &[Value], target: &ShardingSpec) -> Result<Vec<StateStore>, EngineError>"
+  },
+  "algorithm": {
+    "sourceLayouts": "complete scoped old units 0..old.units-1, or unscoped legacy shard(s)",
+    "routing": "key_group_for(key, target) + target.unit_for_key_group for keyed values/lists/maps and timers",
+    "duplicates": "duplicate_state for duplicate keyed entry (kind + stateId + canonical key + name) across sources; duplicate_timer for duplicate (stateId + canonical key + timestampMs); no overwrite or drop",
+    "watermark": "all sources must agree; each target unit inherits the common watermark",
+    "operatorLists": "any non-empty operator list rejected with unscalable_operator_state (interval/lookup join buffers not migrated)",
+    "timers": "canonical order (timestampMs, original seq, canonical source rank, stateId, canonical key); densely renumbered 0..N-1 across all target units; every target store nextTimerSeq = N; renumbering also applies to no-op rescale",
+    "targetValidation": "explicit entry/timer limits, then StateStore::restore_scoped validates scope, keys, values, timer sequence and watermark",
+    "determinism": "same input (including reversed scoped source order) yields byte-identical target snapshots/digests; source stores are read-only"
+  },
+  "errorCodes": [
+    "unsupported_sharding_algorithm",
+    "unsupported_sharding_version",
+    "invalid_sharding",
+    "missing_source_states",
+    "source_scope_mismatch",
+    "duplicate_source_unit",
+    "missing_source_unit",
+    "watermark_mismatch",
+    "unscalable_operator_state",
+    "duplicate_state",
+    "duplicate_timer",
+    "state_limit_exceeded",
+    "unsupported_state_encoding",
+    "invalid_snapshot"
+  ],
+  "tests": [
+    "plan::rescale::tests::keyed_state_is_repartitioned_without_loss_or_misplacement",
+    "plan::rescale::tests::unscoped_source_scales_to_target_units_and_legacy_shards_merge",
+    "plan::rescale::tests::timers_follow_target_owners_and_keep_their_firing_order",
+    "plan::rescale::tests::tumbling_window_state_and_timers_emit_identical_outputs_after_rescale",
+    "plan::rescale::tests::reference_runner_window_outputs_match_after_scoped_rescale",
+    "plan::rescale::tests::non_empty_operator_lists_are_rejected_as_unscalable",
+    "plan::rescale::tests::inconsistent_source_watermarks_are_rejected",
+    "plan::rescale::tests::duplicate_keyed_entries_and_timers_across_sources_are_rejected",
+    "plan::rescale::tests::invalid_target_sharding_is_rejected_before_sources_are_read",
+    "plan::rescale::tests::source_scope_inconsistencies_are_rejected",
+    "plan::rescale::tests::invalid_source_snapshots_are_rejected_instead_of_repaired"
+  ],
+  "checks": [
+    {
+      "command": "rustfmt --edition 2024 --check crates/flowra/src/plan/rescale.rs crates/flowra/src/plan/mod.rs",
+      "result": "pass",
+      "exitCode": 0,
+      "evidence": "rustfmt-check.txt",
+      "note": "Only this task's files were checked; cargo fmt --all was not run to avoid touching concurrent changes."
+    },
+    {
+      "command": "cargo test --locked -p flowra --lib plan::rescale",
+      "result": "pass",
+      "passed": 11,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 183,
+      "seconds": 0.03,
+      "evidence": "cargo-test-plan-rescale.txt",
+      "note": "First local run passed 10/11; the failure was a test-helper assertion that probed a wrong unit in the target.units=1 downscale case. The helper was fixed and this evidence is the final passing run."
+    },
+    {
+      "command": "cargo test --locked -p flowra --lib plan::",
+      "result": "pass",
+      "passed": 65,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 129,
+      "seconds": 0.32,
+      "evidence": "cargo-test-plan.txt",
+      "note": "Includes concurrent f19 joins and state/stream/checkpoint tests in the same module tree."
+    },
+    {
+      "command": "cargo test --locked -p flowra --lib",
+      "result": "pass",
+      "passed": 194,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 3.18,
+      "evidence": "cargo-test-flowra-lib.txt"
+    },
+    {
+      "command": "cargo clippy --locked -p flowra --lib -- -D warnings",
+      "result": "pass",
+      "evidence": "cargo-clippy-flowra-lib.txt"
+    }
+  ],
+  "notRun": [
+    "cargo test --locked --workspace (flowra --lib was run: 194 passed)",
+    "cargo fmt --all -- --check",
+    "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "P10/P07 runtime drain, takeover, and scheduling-slot-release tests (existing evidence is referenced in docs/f21.md; not re-run in this subtask)"
+  ],
+  "limitations": [
+    "Non-keyed operator lists (interval-join left/right buffers, lookup-join entries) are not migrated; non-empty operator lists are rejected with unscalable_operator_state.",
+    "Requires sources to be quiesced at one checkpoint boundary with identical watermarks; in-flight records, barriers, pending outputs/decisions, input offsets and connector state are not handled.",
+    "No Coordinator/Worker/management API/Studio/CLI integration and no shared-storage or F20 checkpoints.migrate integration; not an online rescale.",
+    "ReferenceRunner is bounded (4096 records) and test data is small; no performance, large-scale or long-running evidence; near-limit target merge overflow is guarded in code but not stress-tested.",
+    "Timer seq is densely renumbered and nextTimerSeq becomes N; no-op rescale may change seq/nextTimerSeq while preserving set and firing order; post-migration cross-unit registration sequence coordination is left to a future runtime.",
+    "Multiple unscoped sources are only a legacy fallback treated as shards with unknown old layout, canonically ordered by snapshot digest; real multi-unit layouts should pass complete scoped stores.",
+    "Only flowra-state@1 is supported; no cross-version state encoding migration.",
+    "Not production-ready; F21 remains pending review/acceptance; F24 72-hour soak not executed."
+  ],
+  "runtimeResourceReleaseEvidenceReferenced": {
+    "p10Doc": "docs/p10.md",
+    "p10Continuous": "docs/evidence/p10/continuous.json (retirement: stop/delete/takeover; idle handle/receipt bounds; caughtUpSeconds 3.127)",
+    "p10Recheck": "docs/evidence/p10/recheck.json (stop/delete/takeover; 12,000 rows differences 0)",
+    "f14F20Summary": "docs/f14-f20.md (stop/delete/takeover reclamation passed; idle shard counts consistent)",
+    "slotReleaseTests": [
+      "crates/flowra/tests/control/plugin.rs::native_rust_source_and_sink_run_without_python_and_release_slots_after_crash",
+      "crates/flowra/tests/control/resources.rs::one_last_slot_is_granted_to_one_pending_job_at_a_time"
+    ],
+    "note": "Existing runtime evidence only; not re-run in this subtask."
+  }
+}

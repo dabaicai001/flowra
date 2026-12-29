@@ -1,0 +1,14 @@
+{
+  "taskId": "orders-summary",
+  "nodes": [
+    {"id": "orders", "operator": {"id": "flowra.change-input", "version": 1}, "config": {"mode": "retract", "key": ["order_id"]}},
+    {"id": "totals", "operator": {"id": "flowra.keyed-sum", "version": 1}, "config": {"groupBy": ["region"], "value": "amount"}},
+    {"id": "encoded", "operator": {"id": "flowra.changelog-encode", "version": 1}},
+    {"id": "out", "operator": {"id": "flowra.append-sink", "version": 1}}
+  ],
+  "edges": [
+    {"from": "orders", "to": "totals"},
+    {"from": "totals", "to": "encoded"},
+    {"from": "encoded", "to": "out"}
+  ]
+}

@@ -6,6 +6,7 @@ license-file.workspace = true
 publish = false
 
 [dependencies]
+flowra = { path = "../flowra" }
 flowra-native-sdk = { path = "../flowra-native-sdk" }
 flowra-security = { path = "../flowra-security" }
 rskafka = {version="0.6",default-features=false,features=["transport-tls"]}
