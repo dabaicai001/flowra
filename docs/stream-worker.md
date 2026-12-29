@@ -4,7 +4,7 @@
 
 ## 安装与权限
 
-1. 在目标平台执行 `cargo build --locked --release -p flowra-stream-io --bin flowra-stream-worker` 和 `node scripts/package-stream-worker.mjs`。将 `target/packages/stream-worker` 交给管理员走 [原生插件安装、授权与重载](plugins.md) 流程。核对平台、版本和二进制摘要，授权 `rust-source-v1`。构建脚本与测试夹具不进入 Worker 运行环境。
+1. 在目标平台执行 `cargo build --locked --release -p flowra-stream-io --bins`（含 `flowra-stream-worker`、F16 适配器与维护程序 `flowra-stream-settle`）和 `node scripts/package-stream-worker.mjs`。将 `target/packages/stream-worker` 交给管理员走 [原生插件安装、授权与重载](plugins.md) 流程。核对平台、版本和二进制摘要，授权 `rust-source-v1`。`flowra-stream-settle` 不打包为调度插件，按[交付、自动确认与回收维护面](#交付自动确认与回收维护面)单独安装并以显式运维入口运行。构建脚本与测试夹具不进入 Worker 运行环境。
 2. 在共享 PostgreSQL 暂存库按[容量手册](stream-capacity.md)安装或升级批次表，再由维护者执行一次 [stream-runs.sql](../ops/stream-runs.sql)。运行角色只需要模式 USAGE、对 `batches` 和 `stream_outputs` 的 SELECT、INSERT 及对 `stream_runs` 的 SELECT、INSERT、UPDATE。按信任边界隔离库和角色。不要授予运行角色清理函数或 DDL 权限。
 3. PostgreSQL 源需有 [CDC 触发器](../ops/postgres-cdc.sql)，读取角色仅需模式 USAGE 和 `status`、`changes` 的 SELECT。启动前检查 valid、generation 和 floor_seq。Kafka 沿用 [F16](f16.md) 的 mTLS 单分区配置。所有参与 Worker 使用同一逻辑源和同一共享暂存库。
 4. 配置 `FLOWRA_NATIVE_PROFILES`、`FLOWRA_VAULT`、`FLOWRA_VAULT_KEY_FILE`。以下为已有 F16 配置中 `streams.orders` 的示例。只向维表角色授予所列数据的只读权限，建议用具有唯一键索引的专用表。CA、地址及密钥引用按站点替换。
@@ -67,9 +67,89 @@
 | rollback | 布局切换后、下一页开始前，可回到上一布局并换代。已有新提交时拒绝旧状态覆盖。 |
 | status | 关注 next、prepared、pendingRows、pendingUnits、outputRows、paused。stream_conflict 或提交结果未知时重查，禁止推测成功或手调位点。 |
 
-按 `stream_outputs.first_seq` 顺序从 `batches` 取句柄交给输出端。外键保护未确认批次。仅授权维护者在核对外部提交和全部引用释放后，携带 stream、first_seq、handle、digest、staging_id 调用 `flowra_io.confirm_output`。过期确认拒绝或无效。Doris 仍沿用 F16 至少一次语义。告警关注 outstanding 增长、配额耗尽、待提交分片长期不变和源 remaining_changes。清理遵守[容量手册](stream-capacity.md)，不从单个任务推断全局安全回收点。
+按 `stream_outputs.first_seq` 顺序从 `batches` 取句柄交给输出端。外键保护未确认批次。Worker 只写共享 PostgreSQL 暂存，不持有 Doris 凭据，也不执行 `confirm_output`/`release_batch`。Doris 交付由独立 `rust-sink-v1` 进程 `flowra-doris-sink` 按单批句柄完成，沿用 F16 至少一次语义；自动确认与回收由独立维护进程 `flowra-stream-settle` 按严格规则执行（见下节），授权维护者仍可在人工核对后调用 `flowra_io.confirm_output`。过期确认拒绝或无效。告警关注 outstanding 增长、配额耗尽、待提交分片长期不变和源 remaining_changes。清理遵守[容量手册](stream-capacity.md)，不从单个任务推断全局安全回收点。
 
 升级前排空并备份共享运行行、批次、输出索引、源代次、授权配置和旧产物。回退时停写新作业，保留未确认输出并恢复匹配的二进制与配置。不得回退单张表。流名、SQL 计划、源、维表策略和绑定标识固定，变更需新流及对账。CDC rebase 后返回 source_generation_changed，重新核对快照再启新流。通用保存点版本迁移仍使用 [F20](f20.md)，不可套用到这里的运行行。
+
+## 交付、自动确认与回收维护面
+
+### 权限与角色
+
+`flowra-stream-worker` 只写共享 PostgreSQL 暂存，不持有 Doris 凭据，也不执行 `confirm_output`/`release_batch`。Doris 交付与确认/回收拆为两个独立权限面，与源进程隔离：
+
+| 进程 | 权限面 | 数据库角色与最小权限 | 持有的凭据 |
+| --- | --- | --- | --- |
+| `flowra-stream-worker` | `rust-source-v1` | `processor`：模式 `USAGE`；`batches`、`stream_outputs` SELECT、INSERT；`stream_runs` SELECT、INSERT、UPDATE。无 DELETE/DDL，无 `confirm_output`/`release_batch` EXECUTE | 源与暂存 |
+| `flowra-doris-sink` | `rust-sink-v1` | `sink`：模式 `USAGE`；`batches` 仅 SELECT | 暂存只读 + Doris |
+| `flowra-stream-settle` | 维护程序（不注册为调度插件） | `settler`：模式 `USAGE`；`batches`、`stream_outputs` SELECT；`confirm_output` EXECUTE。无 DML，无 `release_batch` EXECUTE | 暂存确认 + 启动 sink 所需路径 |
+
+在 schema owner 执行 `ops/stream-batches.sql` 与 `ops/stream-runs.sql` 后按站点角色名授权；密码由外部密钥/vault 管理，不写入 SQL、配置或日志：
+
+```sql
+CREATE ROLE processor LOGIN PASSWORD '<secret>';
+CREATE ROLE sink LOGIN PASSWORD '<secret>';
+CREATE ROLE settler LOGIN PASSWORD '<secret>';
+GRANT CONNECT ON DATABASE <db> TO processor, sink, settler;
+GRANT USAGE ON SCHEMA flowra_io TO processor, sink, settler;
+GRANT SELECT, INSERT ON flowra_io.batches, flowra_io.stream_outputs TO processor;
+GRANT SELECT, INSERT, UPDATE ON flowra_io.stream_runs TO processor;
+GRANT SELECT ON flowra_io.batches TO sink;
+GRANT SELECT ON flowra_io.batches, flowra_io.stream_outputs TO settler;
+GRANT EXECUTE ON FUNCTION flowra_io.confirm_output(text,bigint,text,text,bigint) TO settler;
+```
+
+`flowra_io.release_batch` 继续对 `PUBLIC` 与上述三个角色均不可执行；只有 `confirm_output`（`SECURITY DEFINER`）内部可释放批次。`SET ROLE processor` 或 `SET ROLE sink` 调用 `confirm_output`/`release_batch` 在运行时被拒绝；`settler` 不能写入或删除暂存行。
+
+`flowra-stream-settle` 的配置只含暂存角色与 sink 子进程路径；sink 子进程以空环境启动，仅注入 sink 专属的三个路径变量，不继承 settler 的 profile/vault，也不读取源凭据。示例（配置权限 0600；地址与密钥引用按站点替换）：
+
+```json
+{
+  "stream": "orders_stream",
+  "batches": {"host":"stage.internal","port":5432,"database":"stage","ca":"/etc/flowra/ca.pem","user_secret":"settle_user","password_secret":"settle_pass"},
+  "sink": {
+    "binary": "/opt/flowra/flowra-doris-sink",
+    "profile": "doris_sink",
+    "schema_policy": "block",
+    "env": {
+      "FLOWRA_NATIVE_PROFILES": "/etc/flowra/sink-profiles.json",
+      "FLOWRA_VAULT": "/etc/flowra/sink.vault",
+      "FLOWRA_VAULT_KEY_FILE": "/etc/flowra/sink.key"
+    }
+  },
+  "poll_ms": 500,
+  "sink_timeout_ms": 45000
+}
+```
+
+显式运维入口，不嵌入 stream-worker：
+
+```sh
+FLOWRA_VAULT=/etc/flowra/settle.vault FLOWRA_VAULT_KEY_FILE=/etc/flowra/settle.key \
+  /opt/flowra/flowra-stream-settle --config /etc/flowra/settle.json
+# --once：处理到无 outstanding 或阻塞；--max N：本次最多确认 N 个批次；不带参数为常驻轮询
+```
+
+### 确认规则（fail-closed）
+
+每轮只处理 `stream_outputs` 的当前队首（`first_seq = min(first_seq)`）：
+
+1. 联表读取 `first_seq`、`next_seq`、`handle`、`digest`、`staging_id`、`body`；校验 `handle` 为 32 位小写十六进制且等于 `digest` 前 32 位，`staging_id >= 1`，`sha256("flowra.stream.batch@1\0" + stream + "\0" + body) == digest`；`body` 为 1–500 行，每行 `seq` 从 `first_seq` 连续、`event` 为对象，且 `next_seq == first_seq + 行数`。任一项不符输出 `blocked`，不调用 sink、不确认。
+2. 向常驻 `flowra-doris-sink` 子进程依次发 `inspect` 与 `apply`（同一进程复用会话）；核对返回 handle、行数、`output.level=at_least_once`；`apply` 还必须 `applied=true` 且 `alreadyApplied=false`。sink 自身仅在 Doris 返回 `Label` 匹配、`Status=Success` 且 `NumberTotalRows=NumberLoadedRows=rows`、`NumberFilteredRows=NumberUnselectedRows=0` 时返回成功（F16 `verify_load` 语义未改）。
+3. 仅以上全部通过后调用 `flowra_io.confirm_output(stream, first_seq, handle, digest, staging_id)` 且必须返回 `true`；函数内部再次要求 `first_seq` 为当前最小值，并由 `release_batch` 绑定 digest 与 staging_id 原子删除 outbox 行与批次。
+4. 任何其它结果（`Label Already Exists` → sink `commit_unknown`、`partial_load`、`commit_unknown`、超时、sink 退出/协议错误、本地校验失败、`confirm_output` 返回 false）输出 `blocked` JSON 并以退出码 2 结束，停在该队首；不删除、不跳过、不推进。问题修复前重复运行保持同样阻断。`--once` 下无阻塞且无待处理时输出 `idle` 并退出 0。
+
+stdout 为逐行 JSON：`confirmed`（含 `first_seq`、`next_seq`、`handle`、`rows`、`staging_id`）、`stopped`（`reason=max_batches`）、`blocked`（`code` 与队首信息）、`idle`；配置、vault、连接或子进程启动错误写 stderr 并退出 1。当前没有内建指标/告警接入，也没有 settler 单例、租约或崩溃后自动重启（[A10、B1](streaming-candidate.md)）。
+
+### 人工对账与恢复
+
+`Label Already Exists` 表示同 label 的批次可能已写入 Doris，但自动确认不会据此推进。维护者先核对 Doris 中该 label 的实际行、批次内容与目标表，再二选一：确认目标已完整写入后，作为授权维护者执行 `flowra_io.confirm_output(stream, first_seq, handle, digest, staging_id)`（联表 SQL 见 [R29 用例](../scripts/test_stream_worker.py)）；若未写入或内容不符，修复目标后让 settler 重新投递。禁止直接删除 `stream_outputs` 或 `batches` 行绕过确认。`apply` 与 `confirm_output` 不在同一事务：两步之间强杀会留下“Doris 已写入、outbox 未确认”，重启 settler 得到 `Label Already Exists` 并保持 outstanding，必须人工对账；这是 fail-closed 设计，不是静默确认。
+
+### 边界
+
+- 本切片不改变 F16 适配器语义：Kafka 单分区、显式 offset、无 consumer-group；Doris 经 TLS 终结代理访问真实 BE，`inspect` 不向 Doris 查询。`flowra-stream-settle` 只接受 `schema_policy=block` 与 `at_least_once`，不改变 sink 的重放/确认语义。
+- 阻断后的“停写”指 settler 停止后续批次的投递与确认；它不会自动暂停或取消 stream-worker，源侧写入继续受既有 outbox 配额与 drain/cancel 等控制动作约束。需要停止源输入时由运维执行既有流控制。
+- 同机同用户不是密码学隔离：settler 必须能启动 sink 子进程并知道其 profile/vault 路径。生产部署应让 stream-worker、sink、settler 使用独立 OS 用户/系统单元，并限制 sink 的 profile/vault 仅 sink 用户可读；本测试只验证进程环境、配置/凭据分离与数据库角色隔离。
+- 未验证：Coordinator 调度、签名 native policy、cgroup v2 与非回环生产拓扑（[A3](streaming-candidate.md)）；Doris 多 BE/多副本、提交超时与连接中断后的自动恢复；settler 的 HA/单例/租约、指标告警与审计（A10/B1）；10 分钟持续与 F24 72 小时长稳；吞吐/延迟基线。不得据此宣称生产就绪。
 
 ## PostgreSQL 逐键对账与受控修复
 
@@ -86,7 +166,8 @@ SELECT flowra_cdc.reconcile('audit.orders_copy', 1, 120);
 
 - [真实 PostgreSQL 用例](../scripts/test_stream_worker.py)使用 Ubuntu 24.04 WSL2、Docker PostgreSQL 16、TLS、临时 vault、委派 cgroup v2、1 Coordinator 和 2 Worker。开发拓扑两片分别由 Studio HTTP 与 CLI 提交。验证缓存、权限、超时、杀插件进程、配额回滚、跨页恢复、切换待命、旧代拒绝、镜像修复和旧确认拒绝。运行命令见 [CI](../.github/workflows/rust.yml) 的 studio 作业。
 - [背压用例](../scripts/test_stream_transfer.py)使用 1 Coordinator、3 Worker、共享 PostgreSQL 和 RustFS，两个数据身份通过 mTLS 直传。在 65536 字节窗口延迟 ACK，Chromium 核对 A 有背压、B 为零，确认后另一笔发送完成。初测空共享目录误报 catalog_corrupt，已修复并保留空目录断言。有插件的 Worker 协商 v9，未注册插件时无直传样本。普通浏览器用例覆盖等待调度、取消和移动布局。
-- 开发控制面和共享存储夹具不能证明生产多主机、性能或跨区容灾。尚未验证新运行器在真实 Kafka 与 Doris 全链路下的故障恢复、续跑期间主库故障、任意状态格式升级、独立生产拓扑下的迁移和 F24 的 72 小时综合长稳。无新性能基线，不作吞吐或外部精确一次承诺。
+- [全链真实服务用例](../scripts/test_stream_e2e.py)（2026-12-29）在 Ubuntu 26.04 WSL2、Docker 29.1.3、PostgreSQL 16-alpine、Kafka 3.9.1 mTLS、Doris 4.1.5 all-in-one（BE 前 TLS 终结）上，以独立的 `flowra-stream-worker`、`flowra-doris-sink`、`flowra-stream-settle` 进程验证 Kafka 输入→常驻 `continuous-v1`（`page_rows=2`、单分片）→共享批次→Doris 交付→自动确认/回收。**23 项检查通过，110.9 秒**；证据 [summary.json](evidence/stream-e2e/summary.json)、[run.txt](evidence/stream-e2e/run.txt)、[environment.txt](evidence/stream-e2e/environment.txt)、[regression.txt](evidence/stream-e2e/regression.txt)（含构建、Rust 单测、严格 Clippy、F16 54 项与 PostgreSQL 流 41 项同版回归）。复现：`CARGO_TARGET_DIR=/root/flowra-f20-target cargo build --locked --release -p flowra-stream-io --bins`；把 `flowra`、`flowra-stream-worker`、`flowra-stream-settle`、`flowra-doris-sink` 放入同一目录后执行 `FLOWRA_F16_BIN_DIR=<目录> FLOWRA_E2E_SUMMARY=<摘要路径> python3 scripts/test_stream_e2e.py`。覆盖：角色权限与运行时越权拒绝、Kafka mTLS 无证书拒绝、6 条输入形成 3 个两行批次、`--max` 有界自动确认、`Label Already Exists` 阻断（重复运行仍阻断且 outbox 与 Doris 行数不变）、人工核对后用 `confirm_output` 恢复、强杀 stream-worker 后共享检查点续跑（无缺重）、`partial_load` 阻断且严格表为空。该用例由测试宿主直接驱动 native-v1 进程并按轮续期，未走 Coordinator/Worker 生产拓扑（[流式新候选 A3](streaming-candidate.md)）；所有数据为一次性合成数据，不构成生产就绪。
+- 开发控制面和共享存储夹具不能证明生产多主机、性能或跨区容灾。2026-12-29 已用真实 Kafka mTLS、Doris 4.1.5 与独立 sink/settler 进程验证单分片直接 native-v1 驱动下的正常交付、重复 label、partial_load 与 stream-worker 强杀重启恢复（见上）；仍未验证 Coordinator 调度/签名策略/cgroup 下的 Kafka+Doris 生产拓扑（A3）、Doris 多 BE 与提交超时后的自动恢复、settler 单例/租约与异常告警（A10/B1）、续跑期间主库故障、任意状态格式升级、独立生产拓扑下的迁移和 F24 的 72 小时综合长稳。无新性能基线，不作吞吐或外部精确一次承诺。
 
 Windows 上 Rust 格式、严格 Clippy、工作区构建通过。串行工作区测试 367 通过，0 失败，50 个标记忽略的用例未计入通过数。Linux TLS 与调度脚本 41 项通过（19.82 秒）。Studio 语法检查和 Chromium 21 张界面截图流程通过，慢读另测 1 张。首次浏览器用例预期运行后拒绝，实测无授权的制品未被注册，作业等待调度，已按实际状态复核原因和取消。新增 AI 任务映射时范围清单未同步、区间连接夹具使用非对称边界的两次失败均已修正，保留原严格校验。远端结果按提交另查。
 

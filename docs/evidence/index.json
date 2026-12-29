@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 301,
+  "fileCount": 311,
   "groups": [
     {
       "id": "f14",
@@ -935,6 +935,74 @@
           "format": "txt",
           "bytes": 448,
           "gitBlob": "00cd6f5e468501c8e578d297a6e7c53eb1adab83"
+        }
+      ]
+    },
+    {
+      "id": "stream-e2e",
+      "title": "流式全链：Kafka→worker→Doris→settle",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-worker.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-e2e/build.txt",
+          "format": "txt",
+          "bytes": 4624,
+          "gitBlob": "0ab0632db3e10b28c7041a5fb152a545f05da5f5"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/clippy.txt",
+          "format": "txt",
+          "bytes": 4581,
+          "gitBlob": "479bdb2efbc4459729364561de64c4ceab74cce8"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/environment.txt",
+          "format": "txt",
+          "bytes": 1523,
+          "gitBlob": "7d2b0aa593ef7d20dadd419b428161542c2f0f22"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/f16-rerun.txt",
+          "format": "txt",
+          "bytes": 2743,
+          "gitBlob": "b07d4ab36dc8b746e490de5ff4b9f643567d3a1b"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/f16-summary.json",
+          "format": "json",
+          "bytes": 2529,
+          "gitBlob": "0f14cd38202b1046dcaca8f0d97924dd340c3bfc"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/regression.txt",
+          "format": "txt",
+          "bytes": 4435,
+          "gitBlob": "87706d3ce392741f4188097961cd85512af98e26"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/run.txt",
+          "format": "txt",
+          "bytes": 1995,
+          "gitBlob": "1e1b6af1e97782f25aef18baf4d53e706840a9a8"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/rust-test.txt",
+          "format": "txt",
+          "bytes": 7004,
+          "gitBlob": "eb18df2db72e497e5cf58e494c91c919c7041d47"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/stream-worker-rerun.txt",
+          "format": "txt",
+          "bytes": 1731,
+          "gitBlob": "faa9ea8a976cbe8cca1f7a855495ffe23438dd27"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/summary.json",
+          "format": "json",
+          "bytes": 2023,
+          "gitBlob": "5d5d504760509364615768f6b63b8c19ffe88b59"
         }
       ]
     },

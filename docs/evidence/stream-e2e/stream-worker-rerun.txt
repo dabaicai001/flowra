@@ -1,0 +1,42 @@
+[11:33:12] ok  one DB hit, cache reuse, authoritative miss
+[11:33:13] ok  restore, expire, refresh
+[11:33:14] ok  delete invalidates lookup
+[11:33:14] ok  stream_plan_mismatch
+[11:33:14] ok  scale out with cached JOIN state
+[11:33:14] ok  stale_generation
+[11:33:15] ok  one shard prepared; no partial visibility
+[11:33:15] ok  drain waits for full page
+[11:33:15] ok  remaining shard commits once, automatic scale in
+[11:33:15] ok  rollback before first new page
+[11:33:16] ok  concurrent shards and ordered output
+[11:33:16] ok  rollback_unavailable
+[11:33:16] ok  scale back to one
+[11:33:16] ok  renewal_host_required
+[11:33:16] ok  invalid_session_mode
+[11:33:17] ok  lookup_failed
+[11:33:17] ok  lookup failure keeps committed offset
+[11:33:19] ok  lookup_timeout
+[11:33:19] ok  timeout is not a miss
+[11:33:20] ok  retry missing row
+[11:33:20] ok  drain
+[11:33:20] ok  paused runner holds watermark
+[11:33:20] ok  resume
+[11:33:20] ok  staging_quota_exceeded
+[11:33:21] ok  outbox quota rollback
+[11:33:21] ok  resume from exact offset
+[11:33:21] ok  ordered confirmation
+[11:33:22] ok  stream_unit_busy
+[11:33:22] ok  drain running session
+[11:33:22] ok  standby_timeout
+[11:33:23] ok  standby is read-only before cutover
+[11:33:23] ok  cut over to waiting unit
+[11:33:26] ok  new assignment takes over without restart
+[11:33:27] ok  pending first shard
+[11:33:27] ok  abort drops uncommitted parts
+[11:33:27] ok  resume replays frozen page
+[11:33:27] ok  source_generation_changed
+[11:33:27] ok  rebase cannot silently replay
+[11:33:28] ok  detect missing, changed, extra
+[11:33:29] ok  confirmed mirror repair after stale approval refusal
+[11:33:30] ok  byte-identical mirror
+{"ok": true, "checks": 41, "seconds": 25.35}
