@@ -1,0 +1,29 @@
+[11:27:10] work dir /tmp/flowra-stream-e2e-bekz899f
+[11:27:14] PostgreSQL ready
+[11:27:16] ok  only settler may execute confirm_output; nobody may call release_batch
+[11:27:16] ok  source role cannot delete or confirm; sink and settler stay read-only on the outbox
+[11:27:16] ok  source role is denied confirm_output at runtime
+[11:27:16] ok  source role is denied release_batch at runtime
+[11:27:23] Kafka ready
+[11:27:36] ok  kafka mTLS rejects a client without a certificate
+[11:28:05] Doris ready; TLS terminator on 172.23.0.1:35749 -> BE 8040
+[11:28:06] ok  worker profile/env holds no Doris endpoint or sink vault path
+[11:28:13] ok  stream-worker continuous-v1 commits six Kafka records as three two-row batches
+[11:28:14] ok  Doris is untouched before delivery
+[11:28:16] ok  bounded settlement applies and auto-confirms only the two verified head batches
+[11:28:18] ok  Doris holds the four expected output rows after two confirmations
+[11:28:22] ok  out-of-band sink apply lands rows without touching the outbox
+[11:28:25] ok  duplicate label attempt 1 is blocked without confirming
+[11:28:27] ok  duplicate label attempt 2 is blocked without confirming
+[11:28:29] ok  maintainer manually confirms the reconciled head batch
+[11:28:32] ok  hard-killed stream worker releases its shard claim at checkpoint 6
+[11:28:41] ok  no output is staged while the worker is down
+[11:28:44] ok  restarted worker resumes from the shared checkpoint without gaps or duplicates
+[11:28:46] ok  settlement resumes with the next verified batch after recovery
+[11:28:49] ok  settlement drains the last recovered batch and retires every row
+[11:28:50] ok  Doris holds all ten expected output rows in order exactly once
+[11:28:51] ok  an empty outbox is idle and confirms nothing
+[11:28:59] ok  Doris-filtered rows (partial load) are blocked and never auto-confirmed
+[11:29:01] ok  partial-load refusal is repeatable and keeps the batch outstanding
+{"ok": true, "checks": 23, "durationSeconds": 110.9}
+exit=0

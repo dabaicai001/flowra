@@ -5,6 +5,8 @@ const viewEl = document.getElementById("view");
 const sessionEl = document.getElementById("session");
 const bannerEl = document.getElementById("banner");
 const toastEl = document.getElementById("toast");
+// The frontend SQL plan entry is deferred for this candidate; keep the implementation for later.
+const SQL_ENTRY_ENABLED = false;
 
 const state = {
   boot: null,
@@ -703,7 +705,8 @@ function renderBuilder() {
           h("a", { href: routeHash("builder", { draftId: draft.id }) }, icon("article"),
             h("div", {}, h("h3", { text: draft.name }), h("span", { class: "small muted", text: formatTime(draft.updatedAtMs) }))))));
     }
-    if (canWrite()) start.append(renderSqlEditor());
+    // The SQL plan entry is deferred for this candidate; keep the code for a later release.
+    if (canWrite() && SQL_ENTRY_ENABLED) start.append(renderSqlEditor());
     start.append(catalog);
     viewEl.append(start);
   } else {
@@ -2024,9 +2027,15 @@ async function cancelPreview(nodeId) {
 
 function renderNodeStripRefresh() {
   const existing = document.querySelector("[data-testid='node-strip']");
-  if (!existing || !state.draft) return;
+  const graph = existing?.closest(".graph");
+  if (!existing || !graph || !state.draft) return;
+  const view = graph.querySelector(".graph-scroll");
+  const left = view?.scrollLeft ?? 0, top = view?.scrollTop ?? 0;
   const replacement = renderNodeStrip();
-  existing.replaceWith(replacement);
+  if (!replacement) { graph.remove(); return; }
+  graph.replaceWith(replacement);
+  const next = replacement.querySelector(".graph-scroll");
+  if (next) { next.scrollLeft = left; next.scrollTop = top; }
 }
 
 async function removeNode(nodeId) {

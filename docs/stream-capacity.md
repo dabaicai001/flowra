@@ -2,7 +2,7 @@
 
 [流作业输出](stream-worker.md)的 stream_outputs 外键保护未确认批次。由受权维护者按最早序号逐个确认，确认成功前禁止回收。源位点还需综合全部消费者和恢复点。
 
-2026-12-28，基线 `e296280`。范围为 [F16 共享暂存](f16.md) 与 [F18 单表触发器 CDC](f18.md)。两套脚本可以安装在不同的 PostgreSQL 库。此处记录数据库级修复，未接入常驻任务的自动确认与回收。
+2026-12-28，基线 `e296280`。范围为 [F16 共享暂存](f16.md) 与 [F18 单表触发器 CDC](f18.md)。两套脚本可以安装在不同的 PostgreSQL 库。此处记录数据库级修复与容量保护；单批 `confirm_output` 的自动确认/批次释放已由独立维护程序 `flowra-stream-settle` 提供（2026-12-29，见 [stream-worker.md](stream-worker.md#交付自动确认与回收维护面)），但预留/`release_batch` 仍是人工维护操作，容量回收未自动化。
 
 ## 升级和回退
 
@@ -30,6 +30,8 @@ SELECT 1024-coalesce(sum(charged),0) AS shared_free FROM flowra_io.capacity;
 
 仅在停止相关写入并核对**所有引用已释放**后，维护者才可用确认清单中的 `stream, handle, digest, staging_id` 参数调用 `flowra_io.release_batch(text,text,text,bigint)`。返回 false 时重新核对，不得按时间、前缀或缺失确认推定可删。重新暂存同一内容会生成新身份。回收后重试原位点，核对摘要和目标效果。不能对 `commit_unknown` 批次执行回收。
 
+2026-12-29：`flowra-stream-settle` 可在 Doris 返回验证后的 `Status=Success` 且四项计数全部核对后自动调用 `flowra_io.confirm_output`（仅独立维护角色 `settler` 有 EXECUTE；`processor`/`sink` 无），由该函数原子释放队首 outbox 行与对应暂存批次；它不改变预留、容量上限与 `release_batch` 的人工属性。`Label Already Exists`、`partial_load`、`commit_unknown` 一律保持 outstanding；`Label Already Exists` 需维护者核对 Doris 实际行后手工调用 `confirm_output`。命令、角色授权、边界与真实服务证据见 [stream-worker.md](stream-worker.md#交付自动确认与回收维护面) 与 [stream-e2e 摘要](evidence/stream-e2e/summary.json)；不要把它理解为容量预留或 `release_batch` 的自动回收。
+
 ## R28 触发器 CDC
 
 初始快照及每次 `rebase` 仍最多 100,000 行。另计最多 100,000 条未释放增量，维护者可按容量在 `feed.max_changes` 设置 1–100,000。事件仍限 8 KiB。上一代历史未归档释放时阻止再次重建，升级前遗留的历史不自动删除。
@@ -41,7 +43,7 @@ FROM flowra_cdc.status;
 
 按写入速率监控剩余条数、磁盘和锁等待。**增量真正耗尽时源表写入仍会回滚**，避免未记录的变更成功提交。无法接受同步背压的业务不得启用此触发器。应提前归档并校验备份，停止相关消费者变更后，由维护者根据所有持久确认与恢复点中最小的下一读取序号，调用 `flowra_cdc.release_prefix(generation, floor_seq, next_exclusive)`。该事务只移除严格小于新边界的记录（含已归档旧代），返回实际行数。代次或当前下界过期、未来位点均拒绝。同一下界可仅释放归档旧代。重读状态和保留区间，重试回滚的源事务。过旧读者收到 `offset_gap` 时停写核对，禁止跳到最新位点。
 
-以上两个维护函数默认撤销 PUBLIC 执行权，不能授予插件。函数只验证身份或位点边界，数据库无法自行判断外部任务是否仍有引用。维护者须留存审批、备份、确认清单、数据库审计日志及提交结果。证据不足时保留数据，停止接收新批次。
+以上两个维护函数默认撤销 PUBLIC 执行权，不能授予插件；`confirm_output` 只可额外授予独立维护角色 `settler`（见 [stream-worker.md](stream-worker.md#交付自动确认与回收维护面)），`release_batch` 仍仅由函数 owner 内部执行。函数只验证身份或位点边界，数据库无法自行判断外部任务是否仍有引用。维护者须留存审批、备份、确认清单、数据库审计日志及提交结果。证据不足时保留数据，停止接收新批次。
 
 ## 隔离回归
 

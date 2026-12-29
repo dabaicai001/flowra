@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 294,
+  "fileCount": 402,
   "groups": [
     {
       "id": "f14",
@@ -897,6 +897,700 @@
           "format": "txt",
           "bytes": 1401,
           "gitBlob": "9e1166c309dcf0e2ae3c9c468ac45dfa8f4dab50"
+        }
+      ]
+    },
+    {
+      "id": "f17-fresh",
+      "title": "画布、SQL 与订单预览复验",
+      "section": "候选复核和后续开发",
+      "record": "docs/f17.md",
+      "files": [
+        {
+          "path": "docs/evidence/f17-fresh/17-sql-deferred.png",
+          "format": "png",
+          "bytes": 83406,
+          "gitBlob": "2c0f60eec33946471086a2c6d1a6d3c3ebed6967"
+        },
+        {
+          "path": "docs/evidence/f17-fresh/18-stream.png",
+          "format": "png",
+          "bytes": 150811,
+          "gitBlob": "c771a34d64c38b1aa6b47adf7d122f6994b7c6c1"
+        },
+        {
+          "path": "docs/evidence/f17-fresh/19-graph-mobile.png",
+          "format": "png",
+          "bytes": 97292,
+          "gitBlob": "e0d35cc988b36693e8b8b50546877949248373b2"
+        },
+        {
+          "path": "docs/evidence/f17-fresh/result.json",
+          "format": "json",
+          "bytes": 243,
+          "gitBlob": "37dbef2cd5069b730defa782c25080221e5e6968"
+        },
+        {
+          "path": "docs/evidence/f17-fresh/run.txt",
+          "format": "txt",
+          "bytes": 448,
+          "gitBlob": "00cd6f5e468501c8e578d297a6e7c53eb1adab83"
+        }
+      ]
+    },
+    {
+      "id": "stream-e2e",
+      "title": "流式全链：Kafka→worker→Doris→settle",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-worker.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-e2e/build.txt",
+          "format": "txt",
+          "bytes": 4624,
+          "gitBlob": "0ab0632db3e10b28c7041a5fb152a545f05da5f5"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/clippy.txt",
+          "format": "txt",
+          "bytes": 4581,
+          "gitBlob": "479bdb2efbc4459729364561de64c4ceab74cce8"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/environment.txt",
+          "format": "txt",
+          "bytes": 1523,
+          "gitBlob": "7d2b0aa593ef7d20dadd419b428161542c2f0f22"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/f16-rerun.txt",
+          "format": "txt",
+          "bytes": 2743,
+          "gitBlob": "b07d4ab36dc8b746e490de5ff4b9f643567d3a1b"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/f16-summary.json",
+          "format": "json",
+          "bytes": 2529,
+          "gitBlob": "0f14cd38202b1046dcaca8f0d97924dd340c3bfc"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/regression.txt",
+          "format": "txt",
+          "bytes": 4435,
+          "gitBlob": "87706d3ce392741f4188097961cd85512af98e26"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/run.txt",
+          "format": "txt",
+          "bytes": 1995,
+          "gitBlob": "1e1b6af1e97782f25aef18baf4d53e706840a9a8"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/rust-test.txt",
+          "format": "txt",
+          "bytes": 7004,
+          "gitBlob": "eb18df2db72e497e5cf58e494c91c919c7041d47"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/stream-worker-rerun.txt",
+          "format": "txt",
+          "bytes": 1731,
+          "gitBlob": "faa9ea8a976cbe8cca1f7a855495ffe23438dd27"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/summary.json",
+          "format": "json",
+          "bytes": 2023,
+          "gitBlob": "5d5d504760509364615768f6b63b8c19ffe88b59"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/workspace-tests.txt",
+          "format": "txt",
+          "bytes": 1957,
+          "gitBlob": "c50eba314731223e9a426540351f6567f897d944"
+        }
+      ]
+    },
+    {
+      "id": "stream-prod",
+      "title": "流式 production 拓扑基线（1C+3W）",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-worker.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-prod/build.txt",
+          "format": "txt",
+          "bytes": 4637,
+          "gitBlob": "faf15087093386392c98841dd6d954b3dff5d4a0"
+        },
+        {
+          "path": "docs/evidence/stream-prod/environment.txt",
+          "format": "txt",
+          "bytes": 1146,
+          "gitBlob": "33f27997610dcfb85bde4951dcdca5d09c2e5ada"
+        },
+        {
+          "path": "docs/evidence/stream-prod/regression.txt",
+          "format": "txt",
+          "bytes": 10121,
+          "gitBlob": "41cf9c98a9bf2d0a53deaa2d906bb5e6438a6d57"
+        },
+        {
+          "path": "docs/evidence/stream-prod/repeat-run.txt",
+          "format": "txt",
+          "bytes": 2260,
+          "gitBlob": "7218745cbc3ce68183170febcac004fa6e6ac7d7"
+        },
+        {
+          "path": "docs/evidence/stream-prod/repeat-summary.json",
+          "format": "json",
+          "bytes": 8474,
+          "gitBlob": "1a21f5dc84b93faa67476dfe5b3d6278fb654cf4"
+        },
+        {
+          "path": "docs/evidence/stream-prod/run.txt",
+          "format": "txt",
+          "bytes": 2309,
+          "gitBlob": "def7c5dd8dfd7fe39a7225720c1d558d8eb3b7bc"
+        },
+        {
+          "path": "docs/evidence/stream-prod/summary.json",
+          "format": "json",
+          "bytes": 9687,
+          "gitBlob": "a5789fc0b8c60bfbfc874d8763d2695c9a064995"
+        }
+      ]
+    },
+    {
+      "id": "f23-roles",
+      "title": "角色权限矩阵与 R30 边界",
+      "section": "候选复核和后续开发",
+      "record": "docs/f23.md",
+      "files": [
+        {
+          "path": "docs/evidence/f23-roles/acceptance.json",
+          "format": "json",
+          "bytes": 15429,
+          "gitBlob": "6215199f50053a4d9a9e1ed774aa9dc00bdfa2f3"
+        },
+        {
+          "path": "docs/evidence/f23-roles/api-capabilities.txt",
+          "format": "txt",
+          "bytes": 2117,
+          "gitBlob": "7fa963adc54990996db37ea47901b8da856576a3"
+        },
+        {
+          "path": "docs/evidence/f23-roles/auth-tests.txt",
+          "format": "txt",
+          "bytes": 1208,
+          "gitBlob": "d1e2453b9bc3cdf6348df594fade69a505bcd7f0"
+        },
+        {
+          "path": "docs/evidence/f23-roles/clippy-all-targets.txt",
+          "format": "txt",
+          "bytes": 256,
+          "gitBlob": "7a02229a3695ee7fc7aa4ceb37d1d546e9cff04a"
+        },
+        {
+          "path": "docs/evidence/f23-roles/clippy-lib.txt",
+          "format": "txt",
+          "bytes": 190,
+          "gitBlob": "1cafbfff78c9c4360afd79141c10212643491365"
+        },
+        {
+          "path": "docs/evidence/f23-roles/f23-roles-tests.txt",
+          "format": "txt",
+          "bytes": 2225,
+          "gitBlob": "ea23b6145e6b5eac865163a66cec52dc87d876ea"
+        },
+        {
+          "path": "docs/evidence/f23-roles/fmt-check.txt",
+          "format": "txt",
+          "bytes": 41,
+          "gitBlob": "3dc1c11cb7d4251194fd6b93e8ff7a7be2bd220d"
+        },
+        {
+          "path": "docs/evidence/f23-roles/studio-control-tests.txt",
+          "format": "txt",
+          "bytes": 2205,
+          "gitBlob": "3b7b273d79e6f3bedb0f4c1056820f2a9298438b"
+        },
+        {
+          "path": "docs/evidence/f23-roles/worker-catalog-256.txt",
+          "format": "txt",
+          "bytes": 2109,
+          "gitBlob": "876077f8f323f6f187dadfb0fca3391dc0b2607a"
+        }
+      ]
+    },
+    {
+      "id": "stream-faults",
+      "title": "流式故障与恢复语义（A5）",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-worker.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-faults/build.txt",
+          "format": "txt",
+          "bytes": 4563,
+          "gitBlob": "b54fbe9a95eb9a20dbfb2a0d9bf6ca820a9292bb"
+        },
+        {
+          "path": "docs/evidence/stream-faults/clippy.txt",
+          "format": "txt",
+          "bytes": 4642,
+          "gitBlob": "20fc269e5a0a8ffb5bfb09e5d808f333a84faa95"
+        },
+        {
+          "path": "docs/evidence/stream-faults/coord-auto-advance-summary.json",
+          "format": "json",
+          "bytes": 1597,
+          "gitBlob": "cad9d828efa74e26805b6e218d29146de5268c90"
+        },
+        {
+          "path": "docs/evidence/stream-faults/coord-auto-advance.txt",
+          "format": "txt",
+          "bytes": 1162,
+          "gitBlob": "e861c1849478111bdcac014be395af65d0b762e0"
+        },
+        {
+          "path": "docs/evidence/stream-faults/environment.txt",
+          "format": "txt",
+          "bytes": 1589,
+          "gitBlob": "2417d111a9b2809bafe5e8dd2fd4a1af781fbc01"
+        },
+        {
+          "path": "docs/evidence/stream-faults/prefix-blackhole-summary.json",
+          "format": "json",
+          "bytes": 757,
+          "gitBlob": "ce9ce7a6ef85e00eaaf038eda06090bcb6e62977"
+        },
+        {
+          "path": "docs/evidence/stream-faults/prefix-blackhole.txt",
+          "format": "txt",
+          "bytes": 1615,
+          "gitBlob": "8549cd4582e5da6f0b08d6aaa06331e0628639c6"
+        },
+        {
+          "path": "docs/evidence/stream-faults/prefix-pg-summary.json",
+          "format": "json",
+          "bytes": 2147,
+          "gitBlob": "ca0dff91fda322ae131efcf80ac31939ca8c4c35"
+        },
+        {
+          "path": "docs/evidence/stream-faults/prefix-pg.txt",
+          "format": "txt",
+          "bytes": 1414,
+          "gitBlob": "b2e5d792514b7f95bed40511c0a9a436d980d2c7"
+        },
+        {
+          "path": "docs/evidence/stream-faults/regression-stream-prod-summary.json",
+          "format": "json",
+          "bytes": 9690,
+          "gitBlob": "64f253918afd4ff313a5a9ec74e6886066d443df"
+        },
+        {
+          "path": "docs/evidence/stream-faults/regression-stream-prod.txt",
+          "format": "txt",
+          "bytes": 2263,
+          "gitBlob": "8055e8237f3ccfa9859cb00ec5706f6ba08cb930"
+        },
+        {
+          "path": "docs/evidence/stream-faults/regression-stream-worker.txt",
+          "format": "txt",
+          "bytes": 1746,
+          "gitBlob": "23fde8c275d1cd30f42cb6ee6c51aebf9e1ca790"
+        },
+        {
+          "path": "docs/evidence/stream-faults/regression.txt",
+          "format": "txt",
+          "bytes": 12177,
+          "gitBlob": "d94d2c4d3eb7def79e3d94ea2f72fb7bed35f465"
+        },
+        {
+          "path": "docs/evidence/stream-faults/run.txt",
+          "format": "txt",
+          "bytes": 3172,
+          "gitBlob": "df8e49851ade78388a00830dd62cd64f04e9bde1"
+        },
+        {
+          "path": "docs/evidence/stream-faults/rust-test.txt",
+          "format": "txt",
+          "bytes": 7148,
+          "gitBlob": "fde556b9f0d6b68f7e35294b6cc8a6e537b6d822"
+        },
+        {
+          "path": "docs/evidence/stream-faults/summary.json",
+          "format": "json",
+          "bytes": 4700,
+          "gitBlob": "1d63ffd461e8c2128fb7ddedc296304cbb4ce838"
+        }
+      ]
+    },
+    {
+      "id": "stream-perf",
+      "title": "流式性能基线（B2）",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-perf.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-perf/README.md",
+          "format": "md",
+          "bytes": 2545,
+          "gitBlob": "66df2b896f3b355f64d2436463469d6a9e2ca384"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/debugcum-run.txt",
+          "format": "txt",
+          "bytes": 7193,
+          "gitBlob": "22fc09583d1679d5c8612f0e62e58dd37a32f8b2"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/debugcum-summary.json",
+          "format": "json",
+          "bytes": 50343,
+          "gitBlob": "024347d70cc14cf7098abcd335320105ac2f049e"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/environment.json",
+          "format": "json",
+          "bytes": 22429,
+          "gitBlob": "ac72a0af82c68ed2741be989b41599a7e21f10cf"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/environment.txt",
+          "format": "txt",
+          "bytes": 22255,
+          "gitBlob": "b4c1b2353dc4e463e51d7d31a7a686249af31fb0"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/failure.txt",
+          "format": "txt",
+          "bytes": 1799,
+          "gitBlob": "cf7fef2fb5a7caf6de7b8b47f883f8dbf52824e3"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "3c4e3fe994d1acbcd352885116023e7bebd7397f"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-1/summary.json",
+          "format": "json",
+          "bytes": 50326,
+          "gitBlob": "a938dd85704b341dbd994e4ada8f1dedf0c172b0"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/NOTE.txt",
+          "format": "txt",
+          "bytes": 1181,
+          "gitBlob": "e7204717b1150cb3f7ccbba66533612350199da3"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/environment.json",
+          "format": "json",
+          "bytes": 22428,
+          "gitBlob": "e3387c80f2422e3909b8cf10b4cdd06f821b693f"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/environment.txt",
+          "format": "txt",
+          "bytes": 22254,
+          "gitBlob": "56b393d5c3e94456ffb3e12ecd1abcdfd794451e"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/host-idle-before-formal.json",
+          "format": "json",
+          "bytes": 319,
+          "gitBlob": "b7fd41aaf1a2f163056b24e64167d6e84e1b8e76"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "d9adc1baf34ba13f3f7af13d21a7bbe7491c5516"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-2/summary.json",
+          "format": "json",
+          "bytes": 64311,
+          "gitBlob": "440077e13917822a2ef2f201cd8e9e2b04f2d5e7"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/NOTE.txt",
+          "format": "txt",
+          "bytes": 904,
+          "gitBlob": "921fdc8a32136ebd6bda0761ffdc144f1496d9ea"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/environment.json",
+          "format": "json",
+          "bytes": 1322,
+          "gitBlob": "d3267116db5bfa05b6b7f3850180f071c53eb1b5"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/environment.txt",
+          "format": "txt",
+          "bytes": 1148,
+          "gitBlob": "740efb24873fbf4a96ee86950ae206044a124bae"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/host-idle-before-formal-attempt3.json",
+          "format": "json",
+          "bytes": 348,
+          "gitBlob": "e50df9ca7f762636897d7b9891ba4b1055dd2d55"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "e63fb01b483767aa77ee90bf571a0bedb376045f"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-3/summary.json",
+          "format": "json",
+          "bytes": 22107,
+          "gitBlob": "3a60b56bc08c1980c530777b52cc67ab4f8465b7"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/NOTE.txt",
+          "format": "txt",
+          "bytes": 1019,
+          "gitBlob": "f86d1b73c88b200be33fbff08fcb87ec8e35e346"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/environment.json",
+          "format": "json",
+          "bytes": 1322,
+          "gitBlob": "7dd90b4ed4d2ecfc3879721ea87d693ee9720292"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/environment.txt",
+          "format": "txt",
+          "bytes": 1148,
+          "gitBlob": "308c5fd4bb234d2b3138518d3f6aa67440f1e45b"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/host-idle-before-formal-attempt4.json",
+          "format": "json",
+          "bytes": 320,
+          "gitBlob": "5a1819a2a5d599a5e9993357f4f91000df451088"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "0c04a8eef76511a63eb4d3f5a8b4901e9bc65a35"
+        },
+        {
+          "path": "docs/evidence/stream-perf/attempts/formal-attempt-4/summary.json",
+          "format": "json",
+          "bytes": 22726,
+          "gitBlob": "01245831f44404b2fe4603090ca75ae125343047"
+        },
+        {
+          "path": "docs/evidence/stream-perf/binaries.sha256",
+          "format": "sha256",
+          "bytes": 325,
+          "gitBlob": "13dc9e4d3754efa4936e93e710edc0308859a222"
+        },
+        {
+          "path": "docs/evidence/stream-perf/environment.json",
+          "format": "json",
+          "bytes": 1322,
+          "gitBlob": "c486f6cecc31247582d9f90667a55c033ab31f68"
+        },
+        {
+          "path": "docs/evidence/stream-perf/environment.txt",
+          "format": "txt",
+          "bytes": 3814,
+          "gitBlob": "68c3347bc4e73a52ef873bcd5f7382894a7ffc71"
+        },
+        {
+          "path": "docs/evidence/stream-perf/host-idle-before-formal-attempt3.json",
+          "format": "json",
+          "bytes": 348,
+          "gitBlob": "e50df9ca7f762636897d7b9891ba4b1055dd2d55"
+        },
+        {
+          "path": "docs/evidence/stream-perf/host-idle-before-formal-attempt4.json",
+          "format": "json",
+          "bytes": 320,
+          "gitBlob": "5a1819a2a5d599a5e9993357f4f91000df451088"
+        },
+        {
+          "path": "docs/evidence/stream-perf/host-idle-before-formal-attempt5.json",
+          "format": "json",
+          "bytes": 343,
+          "gitBlob": "8b2194dda59af5bacc861363b39fb45c3f9c3927"
+        },
+        {
+          "path": "docs/evidence/stream-perf/host-idle-before-formal.json",
+          "format": "json",
+          "bytes": 319,
+          "gitBlob": "b7fd41aaf1a2f163056b24e64167d6e84e1b8e76"
+        },
+        {
+          "path": "docs/evidence/stream-perf/idle-before.json",
+          "format": "json",
+          "bytes": 644,
+          "gitBlob": "b24d50493ccda5804936fbd8520fcc16b23c1d0c"
+        },
+        {
+          "path": "docs/evidence/stream-perf/idle-wsl-before-formal.txt",
+          "format": "txt",
+          "bytes": 459,
+          "gitBlob": "f8592ea829ecd1f81452ae70a1fd6bc643a57e73"
+        },
+        {
+          "path": "docs/evidence/stream-perf/precleanup.json",
+          "format": "json",
+          "bytes": 3178,
+          "gitBlob": "7e6af0343aa8b037d47df56d438f14a55b58e5bd"
+        },
+        {
+          "path": "docs/evidence/stream-perf/preflight.json",
+          "format": "json",
+          "bytes": 568,
+          "gitBlob": "8e07d7b21a2d0bb6cf7c950c5fc6f3024756be4f"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/saturation.json",
+          "format": "json",
+          "bytes": 899135,
+          "gitBlob": "c1c21d14df107f06475c9b42481e4cfa1bc9c2ef"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/steady-1.json",
+          "format": "json",
+          "bytes": 555976,
+          "gitBlob": "8fe599eeeae1dc8820d6036cf34ea412f29cf025"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/steady-2.json",
+          "format": "json",
+          "bytes": 561180,
+          "gitBlob": "9cb2e6c90b9312823fab30c993cc50c651114b32"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/steady-3.json",
+          "format": "json",
+          "bytes": 551536,
+          "gitBlob": "7f9440ecd7e86443337bbd89d90a6ce8e3c640ba"
+        },
+        {
+          "path": "docs/evidence/stream-perf/rounds/warmup.json",
+          "format": "json",
+          "bytes": 435281,
+          "gitBlob": "af3b0d9634c6f264effed31656a32a6a538e09a3"
+        },
+        {
+          "path": "docs/evidence/stream-perf/run.txt",
+          "format": "txt",
+          "bytes": 3772,
+          "gitBlob": "d991950ff5c75576dd457dfda3723ffd588acc67"
+        },
+        {
+          "path": "docs/evidence/stream-perf/summary.json",
+          "format": "json",
+          "bytes": 22722,
+          "gitBlob": "9e8131da5ca9ea0e53e621ad854e6fbc3b485f97"
+        }
+      ]
+    },
+    {
+      "id": "stream-scale",
+      "title": "流式扩缩容与状态迁移（A7）",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-worker.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-scale/environment.txt",
+          "format": "txt",
+          "bytes": 1261,
+          "gitBlob": "02011a540f580e0b6bcc01e2eb97c0473d6e064f"
+        },
+        {
+          "path": "docs/evidence/stream-scale/iteration-frozen-page-timeout.txt",
+          "format": "txt",
+          "bytes": 2842,
+          "gitBlob": "89e2fb437fd187eb04deb5178e654c7e226b940a"
+        },
+        {
+          "path": "docs/evidence/stream-scale/regression.txt",
+          "format": "txt",
+          "bytes": 11255,
+          "gitBlob": "022feb3063bf5f717b867f228df4174345255ca3"
+        },
+        {
+          "path": "docs/evidence/stream-scale/run.txt",
+          "format": "txt",
+          "bytes": 2313,
+          "gitBlob": "6595a5182ddb5a8fead6fa1cd982dfef2ed8fea7"
+        },
+        {
+          "path": "docs/evidence/stream-scale/summary.json",
+          "format": "json",
+          "bytes": 12386,
+          "gitBlob": "37cad4076c4d1958e8acaa0f150e04c6a2b76911"
+        }
+      ]
+    },
+    {
+      "id": "f20-prod",
+      "title": "F20 生产拓扑迁移复核（A6）",
+      "section": "候选复核和后续开发",
+      "record": "docs/f20.md",
+      "files": [
+        {
+          "path": "docs/evidence/f20-prod/environment.txt",
+          "format": "txt",
+          "bytes": 21128,
+          "gitBlob": "dcf40b3e8b60f0e85eb7b18a0087c192c06732f0"
+        },
+        {
+          "path": "docs/evidence/f20-prod/regression.txt",
+          "format": "txt",
+          "bytes": 11401,
+          "gitBlob": "6e4868bb3d5760283ef3d720ea1cb8012f17ca3f"
+        },
+        {
+          "path": "docs/evidence/f20-prod/run.txt",
+          "format": "txt",
+          "bytes": 5780,
+          "gitBlob": "0c7ae9916ad775efe3b4d04ac38915328d43646f"
+        },
+        {
+          "path": "docs/evidence/f20-prod/summary.json",
+          "format": "json",
+          "bytes": 27111,
+          "gitBlob": "9f4f6bd2b690053e693a2b57349e9c7e4fb61d75"
         }
       ]
     },
@@ -1803,20 +2497,38 @@
         {
           "path": "docs/evidence/ui02/library.png",
           "format": "png",
-          "bytes": 178546,
-          "gitBlob": "962cf23a133cf15799059b20c473f875ddaa21cd"
+          "bytes": 175619,
+          "gitBlob": "0674f821c779ce18e25cbf03293b7b756d10f940"
         },
         {
           "path": "docs/evidence/ui02/mobile-dark.png",
           "format": "png",
-          "bytes": 169261,
-          "gitBlob": "0eb474877017f70fe45b39362c18d9f664337caf"
+          "bytes": 170141,
+          "gitBlob": "846e558f718c15457d6138797b8fcc7ce6a9aa55"
+        },
+        {
+          "path": "docs/evidence/ui02/oidc-e2e.json",
+          "format": "json",
+          "bytes": 34786,
+          "gitBlob": "eacc95b46ae53c2abd3aec53be6269762ed15423"
+        },
+        {
+          "path": "docs/evidence/ui02/oidc-e2e.txt",
+          "format": "txt",
+          "bytes": 17814,
+          "gitBlob": "43163b26fea42617776016aa46d0ed882788f4d6"
         },
         {
           "path": "docs/evidence/ui02/verification.json",
           "format": "json",
           "bytes": 3472,
-          "gitBlob": "7eddadcab902404e23a0feb4cdeef8635f8b04da"
+          "gitBlob": "67e3ca2f393e71470c35aa574152a28156fff2f4"
+        },
+        {
+          "path": "docs/evidence/ui02/workflow-browser.txt",
+          "format": "txt",
+          "bytes": 300,
+          "gitBlob": "897a3a780b3d08700db8909170fe1c9e527ad487"
         }
       ]
     },

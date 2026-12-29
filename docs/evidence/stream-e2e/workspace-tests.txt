@@ -1,0 +1,37 @@
+Candidate workspace verification — 2026-12-29
+============================================
+Tree: branch codex/streaming-release-candidate at 16e80c6 (task-1 and task-3 code commits; docs ledger update follows)
+Host: Windows 11, rustc 1.98.0 / cargo 1.98.0, Node 24.22.3, Python 3.12.14
+
+Commands and results
+--------------------
+1. cargo fmt --all -- --check
+   exit 0.
+2. cargo clippy --locked --workspace --all-targets -- -D warnings
+   exit 0.
+3. cargo test --locked --workspace
+   exit 0; 59 test binaries; 381 passed; 0 failed; 50 ignored (external MySQL/HDFS/PostgreSQL/S3 cases kept their original ignore marks).
+4. cargo test --locked -p flowra-stream-io --lib
+   exit 0; 8 passed (3 new settle tests + 5 existing).
+5. python scripts/test_oidc.py --evidence-dir docs/evidence/ui02
+   exit 0; 53/53 checks; final rerun 7.32s; evidence bound to commit 3117658 (see ../ui02/oidc-e2e.*).
+6. WSL2 real-service runs recorded in sibling files:
+   - test_stream_e2e.py: 23/23 checks, 110.9s (summary.json, run.txt).
+   - test_f16_stream_io.py: 54 checks, 102.7s (f16-summary.json, f16-rerun.txt).
+   - test_stream_worker.py: 41 checks, 25.35s (stream-worker-rerun.txt).
+
+Failure retained and resolved
+-----------------------------
+The first Windows workspace run failed only in
+settle::tests::config_binds_only_absolute_paths_and_blocking_policy: the test
+fixture used "/etc/..."/"/opt/..." paths, which are not absolute on Windows, so
+validate() correctly rejected the fixture. The fixture now builds platform-native
+absolute paths from std::env::temp_dir(); product validation code and all
+assertions are unchanged. flowra-stream-io lib 8/8 and the full workspace then
+passed. The Linux test log from the earlier WSL run is also retained.
+
+Boundary
+--------
+Local debug build and local fixtures only. Not production readiness, not release
+authorization, and not F24 (>=72h) evidence. The F17 browser run is recorded in
+../f17-fresh/, UI-02 in ../ui02/.

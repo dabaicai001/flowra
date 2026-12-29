@@ -1,0 +1,13 @@
+{
+ "capturedAt": "2026-12-29T06:19:06+00:00",
+ "selfPid": 1284,
+ "otherLoadProcesses": [],
+ "containers": [
+  "artex-artex-1\tartex:local\tUp 22 seconds",
+  "artex-artex-runner-1\tartex-runner:local\tUp 22 seconds (healthy)",
+  "artex-postgres-1\tpostgres:16-alpine\tUp 22 seconds (healthy)"
+ ],
+ "loadavg": "0.92 0.91 0.62 1/415 1304",
+ "meminfo": "MemTotal:       14153588 kB\nMemFree:        12204492 kB\nMemAvailable:   13305076 kB\nBuffers:           76680 kB",
+ "note": "Other Flowra containers/processes listed here mean the run is not an isolated baseline."
+}

@@ -124,3 +124,21 @@ fn lookup_profile_is_pinned_and_fails_closed() {
     runner.feed("orders", &rows).unwrap();
     assert_eq!(runner.outputs()["output"].len(), 2);
 }
+
+#[test]
+fn store_timeouts_are_bounded_and_keep_their_failure_code() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for code in ["stream_store_unavailable", "stream_commit_unknown"] {
+        let started = Instant::now();
+        let outcome = runtime.block_on(bounded_store(
+            std::future::pending::<Result<()>>(),
+            Duration::from_millis(40),
+            code,
+        ));
+        assert_eq!(outcome, Err(code));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+}

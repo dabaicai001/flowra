@@ -1,0 +1,172 @@
+A6 / F20 production-topology savepoint and task-version migration review — 2026-12-29
+====================================================================================
+
+Task: task-10 / streaming candidate gap A6 (local real-service production-topology
+review only). No Rust source, existing test, or product assertion was changed.
+Working tree additions are uncommitted: scripts/test_f20_prod.py,
+docs/evidence/f20-prod/**, docs/f20.md, docs/stream-worker.md.
+
+Environment
+-----------
+Host: WSL2 Ubuntu 26.04.1, kernel 6.18.58.1-microsoft-standard-WSL2, Docker 29.1.3,
+systemd 259 (259.5-0ubuntu3.4), rustc/cargo 1.100.1. The Windows host also ran the
+9952 review service (~6-9% of one core); timings are functional, not performance
+measurements. See environment.txt for the full dump, images, binaries, topology,
+artifact digests and shared-storage listings.
+
+Git: the run started on HEAD 299cbcd (A7 integrated). At evidence capture the
+branch HEAD was ac39010 (docs(UI-02): refresh final workspace test counts, from
+another task); no Rust or F20 binary changed during the run. The release binaries
+used are the A5/A3 set from /root/flowra-f20-target/release:
+  flowra 4e073a10…  (SHA-256 4e073a1038f8ad0a5b7b94f56f365da3cca716e4ab2b9b121f9348013afa3a7c)
+  flowra-coordinator 3605e3da… (3605e3da6f29a3ea15ec22aa0eb4df6101d6d84af60f5ba257a0f34b2a0658dc)
+  flowra-worker d8af66a6… (d8af66a6d3ecfc5eb2782419510a90353b538f6a4cb14ee821b682451d27af39)
+  flowra-stream-worker 397b068f… (397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad)
+Images: postgres:16-alpine e7642ac3e515 (sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93);
+rustfs/rustfs:latest 2b7ab5b97481 (sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620).
+
+Topology: 1 Coordinator + 3 Workers (worker-a/b/c), each in its own Docker bridge
+network namespace on one WSL2 host; non-loopback addresses 172.23.0.10-13; PostgreSQL
+16 at 172.23.0.20 and RustFS at 172.23.0.21 (shared metadata, runtime records, plugin
+catalog/artifacts, stream staging). Production mode, mutual TLS for control,
+management TLS, Ed25519-signed flowra.native.v1 policy (stream-worker 0.1.1
+rust-source-v1), real cgroup v2 delegation for the systemd unit. No second WSL load
+was running; only the Windows 9952 service was noted.
+
+1) Command and result
+---------------------
+   cd /mnt/d/flowra
+   FLOWRA_P05_BIN_DIR=/root/flowra-f20-target/release \
+   FLOWRA_F16_BIN_DIR=/root/flowra-f20-target/release \
+   FLOWRA_F20_PROD_SUMMARY=/root/flowra-e2e/f20-prod-summary.json \
+   python3 -B scripts/test_f20_prod.py
+
+   The run was repeated after the helper wrapper was changed to remove its own
+   temporary script; both runs passed 77/77. First run: script 28.3 s, systemd
+   unit 30.884 s, CPU 9.275 s, memory peak 225.4 MiB. Final archived run:
+   => {"ok": true, "checks": 77, "durationSeconds": 25.68}
+      systemd unit 28.271 s, CPU 9.060 s, memory peak 226.4 MiB.
+   Archive: summary.json (all checks + topology/artifacts/migration details),
+            run.txt (full log), environment.txt (environment + artifact digests),
+            regression.txt (this file).
+
+   The script self-delegates with systemd-run --pipe --wait --collect -p Delegate=yes,
+   imports test_stream_prod.StreamTopology with --delegated set, and removes its
+   containers, network and temporary workspace in topology.run()'s finally/script
+   cleanup; its systemd helper script removes itself after Python exits. No container,
+   network, process, iptables rule, workspace or helper script from this run remained
+   after evidence capture.
+
+2) Checks exercised (all passed on the first run; no test assertion was relaxed)
+-------------------------------------------------------------------------------
+- Production security: coordinator + three workers report deploymentMode=production,
+  controlMutualTls=true, managementTls=true, loopbackAllowed=false; shared PostgreSQL
+  metadata and shared RustFS artifact digest verified by the reused fixture.
+- Plugins: plugins.install of examples/plugins/normalize (0.1.0) and normalize-v2
+  (0.2.0) created=true; same plugin id org.flowra.example.normalize, different version
+  and artifact digest (9713331f… vs d5c9a918…).
+- Plans: plans.publish v1 orders-migrate@1 (digest 8b4afa67…), v2 orders-migrate@2
+  (735fc091…), rewired orders-migrate@3 (a4e8acde…), other task
+  orders-migrate-other@1 (06c9c66c…) and a stateful-config change orders-migrate@4
+  (fdee3569…). v1/v2 keep taskId, stateIdentity, edges (sorted) and outputs
+  [{"node":"norm","mode":"append"}]; plugin nodes pin 0.1.0/0.2.0 and the
+  corresponding artifact digests; published plan records still resolve pinned after
+  migration.
+- Checkpoint 1 under v1/generation 1: open -> start(1) -> snapshot(sum=100,
+  watermark=100, stateId orders-migrate/totals) -> prepare src(pos=100) -> prepare
+  agg(snapshotDigest) -> prepare out(outputHandle transaction txn-1, handle
+  run-1:1:out) -> resolve(commit, manifest 4577aa0a…) -> ack.
+- Pending output: migrate before ack -> migration_blocked (kind conflict, exit 1);
+  pointer stays v1/gen1. After ack: state Ready, pendingOutputHandles 0,
+  lastCommittedCheckpoint 1, checkpointCount 1.
+- Another run run-2 opened under v1 with checkpoint 1 preparing: migrate run-2 ->
+  migration_blocked (conflict, exit 1); pointer stays v1/gen1 and activeCheckpoint 1.
+- Negative cases on run-1 (each leaves the v1/gen1 pointer, manifest and snapshot
+  unchanged):
+  * rewired graph (norm feeds totals; norm no longer a leaf; outputs empty) ->
+    incompatible_savepoint, exit 2, kind invalid;
+  * other task orders-migrate-other -> incompatible_savepoint, exit 2;
+  * stateful node config change (totals value amount -> id) -> incompatible_savepoint,
+    exit 2;
+  * wrong targetDigest (rewired digest for target 2) -> incompatible_savepoint, exit 2;
+  * wrong manifestDigest ("0"*64) -> savepoint_mismatch, exit 1;
+  * non-canonical aliases orders-migrate@01 (from) and @02 (to) -> plan_not_found,
+    exit 1, error.path /migration/fromPlanId and /migration/toPlanId.
+- Positive migration run-1 v1 -> v2 at generation 1:
+  action=clean, previousGeneration=1, generation=2, abortedCheckpointId=null,
+  pendingOutputs=[], abortedHandles=[]; restore.checkpointId=1,
+  restore.manifestDigest=4577aa0a…, snapshots[0].digest=6fea4660…,
+  positions=[{participantId:"src",position:{binlog:"mysql-bin.000010",pos:100}}],
+  restore.manifest{planId:v1,planDigest:v1 digest}, outputHandles
+  [{handleId:"run-1:1:out",state:"committed"}]. Run pointer becomes v2/gen2, taskId
+  and stateIdentity unchanged, state Ready, lastCommittedCheckpoint 1,
+  checkpointCount 1, pendingOutputHandles 0.
+- Immutable history: resources get checkpoint run-1@1 -> state committed, manifest
+  planId v1, manifestDigest preserved; snapshot 6fea4660… -> state equals the
+  uploaded migration_state_snapshot(100,100).
+- Old-generation fencing (all exit 1, code stale_generation, kind conflict,
+  retryable=false; pointer stays v2/gen2):
+  * checkpoints.start generation 1;
+  * checkpoints.snapshot generation 1 checkpoint 2 (state sum=999);
+  * checkpoints.prepare generation 1 checkpoint 2 src pos 999;
+  * checkpoints.resolve generation 1 checkpoint 2;
+  * checkpoints.ackOutput generation 1 handle run-1:1:out;
+  * migration replay with generation 1 -> stale_generation (conflict, exit 1);
+  * same v1->v2 migration retargeted with generation 2 -> migration_blocked
+    (conflict, exit 1); pointer unchanged.
+- Coordinator restart: SIGKILL the coordinator process, restart it in the same
+  container namespace (shared config/store), wait for all three workers to reconnect.
+  resources get checkpointRun run-1 still reports v2/gen2; checkpoint run-1@1 still
+  names v1; snapshot 6fea4660… still matches; run-2 still v1/gen1 with
+  activeCheckpoint 1.
+- Post-restart recovery under v2/generation 2: start -> checkpoint 2; snapshot(sum=200,
+  watermark=200) digest 88bd7195…; prepare src pos 200; prepare agg; prepare out
+  txn-2 -> handle run-1:2:out; resolve manifest planId v2, planDigest v2,
+  generation 2; ack. Run stays v2/gen2, Ready, lastCommittedCheckpoint 2,
+  checkpointCount 2; run-2 remains v1/gen1 preparing.
+- Stream-run boundary: inserted one row into sales.public.orders CDC, ran a minimal
+  continuous-v1 stream-worker job for stream orders_stream on worker-a (one page,
+  one output row, next=1, sent=1). checkpoints.migrate with runId orders_stream ->
+  run_not_found; flowra_io.stream_runs body unchanged and outbox still 1. Cancelled
+  that job and waited for advisory locks 0; submitted a changed-SQL job on worker-b
+  (SUM(amount) -> SUM(id), same stream/generation/unit) -> job Failed with
+  error.code stream_plan_mismatch; stream_runs body and outbox stayed unchanged.
+  This confirms the documented boundary: stream run rows live in flowra_io with their
+  own version/layout and are neither checkpoint runs nor in-place plan migrations.
+
+3) Product defects, iterations and fixes
+----------------------------------------
+No product defect was found in this scope, so no Rust or existing-test change was
+made. The script passed 77/77 on its first execution and on the final repeat run
+(after only the helper-wrapper self-cleanup change); no failed iteration or
+debugging run is attached. Containers, network, workspace and the temporary systemd
+helper script were removed by the run/cleanup.
+
+4) Uncovered items and boundaries
+---------------------------------
+- sync_managed: the production fixture exposes no API to create a sync_managed run;
+  F20's documented process-level/unit-only refusal for sync_managed was not
+  re-exercised here and no bypass was attempted. See docs/f20.md for the existing
+  unit/process coverage wording.
+- Plugin artifact missing -> restore remains un-drilled: plan pinning and immutable
+  manifests were verified (v1/v2 plugin and plan digests stayed fixed after v2
+  install and migration), but deleting/restoring a plugin artifact in the shared
+  RustFS catalog was not attempted. The existing F08/F23 artifact-retention evidence
+  stands; no claim of an artifact-loss recovery drill is made.
+- Consecutive v2->v3 migration, same-version config-change migration, state
+  encoding/schema/sharding changes and generic stateful-node migration were not run
+  in this topology. This review only repeats the compatible "stateless leaf plugin
+  version/config change" migration (plus stateful-change and rewired rejection);
+  generic stateful migration is not supported.
+- Single WSL2 host with Docker network namespaces, one Coordinator, one PostgreSQL
+  and one RustFS. The Coordinator was killed/restarted; workers, PostgreSQL, RustFS
+  and network partitions were not faulted, and no backup/restore or object-corruption
+  drill was performed.
+- Stream boundary coverage is a minimal continuous-v1 run (no Kafka/Doris, no
+  scaling/failover); it is not a migration capability and F20/A7 stream boundaries
+  remain as documented.
+- The Windows 9952 review service ran concurrently; no throughput/performance
+  baseline, no >=10-minute soak, no F24 72-hour run. This is local production-topology
+  functional evidence, not production readiness or release authorization.
+- docs/evidence/README.md and index.json were not regenerated by this task; the lead
+  owns the evidence index and docs/streaming-candidate.md updates.

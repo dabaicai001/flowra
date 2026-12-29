@@ -1,0 +1,32 @@
+date_utc=2026-12-29T03:27:18Z
+git_head=17c23e13e1240c34e7bbe02eeaa494bd6c616998
+git_branch=codex/streaming-release-candidate
+--- uname
+Linux localhost 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 GNU/Linux
+--- os
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+NAME="Ubuntu"
+VERSION_ID="26.04"
+--- docker
+client=29.1.3 server=29.1.3
+--- images
+apache/doris:all-in-one-4.1.5 e19ddfd20906 <none>
+flowra/doris-all-in-one:4.1.5-repacked e19ddfd20906 sha256:e19ddfd20906b71e18b963a2e34a8cfd7be3f2bcda04a89c25a91ad0c4d4f191
+postgres:16-alpine e7642ac3e515 sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+apache/kafka:3.9.1 4ceccc577f03 sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed
+--- rust
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+--- binaries
+4b01056e4ad64cf9bb60066fef624097b6e6035ca00d4c976f80466e76518423  flowra
+73d68b9630d4323d2fee5b0fbbcbf3183136f959cfc20b06ebb1cf65855a5b3e  flowra-kafka-source
+e95c12c8fa977ee68181fda81697b5d3b91b0a5c80ae4eed738e794e23be32ef  flowra-postgres-source
+2c132ccd2ab259bcf1e7a633c3e16515b5eab87575f3f1dcd6410077866f71be  flowra-doris-sink
+dbe59f4cd0b1cada6bb0b81ebb9bac3aea41897e40082f3bdb6275490f23b4e5  flowra-stream-worker
+a7f96d9a1021225e193c68b6595faa3eddb8751c0b9faee61f0e6556a89eaf84  flowra-stream-settle
+7653528 flowra
+11475784 flowra-kafka-source
+11481696 flowra-postgres-source
+13013144 flowra-doris-sink
+14518744 flowra-stream-worker
+8827088 flowra-stream-settle

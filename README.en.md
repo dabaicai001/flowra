@@ -8,6 +8,8 @@ Flowra is a distributed stream processing and change data capture (CDC) platform
 
 **Release status** · The MySQL replication candidate for 0.2 passed an implementer review at [`5a1e1eb`](docs/f14.md#final-review). Independent acceptance and release authorization are pending. See [release readiness](docs/release-readiness.md) and [known limits](docs/support-matrix.md).
 
+**Streaming candidate (in preparation)** · The streaming canvas, Kafka, Doris, PostgreSQL CDC and continuous stream tasks are being brought into a new candidate; scope, the A/B/C gap ledger and unverified items are tracked in the [streaming candidate ledger](docs/streaming-candidate.md). The 0.2 candidate `5a1e1eb` is unchanged; the F24 72-hour soak has not run and independent acceptance and release authorization remain open.
+
 ## How a job runs
 
 1. **Studio** lets you choose tables, check field mappings and set placement rules. The Coordinator validates the plan and schedules it.
@@ -36,7 +38,7 @@ flowra --config /etc/flowra/coord-a/node.json --identity alice resources list no
 
 ## Streaming development track
 
-The Studio preview below shows a bounded order update and deletion. The canvas, Kafka, Doris, PostgreSQL CDC and SQL are implemented in the current development tree with per-item validation records ([combined record](docs/f14-f20.md)), but are outside the 0.2 MySQL replication candidate; each record still lists the gaps for continuous execution, full-chain fault recovery with the real connectors and production acceptance. See the [stream Worker](docs/stream-worker.md) for continuous execution and takeover.
+The Studio preview below shows a bounded order update and deletion. The streaming canvas, Kafka, Doris, PostgreSQL CDC and continuous stream tasks are included in the [new streaming candidate](docs/streaming-candidate.md) (in preparation). For this round the frontend SQL plan entry is hidden (`SQL_ENTRY_ENABLED=false`) and SQL sliding/session windows are deferred; the F19 backend and historical validation remain, but are not a frontend deliverable. Each record still lists the gaps for continuous execution, full-chain fault recovery with the real connectors and production acceptance ([combined record](docs/f14-f20.md)). See the [stream Worker](docs/stream-worker.md) for continuous execution and takeover.
 
 ![Studio showing a bounded order stream preview](docs/evidence/f14/studio/18-stream.png)
 

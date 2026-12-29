@@ -25,6 +25,8 @@
 
 **版本与验收边界。** 冻结候选 `5a1e1eb` 的 [F14](f14.md) 第 6.5 节记录了实现者自评通过的范围。独立用户验收、发布授权与 F24 长稳尚未完成。F15–F23 不属 0.2。详见[支持矩阵](support-matrix.md)、[部署手册](deployment.md#production)与[排障手册](troubleshooting.md#prod-troubleshooting)。
 
+**2026-12-29 新流式候选（准备中）。** 用户选择方案 2，把流式画布、订单改价/删除预览、Kafka、Doris、PostgreSQL CDC 与常驻流任务纳入新候选；工作分支 `codex/streaming-release-candidate` 基于 `main` `1265cb5` 与 UI-02 提交，不改变 0.2 候选 `5a1e1eb`。因此下表“admin/viewer 角色、无登录会话、无通用有状态算子执行器”等描述只代表 0.2 冻结候选；UI-02 已增加 designer/operator 与密码/OIDC 会话，F15–F23/R29 已有流式实现但只按各自自评范围有效。新候选范围、缺口与未验证项见[流式新候选台账](streaming-candidate.md)；F24 未执行，独立验收与发布授权未完成。
+
 **已交付并用于 0.2 生产候选的组件：**
 
 | 组件 | 当前职责与实现 | 边界 |

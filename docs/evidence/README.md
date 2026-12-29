@@ -2,9 +2,9 @@
 
 [文档中心](../README.md) · [预发布评审](../release-readiness.md) · [机器清单](index.json)
 
-共 **294** 份原始材料，分为 **41** 组。目录收录通过、失败、中断和历史对照，结果以对应提交的复核记录为准。
+共 **402** 份原始材料，分为 **49** 组。目录收录通过、失败、中断和历史对照，结果以对应提交的复核记录为准。
 
-CSV × 12 · JSON × 152 · JSONL × 3 · PNG × 95 · SHA256 × 3 · TXT × 29
+CSV × 12 · JSON × 196 · JSONL × 3 · MD × 1 · PNG × 98 · SHA256 × 8 · TXT × 84
 
 ## 常用对照
 
@@ -25,6 +25,14 @@ CSV × 12 · JSON × 152 · JSONL × 3 · PNG × 95 · SHA256 × 3 · TXT × 29
 | [f21](f21/) | [分片迁移](../f21.md) | 6 | JSON × 1 · TXT × 5 |
 | [f22](f22/) | [容灾切换](../f22.md) | 3 | JSON × 1 · TXT × 2 |
 | [f23](f23/) | [权限、审计与回滚](../f23.md) | 10 | JSON × 2 · TXT × 8 |
+| [f17-fresh](f17-fresh/) | [画布、SQL 与订单预览复验](../f17.md) | 5 | JSON × 1 · PNG × 3 · TXT × 1 |
+| [stream-e2e](stream-e2e/) | [流式全链：Kafka→worker→Doris→settle](../stream-worker.md) | 11 | JSON × 2 · TXT × 9 |
+| [stream-prod](stream-prod/) | [流式 production 拓扑基线（1C+3W）](../stream-worker.md) | 7 | JSON × 2 · TXT × 5 |
+| [f23-roles](f23-roles/) | [角色权限矩阵与 R30 边界](../f23.md) | 9 | JSON × 1 · TXT × 8 |
+| [stream-faults](stream-faults/) | [流式故障与恢复语义（A5）](../stream-worker.md) | 16 | JSON × 5 · TXT × 11 |
+| [stream-perf](stream-perf/) | [流式性能基线（B2）](../stream-perf.md) | 48 | JSON × 30 · MD × 1 · SHA256 × 5 · TXT × 12 |
+| [stream-scale](stream-scale/) | [流式扩缩容与状态迁移（A7）](../stream-worker.md) | 5 | JSON × 1 · TXT × 4 |
+| [f20-prod](f20-prod/) | [F20 生产拓扑迁移复核（A6）](../f20.md) | 4 | JSON × 1 · TXT × 3 |
 
 ## 生产整改与故障演练
 
@@ -59,7 +67,7 @@ CSV × 12 · JSON × 152 · JSONL × 3 · PNG × 95 · SHA256 × 3 · TXT × 29
 | 目录 | 复核记录 | 文件数 | 格式 |
 | --- | --- | ---: | --- |
 | [ui-01](ui-01/) | [界面设计](../ui-01.md) | 21 | JSON × 2 · PNG × 19 |
-| [ui02](ui02/) | [UI-02 工作流、账号与按需加载](../ui02.md) | 4 | JSON × 1 · PNG × 3 |
+| [ui02](ui02/) | [UI-02 工作流、账号与按需加载](../ui02.md) | 7 | JSON × 2 · PNG × 3 · TXT × 2 |
 | [f06](f06/) | [Studio 节点与预览](../f06.md) | 7 | PNG × 7 |
 | [f06a](f06a/) | [调度设置](../f06a.md) | 7 | PNG × 7 |
 | [f07](f07/) | [0.1 集成验收](../f07.md) | 13 | JSON × 1 · PNG × 12 |

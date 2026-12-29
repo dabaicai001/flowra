@@ -1,0 +1,15 @@
+role viewer verified
+role operator verified
+role designer verified
+role admin verified
+count worker-a ok
+sum worker-a ok
+uppercase worker-a ok
+lowercase worker-a ok
+project worker-a ok
+drop worker-a ok
+filter worker-a ok
+rename worker-a ok
+require worker-a ok
+unique worker-a ok
+distinct worker-a ok

@@ -1,0 +1,73 @@
+{
+ "ok": true,
+ "checks": [
+  "continuous-v1 processes three source appends into shared staging",
+  "connection termination makes the worker fail fast with an explicit error",
+  "terminated worker leaves stream offset, outputs and lock unchanged",
+  "resubmission after termination resumes without gaps or duplicates",
+  "PostgreSQL server restart makes the worker fail fast instead of hanging",
+  "server restart leaves the last committed stream state intact",
+  "server restart during a stream_runs/batches transaction is atomic (no half batch)",
+  "recovery after mid-commit restart yields six exact outputs with no duplicates",
+  "status remains readable on a read-only staging database",
+  "read-only staging database rejects the worker with an explicit error",
+  "read-only refusal leaves stream offset and outbox unchanged",
+  "recovery after read-only refusal processes pending changes exactly once"
+ ],
+ "environment": {
+  "host": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "python": "3.14.4",
+  "workerBinary": "/root/flowra-f20-target/release/flowra-stream-worker",
+  "workerSha256": "c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91",
+  "suite": "pg"
+ },
+ "direct": {
+  "workerBinary": "/root/flowra-f20-target/release/flowra-stream-worker",
+  "workerSha256": "c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91",
+  "postgresContainer": "flowra-f16-300b48df-pg",
+  "postgresIp": "172.23.0.10",
+  "stages": [
+   {
+    "fault": "terminate_backend",
+    "error": {
+     "code": "stream_store_unavailable"
+    },
+    "seconds": 0.121
+   },
+   {
+    "fault": "server_restart",
+    "error": {
+     "code": "stream_store_unavailable"
+    },
+    "seconds": 1.143
+   },
+   {
+    "fault": "restart_during_commit",
+    "error": {
+     "code": "stream_store_unavailable"
+    },
+    "seconds": 1.048,
+    "stateNext": 5,
+    "outboxBatches": 2,
+    "outboxRows": 5
+   },
+   {
+    "fault": "read_only",
+    "pending": [
+     [
+      "west",
+      20
+     ],
+     [
+      "east",
+      1
+     ]
+    ],
+    "error": {
+     "code": "stream_store_unavailable"
+    }
+   }
+  ],
+  "pgs": "passed"
+ }
+}

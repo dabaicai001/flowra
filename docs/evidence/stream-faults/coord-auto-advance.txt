@@ -1,0 +1,18 @@
+Running as unit: flowra-stream-faults-bcb958d9.service; invocation ID: 1d9465960849441aa85bd9657dcf84bc
+[faults] coordinator suite
+Created one-day localhost development credentials and configs in run/cluster
+[13:21:39] ok  Coordinator baseline: four appends are committed before the kill
+[13:21:40] ok  killing the Coordinator stops the continuous plugin session in bounded time
+[13:21:43] ok  no stream offset or output advances while the Coordinator is dead
+[13:21:47] ok  after Coordinator restart the interrupted run is not left silently running
+[13:21:48] ok  no plugin process and no advisory lock remain before resubmission
+[13:21:48] ok  resubmission on worker-b after Coordinator restart resumes exactly once
+[13:21:48] ok  replacement run records offset 8 with no gap or duplicate
+[13:21:49] ok  after the Coordinator suite no plugin process or staging lock remains
+{"ok": true, "checks": 8, "suite": "coord"}
+          Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+               Service runtime: 16.089s
+             CPU time consumed: 3.265s
+                   Memory peak: 208.2M (swap: 0B)
+run-exit=0

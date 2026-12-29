@@ -17,7 +17,10 @@ fn adjust(dir: &Path, id: &str, change: impl FnOnce(&mut Value)) {
 }
 
 fn wait_state(c: &mut Process, id: &str, target: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Liveness wait only: on a loaded Windows CI runner, cancelling a running
+    // task and propagating the freed slot back to the scheduler can take well
+    // over 10 seconds. A real scheduling stall still fails this bound.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let job = c.send(&format!("status {id}"));
         if job["state"] == target {

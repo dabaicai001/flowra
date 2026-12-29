@@ -17,7 +17,7 @@
 
 </details>
 
-编辑器支持节点画布与上游预览，未打开草稿时可用 SQL 创建聚合计划。集群节点页在 Worker 上报直传计数时显示诊断。这些功能的验证范围见[联合记录](f14-f20.md)，不纳入 0.2。
+编辑器支持节点画布与上游预览；未打开草稿时的 SQL 计划入口在当前候选暂不显示（`SQL_ENTRY_ENABLED=false`，实现保留，见下节）。集群节点页在 Worker 上报直传计数时显示诊断。这些功能的验证范围见[联合记录](f14-f20.md)，不纳入 0.2。
 
 Studio 是浏览器操作入口。用户完成首次同步时无需终端、SQL 或手写配置文件。首屏优先展示需要处理的异常和创建任务入口，已有任务按异常、等待资源、运行中、已暂停、已完成筛选。
 
@@ -148,15 +148,15 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 
 <a id="f14-f20-studio-canvas"></a>
 
-### 节点画布、上游预览与 SQL 计划（开发版）
+### 节点画布、上游预览与 SQL 计划（开发版；SQL 入口当前隐藏）
 
-以下交互只在本地开发范围实现，验证范围见 [F17](f17.md) 和 [F19](f19.md)，无发布授权；源码见 [studio/app.js](../studio/app.js) 与 [studio/app.css](../studio/app.css)。
+以下交互只在本地开发范围实现，验证范围见 [F17](f17.md) 和 [F19](f19.md)，无发布授权；源码见 [studio/app.js](../studio/app.js) 与 [studio/app.css](../studio/app.css)。按 2026-12-29 范围决定，**前端 SQL 计划入口在当前候选隐藏**（`SQL_ENTRY_ENABLED=false`）；下面关于 SQL 面板、校验与发布的条目描述已保留的实现，不是本候选的交付承诺。
 
 - **画布与键盘移动**。草稿有节点时，编辑器顶部显示“任务画布”（`section[aria-label="任务画布"]`）和可滚动绘图区 `.graph-scroll`（最大高度 292px）；无节点时不渲染画布或工具栏，右侧保持“选择插件，添加第一个节点”空状态。节点是绝对定位按钮 `.node-pill`，默认从 `x=20+220×序号、y=28` 排布，布局缺失或越界时钳制到 12–4096。连线由 `aria-hidden` 的 SVG 曲线绘制，不单独进入 Tab 顺序；节点按钮保留 `aria-pressed` 表示选中，Enter/空格选择节点并在右侧显示表单。仅管理员（`canWrite()`）可拖动节点（主指针，移动超过 4px 才更新）或用方向键每次移动 12px；位置写入草稿 `node.position = {x,y}` 并标脏，需“保存草稿”持久化。只读身份不绑定移动，不能拖动或改位。
 - **位置不是计划语义**。`node.position` 只是布局：`plans.validate`/`plans.publish` 接受但忽略它，不进行布局校验，也不让其进入计划摘要、不可变版本或状态身份（[计划编译](../crates/flowra/src/plan/mod.rs)）。移动节点不应被当作语义变更。
 - **上游选择**。画布工具栏的“上游”下拉（`aria-label="选择上游"`）首项为“无上游”；选中某节点后，选择上游会用单条边替换该节点的全部入边，选“无上游”则清空入边。候选排除当前节点自身、从当前节点可到达的下游节点（禁自连与成环）以及 `sink` 类型节点；无入边的 `source` 节点禁用该下拉。节点有多条入边时整个下拉禁用并显示“多输入连线只读”，不修改现有连线。前端防环只改善编辑体验，环路和非法边仍由 Coordinator 校验并拒绝。
 - **使用上游预览**。仅当当前节点为 `transform`、恰有一条入边，且其上游存在 `job.result.records` 数组（长度 ≤100）且预览未被标为 stale 时启用。点击会把上游 records 写入当前节点示例输入 `{records:[...]}`，清除当前节点校验，并使其既有预览失效（已结束的预览被移除，进行中的标 stale）；之后需重新点“运行预览”，不会自动运行或把上游结果当作当前输出。上游改动会使旧预览 stale，需重新预览后才能再次使用。不满足条件时按钮禁用，页面没有额外说明文案。
-- **SQL 计划面板**。仅未打开草稿的编辑器起始页且为管理员时显示折叠卡片“用 SQL 创建聚合计划”；面板不创建草稿，只向 `POST /api/v1/plans/validate` 与 `POST /api/v1/plans/publish` 提交 `taskId`、`sql` 和可选的 `sqlKey`。字段为任务 ID（默认 `orders_by_region`，≤64 字符）、可选“撤回流主键”（留空为追加流，≤64 字符）、聚合 SQL（≤4096 字符，默认 `SELECT region, SUM(amount) FROM orders GROUP BY region`）。发布只保存不可变计划版本，不启动任务、不执行插件；路由见下节 API 表。支持的受限语法、生成节点与边界见[流计算与 CDC](streaming-cdc.md#f14-f20-stream-sum)；该面板生成 F08 内置算子图，不依赖 `stream.sum` 插件。
+- **SQL 计划面板**。实现中仅未打开草稿的编辑器起始页且为管理员时显示折叠卡片“用 SQL 创建聚合计划”；当前候选 `SQL_ENTRY_ENABLED=false` 时不渲染该卡片。面板不创建草稿，只向 `POST /api/v1/plans/validate` 与 `POST /api/v1/plans/publish` 提交 `taskId`、`sql` 和可选的 `sqlKey`。字段为任务 ID（默认 `orders_by_region`，≤64 字符）、可选“撤回流主键”（留空为追加流，≤64 字符）、聚合 SQL（≤4096 字符，默认 `SELECT region, SUM(amount) FROM orders GROUP BY region`）。发布只保存不可变计划版本，不启动任务、不执行插件；路由见下节 API 表。支持的受限语法、生成节点与边界见[流计算与 CDC](streaming-cdc.md#f14-f20-stream-sum)；该面板生成 F08 内置算子图，不依赖 `stream.sum` 插件。
 - **校验、发布与错误定位**。“校验 SQL”成功后显示“校验通过”、`节点 id · operator.id` 列表和可展开的“查看计划与摘要”原始 JSON，并启用“发布计划版本”；此时才生成 `requestId` 供发布使用。修改任一输入会立即禁用发布并清除上次结果，需重新校验。发布成功显示“已发布 taskId@version”，按钮保持禁用；发布失败会重新启用发布以便用同一 `requestId` 重试，校验失败则保持禁用。请求进行中三个输入与两个按钮均禁用。错误显示在结果区（`role="status"`）的 `.notice.error` 中，格式为 `错误码 · JSON Pointer · 说明`，例如非法语法 `unsupported_sql · /sql`、窗口查询同时带 `sqlKey` 的 `invalid_config · /sqlKey`、SQL 与图或草稿混用的 `invalid_plan · /sql`；SQL 降级为图后的计划错误会按服务端返回的图路径显示（如 `/nodes/...`），页面不把路径映射回 SQL 文本，也不移动焦点到输入控件。只读身份不显示该面板；管理 API 仍按角色校验（viewer 可校验，仅管理员可发布）。
 
 ### F06、F06a 与 F13 已交付的本地 Studio API
@@ -168,7 +168,7 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 | `GET /api/v1/plugins`、`GET /api/v1/plugins/{id@version}` | 获取插件摘要、目录 `revision` 与表单字段 | 条目沿用插件目录协议；目录描述读取不执行插件代码 |
 | `GET /api/v1/nodes` | 集群 Worker 节点列表 | 展示资源池、标签、能力、资源与已注册插件快照 |
 | `GET /api/v1/drafts`、`POST /api/v1/drafts`、`GET/PUT /api/v1/drafts/{id}` | 列出、新建、读取、保存草稿 | 通过 `resources.list/get draft` 与 `invoke drafts.save`；`PUT` 必须带 `expectedRevision`，冲突返回 `draft_conflict` |
-| `POST /api/v1/plans/validate`、`POST /api/v1/plans/publish` | SQL 聚合计划校验与发布（开发版） | 经 `plans.validate`/`plans.publish`；publish 需 `requestId`；不创建草稿、不启动作业、不执行插件；viewer 可校验，发布仅管理员 |
+| `POST /api/v1/plans/validate`、`POST /api/v1/plans/publish` | SQL 聚合计划校验与发布（开发版；当前前端入口隐藏，不在本候选交付范围） | 经 `plans.validate`/`plans.publish`；publish 需 `requestId`；不创建草稿、不启动作业、不执行插件；viewer 可校验，发布仅管理员 |
 | `POST /api/v1/jobs/validate` | 校验插件作业草稿与当前调度约束 | 不创建作业、不占用资源；错误码和 `/config/...` / `/input/records/...` 路径回显到表单字段 |
 | `POST /api/v1/jobs/preview` | 提交受限只读预览作业 | 服务端分配 `preview-*` jobId；`transform` 输入最多 100 条；仅启用且已注册 Worker 的 source/transform 经调度执行；无目标写入 |
 | `GET /api/v1/jobs/{id}`、`GET /api/v1/runs/{runId}` | 查询预览/运行状态与等待原因 | 页面轮询；Worker 恢复后等待作业可继续，不静默放宽节点约束 |

@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | 0.1 本地开发 | [F07 集成验收](f07.md)完成 | 保留作业调度、CLI 和 Studio 回归基线 |
 | 0.2 MySQL 同步 | [P12c](p12c.md) 和 [F14](f14.md#final-review) 分别完成对应候选的自评 | 按[清单](release-readiness.md)复核制品、完成独立用户验收并取得发布授权 |
+| 流式新候选（准备中，方案 2） | [台账](streaming-candidate.md)：本地已完成 task-1 真实 Kafka→stream-worker→Doris→settle（23/23）、A3 生产拓扑（1C+3W，21/21）、task-3 本地 OIDC（53/53）、F17 画布/订单预览复验（19 图）与 UI-02 本地验证 | 关闭 A5（主库/Coordinator/大状态）、B1（自动接管）、B2（性能基线）、A10/A11、F20–F23 与 F24；真实企业 IdP、多节点与跨区按外部环境验证；独立验收与授权 |
 | 后续流处理与治理 | [F15–F23](f14-f20.md) 按各自范围自评。参见[流作业](stream-worker.md)与[容量治理](stream-capacity.md) | 核对跨主机恢复、主库切换和回收边界，按版本补充证据 |
 | 1.0 发行评估 | F24 尚未执行 | 完成 ≥72 小时综合长稳，独立记录结果 |
 

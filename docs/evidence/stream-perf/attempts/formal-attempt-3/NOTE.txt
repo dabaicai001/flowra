@@ -1,0 +1,6 @@
+task-7 B2 formal attempt 3 (complete run; superseded by attempt 4 because backlog metric was under-counted)
+capturedAt: 2026-12-29 14:15-14:17 +08:00
+command: FLOWRA_P05_BIN_DIR=/root/flowra-f20-target/release python3 -B scripts/bench_stream.py --profile formal --out /mnt/d/flowra/docs/evidence/stream-perf
+topology/rows: same as attempt 2; saturation was a single 6000-row source transaction burst.
+result: ok=true; steady input 79.0-80.4 rows/s, outbox 78.8-80.9 rows/s, P50 229-236 ms, P99 338-416 ms; saturation outbox 2460 rows/s, post-producer 2.51 s.
+known defect: the script computed maxBacklogRows as (rows in this round whose inserted_at <= sample) - sent; sent is global, so rounds after warmup under-counted backlog (attempt 3 reported 0). Raw round samples/timestamps are valid; attempt 4 corrects only the derived backlog formula (base rows + produced - sent) and reruns the same profile.

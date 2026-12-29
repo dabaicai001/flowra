@@ -1,0 +1,186 @@
+A5 stream fault/recovery evidence — 2026-12-29
+==============================================
+
+Task: task-6 / streaming candidate gap A5 (PostgreSQL primary faults,
+Coordinator fault/restart, large run state). Local real-service scope only.
+Working tree: task started from c296c3d; other tasks advanced HEAD to 9033b7d /
+9273503 while this run was in progress (docs/auth changes, not stream-io).
+The A5 changes are uncommitted: crates/flowra-stream-io/src/worker/mod.rs,
+crates/flowra-stream-io/src/worker/tests.rs, scripts/test_stream_faults.py,
+docs/evidence/stream-faults/**, docs/stream-worker.md. The release flowra,
+flowra-coordinator and flowra-worker binaries were already built for A3 and
+have the same SHA-256 as in docs/evidence/stream-prod/environment.txt.
+Host: WSL2 Ubuntu 26.04.1, kernel 6.18.58.1-microsoft-standard-WSL2, Docker
+29.1.3, systemd 259, rustc/cargo 1.100.1. See environment.txt.
+
+Binaries (SHA-256):
+  pre-fix flowra-stream-worker c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91
+  fixed    flowra-stream-worker 397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad
+  flowra 4e073a10…, flowra-coordinator 3605e3da…, flowra-worker d8af66a6…,
+  examples/dev_cluster d01e55ec… (release build).
+
+1) Current (pre-fix) behaviour — recorded before changing code
+   a) PostgreSQL fault suite (FLOWRA_FAULTS_WORKER_BIN pointed at the pre-fix
+      worker; same command otherwise): 12/12 checks passed.
+      Archive: prefix-pg.txt, prefix-pg-summary.json.
+      - Connection termination (pg_terminate_backend on the processor
+        sessions): failed in 0.121 s with stream_store_unavailable; advisory
+        lock released; offset/sent/output rows unchanged; new process resumed
+        at the shared run row and produced exact outputs.
+      - PostgreSQL container restart while the continuous worker was live:
+        failed in 1.143 s with stream_store_unavailable; last committed state
+        intact; no hang.
+      - Restart while a stream_runs/batches transaction was sleeping in a
+        BEFORE UPDATE trigger: failed in 1.048 s with stream_store_unavailable;
+        the transaction rolled back atomically (next=5, outbox rows=5, no
+        partial row/batch); recovery produced six exact outputs.
+      - Read-only stage database (ALTER DATABASE stage SET
+        default_transaction_read_only=on): status remained readable; a new
+        worker failed with stream_store_unavailable, offset/output unchanged;
+        after resetting read-only, resubmission caught up exactly.
+   b) Black-holed TCP (iptables OUTPUT DROP to postgres:5432) with the pre-fix
+      worker: the in-flight store call did NOT return within the 30 s bound
+      (test reported timedOut=true, error=null; 54.005 s includes the 30 s
+      wait plus Native close/kill). Archive: prefix-blackhole.txt,
+      prefix-blackhole-summary.json (ok=false). This is the defect fixed here:
+      a silently dropped PostgreSQL connection could block a stream job
+      indefinitely because only the server statement_timeout existed.
+      (Read-only refusal above happens at the first write, which for a fresh
+      connection is the generation-1 initialize/claim path; it is a fail-closed
+      read-only rejection, not a live primary→replica promotion test.)
+
+2) Minimal fix (only crates/flowra-stream-io)
+   worker/mod.rs adds STORE_TIMEOUT = 20 s and bounded_store(): every
+   initialize/claim/load/save against the shared staging database is wrapped
+   in tokio::time::timeout. initialize/claim/load timeouts map to
+   stream_store_unavailable; a save timeout maps to stream_commit_unknown
+   because the transaction may or may not have committed (fail closed; the
+   shared transaction remains the source of truth on resubmission).
+   worker/tests.rs adds store_timeouts_are_bounded_and_keep_their_failure_code
+   (40 ms pending futures for both codes). No retry, buffer, or protocol
+   semantics changed; note the existing source page call already had a 30 s
+   timeout and profile::Database uses a 5 s connect timeout. This change does
+   not alter the A3/A4 permission models or stream_outputs/confirm logic.
+   Commands:
+     cargo test --locked -p flowra-stream-io      => 9 passed, 0 failed (0.08 s)
+     cargo clippy --locked -p flowra-stream-io --all-targets -- -D warnings => exit 0
+     cargo fmt --all -- --check (Windows)         => exit 0
+     CARGO_TARGET_DIR=/root/flowra-f20-target cargo build --locked --release \
+       -p flowra-stream-io --bins                 => Finished release in 34.58 s
+   Archive: rust-test.txt, clippy.txt, build.txt.
+
+3) Post-fix full A5 suite (31/31 checks, 80.714 s service runtime, CPU 14.822 s,
+   memory peak 215.5 MiB)
+   Command:
+     FLOWRA_F16_BIN_DIR=/root/flowra-f20-target/release \
+     FLOWRA_STREAM_FAULTS_SUMMARY=/root/flowra-e2e/stream-faults-summary.json \
+     python3 -B scripts/test_stream_faults.py --suite all
+   The script re-executes itself inside `systemd-run --pipe --wait --collect
+   -p Delegate=yes` (so the Coordinator suite's Workers can create cgroup v2
+   leaves) and uses disposable Docker services; containers, networks and the
+   workspace were removed after the run.
+   Archive: run.txt (stdout), summary.json (full check list, timings, error
+   codes, state sizes, coordinator states, binary SHA-256).
+
+   PostgreSQL suite (12 checks): termination failed in 0.109 s with
+   stream_store_unavailable; container restart in 1.062 s; mid-commit restart
+   in 0.959 s with atomic rollback (next=5, outbox rows=5, no half batch);
+   read-only rejection unchanged; all recoveries produced exact outputs with
+   no gaps or duplicates (flat sourceSeq order and total 3/5/6/8 rows checked
+   against an independent cumulative-sum model). Advisory lock count returned
+   to zero after every fault, and before/after outbox rows and stream offset
+   were compared.
+
+   Black-hole suite (3 checks): with the fixed worker the same iptables DROP
+   test now fails with stream_store_unavailable after 20.098 s (wait bound
+   30 s), leaves offset/outbox unchanged and the advisory lock released, and
+   a new process resumes to produce the pending output exactly once. This is
+   the bounded fail-stop behaviour; it does not attempt to reconnect in place.
+
+   Large-state suite (8 checks): 4500 distinct groups with 3.9 KiB keys
+   (events/messages and state entries; an earlier fixture with 6.9 KiB keys
+   was rejected by the engine's 4096-byte key limit as invalid_key, so it was
+   replaced by more, smaller-key groups — see iteration notes). With page_rows
+   100, the run row grew from 15,486,247 B (page 39) through 15,883,347 B
+   (page 40) and 16,280,447 B (page 41) to 16,677,547 B at page 42 /
+   next=4200 / sent=4200, within 99,699 B of the 16 MiB (16,777,216 B) limit.
+   The next page (4300 groups) was rejected with stream_state_full; the run
+   row and outbox were still at the page-42 state (4200 rows, 42 batches,
+   next=4200), the page stayed empty and state remained valid. status still
+   reported next=4200/outputRows=4200; retrying the page failed again with
+   stream_state_full without writes; a drain control job on the last good
+   state succeeded (epoch=2, paused=true). Recovery from this deterministic
+   overflow needs a new stream/plan (the state cannot be shrunk in place);
+   no silent truncation occurred. The suite did not test 500-row/4 MiB output
+   limits, 8-shard fanout, or the exact 16 MiB boundary.
+
+   Coordinator suite (8 checks; development topology: 1 Coordinator + 2
+   Workers from examples/dev_cluster, loopback addresses and SQLite job store,
+   but real PostgreSQL 16 TLS staging/source and the same stream-worker
+   binary; no RustFS, signed-policy or cgroup assertions):
+   a continuous-v1 job submitted on worker-a committed four appends. Killing
+   the Coordinator stopped the stream-worker plugin process in 0.26 s and no
+   offset/output advanced while the Coordinator was dead (3 s wait plus two
+   new pending CDC changes; advisory locks 0). After restarting the
+   Coordinator with the same config, Workers reconnected; the interrupted run
+   was no longer silently running: observed states across passes were
+   `Recovering` (final run) and `Running` after a `Starting`/generation-2
+   requeue (coord-auto-advance.txt / coord-auto-advance-summary.json). In the
+   final run two pending changes were not consumed before cancellation; the
+   old run was cancelled (state Cancelled), and a new job submitted on
+   worker-b resumed from the shared run row to next=6/sent=6 with exact
+   outputs. In the earlier run the restarted Coordinator auto-requeued and
+   advanced the pending changes to next=6 before cancellation; the suite then
+   added a fresh pair, cancelled the old run, and worker-b resumed to
+   next=8/sent=8 exactly. Both branches are retained as observed existing
+   scheduler recovery behaviour; no automatic scheduling feature was added
+   (B1 remains out of scope).
+
+4) Regressions on the fixed binary
+   - test_stream_worker.py: 41/41 checks, 28.3 s (regression-stream-worker.txt).
+   - test_stream_prod.py (A3): 21/21 checks, 18.12 s internal / 20.594 s
+     service runtime (regression-stream-prod.txt/-summary.json).
+   - cargo test -p flowra-stream-io: 9 passed (8 previous + new timeout test).
+
+5) Iteration notes (test-fixture corrections; no product assertion relaxed)
+   - The first A5 full run failed in the state fixture with invalid_key:
+     6.9 KiB group keys exceed the engine's 4096-byte encoded-key limit. The
+     fixture now uses ~3.9 KiB keys and 4500 groups (more pages) so the same
+     16 MiB run-body boundary is reached legitimately.
+   - A status check read `sent` from the snapshot report, which exposes
+     `outputRows`; fixed the assertion to use `outputRows`.
+   - Early outbox checks compared batch counts where page size grouped
+     several appends into one batch; assertions now compare flattened rows,
+     seq contiguity, batch next_seq and recomputed batch digests.
+   - Coordinator assertions initially expected the old run to be Failed/
+     Cancelled immediately after restart; the actual existing scheduler
+     re-queues it (Starting/Recovering/Running). The suite now records that
+     behaviour, then cancels and resubmits so operator-driven recovery is
+     still verified, and handles both auto-advance and no-advance branches.
+   - Before the fix, the black-hole suite failed at the 30 s bound (evidence
+     archived); after the fix it passed at 20.098 s.
+
+6) Not covered / limits
+   - No real primary/standby, promotion, or IP-changing failover; the PG tests
+     restart or terminate one PostgreSQL instance and toggle database
+     read-only. No automatic reconnect/repointing is implemented; recovery is
+     a new worker/resubmission after PG is writable again. A commit whose
+     outcome is genuinely unknown (save timeout after server commit) was not
+     forced on the wire; the save timeout maps to stream_commit_unknown
+     conservatively and the shared transaction is the reconciliation point.
+   - Black-hole injection used iptables on the host's OUTPUT path to one
+     PostgreSQL container; source-side Kafka/PostgreSQL blackholes during
+     connect were not separately tested, and no retry/reconnect was added.
+   - Coordinator fault was tested only in the development 1C+2W cluster
+     (loopback/SQLite); production-topology (signed policy, cgroup, RustFS,
+     shared metadata) Coordinator kill/restart was not run. There is no
+     Coordinator HA/leader election, no automatic assignment failure
+     detection, and no B1 implementation. The existing scheduler's requeue of
+     the interrupted run is recorded, not relied upon for correctness.
+   - Large state: only keyed-sum aggregate state and the 16 MiB run-body
+     guard; output-batch 500-row/4 MiB limits, 8 shards/units=8 fanout,
+     state migration/upgrade, external storage quotas and high-rate tests are
+     not covered. `stream_state_full` recovery is a new stream/plan, not an
+     in-place shrink.
+   - No performance baseline or ≥10-minute soak; A5 is functional local
+     evidence only. Not production readiness; F24 72-hour endurance remains.

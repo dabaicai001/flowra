@@ -1,0 +1,40 @@
+{
+ "checks": [
+  "only settler may execute confirm_output; nobody may call release_batch",
+  "source role cannot delete or confirm; sink and settler stay read-only on the outbox",
+  "source role is denied confirm_output at runtime",
+  "source role is denied release_batch at runtime",
+  "kafka mTLS rejects a client without a certificate",
+  "worker profile/env holds no Doris endpoint or sink vault path",
+  "stream-worker continuous-v1 commits six Kafka records as three two-row batches",
+  "Doris is untouched before delivery",
+  "bounded settlement applies and auto-confirms only the two verified head batches",
+  "Doris holds the four expected output rows after two confirmations",
+  "out-of-band sink apply lands rows without touching the outbox",
+  "duplicate label attempt 1 is blocked without confirming",
+  "duplicate label attempt 2 is blocked without confirming",
+  "maintainer manually confirms the reconciled head batch",
+  "hard-killed stream worker releases its shard claim at checkpoint 6",
+  "no output is staged while the worker is down",
+  "restarted worker resumes from the shared checkpoint without gaps or duplicates",
+  "settlement resumes with the next verified batch after recovery",
+  "settlement drains the last recovered batch and retires every row",
+  "Doris holds all ten expected output rows in order exactly once",
+  "an empty outbox is idle and confirms nothing",
+  "Doris-filtered rows (partial load) are blocked and never auto-confirmed",
+  "partial-load refusal is repeatable and keeps the batch outstanding"
+ ],
+ "binaries": {
+  "flowra-stream-worker": "dbe59f4cd0b1cada6bb0b81ebb9bac3aea41897e40082f3bdb6275490f23b4e5",
+  "flowra-stream-settle": "a7f96d9a1021225e193c68b6595faa3eddb8751c0b9faee61f0e6556a89eaf84",
+  "flowra-doris-sink": "2c132ccd2ab259bcf1e7a633c3e16515b5eab87575f3f1dcd6410077866f71be"
+ },
+ "ok": true,
+ "services": {
+  "postgres": "172.23.0.10",
+  "kafka": "172.23.0.11",
+  "doris": "172.23.0.12",
+  "network": "flowra-f16-b2d5b3f8"
+ },
+ "durationSeconds": 110.9
+}

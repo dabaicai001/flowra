@@ -3,13 +3,28 @@
 use super::*;
 use flowra::plan::{CompiledPlan, EngineError, compile_builtin, state::UnitScope};
 use serde::Serialize;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 mod engine;
 mod lookup;
 mod store;
 #[cfg(test)]
 mod tests;
+
+/// Client-side bound for shared-store operations. The database connection
+/// sets statement_timeout=15s for server-side stalls; this also covers a
+/// silently dropped TCP connection where no server error can arrive.
+const STORE_TIMEOUT: Duration = Duration::from_secs(20);
+
+async fn bounded_store<T>(
+    future: impl std::future::Future<Output = Result<T>>,
+    timeout: Duration,
+    timeout_code: &'static str,
+) -> Result<T> {
+    tokio::time::timeout(timeout, future)
+        .await
+        .map_err(|_| timeout_code)?
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -276,13 +291,21 @@ impl StreamWorker {
         }
         if active && !renewed {
             if cmd.generation == 1 {
-                rt.block_on(store::initialize(
-                    &db,
-                    stream,
-                    &Run::new(pin.clone(), cmd.units, policy.offset)?,
+                rt.block_on(bounded_store(
+                    store::initialize(
+                        &db,
+                        stream,
+                        &Run::new(pin.clone(), cmd.units, policy.offset)?,
+                    ),
+                    STORE_TIMEOUT,
+                    "stream_store_unavailable",
                 ))?;
             }
-            rt.block_on(store::claim(&db, stream, cmd.generation, cmd.unit))?;
+            rt.block_on(bounded_store(
+                store::claim(&db, stream, cmd.generation, cmd.unit),
+                STORE_TIMEOUT,
+                "stream_store_unavailable",
+            ))?;
         }
         let mut seen = -1;
         let deadline = Instant::now() + Duration::from_millis(cmd.run_ms);
@@ -312,7 +335,12 @@ impl StreamWorker {
                     return Ok(report);
                 }
             }
-            let Some((revision, mut state)) = rt.block_on(store::load(&db, stream, seen))? else {
+            let Some((revision, mut state)) = rt.block_on(bounded_store(
+                store::load(&db, stream, seen),
+                STORE_TIMEOUT,
+                "stream_store_unavailable",
+            ))?
+            else {
                 sleep();
                 continue;
             };
@@ -336,7 +364,11 @@ impl StreamWorker {
             }
             if !active {
                 state.control(&plan, &cmd)?;
-                if rt.block_on(store::save(&mut db, stream, revision, &state, vec![]))? {
+                if rt.block_on(bounded_store(
+                    store::save(&mut db, stream, revision, &state, vec![]),
+                    STORE_TIMEOUT,
+                    "stream_commit_unknown",
+                ))? {
                     return Ok(state.report(stream, &reader));
                 }
                 return Err("stream_conflict");
@@ -374,7 +406,11 @@ impl StreamWorker {
                 }
                 if state.units > 1 {
                     // Freeze one common input page before any shard can publish.
-                    rt.block_on(store::save(&mut db, stream, revision, &state, vec![]))?;
+                    rt.block_on(bounded_store(
+                        store::save(&mut db, stream, revision, &state, vec![]),
+                        STORE_TIMEOUT,
+                        "stream_commit_unknown",
+                    ))?;
                     continue;
                 }
             }
@@ -432,7 +468,11 @@ impl StreamWorker {
                 cached = Some((start, part.clone()))
             }
             let events = state.accept(&plan, cmd.unit, part)?;
-            if rt.block_on(store::save(&mut db, stream, revision, &state, events))? {
+            if rt.block_on(bounded_store(
+                store::save(&mut db, stream, revision, &state, events),
+                STORE_TIMEOUT,
+                "stream_commit_unknown",
+            ))? {
                 last = Some(state.report(stream, &reader));
                 if state.epoch != cmd.generation {
                     return last.ok_or("stream_conflict");

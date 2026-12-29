@@ -1,0 +1,43 @@
+$ cargo test --locked --offline -p flowra --test processes f23 -- --nocapture
+timestamp: 2026-12-29T13:16:50.1800068+08:00
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_worker.lib 和对象 D:\flowra\target\debug\deps\flowra_worker.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra-worker") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_studio.lib 和对象 D:\flowra\target\debug\deps\flowra_studio.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra-studio") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\processes-3a291b9c697db0ae.lib 和对象 D:\flowra\target\debug\deps\processes-3a291b9c697db0ae.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_coordinator.lib 和对象 D:\flowra\target\debug\deps\flowra_coordinator.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (test "processes") generated 1 warning
+warning: `flowra` (bin "flowra-coordinator") generated 1 warning
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra.lib 和对象 D:\flowra\target\debug\deps\flowra.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra_deploy.lib 和对象 D:\flowra\target\debug\deps\flowra_deploy.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (bin "flowra") generated 1 warning
+warning: `flowra` (bin "flowra-deploy") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.11s
+     Running tests\processes.rs (target\debug\deps\processes-3a291b9c697db0ae.exe)
+
+running 3 tests
+test control::f23::f23_sync_secret_canaries_never_reach_audit_errors_or_logs ... ok
+test control::f23::f23_tls_roles_denials_studio_and_cli_are_denied_and_audited ... ok
+test control::f23::f23_designer_and_operator_role_matrix_tls_and_studio_sessions ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 58 filtered out; finished in 56.25s
+
+exit: 0

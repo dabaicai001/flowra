@@ -1,0 +1,26 @@
+{
+ "ok": false,
+ "checks": [
+  "black-hole baseline page committed"
+ ],
+ "environment": {
+  "host": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "python": "3.14.4",
+  "workerBinary": "/root/flowra-f20-target/release/flowra-stream-worker",
+  "workerSha256": "c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91",
+  "suite": "blackhole"
+ },
+ "direct": {
+  "workerBinary": "/root/flowra-f20-target/release/flowra-stream-worker",
+  "workerSha256": "c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91",
+  "postgresContainer": "flowra-f16-2170d9b3-pg",
+  "postgresIp": "172.23.0.10",
+  "blackhole": {
+   "error": null,
+   "seconds": 54.005,
+   "timedOut": true,
+   "waitSeconds": 30.0,
+   "beforeNext": 2
+  }
+ }
+}

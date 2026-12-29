@@ -1,0 +1,10 @@
+capturedAt: 2026-12-29T14:22:33+08:00
+loadavg: 1.19 1.15 0.78 5/475 1091
+               total        used        free      shared  buff/cache   available
+Mem:           13821         838       11936          25        1258       12983
+Swap:           4096           0        4096
+pgrep:
+docker:
+artex-artex-1 artex:local Up 21 seconds
+artex-artex-runner-1 artex-runner:local Up 21 seconds (healthy)
+artex-postgres-1 postgres:16-alpine Up 21 seconds (healthy)

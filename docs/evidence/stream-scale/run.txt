@@ -1,0 +1,32 @@
+Running as unit: flowra-stream-scale-096727c8.service
+[scale] bin=/root/flowra-f20-target/release suite=all cgroupRoot=/sys/fs/cgroup/system.slice/flowra-stream-scale-096727c8.service
+ok  shared PostgreSQL metadata store carries runtime records for the production run
+ok  shared RustFS object store holds the stream-worker artifact under its content digest
+[scale] lookup scenario
+ok  lookup baseline: two orders resolve cached dimension names
+ok  lookup scale-out 1->2 moves dimension cache entries to the owning shards
+ok  after 1->2 migration, cached east/west names survive deleted dimension rows
+ok  lookup scale-in 2->1 consolidates both cache entries into shard 0
+ok  lookup stale generation-2 job is rejected with stale_generation
+ok  after 2->1 migration, all six outputs use the migrated cached names exactly once
+ok  lookup stream ends at epoch 3/units 1/next 6 with no stale write
+[scale] window/timer scenario
+ok  window gen1 buffers three timers and keyed sums without output before a watermark
+ok  window scale-out 1->2 redistributes keyed sums and timers to the owning shards
+ok  window scale-out 2->4 preserves all keys/timers across four shards (west->0, east+north->2)
+ok  window stale generation-2 job is rejected with stale_generation
+ok  watermark 130000 emits window 0 and window 1 in unit/timer order from migrated timers
+ok  fired timers and window sums are cleared; all four shards advanced to watermark 130000
+ok  paused stream holds window-2 events and watermark without advancing
+ok  drain/resume preserved window-2 timers; resume emits three exact outputs once
+[scale] frozen-page observation {'next': 13, 'sent': 9, 'page': 3, 'parts': [True, True, True, False], 'epoch': 5, 'paused': False}
+ok  after killing the Worker holding shard 3, the frozen page stays uncommitted and invisible
+ok  replacement shard 3 commits the frozen window-3 page once; all twelve outputs are exact
+ok  final window state is empty of timers/sums, page empty, epoch 5/units 4/next 17/sent 12
+{"ok": true, "checks": 20, "suite": "all", "durationSeconds": 35.95}
+          Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+               Service runtime: 38.500s
+             CPU time consumed: 14.903s
+                   Memory peak: 407.6M (swap: 0B)
+run-exit=0

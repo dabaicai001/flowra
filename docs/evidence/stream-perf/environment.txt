@@ -1,0 +1,51 @@
+capturedAt: 2026-12-29T06:25:05+00:00
+uname: Linux localhost 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64
+cpuModel: AMD Ryzen 7 7735H with Radeon Graphics
+logicalCpus: 16
+memTotalBytes: 14493274112
+loadavg: 1.21 1.14 0.84 1/407 6917
+cgroup: 0::/system.slice/flowra-stream-perf-4c720f14.service/harness
+docker: {"serverVersion": "29.1.3", "images": {"postgres:16-alpine": "sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93", "rustfs/rustfs:latest": "sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"}}
+git: {"head": "1a569bf8fe7789087154411c40fb876ab99b3aa7", "branch": "codex/streaming-release-candidate", "describe": "1a569bf 2026-12-29 13:32:56 +0800 Bound stream store calls and cover fault-recovery boundaries", "status": "?? chat.txt\n?? docs/evidence/stream-perf/\n?? scripts/__pycache__/\n?? scripts/bench_stream.py"}
+otherLoad (preflight): []
+containers (preflight): ["artex-artex-1\tartex:local\tUp 22 seconds", "artex-artex-runner-1\tartex-runner:local\tUp 22 seconds (healthy)", "artex-postgres-1\tpostgres:16-alpine\tUp 22 seconds (healthy)"]
+--- B2 pre-run cleanup, idle samples and attempt history ---
+Lead authorization (2026-12-29): stop only the 8 leftover local review Flowra
+processes under D:\flowra\run\accept-1265cb5 and D:\flowra\run\ui02; do not touch
+artex containers or unrelated services; do not restart 9952 from this task.
+Stopped processes (precleanup.json): 13288 coordinator, 38032 worker-a, 27448
+worker-b, 20400 studio (accept-1265cb5); 38124 coordinator, 36080 worker-a, 7356
+worker-b, 26972 studio (ui02). Stop window: 2026-12-29 13:44:20.755-13:44:20.811
++08:00.
+Before stop sample: 281.2 ms CPU over 3 s = 9.37% of one logical core, 134.2 MB
+working set (an earlier spot sample gave about 6.8% / 130 MB; raw snapshots are
+in precleanup.json and idle-before.json).
+After stop: remaining Flowra review processes [], WSL loadavg 0.32 0.07 0.02,
+MemFree 12,160,040 kB; pgrep for test_stream/bench_stream/test_stream_faults/
+cargo/rustc empty; docker ps only artex-artex-1, artex-artex-runner-1 and
+artex-postgres-1 (no Flowra containers).
+Windows host idle samples before the successful runs: CPU 4.38-32.48% (4x1 s
+samples; background includes DeepSeek Harness/Chrome/Weixin/artex; not a
+dedicated performance machine); free memory 7.2-10.9 GB; no flowra/cargo/rustc
+at sample times. WSL was stopped between invocations; artex containers restart
+with WSL and were the only containers. Each benchmark preflight showed
+otherLoadProcesses [] and artex containers only (preflight.json; attempt 5
+loadavg 0.85 1.07 0.77).
+Final-attempt WSL idle file: idle-wsl-before-formal.txt (attempt 5, 14:22:33:
+loadavg 1.19 1.15 0.78; no other test/cargo processes; artex only).
+Formal attempts:
+- attempt 1 (13:46-13:54): failed at saturation catch-up; job Failed with
+  staging_quota_exceeded at sent=next=10150 because the harness never
+  confirmed/released the 1,024-batch cap (preserved in attempts/formal-attempt-1).
+- attempt 2 (14:08-14:11): ok; saturation batch=500 did not build a queue
+  (post-producer 0.263 s); retained as non-saturated.
+- attempt 3 (14:15-14:17): ok; saturation single 6000-row burst; steady tight;
+  backlog derived metric under-counted (fixed in attempt 4).
+- attempt 4 (14:19-14:21): ok; burst saturation; steady P99/P95 tail jittered
+  (P99 up to 1326 ms); retained.
+- attempt 5 (14:22-14:25): ok; main summary.json in this directory; steady
+  P99/P95 tails also vary (P99 411-952 ms), baseline reported as a range over
+  attempts 2-5, not as a single best run.
+Main evidence is attempt 5; attempts 2-4 retain summary/notes only (raw rounds
+removed to keep this archive small). The script was fixed only in
+scripts/bench_stream.py; no product code was changed by B2.

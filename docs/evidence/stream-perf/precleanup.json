@@ -1,0 +1,80 @@
+{
+  "purpose": "B2 stream-perf pre-run cleanup: stop only the 8 leftover local review Flowra processes",
+  "stopAuthorizedBy": "lead message (task-7, 2026-12-29)",
+  "requestedIds": [
+    13288,
+    38032,
+    27448,
+    20400,
+    38124,
+    36080,
+    7356,
+    26972
+  ],
+  "before": [
+    {
+      "pid": 13288,
+      "name": "flowra-coordinator.exe",
+      "cpuDeltaMs3s": 15.6,
+      "workingSetMB": 23.8,
+      "commandLine": "\"D:\\flowra\\run\\accept-1265cb5\\flowra-coordinator.exe\" --config D:\\flowra\\run\\accept-1265cb5\\run\\cluster\\coordinator.json"
+    },
+    {
+      "pid": 38032,
+      "name": "flowra-worker.exe",
+      "cpuDeltaMs3s": 46.9,
+      "workingSetMB": 20.0,
+      "commandLine": "\"D:\\flowra\\run\\accept-1265cb5\\flowra-worker.exe\" --config D:\\flowra\\run\\accept-1265cb5\\run\\cluster\\worker-a.json"
+    },
+    {
+      "pid": 27448,
+      "name": "flowra-worker.exe",
+      "cpuDeltaMs3s": 46.9,
+      "workingSetMB": 16.3,
+      "commandLine": "\"D:\\flowra\\run\\accept-1265cb5\\flowra-worker.exe\" --config D:\\flowra\\run\\accept-1265cb5\\run\\cluster\\worker-b.json"
+    },
+    {
+      "pid": 20400,
+      "name": "flowra-studio.exe",
+      "cpuDeltaMs3s": 0.0,
+      "workingSetMB": 6.9,
+      "commandLine": "\"D:\\flowra\\run\\accept-1265cb5\\flowra-studio.exe\" --config D:\\flowra\\run\\accept-1265cb5\\run\\cluster\\coordinator.json --development --listen 127.0.0.1:9752"
+    },
+    {
+      "pid": 38124,
+      "name": "flowra-coordinator.exe",
+      "cpuDeltaMs3s": 78.1,
+      "workingSetMB": 20.8,
+      "commandLine": "\"D:\\flowra\\run\\ui02\\flowra-coordinator.exe\" --config D:\\flowra\\run\\ui02\\run\\cluster\\coordinator.json"
+    },
+    {
+      "pid": 36080,
+      "name": "flowra-worker.exe",
+      "cpuDeltaMs3s": 31.2,
+      "workingSetMB": 20.3,
+      "commandLine": "\"D:\\flowra\\run\\ui02\\flowra-worker.exe\" --config D:\\flowra\\run\\ui02\\run\\cluster\\worker-a.json"
+    },
+    {
+      "pid": 7356,
+      "name": "flowra-worker.exe",
+      "cpuDeltaMs3s": 62.5,
+      "workingSetMB": 17.2,
+      "commandLine": "\"D:\\flowra\\run\\ui02\\flowra-worker.exe\" --config D:\\flowra\\run\\ui02\\run\\cluster\\worker-b.json"
+    },
+    {
+      "pid": 26972,
+      "name": "flowra-studio.exe",
+      "cpuDeltaMs3s": 0.0,
+      "workingSetMB": 8.9,
+      "commandLine": "\"D:\\flowra\\run\\ui02\\flowra-studio.exe\" --config D:\\flowra\\run\\ui02\\run\\cluster\\coordinator.json --development --listen 127.0.0.1:9952 --auth-file D:\\flowra\\run\\ui02\\accounts.json"
+    }
+  ],
+  "stopStartedAt": "2026-12-29 13:44:20.755 +08:00",
+  "stopFinishedAt": "2026-12-29 13:44:20.811 +08:00",
+  "after": {
+    "capturedAt": "2026-12-29 13:44:32 +08:00",
+    "remainingFlowraProcesses": [],
+    "wsl": "loadavg:\n0.32 0.07 0.02 3/472 1105\nmeminfo:\nMemTotal:       14153596 kB\nMemFree:        12160040 kB\nMemAvailable:   13185312 kB\npgrep:\ndocker:\nartex-artex-1 artex:local Up 2 seconds\nartex-artex-runner-1 artex-runner:local Up 2 seconds (health: starting)\nartex-postgres-1 postgres:16-alpine Up 2 seconds (health: starting)"
+  },
+  "notStopped": "artex containers and other unrelated services were not touched"
+}

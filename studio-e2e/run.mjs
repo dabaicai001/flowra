@@ -248,6 +248,8 @@ async function main() {
     const shot = async (name) => {
       assert(!/undefined|\[object Object\]/.test(await page.locator("body").innerText()), `invalid text on ${name}`);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `horizontal overflow on ${name}`);
+      assert((await page.locator(".graph .graph").count()) === 0, `nested graph on ${name}`);
+      assert((await page.locator('[aria-label="选择上游"]').count()) <= 1, `duplicate upstream selector on ${name}`);
       if (evidenceDir) screenshots++;
       if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, name), fullPage: true });
     };
@@ -576,13 +578,9 @@ async function main() {
         { path: path.resolve(process.env.FLOWRA_STREAM_PACKAGE) });
       assert(install.body.ok, JSON.stringify(install.body));
       worker.send("reload");
-      await page.getByText("用 SQL 创建聚合计划").click();
-      await page.getByLabel("撤回流主键").fill("id");
-      await page.getByText("校验 SQL", {exact:true}).click();
-      await page.getByTestId("plan-result").getByText("校验通过").waitFor({timeout:5000});
-      await page.getByText("发布计划版本").click();
-      await page.getByTestId("plan-result").getByText("已发布 orders_by_region@1").waitFor({timeout:5000});
-      await shot("17-sql.png");
+      // The frontend SQL plan entry is deferred for this candidate.
+      assert((await page.getByText("用 SQL 创建聚合计划").count()) === 0, "SQL plan entry should be hidden");
+      await shot("17-sql-deferred.png");
       await page.getByTestId("refresh-catalog").click();
       await page.getByTestId("add-node-org.flowra.example.normalize@0.1.0").click();
       await page.getByTestId("node-panel").waitFor();

@@ -1,0 +1,47 @@
+{
+ "ok": true,
+ "checks": [
+  "Coordinator baseline: four appends are committed before the kill",
+  "killing the Coordinator stops the continuous plugin session in bounded time",
+  "no stream offset or output advances while the Coordinator is dead",
+  "after Coordinator restart the interrupted run is not left silently running",
+  "no plugin process and no advisory lock remain before resubmission",
+  "resubmission on worker-b after Coordinator restart resumes exactly once",
+  "replacement run records offset 8 with no gap or duplicate",
+  "after the Coordinator suite no plugin process or staging lock remains"
+ ],
+ "environment": {
+  "host": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "python": "3.14.4",
+  "workerBinary": "/root/flowra-f20-target/release/flowra-stream-worker",
+  "workerSha256": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad",
+  "suite": "coord"
+ },
+ "coordinator": {
+  "coordinatorStopSeconds": 0.26,
+  "workersReconnected": true,
+  "oldRunAfterRestart": {
+   "state": "Running",
+   "error": null
+  },
+  "oldRun": {
+   "state": "Cancelled",
+   "error": null
+  },
+  "autoAdvancedBeforeCancel": true,
+  "runs": {
+   "workerA": "109506cb06e6375d764bfb601936f6fb",
+   "workerB": "a86fd906b56649a7a7db2982c42220ec"
+  },
+  "pluginPidsAfter": [
+   2828
+  ],
+  "passed": true
+ },
+ "direct": {
+  "workerBinary": "/root/flowra-f20-target/release/flowra-stream-worker",
+  "workerSha256": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad",
+  "postgresContainer": "flowra-f16-7333d836-pg",
+  "postgresIp": "172.23.0.10"
+ }
+}

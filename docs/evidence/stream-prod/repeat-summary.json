@@ -1,0 +1,227 @@
+{
+ "ok": true,
+ "checks": [
+  "shared PostgreSQL metadata store carries runtime records for the production run",
+  "shared RustFS object store holds the stream-worker artifact under its content digest",
+  "continuous-v1 job submitted through jobs.submit on worker-a is Running",
+  "stream-worker processes six CDC changes into shared stream_runs and outbox",
+  "all four nodes report production mode with mutual TLS and management TLS",
+  "all control and management endpoints use non-loopback Docker network addresses",
+  "signed native policy binds the stream-worker artifact, rust-source-v1 and disk quota",
+  "Worker job runs in a real cgroup v2 leaf with cpu/memory/swap/io hard limits from the signed policy",
+  "worker-a log records native_authorized for the signed stream-worker artifact",
+  "live update and delete advance the stream to source offset 8 with eight exact outputs",
+  "killing worker-a terminates its stream-worker plugin and releases the shared shard lock",
+  "the interrupted run on worker-a is no longer Running",
+  "no output or source offset advances while the shard owner is dead",
+  "worker-b resumes from the shared checkpoint: offset 10, 11 outputs, single unit/epoch",
+  "outbox batches are contiguous and self-describing: seq 0..10 with matching next_seq",
+  "all eleven output events equal the independently computed retract sums",
+  "recovery produced no duplicates and no gaps across the kill",
+  "worker-b log records native_authorized for the resume",
+  "drain advances the stream to paused generation 2 without touching outputs",
+  "a stale-generation job is rejected with stale_generation",
+  "rejected stale job leaves generation 2, offsets and outputs unchanged"
+ ],
+ "topology": {
+  "coordinators": 1,
+  "workers": 3,
+  "workerNames": [
+   "worker-a",
+   "worker-b",
+   "worker-c"
+  ],
+  "simulation": "Docker bridge network namespaces on one WSL2 host",
+  "network": {
+   "name": "flowra-p07-a19502460e",
+   "subnet": "172.23.0.0/16",
+   "hosts": {
+    "coordinator": "172.23.0.10",
+    "worker-a": "172.23.0.11",
+    "worker-b": "172.23.0.12",
+    "worker-c": "172.23.0.13"
+   },
+   "services": {
+    "postgres": "172.23.0.20",
+    "rustfs": "172.23.0.21"
+   }
+  },
+  "sharedRuntimeStorage": true,
+  "sharedStreamStaging": "PostgreSQL database stage on container pg"
+ },
+ "configs": {
+  "coordinator": {
+   "role": "coordinator",
+   "node_id": "coordinator",
+   "mode": "production",
+   "control_production": true,
+   "control_address": "172.23.0.10:18502",
+   "management_address": "172.23.0.10:18501",
+   "native_policy": null,
+   "has_shared_storage": true,
+   "revocations": "nodes/pki.json",
+   "tls_server_name": "coordinator.internal"
+  },
+  "worker-a": {
+   "role": "worker",
+   "node_id": "worker-a",
+   "mode": "production",
+   "control_production": true,
+   "control_address": "172.23.0.10:18502",
+   "management_address": "172.23.0.11:18501",
+   "native_policy": "policy.json",
+   "has_shared_storage": true,
+   "revocations": "nodes/pki.json",
+   "tls_server_name": "worker-a.internal"
+  },
+  "worker-b": {
+   "role": "worker",
+   "node_id": "worker-b",
+   "mode": "production",
+   "control_production": true,
+   "control_address": "172.23.0.10:18502",
+   "management_address": "172.23.0.12:18501",
+   "native_policy": "policy.json",
+   "has_shared_storage": true,
+   "revocations": "nodes/pki.json",
+   "tls_server_name": "worker-b.internal"
+  },
+  "worker-c": {
+   "role": "worker",
+   "node_id": "worker-c",
+   "mode": "production",
+   "control_production": true,
+   "control_address": "172.23.0.10:18502",
+   "management_address": "172.23.0.13:18501",
+   "native_policy": "policy.json",
+   "has_shared_storage": true,
+   "revocations": "nodes/pki.json",
+   "tls_server_name": "worker-c.internal"
+  }
+ },
+ "security": {
+  "coordinator": {
+   "controlMutualTls": true,
+   "deploymentMode": "production",
+   "loopbackAllowed": false,
+   "managementTls": true,
+   "nodeId": "coordinator",
+   "secretBackedIdentities": 1,
+   "vaultConfigured": true
+  },
+  "worker-a": {
+   "controlMutualTls": true,
+   "deploymentMode": "production",
+   "loopbackAllowed": false,
+   "managementTls": true,
+   "nodeId": "worker-a",
+   "secretBackedIdentities": 1,
+   "vaultConfigured": true
+  },
+  "worker-b": {
+   "controlMutualTls": true,
+   "deploymentMode": "production",
+   "loopbackAllowed": false,
+   "managementTls": true,
+   "nodeId": "worker-b",
+   "secretBackedIdentities": 1,
+   "vaultConfigured": true
+  },
+  "worker-c": {
+   "controlMutualTls": true,
+   "deploymentMode": "production",
+   "loopbackAllowed": false,
+   "managementTls": true,
+   "nodeId": "worker-c",
+   "secretBackedIdentities": 1,
+   "vaultConfigured": true
+  }
+ },
+ "sharedStorage": {
+  "enabled": true,
+  "metadata": "PostgreSQL 16-alpine TLS at 172.x network service postgres (database postgres)",
+  "objects": "RustFS rustfs/rustfs:latest TLS at network service rustfs (path-style S3)",
+  "rustfsImageId": "sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620",
+  "metadataTables": "flowra_audit,flowra_commit_decisions,flowra_idempotency,flowra_jobs,flowra_object_refs,flowra_plans,flowra_runtime_records,flowra_schema_migrations,flowra_store_meta,flowra_sync_tasks",
+  "runtimeRecords": 18,
+  "s3Listing": {
+   "status": 0,
+   "stderr": "",
+   "head": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>flowrasp</Name><Prefix>streamprod</Prefix><MaxKeys>1000</MaxKeys><KeyCount>1</KeyCount><IsTruncated>false</IsTruncated><Contents><ETag>\"70277cb037a5c0a900eb9193cf833264\"</ETag><Key>streamprod/flowra/objects/v1/plugin-package/c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91</Key><LastModified>2026-12-29T04:54:07.206Z</LastModified><Size>14518752</Size><StorageClass>STANDARD</StorageClass></Contents></ListBucketResult>"
+  }
+ },
+ "artifacts": {
+  "binaries": {
+   "flowra": "4e073a1038f8ad0a5b7b94f56f365da3cca716e4ab2b9b121f9348013afa3a7c",
+   "flowra-coordinator": "3605e3da6f29a3ea15ec22aa0eb4df6101d6d84af60f5ba257a0f34b2a0658dc",
+   "flowra-worker": "d8af66a6d3ecfc5eb2782419510a90353b538f6a4cb14ee821b682451d27af39",
+   "flowra-stream-worker": "c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91"
+  },
+  "plugin": {
+   "id": "org.flowra.stream.worker",
+   "version": "0.1.1",
+   "digest": "c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91"
+  },
+  "policy": {
+   "format": "flowra.native.v1",
+   "grants": [
+    {
+     "artifact": {
+      "id": "org.flowra.stream.worker",
+      "version": "0.1.1",
+      "digest": "c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91"
+     },
+     "permission": "rust-source-v1",
+     "platform": "linux-x86_64",
+     "disk": {
+      "major": 8,
+      "minor": 48,
+      "bytesPerSecond": 134217728
+     }
+    }
+   ],
+   "dependencyLockSha256": "036b401891a7b55a6d98661f52b9e7c79c05e604872d31fdcd655c538e8b4cc1"
+  },
+  "policySha256": "df3cbf2548eda2fff29b228bb52396ae573637a68aaa37103f400908f3ac75cd",
+  "policySigBytes": 64,
+  "policyTrustBytes": 64
+ },
+ "cgroup": {
+  "pid": 8020,
+  "cgroup": "/system.slice/flowra-stream-prod-d13df5aa.service/flowra-7860-0c705399eb0e6fc0",
+  "root": "/sys/fs/cgroup/system.slice/flowra-stream-prod-d13df5aa.service",
+  "files": {
+   "cgroup.procs": "8020",
+   "cgroup.type": "domain",
+   "cpu.max": "100000 100000",
+   "cpu.stat": "usage_usec 61634\nuser_usec 39188\nsystem_usec 22445\nnice_usec 0\nnr_periods 12\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0",
+   "memory.max": "536870912",
+   "memory.swap.max": "0",
+   "memory.oom.group": "1",
+   "memory.current": "1957888",
+   "memory.peak": "2224128",
+   "memory.events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0",
+   "io.max": "8:48 rbps=134217728 wbps=134217728 riops=max wiops=max",
+   "io.stat": "8:48"
+  },
+  "exe": "/root/flowra-io-test/flowra-native-dsmyWM/connector.exe",
+  "cmdline": "/root/flowra-io-test/flowra-native-dsmyWM/connector.exe"
+ },
+ "stream": {
+  "stream": "orders_stream",
+  "profileMode": "cdc",
+  "sql": "SELECT region, SUM(amount) FROM orders GROUP BY region",
+  "sqlKey": "id",
+  "source": "PostgreSQL trigger CDC (ops/postgres-cdc.sql)",
+  "cdcChanges": 10,
+  "outputRows": 11,
+  "oldRunState": "Cancelled",
+  "staleRunState": "Failed",
+  "runs": {
+   "workerA": "98f08d4ccfac68a415db526e57afad4e",
+   "workerB": "eb6f3e22be0fa37e7184dac2e28b7d4a"
+  }
+ },
+ "durationSeconds": 15.02,
+ "degraded": null
+}

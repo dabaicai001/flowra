@@ -2,6 +2,8 @@
 
 [UI-02 工作流与访问管理](ui02.md) · 单清单部署、登录、企业单点、工作流节点库与 Worker 按需加载。
 
+[流式新候选（准备中）](streaming-candidate.md) · 方案 2 范围、A/B/C 缺口台账、F24 边界与未验证项。
+
 [项目首页](../README.md) · [English](../README.en.md) · [AI 导航](../llms.txt) · [预发布评审](release-readiness.md) · [测试数据](evidence/README.md)
 
 ## 按任务查找
@@ -10,6 +12,7 @@
 | --- | --- | --- |
 | 启动第一个作业 | [本地试运行](quickstart.md) · [English walkthrough](quickstart.en.md) | [Studio](studio.md) · [作业调度](scheduling.md) |
 | 评估 MySQL 同步 | [0.2 支持矩阵与限制](support-matrix.md) | [快照分片](p07-shards.md) · [增量和恢复](streaming-cdc.md) · [同步生命周期](p10.md) |
+| 评估流式新候选 | [流式新候选台账](streaming-candidate.md) | [流式画布](f17.md) · [流作业](stream-worker.md) · [联合记录](f14-f20.md) |
 | 部署和排障 | [候选运行手册](deployment.md#production) · [按症状排障](troubleshooting.md#prod-troubleshooting) | [运维配置](../ops/) · [安全反馈](../SECURITY.md) |
 | 写插件或接入自动化 | [插件契约](plugins.md) · [JSON CLI](ai-cli.md) | [能力清单](ai-coverage.json) · [示例](../examples/) · [连接器](../connectors/) |
 | 阅读运行时源码 | [系统架构](architecture.md#current-status) · [Worker 协议](workers.md) | [Rust 工作区](../crates/) · [流作业](stream-worker.md) · [配额与回收](stream-capacity.md) |
@@ -28,6 +31,8 @@ F 编号对应功能记录，P 编号对应生产整改，R 编号对应风险�
 | 0.3 流处理 | [F15 窗口与撤回](f15.md) · [F16 Kafka 和 Doris](f16.md) · [F17 画布](f17.md) |
 | 0.4 计算与迁移 | [F18 PostgreSQL CDC](f18.md) · [F19 SQL 与 Join](f19.md) · [F20 保存点](f20.md) |
 | 弹性、容灾和运维 | [F21 扩缩容](f21.md) · [F22 容灾](f22.md) · [F23 审计与回滚](f23.md) · [联合记录](f14-f20.md) |
+
+流式新候选（方案 2，2026-12-29 起）的当前状态以[台账](streaming-candidate.md)为准：本轮前端 SQL 计划入口隐藏（`SQL_ENTRY_ENABLED=false`），SQL 滑动/会话窗口不实现；上表 F15–F23 是既有实现与分项自评记录，不等于本轮候选已验收，F24 的 ≥72 小时长稳仍未执行。
 
 ## 按风险查找
 

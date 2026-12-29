@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio_postgres::Client;
 mod profile;
+pub mod settle;
 mod worker;
 pub use worker::StreamWorker;
 type Result<T> = std::result::Result<T, &'static str>;

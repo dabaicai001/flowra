@@ -1,0 +1,31 @@
+Running as unit: flowra-stream-prod-60337e0a.service; invocation ID: bc1eefe1e28b489d8bd408bdae2fdb0b
+[stream-prod] sharedRuntimeStorage=True bin=/root/flowra-f20-target/release cgroupRoot=/sys/fs/cgroup/system.slice/flowra-stream-prod-60337e0a.service
+[stream-prod] workspace /root/flowra-io-test/flowra-stream-prod-n9u7kymk
+ok  shared PostgreSQL metadata store carries runtime records for the production run
+ok  shared RustFS object store holds the stream-worker artifact under its content digest
+ok  continuous-v1 job submitted through jobs.submit on worker-a is Running
+ok  stream-worker processes six CDC changes into shared stream_runs and outbox
+ok  all four nodes report production mode with mutual TLS and management TLS
+ok  all control and management endpoints use non-loopback Docker network addresses
+ok  signed native policy binds the stream-worker artifact, rust-source-v1 and disk quota
+ok  Worker job runs in a real cgroup v2 leaf with cpu/memory/swap/io hard limits from the signed policy
+ok  worker-a log records native_authorized for the signed stream-worker artifact
+ok  live update and delete advance the stream to source offset 8 with eight exact outputs
+ok  killing worker-a terminates its stream-worker plugin and releases the shared shard lock
+ok  the interrupted run on worker-a is no longer Running
+ok  no output or source offset advances while the shard owner is dead
+ok  worker-b resumes from the shared checkpoint: offset 10, 11 outputs, single unit/epoch
+ok  outbox batches are contiguous and self-describing: seq 0..10 with matching next_seq
+ok  all eleven output events equal the independently computed retract sums
+ok  recovery produced no duplicates and no gaps across the kill
+ok  worker-b log records native_authorized for the resume
+ok  drain advances the stream to paused generation 2 without touching outputs
+ok  a stale-generation job is rejected with stale_generation
+ok  rejected stale job leaves generation 2, offsets and outputs unchanged
+{"ok": true, "checks": 21, "durationSeconds": 15.78, "sharedRuntimeStorage": true}
+          Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+               Service runtime: 18.267s
+             CPU time consumed: 5.501s
+                   Memory peak: 293.9M (swap: 0B)
+run-exit=0
