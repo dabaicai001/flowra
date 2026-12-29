@@ -23,9 +23,29 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e"
   ],
   "readables": [
+    {
+      "id": "workflow.library", "tasks": ["UI-02a","UI-02b"],
+      "surface": "GET /api/v1/plugins and /api/v1/drafts", "fields": ["items","nextCursor"],
+      "evidence": "docs/ui02.md", "test": "studio-e2e/workflow.mjs"
+    },
+    {
+      "id": "studio.access", "tasks": ["UI-02c"],
+      "surface": "GET /api/v1/auth/options and /api/v1/studio", "fields": ["password","sso","access","readable","caller"],
+      "evidence": "docs/ui02.md", "test": "studio-e2e/workflow.mjs"
+    },
+    {
+      "id": "inventory.nodes", "tasks": ["UI-02d"],
+      "surface": "flowra-deploy input and generated node.json", "fields": ["node_id","mode","role"],
+      "evidence": "docs/ui02.md", "test": "deploy::tests::production_inventory_expands_and_rejects_overwrite"
+    },
+    {
+      "id": "worker.pluginLimit", "tasks": ["UI-02e"],
+      "surface": "flowra capabilities and resources list node", "fields": ["limits.maxWorkerPlugins","resources.plugins"],
+      "evidence": "docs/ui02.md", "test": "control::wire::tests::worker_catalog_fits_one_bounded_frame"
+    },
     {
       "id": "sync.sourceObservation",
       "tasks": ["P11"],
@@ -1344,6 +1364,22 @@
   ],
   "actions": [
     {
+      "id": "workflow.preview", "tasks": ["UI-02b"], "surface": "POST /api/v1/jobs/preview",
+      "operation": "jobs.preview", "mutating": true, "confirmation": false, "test": "studio-e2e/workflow.mjs"
+    },
+    {
+      "id": "studio.sessions", "tasks": ["UI-02c"], "surface": "POST /api/v1/auth/login and /logout, GET /api/v1/auth/sso and /callback, flowra-studio --hash-password",
+      "mutating": true, "confirmation": false, "test": "studio-e2e/workflow.mjs and studio::auth::tests"
+    },
+    {
+      "id": "inventory.generate", "tasks": ["UI-02d"], "surface": "flowra-deploy cluster.json NEW_DIRECTORY",
+      "mutating": true, "confirmation": false, "test": "deploy::tests::production_inventory_expands_and_rejects_overwrite"
+    },
+    {
+      "id": "worker.selectVersions", "tasks": ["UI-02e"], "surface": "control.plugin_versions and restart Worker",
+      "mutating": true, "confirmation": false, "test": "plugin::store::tests::registration_never_reads_code_and_only_selected_pins_can_execute"
+    },
+    {
       "id":"process.observe","tasks":["P11"],"surface":"invoke process.observe",
       "operation":"process.observe","mutating":false,"confirmation":false,
       "test":"scripts/test_p11_cluster.py"
@@ -1557,6 +1593,16 @@
       "mutating": false,
       "confirmation": false,
       "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+    },
+    {
+      "id": "drafts.delete",
+      "tasks": ["UI-02a"],
+      "surface": "flowra-studio: POST /api/v1/drafts/{id}/delete; invoke drafts.delete",
+      "operation": "drafts.delete",
+      "resourceType": "draft",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio::catalog_resources_and_drafts_keep_configuration"
     },
     {
       "id": "drafts.save",

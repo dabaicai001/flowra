@@ -1,0 +1,13 @@
+[package]
+name = "flowra-operators"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+flowra-plugin-sdk = { path = "../flowra-plugin-sdk" }
+serde_json = "1"

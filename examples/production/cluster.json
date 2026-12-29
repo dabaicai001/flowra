@@ -1,0 +1,10 @@
+{
+  "coordinators": { "coord-a": "192.0.2.11" },
+  "workers": { "worker-a": "192.0.2.21", "worker-b": "192.0.2.22" },
+  "domain": "internal.example",
+  "postgres": "pg.internal.example",
+  "s3": "https://objects.internal.example",
+  "bucket": "flowra-prod",
+  "prefix": "orders",
+  "roles": { "alice": "admin", "bob": "designer", "chen": "operator", "monitor": "viewer" }
+}

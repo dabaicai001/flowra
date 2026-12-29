@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 290,
+  "fileCount": 294,
   "groups": [
     {
       "id": "f14",
@@ -1785,6 +1785,38 @@
           "format": "png",
           "bytes": 47437,
           "gitBlob": "4179c2bbf526bc82ba1abcf6793e8f8e0e66e576"
+        }
+      ]
+    },
+    {
+      "id": "ui02",
+      "title": "UI-02 工作流、账号与按需加载",
+      "section": "工作台、开发基线与历史原型",
+      "record": "docs/ui02.md",
+      "files": [
+        {
+          "path": "docs/evidence/ui02/library-before.png",
+          "format": "png",
+          "bytes": 186311,
+          "gitBlob": "dc01638c0a38cbe9046bb25e582e1aff2629d38d"
+        },
+        {
+          "path": "docs/evidence/ui02/library.png",
+          "format": "png",
+          "bytes": 178546,
+          "gitBlob": "962cf23a133cf15799059b20c473f875ddaa21cd"
+        },
+        {
+          "path": "docs/evidence/ui02/mobile-dark.png",
+          "format": "png",
+          "bytes": 169261,
+          "gitBlob": "0eb474877017f70fe45b39362c18d9f664337caf"
+        },
+        {
+          "path": "docs/evidence/ui02/verification.json",
+          "format": "json",
+          "bytes": 3472,
+          "gitBlob": "7eddadcab902404e23a0feb4cdeef8635f8b04da"
         }
       ]
     },

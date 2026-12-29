@@ -37,12 +37,31 @@ pub(super) async fn connect(setup: WorkerConnection) {
         reload,
     } = setup;
     let mut backoff = 100_u64;
-    for endpoint in endpoints.iter().cycle() {
-        if let (Some(store), Some(resources)) = (&plugins, &mut resources)
-            && let Ok(store) = store.lock()
-            && let Ok(artifacts) = store.advertised_artifacts()
+    // The initial snapshot was already checked during startup.
+    for (attempt, endpoint) in endpoints.iter().cycle().enumerate() {
+        if attempt != 0
+            && let (Some(store), Some(resources)) = (&plugins, &mut resources)
         {
-            resources.plugins = artifacts;
+            let scan = store
+                .lock()
+                .ok()
+                .and_then(|store| store.advertised_artifacts().ok());
+            let Some(artifacts) = scan else {
+                state.lock().unwrap().last_error = Some("plugin_store_unavailable");
+                sleep(Duration::from_secs(3)).await;
+                continue;
+            };
+            if artifacts.len() > crate::dispatch::MAX_WORKER_PLUGINS {
+                state.lock().unwrap().last_error = Some("worker_plugin_limit_exceeded");
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"worker_plugin_limit_exceeded",
+                    "count":artifacts.len(),"limit":crate::dispatch::MAX_WORKER_PLUGINS})
+                );
+                sleep(Duration::from_secs(10)).await;
+                continue;
+            }
+            resources.plugins = artifacts.into();
         }
         let result = session(
             SessionContext {

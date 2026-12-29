@@ -2,6 +2,7 @@
 members = [
     "crates/flowra",
     "crates/flowra-stream",
+    "crates/flowra-operators",
     "crates/flowra-stream-io",
     "crates/flowra-native-runtime",
     "crates/flowra-native-sdk",

@@ -95,7 +95,7 @@ mod tests {
         let expected: BTreeSet<&str> = [
             "F01", "F02", "F03", "F03a", "F03b", "F04", "F05", "F05a", "F06", "F06a", "F08", "F09",
             "F10", "F11", "F12", "F13", "P01a", "P03", "P06a", "P06b", "P06c", "P06d", "P10",
-            "P11", "F17", "F19", "F21",
+            "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e",
         ]
         .into_iter()
         .collect();
@@ -110,7 +110,7 @@ mod tests {
             != expected
         {
             return Err(
-                "coverage scope must name exactly F01..F06a, F08 through F13, P01a, P03, P06a..P06d, P10, P11, F17, F19 and F21"
+                "coverage scope must name exactly F01..F06a, F08 through F13, P01a, P03, P06a..P06d, P10, P11, F17, F19, F21 and UI-02a..e"
                     .into(),
             );
         }
@@ -283,9 +283,9 @@ mod tests {
             serde_json::from_str(include_str!("../../../../docs/ai-coverage.json")).unwrap();
         validate_coverage(&coverage).unwrap();
         assert_eq!(RESOURCES.len(), 15);
-        assert_eq!(OPERATIONS.len(), 36);
-        assert!(coverage.readables.len() >= 69);
-        assert!(coverage.actions.len() >= 48);
+        assert_eq!(OPERATIONS.len(), 37);
+        assert!(coverage.readables.len() >= 73);
+        assert!(coverage.actions.len() >= 53);
 
         let mut missing_readable = coverage.clone();
         missing_readable

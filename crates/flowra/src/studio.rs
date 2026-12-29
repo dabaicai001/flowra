@@ -6,6 +6,7 @@
 //! the browser. All plugin execution is delegated to the Coordinator and its
 //! scheduled Workers.
 
+mod auth;
 use crate::cli::Client;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -28,6 +29,8 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:9752";
 const DEFAULT_CONFIG: &str = "run/cluster/coordinator.json";
 const USAGE: &str =
     "flowra-studio [--config PATH] [--identity NAME] [--listen ADDR] [--timeout-ms N]
+  --auth-file FILE  Require Studio account login, and matching mTLS identity in production
+  --hash-password   Read password from standard input and print a salted verifier
   --development   Explicit development mode: loopback plaintext HTTP only
   --tls-cert FILE --tls-key FILE   Serve HTTPS (required outside --development)
   --tls-ca FILE --browser-identities FILE   Required client CA and certificate bindings
@@ -42,6 +45,7 @@ struct Studio {
     config: PathBuf,
     identity: String,
     production: bool,
+    auth: Option<Arc<auth::Auth>>,
     timeout_ms: u64,
 }
 
@@ -99,6 +103,7 @@ fn parse_options() -> Result<Option<Options>, String> {
         .map_err(|_| "invalid default listen address".to_owned())?;
     let mut timeout_ms = 10_000u64;
     let mut development = false;
+    let mut auth_file = None;
     let mut tls_certificate: Option<PathBuf> = None;
     let mut tls_key: Option<PathBuf> = None;
     let mut tls_ca: Option<PathBuf> = None;
@@ -115,6 +120,11 @@ fn parse_options() -> Result<Option<Options>, String> {
                 return Ok(None);
             }
             "--config" => config = PathBuf::from(value(&mut args)?),
+            "--hash-password" => {
+                auth::hash_password()?;
+                return Ok(None);
+            }
+            "--auth-file" => auth_file = Some(PathBuf::from(value(&mut args)?)),
             "--identity" => {
                 explicitly_named = true;
                 identity = value(&mut args)?;
@@ -156,6 +166,9 @@ fn parse_options() -> Result<Option<Options>, String> {
             );
         }
     };
+    if auth_file.is_some() && explicitly_named {
+        return Err("choose --auth-file or --identity".into());
+    }
     if development {
         if tls.is_some() {
             return Err("--development cannot be combined with TLS options".into());
@@ -181,6 +194,9 @@ fn parse_options() -> Result<Option<Options>, String> {
             config,
             identity,
             production: !development,
+            auth: auth_file
+                .map(|p| auth::Auth::load(&p, !development).map(Arc::new))
+                .transpose()?,
             timeout_ms,
         },
         listen,
@@ -235,6 +251,12 @@ pub fn run() -> ExitCode {
             thread::sleep(Duration::from_millis(20));
             continue;
         };
+        // The accept loop owns one reference and each active handler owns one.
+        // Bound concurrent TLS handshakes, password checks and IdP requests.
+        if Arc::strong_count(&studio) > 64 {
+            drop(stream);
+            continue;
+        }
         let studio = studio.clone();
         let tls = tls.clone();
         let _ = thread::Builder::new()
@@ -383,6 +405,7 @@ fn status_text(status: u16) -> &'static str {
         201 => "Created",
         204 => "No Content",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -486,8 +509,26 @@ fn handle_stream(
         }
     };
     let mut studio = studio.clone();
-    if studio.production {
-        let identity = peer.and_then(|(path, der)| browser_identity(path, der));
+    if studio.production || studio.auth.is_some() {
+        let callback = studio.production
+            && studio.auth.is_some()
+            && request.method == "GET"
+            && request.segments == ["api", "v1", "auth", "callback"];
+        // An IdP redirect chain may still carry Sec-Fetch-Site: cross-site.
+        // Permit the empty HTML shell only, never a cross-origin API read.
+        let landing = studio.auth.is_some()
+            && request.method == "GET"
+            && request.segments.is_empty()
+            && request
+                .headers
+                .get("sec-fetch-mode")
+                .is_some_and(|s| s == "navigate");
+        let identity = if studio.production {
+            peer.and_then(|(path, der)| browser_identity(path, der))
+        } else {
+            Some(String::new())
+        };
+        let scheme = if studio.production { "https" } else { "http" };
         let same_origin = request
             .headers
             .get("sec-fetch-site")
@@ -496,7 +537,7 @@ fn handle_stream(
                 request
                     .headers
                     .get("host")
-                    .is_some_and(|host| v == &format!("https://{host}"))
+                    .is_some_and(|host| v == &format!("{scheme}://{host}"))
             });
         let json_write = request.method == "GET"
             || request
@@ -504,7 +545,9 @@ fn handle_stream(
                 .get("content-type")
                 .and_then(|h| h.split(';').next())
                 .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"));
-        let Some(identity) = identity.filter(|_| same_origin && json_write) else {
+        let Some(identity) =
+            identity.filter(|_| (same_origin || callback || landing) && json_write)
+        else {
             eprintln!(r#"{{"event":"studio_access_denied"}}"#);
             return json_response(
                 stream,
@@ -523,6 +566,9 @@ fn handle_stream(
             404,
             &json!({"ok": false, "error": {"code": "not_found", "kind": "failed", "retryable": false}}),
         );
+    }
+    if let Some(auth) = studio.auth.clone() {
+        return auth.route(stream, &mut studio, &request);
     }
     serve_api(stream, &studio, &request)
 }
@@ -688,6 +734,9 @@ fn serve_api(
             if ok_true(&capabilities) {
                 capabilities["result"] = json!({
                     "target": client.target(),
+                    "loginEnabled":studio.auth.is_some(),
+                    "access":capabilities["result"]["operations"].as_array().into_iter().flatten().filter(|op|op["unavailableReason"]!="permission_denied").map(|op| &op["id"]).collect::<Vec<_>>(),
+                    "readable":capabilities["result"]["resources"].as_array().into_iter().flatten().map(|r|&r["type"]).collect::<Vec<_>>(),
                     "server": capabilities["result"]["server"],
                     "caller": capabilities["result"]["caller"],
                     "limits": capabilities["result"]["limits"],
@@ -735,7 +784,7 @@ fn serve_api(
         ("GET", ["api", "v1", "nodes"]) => call_with(
             &client,
             "resources.list",
-            json!({"resourceType":"node"}),
+            json!({"resourceType":"node","cursor":query_string("cursor")}),
             &rid,
         ),
         ("GET", ["api", "v1", "scheduling", "queue"]) => call_with(
@@ -811,6 +860,23 @@ fn serve_api(
             json!({"resourceType":"draft","id": id}),
             &rid,
         ),
+        ("POST", ["api", "v1", "drafts", id, "delete"]) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            body.insert("id".into(), json!(id));
+            input_response(
+                &client,
+                "drafts.delete",
+                request_id.as_deref(),
+                Value::Object(body),
+                &rid,
+            )
+        }
         ("PUT", ["api", "v1", "drafts", id]) => {
             let mut body = match parse_object_body(request) {
                 Ok(body) => body,

@@ -1258,7 +1258,7 @@ mod tests {
                             exchange_peers: vec![],
                             slots: *slots,
                             capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
-                            plugins: vec![],
+                            plugins: Default::default(),
                             pool: (*pool).to_owned(),
                             labels: labels
                                 .iter()
@@ -1299,11 +1299,7 @@ mod tests {
             version: "1.0.0".into(),
             digest: "a".repeat(64),
         };
-        nodes
-            .get_mut("a")
-            .unwrap()
-            .resources
-            .plugins
+        std::sync::Arc::make_mut(&mut nodes.get_mut("a").unwrap().resources.plugins)
             .push(artifact.clone());
         let mut request = submit("discover", 1, "plugin");
         request.plugin = Some(PluginRun {
@@ -2014,11 +2010,7 @@ mod tests {
         assert_eq!(waiting["reason"], "plugin_unavailable");
         assert_eq!(waiting["assignments"], json!([]));
 
-        nodes
-            .get_mut("b")
-            .unwrap()
-            .resources
-            .plugins
+        std::sync::Arc::make_mut(&mut nodes.get_mut("b").unwrap().resources.plugins)
             .push(artifact.clone());
         let event = scheduler
             .handle(&Command::Status("pinned".into()), &nodes)
@@ -2108,7 +2100,7 @@ mod tests {
             input: json!({"records": [{"name": "Ada"}]}),
         };
         let mut nodes = nodes(&[("a", 2, 4000, 4096, "default", &["plugin"], &[])]);
-        nodes.get_mut("a").unwrap().resources.plugins.push(artifact);
+        std::sync::Arc::make_mut(&mut nodes.get_mut("a").unwrap().resources.plugins).push(artifact);
         let mut request = submit("slow-plugin", 1, "plugin");
         request.plugin = Some(run);
         request.timeout_ms = 120_000;

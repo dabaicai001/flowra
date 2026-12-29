@@ -244,6 +244,19 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         output: job_schema,
     },
     OperationSpec {
+        id: "drafts.delete",
+        title: "删除工作流草稿",
+        description: "按当前修订号删除草稿，保留已发布计划和运行记录。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: || {
+            json!({"type":"object","required":["id","expectedRevision"],"additionalProperties":false,
+            "properties":{"id":{"type":"string","maxLength":64},"expectedRevision":{"type":"integer","minimum":1}}})
+        },
+        output: || json!({"type":"object","required":["id","deleted"],"properties":{"id":{"type":"string"},"deleted":{"type":"boolean"}}}),
+    },
+    OperationSpec {
         id: "drafts.save",
         title: "保存 Studio 草稿",
         description: "创建或按 expectedRevision 乐观并发更新草稿；保存原始配置、未知字段、节点 ID、插件版本与边，不做插件表单校验，缺失插件也可继续读取。",

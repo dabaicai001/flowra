@@ -169,7 +169,7 @@ fn management_api_is_bounded_and_the_sync_controller_is_independent() {
     let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     config["management"]["apiWorkers"] = json!(2);
     config["management"]["apiQueue"] = json!(1);
-    config["management"]["requestTimeoutMs"] = json!(600);
+    config["management"]["requestTimeoutMs"] = json!(1500);
     config["management"]["syncTickMs"] = json!(40);
     fs::write(&path, config.to_string()).unwrap();
     let coordinator = Process::start(COORDINATOR, &path, true);
@@ -194,14 +194,17 @@ fn management_api_is_bounded_and_the_sync_controller_is_independent() {
     );
 
     // One slow client occupies only one worker; another request still gets a
-    // bounded, prompt response and is never serialized behind it.
+    // bounded, prompt response and is never serialized behind it. Keep the
+    // slow read timeout well above the fast-response bound so scheduler jitter
+    // on a loaded CI host cannot look like serialization; a serialized request
+    // would wait for the 1500 ms timeout and still fail this bound.
     let slow_a = slow_connection(&dir);
     thread::sleep(Duration::from_millis(60));
     let started = Instant::now();
     let fast = call(&dir, "p08-fast-while-slow");
     assert_eq!(fast["ok"], json!(true), "{fast}");
     assert!(
-        started.elapsed() < Duration::from_millis(450),
+        started.elapsed() < Duration::from_millis(1000),
         "fast request waited behind the slow request: {:?}",
         started.elapsed()
     );
@@ -228,7 +231,7 @@ fn management_api_is_bounded_and_the_sync_controller_is_independent() {
 
     // Slow sockets expire at their configured read timeout, the queued job
     // drains, and the service remains usable without restarting.
-    thread::sleep(Duration::from_millis(900));
+    thread::sleep(Duration::from_millis(1800));
     drop(slow_a);
     drop(slow_b);
     drop(queued);

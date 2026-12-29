@@ -943,6 +943,31 @@ impl Store {
         Ok(changed == 1)
     }
 
+    pub fn delete_draft(&mut self, id: &str, revision: u64) -> Result<(), &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            return shared
+                .mutate_records(&[RecordMutation::Delete(flowra_store::DeleteRecord {
+                    scope: DRAFT.into(),
+                    key: id.into(),
+                    expected: ExpectedRevision::Revision(revision),
+                })])
+                .map(|_| ())
+                .map_err(|e| match e {
+                    flowra_store::StoreError::Conflict(_)
+                    | flowra_store::StoreError::NotFound(_) => "draft_conflict",
+                    _ => "management_store_error",
+                });
+        }
+        match self.local_mut()?.execute(
+            "DELETE FROM drafts WHERE id=?1 AND revision=?2",
+            params![id, revision],
+        ) {
+            Ok(1) => Ok(()),
+            Ok(_) => Err("draft_conflict"),
+            Err(_) => Err("management_store_error"),
+        }
+    }
+
     pub fn draft(&self, id: &str) -> Result<Option<Value>, &'static str> {
         if let Backend::Shared(shared) = &self.backend {
             return shared
@@ -1924,6 +1949,12 @@ mod tests {
             db.draft("draft-1").unwrap().unwrap()["nodes"][0]["config"]["nested"]["keep"],
             true
         );
+        assert_eq!(db.delete_draft("draft-1", 1), Err("draft_conflict"));
+        assert!(db.draft("draft-1").unwrap().is_some());
+        db.delete_draft("draft-1", 2).unwrap();
+        assert!(db.draft("draft-1").unwrap().is_none());
+        assert_eq!(db.delete_draft("draft-1", 2), Err("draft_conflict"));
+        assert_eq!(db.list_drafts(5, 0).unwrap().0.len(), 1);
     }
 
     #[test]

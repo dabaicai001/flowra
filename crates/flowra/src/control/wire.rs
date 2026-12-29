@@ -95,6 +95,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn worker_catalog_fits_one_bounded_frame() {
+        use crate::dispatch::MAX_WORKER_PLUGINS;
+        let mut r:Resources=serde_json::from_value(json!({
+            "slots":8,"cpuMillis":1_000_000,"memoryMiB":1_048_576,"pool":"p".repeat(64),
+            "capabilities":["plugin","exchange","a".repeat(64),"b".repeat(64),"c".repeat(64),"d".repeat(64),"e".repeat(64),"f".repeat(64)],
+            "exchangePeers":(0..8).map(|i|format!("{}{}", "w".repeat(63),i)).collect::<Vec<_>>(),
+            "labels":(0..8).map(|i|(format!("{}{}", "k".repeat(63),i),"v".repeat(64))).collect::<std::collections::BTreeMap<_,_>>()
+        })).unwrap();
+        for i in 0..=MAX_WORKER_PLUGINS {
+            std::sync::Arc::make_mut(&mut r.plugins).push(crate::plugin::PluginArtifact {
+                id: format!("{}.{}.x", "a".repeat(63), "b".repeat(62)),
+                version: format!("1.0.0-{}{:03}", "v".repeat(55), i),
+                digest: "a".repeat(64),
+            });
+            if [16, 17, MAX_WORKER_PLUGINS].contains(&r.plugins.len()) {
+                assert!(r.valid())
+            }
+            if r.plugins.len() == MAX_WORKER_PLUGINS {
+                let register = Message::Register {
+                    node_id: "w".repeat(64),
+                    instance: "i".repeat(64),
+                    min_version: r.protocol(),
+                    max_version: TRANSFER_POLL,
+                    resources: Some(r.clone()),
+                };
+                let encoded = serde_json::to_vec(&register).unwrap();
+                assert!(encoded.len() < MAX_FRAME);
+                println!("maximal registration bytes {}", encoded.len());
+                let Message::Register {
+                    resources: Some(copy),
+                    ..
+                } = serde_json::from_slice(&encoded).unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(r.plugins, copy.plugins);
+            }
+        }
+        assert!(!r.valid());
+        let plugins = std::sync::Arc::make_mut(&mut r.plugins);
+        plugins.pop();
+        plugins[1] = plugins[0].clone();
+        assert!(!r.valid());
+    }
+
+    #[test]
     fn only_fixed_counters_can_ride_a_transfer_poll() {
         let mut frame = json!({"type":"poll","seq":1,"session":"s","results":[],
             "transfer":flowra_store::transfer::Metrics::default().sample()});

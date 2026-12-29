@@ -80,6 +80,8 @@ pub(crate) struct Settings {
     exchange: Option<exchange::Config>,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
     plugins: Option<PathBuf>,
+    #[serde(default, deserialize_with = "crate::config::explicit_value")]
+    plugin_versions: Option<Vec<String>>,
     /// Explicit opt-in to strict plugin admission in development. Production
     /// deployment mode always enforces these checks, even if omitted or false.
     #[serde(default)]
@@ -135,7 +137,7 @@ impl Settings {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Online {
     instance: String,
     session: String,
@@ -289,6 +291,11 @@ impl Control {
         let mut dispatch = None;
         let mut transfer = None;
         let reload = (role == Role::Worker).then(|| Arc::new(AtomicBool::new(false)));
+        if settings.plugin_versions.is_some()
+            && (settings.plugins.is_none() || role != Role::Worker)
+        {
+            return Err("plugin_versions requires a Worker plugin store");
+        }
         let plugins = match &settings.plugins {
             Some(path) if path.as_os_str().is_empty() || path == Path::new(":memory:") => {
                 return Err("plugins requires a directory");
@@ -300,6 +307,9 @@ impl Control {
                     }
                     None => PluginStore::open(&base.join(path))?,
                 };
+                if let Some(pins) = &settings.plugin_versions {
+                    store.select_versions(pins)?;
+                }
                 if let Some(policy) = &settings.native_policy {
                     if role != Role::Worker || policy.as_os_str().is_empty() {
                         return Err("native_policy requires a Worker policy file");
@@ -419,7 +429,10 @@ impl Control {
                         .map_err(|_| "plugin store unavailable")?
                         .advertised_artifacts()
                         .map_err(|_| "plugin store unavailable")?;
-                    resources.plugins = artifacts;
+                    if artifacts.len() > crate::dispatch::MAX_WORKER_PLUGINS {
+                        return Err("worker_plugin_limit_exceeded");
+                    }
+                    resources.plugins = artifacts.into();
                 }
                 if settings.job_store.is_some()
                     || settings.resources.as_ref().is_some_and(|r| !r.valid())
@@ -475,7 +488,11 @@ impl Control {
         state.online.retain(|_, s| s.expires > now);
         event["last_control_error"] = json!(state.last_error);
         match role {
-            Role::Coordinator => event["workers"] = json!(state.online),
+            Role::Coordinator => {
+                let online = state.online.clone();
+                drop(state);
+                event["workers"] = json!(online);
+            }
             Role::Worker => {
                 if let Some(transfer) = &self.transfer {
                     event["transfer"] = transfer.snapshot();
@@ -582,7 +599,7 @@ mod tests {
             slots: 2,
             capabilities: vec![PLUGIN.into()],
             exchange_peers: vec![],
-            plugins: vec![],
+            plugins: Default::default(),
             pool: "default".into(),
             labels: BTreeMap::new(),
             cpu_millis: 2000,

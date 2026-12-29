@@ -1,5 +1,7 @@
 # AI 对 Flowra 全部功能的查看与操作
 
+[UI-02](ui02.md) 增加 `drafts.delete`，输入 id、expectedRevision 和独立请求号。通过 capabilities 查询角色、可用操作和 limits.maxWorkerPlugins，按 nextCursor 遍历节点。Studio 会话按证书和账号绑定，CLI 继续使用独立管理凭证。离线生成与登录入口见[覆盖清单](ai-coverage.json)。
+
 [文档中心](README.md) · [发现与调用](#发现调用和验证) · [覆盖清单](ai-coverage.json) · [排期](development-plan.md) · [架构](architecture.md) · [插件契约](plugins.md) · [Studio](studio.md)
 
 <details>
@@ -13,7 +15,7 @@
 
 [P11b](p12b.md) 启用共享审计策略时，`process.observe` 的 Prometheus 输出增加 `flowra_audit_` 指标。归档沿用 `events list` 和事件详情原权限与游标。预留失败阻止操作，容量用尽返回 `audit_capacity_exhausted`，查目标准入前先核对事件和原请求结果。
 
-[P11](p11.md) 新增 viewer 可用的 `flowra invoke process.observe`。输入 `{"syncIds":["orders.t0"]}`，节点采集可传 `{}`。输出 `live`、`ready`、`nodeId`、`sampledAtMs`、`prometheus` 和 `traces`。按 `nodeId`、`syncId`、`revision`、`runId`、`jobId` 和 `checkpointId` 回查，不缓存确认令牌。采样写审计，不留操作结果副本。同步详情 `progress.lag` 增加源时间、确认耗时、位点差和时钟异常。当前清单覆盖 15 类资源、36 个操作、69 个可读项与 48 条动作映射。
+[P11](p11.md) 新增 viewer 可用的 `flowra invoke process.observe`。输入 `{"syncIds":["orders.t0"]}`，节点采集可传 `{}`。输出 `live`、`ready`、`nodeId`、`sampledAtMs`、`prometheus` 和 `traces`。按 `nodeId`、`syncId`、`revision`、`runId`、`jobId` 和 `checkpointId` 回查，不缓存确认令牌。采样写审计，不留操作结果副本。同步详情 `progress.lag` 增加源时间、确认耗时、位点差和时钟异常。当前清单覆盖 15 类资源、37 个操作、73 个可读项与 53 条动作映射。
 
 [P10](p10.md) 通过 `resources get sync ID` 读取 `lifecycle`、`members[].lifecycle`、`retirement`、`scopeDigest`。`resources get snapshot DIGEST` 返回共享快照引用计数和 `capacity`。排空后向 `syncs.stop`、`syncs.delete` 或 `syncs.takeover` 传 `syncId` 与最新 `scopeDigest`，先 `--dry-run` 核对 `affected`，再以同一输入 `--confirm TOKEN`。响应丢失时按原请求 ID 重试，修订冲突须重新预览。接管保留原写者身份，另行调用 `syncs.resume` 恢复。见[自动化核对](../scripts/test_p10_cluster.py)。
 

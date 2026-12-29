@@ -413,7 +413,7 @@ mod tests {
             slots,
             capabilities: vec!["probe".into()],
             exchange_peers: vec![],
-            plugins: vec![],
+            plugins: Default::default(),
             pool: "default".into(),
             labels: BTreeMap::new(),
             cpu_millis,

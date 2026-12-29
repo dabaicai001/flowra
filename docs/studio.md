@@ -1,5 +1,7 @@
 # Studio 交互设计
 
+[UI-02](ui02.md) 用“创建工作流”统一导航与标题。登录表单使用原有语义令牌、键盘焦点与错误提示。侧栏可查看权限并退出。节点库按 Source、Transform、Action、Sink 分组，支持筛选、搜索和查看停用版本。窄屏换行，卡片描述完整换行显示、不截断，引用与摘要按需展开。草稿删除需二次确认，冲突时刷新后核对修订。权限由管理 API 判定。
+
 [文档中心](README.md) · [设计语言](#studio-design-system) · [新建同步](#新建同步) · [画布](#f14-f20-studio-canvas) · [插件契约](plugins.md) · [运行语义](streaming-cdc.md)
 
 <details>
