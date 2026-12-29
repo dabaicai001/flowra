@@ -308,12 +308,11 @@ impl SharedBackend {
         &self,
         operation: impl FnOnce(&tokio::runtime::Runtime) -> Result<R, StoreError> + Send,
     ) -> Result<R, StoreError> {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            // Worker control handlers run inside the control runtime while
-            // management handlers run on plain threads. A nested Runtime::
-            // block_on is rejected by Tokio, so hop to a short-lived blocking
-            // thread that owns no ambient runtime and drives the dedicated
-            // storage runtime. The storage runtime itself stays reusable.
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return operation(&self.runtime);
+        };
+        // Drive storage outside the caller's runtime to avoid nested block_on.
+        let run = || {
             std::thread::scope(|scope| {
                 scope
                     .spawn(|| operation(&self.runtime))
@@ -322,8 +321,15 @@ impl SharedBackend {
                         Err(StoreError::Unavailable("storage operation panicked".into()))
                     })
             })
+        };
+        if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            // A pending native assignment check can hold the metadata client
+            // while its continuation is queued on this very scheduler thread.
+            // Hand off the scheduler before joining the storage thread.
+            tokio::task::block_in_place(run)
         } else {
-            operation(&self.runtime)
+            // Current-thread runtimes do not support block_in_place.
+            run()
         }
     }
 
@@ -797,6 +803,36 @@ impl SharedBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_lookup_allows_pending_worker_metadata_read_to_finish() {
+        let backend = test_support::memory_backend();
+        let worker = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let store = backend.clone();
+        let lookup = worker.spawn(async move {
+            // A native assignment check holds the metadata client until its
+            // continuation runs on the same scheduler as the next catalog read.
+            let client = Arc::new(tokio::sync::Mutex::new(()));
+            let guard = client.clone().lock_owned().await;
+            let pending = tokio::spawn(async move { drop(guard) });
+            let acquired = store.blocking(|rt| {
+                rt.block_on(async {
+                    Ok(
+                        tokio::time::timeout(std::time::Duration::from_secs(2), client.lock())
+                            .await
+                            .is_ok(),
+                    )
+                })
+            });
+            pending.await.unwrap();
+            acquired.unwrap()
+        });
+        assert!(worker.block_on(lookup).unwrap(), "metadata client stalled");
+    }
 
     fn settings() -> Settings {
         Settings {
