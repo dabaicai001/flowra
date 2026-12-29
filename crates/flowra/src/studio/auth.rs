@@ -86,6 +86,10 @@ struct Provider {
     client_id: String,
     redirect_uri: String,
     client_secret_file: Option<PathBuf>,
+    /// Extra PEM root CA bundle used only for the OIDC HTTPS client. This
+    /// supports enterprise providers signed by a private CA; it is never
+    /// combined with a way to skip certificate verification.
+    ca_file: Option<PathBuf>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,6 +116,7 @@ struct State {
 }
 pub(super) struct Auth {
     policy: Policy,
+    oidc_roots: Vec<reqwest::Certificate>,
     state: Mutex<State>,
     dummy: Password,
 }
@@ -171,6 +176,7 @@ impl Auth {
         {
             return Err("invalid or ambiguous Studio accounts".into());
         }
+        let mut oidc_roots = Vec::new();
         if let Some(p) = &policy.oidc {
             let url =
                 RedirectUrl::new(p.redirect_uri.clone()).map_err(|_| "invalid redirectUri")?;
@@ -197,9 +203,19 @@ impl Auth {
                         .into(),
                 );
             }
+            if let Some(path) = &p.ca_file {
+                let bytes =
+                    crate::transport::load_file(path).map_err(|_| "cannot read OIDC CA file")?;
+                oidc_roots = reqwest::Certificate::from_pem_bundle(&bytes)
+                    .map_err(|_| "invalid OIDC CA file")?;
+                if oidc_roots.is_empty() {
+                    return Err("invalid OIDC CA file".into());
+                }
+            }
         }
         Ok(Self {
             policy,
+            oidc_roots,
             state: Mutex::default(),
             dummy: Password {
                 salt: [0; 16],
@@ -381,11 +397,14 @@ impl Auth {
             }
             None
         };
-        let http = reqwest::blocking::ClientBuilder::new()
+        let mut builder = reqwest::blocking::ClientBuilder::new()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(8))
-            .build()?;
+            .timeout(Duration::from_secs(8));
+        for root in &self.oidc_roots {
+            builder = builder.add_root_certificate(root.clone());
+        }
+        let http = builder.build()?;
         let metadata = CoreProviderMetadata::discover(&IssuerUrl::new(p.issuer.clone())?, &http)?;
         if metadata.authorization_endpoint().url().scheme() != "https" {
             return Err("insecure authorization".into());
@@ -555,5 +574,82 @@ mod tests {
         }
         assert!(!auth.allow("a"));
         assert!(auth.allow("b"));
+    }
+
+    #[test]
+    fn oidc_ca_file_is_validated_and_loaded_at_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        let ca = dir.path().join("idp-ca.pem");
+        let policy = json!({
+            "accounts": {"alice": {"subject": "subject-1"}},
+            "oidc": {
+                "issuer": "https://idp.example",
+                "clientId": "flowra-studio",
+                "redirectUri": "https://studio.example/api/v1/auth/callback",
+                "caFile": ca,
+            }
+        });
+        std::fs::write(&path, policy.to_string()).unwrap();
+        // Missing file is rejected instead of silently falling back to public roots.
+        assert!(Auth::load(&path, true).is_err());
+        // Empty, malformed and non-certificate files are rejected.
+        std::fs::write(&ca, b"").unwrap();
+        assert!(Auth::load(&path, true).is_err());
+        std::fs::write(
+            &ca,
+            b"-----BEGIN CERTIFICATE-----\nnot-a-certificate\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        assert!(Auth::load(&path, true).is_err());
+        std::fs::write(
+            &ca,
+            b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        assert!(Auth::load(&path, true).is_err());
+        // A PEM bundle with two roots is loaded for the isolated OIDC client.
+        let first = rcgen::generate_simple_self_signed(vec!["idp.example".to_owned()]).unwrap();
+        let second = rcgen::generate_simple_self_signed(vec!["idp2.example".to_owned()]).unwrap();
+        fn pem(der: &[u8]) -> String {
+            const TABLE: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut output = String::from("-----BEGIN CERTIFICATE-----\n");
+            for chunk in der.chunks(3) {
+                let bytes = [
+                    chunk[0],
+                    chunk.get(1).copied().unwrap_or(0),
+                    chunk.get(2).copied().unwrap_or(0),
+                ];
+                let value = ((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | bytes[2] as u32;
+                output.push(TABLE[(value >> 18) as usize & 63] as char);
+                output.push(TABLE[(value >> 12) as usize & 63] as char);
+                output.push(if chunk.len() > 1 {
+                    TABLE[(value >> 6) as usize & 63] as char
+                } else {
+                    '='
+                });
+                output.push(if chunk.len() > 2 {
+                    TABLE[value as usize & 63] as char
+                } else {
+                    '='
+                });
+            }
+            output.push_str("\n-----END CERTIFICATE-----\n");
+            output
+        }
+        std::fs::write(
+            &ca,
+            format!(
+                "{}{}",
+                pem(first.cert.der().as_ref()),
+                pem(second.cert.der().as_ref())
+            ),
+        )
+        .unwrap();
+        let auth = Auth::load(&path, true).unwrap();
+        assert_eq!(auth.oidc_roots.len(), 2);
+        // Development mode still rejects OIDC policy even when a CA file is present.
+        assert!(Auth::load(&path, false).is_err());
     }
 }
