@@ -1,0 +1,1 @@
+scripts/test-kafka-export.sh text eol=lf

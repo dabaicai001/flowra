@@ -236,7 +236,15 @@ impl HandleStore {
     }
 
     pub async fn open(profile: &ResolvedProfile) -> Result<Self, PluginError> {
-        let records: Arc<dyn RuntimeRecordsStore> = match &profile.state {
+        Self::open_storage(&profile.state, profile.objects.clone(), profile.migrate).await
+    }
+
+    pub async fn open_storage(
+        state: &ResolvedState,
+        objects: flowra_store::S3Config,
+        migrate: bool,
+    ) -> Result<Self, PluginError> {
+        let records: Arc<dyn RuntimeRecordsStore> = match state {
             ResolvedState::Postgres(config) => {
                 let mut store = PgMetadataStore::connect(config)
                     .await
@@ -246,7 +254,7 @@ impl HandleStore {
                     return Err(err("shared_metadata_newer"));
                 }
                 if schema < METADATA_LATEST_SCHEMA {
-                    if !profile.migrate {
+                    if !migrate {
                         return Err(err("shared_metadata_migration_required"));
                     }
                     store
@@ -265,7 +273,7 @@ impl HandleStore {
                     return Err(err("shared_metadata_newer"));
                 }
                 if schema < METADATA_LATEST_SCHEMA {
-                    if !profile.migrate {
+                    if !migrate {
                         return Err(err("shared_metadata_migration_required"));
                     }
                     store
@@ -276,7 +284,7 @@ impl HandleStore {
                 Arc::new(store)
             }
         };
-        let raw = Arc::new(S3ObjectStore::new(profile.objects.clone()).map_err(store_error)?);
+        let raw = Arc::new(S3ObjectStore::new(objects).map_err(store_error)?);
         let mut store = Self::from_parts(records, raw.clone());
         if let Some(payload) = std::env::var_os("FLOWRA_SYNC_STAGE") {
             let (stage, policy): (

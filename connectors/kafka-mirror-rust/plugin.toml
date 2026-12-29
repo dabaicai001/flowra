@@ -1,0 +1,10 @@
+[plugin]
+id = "org.flowra.kafka.mirror"
+name = "Kafka → MySQL / PostgreSQL 按键镜像"
+version = "0.1.0"
+type = "sink"
+category = "变更流"
+description = "独立作业。消费 Kafka 输入插件的共享批次，仅接收 Flowra JSON v1。按键批量更新专用镜像表，保留最新值。"
+sdk_version = 1
+permissions = ["rust-sink-v1"]
+output_level = "at_least_once"

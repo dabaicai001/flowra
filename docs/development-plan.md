@@ -1,5 +1,15 @@
 # Flowra 开发排期
 
+[K01 / K02 实测及开放项](kafka-export.md) · 连接器隔离实测通过（2026-12-29），暂未完成托管整链验收。R31 继续跟踪托管运行、长稳、故障与性能门槛。
+
+## K02 · Flowra JSON 下游按键镜像（实施中）
+
+接续 K01、F16 的 Kafka 共享批次，独立 Rust sink 按批更新 MySQL / PostgreSQL 专用镜像表，位点同事务提交。检查错分区、缺口、重放、主键变化、批量吞吐与最终键值。回退停用目标插件、保留 Kafka 位点和专用表。R31，非任意已有业务表覆盖。
+
+## K01 · 数据库变更写入 Kafka（实施中）
+
+从 `1b3afd2` 接续 P06、F16、F18。补齐 Rust Kafka 目标、托管 PostgreSQL 触发器源、同步向导与 CLI 的格式选项。基线只有 Kafka 输入。按 MySQL / PostgreSQL × Flowra / Canal / Debezium JSON 核对快照、增删改、空值、重试、越序、消息上限、断连与故障恢复。按 R31 跟踪共享进度、确认缺失与重复事件。性能按写 Kafka 和消费落库分开验证。回退先停写、保留检查点和账本，停用新插件，恢复原制品。未验收，不改变冻结候选。
+
 [文档中心](README.md) · [路线图](roadmap.md) · [生产整改](#p-remediation) · [任务记录](#任务记录) · [协作规约](../AGENTS.md)
 
 **2026-12-28**　0.2 的 [F14](f14.md#final-review) 已通过限定范围的实现者自评，仍待[独立验收与授权](release-readiness.md)。[F15–F23](f14-f20.md) 及 [R27–R29](stream-worker.md) 另行取证。下表保留原始估时和依赖关系，周次不代表实际发布日期。

@@ -1,5 +1,7 @@
 # 插件契约与扩展设计
 
+[K01 / K02 原生连接器](kafka-export.md) 使用 `native-v1`。`select` 表单字段新增必填 `options` 字符串数组，1–64 个唯一非空选项，每项至多 128 字节，不允许控制字符。默认值与提交值必须属于选项集，其他组件不得带非空选项集。先升级表单读取端，旧端拒绝未知组件。事件写入以 `sink.mappingMode=event-v1` 声明，校验 `sourceContract`、所有者与单表限制，保留原字段名，无目标表 DDL。`ordered-feed-v1` 需两端流标识相同，`snapshot-log-v1` 需共享暂存 v1。
+
 [UI-02b/e](ui02.md) 新增 11 种独立的 Rust WASM 包。行动类沿用 transform 契约，以 category 分组。注册只报告元数据，启动和重连不下载可执行文件。调度匹配固定版本及摘要，执行时复核启用状态、授权和产物，失败不换版。
 
 [文档中心](README.md) · [算子样例](#stream-sum-plugin) · [Rust 连接器](p07.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)

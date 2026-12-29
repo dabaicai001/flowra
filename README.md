@@ -12,19 +12,31 @@
 
 我们做 Flowra，就是想让值班的人能有凭有据地回答这句话，然后安心回去睡觉。
 
-Flowra 是用 Rust 编写的分布式流处理与数据同步平台。做 **MySQL → MySQL** 同步时，你可以在 Studio 里用一个作业完成全量快照和增量变更捕获（CDC），查看延迟、检查点和待确认的写入。自动化工具可以通过 JSON CLI 在相同权限下操作。
+一张订单表，财务要最新的金额，仓库要知道哪笔订单取消了，风控要看到每一次改价。**同一笔变更，有人要结果，有人要过程。**
+
+Flowra 用 Rust 实现数据同步与流处理。在 Studio 里选好源表和去向，就能配置全量快照与增量变更捕获（CDC），查看检查点和待确认的写入。JSON CLI 沿用同一套权限。
+
+| 你的数据要去哪儿 | Flowra 怎么做 | 当前范围 |
+| --- | --- | --- |
+| **MySQL → MySQL** | 快照接续 binlog，目标库在同一事务里写数据和批次账本 | [0.2 单表与多表同步候选](docs/support-matrix.md) |
+| **MySQL → Kafka** | 从快照开始，按顺序批量发布 binlog 变更 | [新插件，单表单分区](docs/kafka-export.md) |
+| **PostgreSQL → Kafka** | 用触发器记录变更，按序号衔接初始快照与后续增删改 | [新插件，单表单分区](docs/kafka-export.md) |
+
+写 Kafka 时可选 **Flowra JSON v1（默认）、Canal JSON、Debezium JSON**。已有消费者可以按消息结构选格式。只需要最新状态时，还可把 Flowra JSON 按批写回 **MySQL 或 PostgreSQL 专用镜像表**，同一主键在一批里只落最后一次变更，删除也会生效。
+
+两种数据库源与三种格式的六种组合已通过本地隔离收发测试。Kafka 按至少一次交付，重试可能重复。回写目前是独立批次作业。详见[配置、格式边界与实测](docs/kafka-export.md)。
 
 ## 什么时候选 Flowra
 
 如果你要把订单表持续同步到另一个 MySQL 库，Flowra 负责读取 binlog、衔接全量与增量、在目标端去重。你无需自己编写消费程序，也无需为这条链路部署 Kafka 或 Flink。Flowra 本身需要共享存储和独立 Worker。
 
-| 方案 | 适合的任务 | Flowra 0.2 候选的取舍 |
+| 方案 | 适合的任务 | Flowra 在这些路径上的取舍 |
 | --- | --- | --- |
-| [Canal](https://github.com/alibaba/canal) | 订阅 MySQL binlog，把变更分发给业务系统或消息队列 | 直接写入目标 MySQL，在同一事务中提交订单变更和批次账本 |
+| [Canal](https://github.com/alibaba/canal) | 订阅 MySQL binlog，把变更分发给业务系统或消息队列 | 可直接写入 MySQL，也可以给已有消费者发送 Canal JSON |
 | [Apache Flink](https://flink.apache.org/what-is-flink/flink-applications/) / [Flink CDC](https://github.com/apache/flink-cdc) | 用 Flink CDC 配置整库同步和表结构演进，或用 Flink 做事件时间窗口计算 | 在 Studio 配置表映射和运行节点。遇到不兼容的表结构变更时停写，待人工处理 |
-| [Debezium](https://github.com/debezium/debezium) | 通过 Kafka Connect 发布数据库变更，供多个下游独立消费 | 直接跟踪目标库的提交结果，恢复时核对哪些批次已经写入 |
+| [Debezium](https://github.com/debezium/debezium) | 通过 Kafka Connect 发布数据库变更，供多个下游独立消费 | Rust 插件直接写 Kafka，可选无 schema 包装的 Debezium JSON，无需单独部署 Kafka Connect |
 | [DataX](https://github.com/alibaba/DataX) | 在异构数据源之间离线批量搬运数据 | 全量快照完成后继续跟踪新增、修改和删除，无需另起增量任务 |
-| [Apache SeaTunnel](https://github.com/apache/seatunnel) | 用多种连接器搭建跨系统的批处理和流处理任务 | 聚焦 MySQL 到 MySQL 的同步，可按作业指定 Worker 和资源配额，按表独立恢复 |
+| [Apache SeaTunnel](https://github.com/apache/seatunnel) | 用多种连接器搭建跨系统的批处理和流处理任务 | 可按同步作业指定 Worker 和资源配额，MySQL 多表任务按表独立恢复 |
 
 **选型前请确认**　0.2 候选要求源表使用 InnoDB 和单列整数主键。多表独立提交，不保证跨表原子性。完整条件见[支持矩阵](docs/support-matrix.md)。
 
@@ -34,7 +46,7 @@ Flowra 是用 Rust 编写的分布式流处理与数据同步平台。做 **MySQ
 
 **流式新候选（准备中）** · 流式画布、Kafka、Doris、PostgreSQL CDC 与常驻流任务已纳入新候选范围；状态、A/B/C 缺口台账与未验证项见[流式新候选台账](docs/streaming-candidate.md)。旧 0.2 候选 `5a1e1eb` 不变，F24 的 ≥72 小时长稳未执行，独立验收与发布授权未完成。
 
-## 一笔订单如何同步
+## 一笔订单如何从 MySQL 同步到 MySQL
 
 1. **配置**　在 Studio 选择订单表、检查字段映射，指定可运行的节点和资源。Coordinator 校验计划并分配作业。
 2. **执行**　独立 Worker 运行固定版本的插件，按主键范围分片读取快照，随后跟踪订单的修改和删除。记录在 Worker 之间直接传输。

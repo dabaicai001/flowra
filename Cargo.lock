@@ -1232,8 +1232,12 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "flowra",
+ "flowra-mysql-sink",
+ "flowra-mysql-source",
  "flowra-native-sdk",
  "flowra-security",
+ "flowra-store",
+ "mysql_async",
  "reqwest",
  "rskafka",
  "rustls",

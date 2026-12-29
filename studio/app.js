@@ -1497,7 +1497,9 @@ function renderField(node, field, sample) {
     markDirty();
     invalidateForEdit(node.id);
   };
-  if (field.component === "text") {
+  if (field.component === "select") {
+    control = choiceField(field, id, `field-${field.key}`, value ?? field.default, commit);
+  } else if (field.component === "text") {
     control = h("input", { class: "input", id, type: "text", value: displayText(value), "data-testid": `field-${field.key}`, onInput: (event) => commit(event.target.value) });
   } else if (field.component === "number") {
     control = h("input", { class: "input", id, type: "number", step: "any", value: value === "" || value === null || value === undefined ? "" : String(value), "data-testid": `field-${field.key}`, onInput: (event) => {
@@ -2587,7 +2589,9 @@ function syncCheckNotice(side, check) {
       }
     } else if (result.sink) {
       const sink = result.sink;
-      summary = sink.table
+      summary = sink.mappingMode === "event-v1"
+        ? `事件目标已连接 · ${sink.destination} · ${sink.format} · 至少一次交付，重试可能重复。连接检查不写入消息。`
+        : sink.table
         ? `目标端连接成功（MySQL ${sink.serverVersion || "8.0"}），表 ${sink.table} ${sink.tableExists ? "存在" : "不存在"}。`
         : `目标端连接成功（MySQL ${sink.serverVersion || "8.0"}）。`;
     }
@@ -2606,6 +2610,13 @@ function syncCheckNotice(side, check) {
       details ? h("div", { class: "small", text: details }) : null));
 }
 
+function choiceField(field, id, testId, value, commit) {
+  const choices = field.options || [];
+  return h("select", { id, "data-testid": testId, onChange: event => commit(event.target.value) },
+    !choices.includes(value) ? h("option", { selected: true, disabled: true, value: "", text: value ? "选项已失效，请重新选择" : "请选择…" }) : null,
+    ...choices.map(key => h("option", { value: key, selected: value === key, text: key })));
+}
+
 function syncRenderPluginFields(side, detail) {
   if (state.syncPluginLoading) return h("div", { class: "muted small", text: "正在读取插件表单…" });
   if (!detail) return h("div", { class: "notice warn" }, h("div", {}, "该插件版本的表单不可用，请确认已安装并启用。"));
@@ -2617,7 +2628,12 @@ function syncRenderPluginFields(side, detail) {
     const raw = config[field.key] !== undefined && config[field.key] !== null
       ? config[field.key] : (field.default ?? "");
     const issue = syncFieldIssue(side, field.key);
-    const input = field.component === "number"
+    const input = field.component === "select"
+      ? choiceField(field, `sync-${side}-${field.key}`, `sync-${side}-${field.key}`, raw, value => {
+          state.syncFormDirty = true;
+          config[field.key] = value;
+        })
+      : field.component === "number"
       ? h("input", {
           class: "input", type: "number", id: `sync-${side}-${field.key}`,
           "data-testid": `sync-${side}-${field.key}`, value: raw,
@@ -3247,6 +3263,8 @@ function groupMemberChecks(record, mapping) {
 }
 
 function renderSyncWizard(record) {
+  const eventSink = record.checks?.target?.result?.sink?.mappingMode === "event-v1";
+  const pagedFeed = record.checks?.source?.result?.preflight?.kind === "ordered-feed-v1";
   record = syncWizardView(record);
   const form = state.syncForm;
   if (!form) {
@@ -3403,22 +3421,26 @@ function renderSyncWizard(record) {
         disabled: busy || !step2Complete || state.syncFormDirty,
         onClick: () => { go("sync", { syncId: record.id, step: 3 }); }, text: "下一步：同步方式" })));
   } else if (step === 3) {
-    body.appendChild(h("p", { class: "muted", text: "默认推荐全量加实时增量。仅快照在目标端对账写入基线后直接完成；实时增量会按固定间隔在源端读取下一个批次。" }));
+    body.appendChild(h("p", { class: "muted", text: eventSink ? "事件输出按顺序追加。发生重试时下游应按事件 ID 去重。" : "默认推荐全量加实时增量。仅快照在目标端对账写入基线后直接完成；实时增量会按固定间隔在源端读取下一个批次。" }));
     const modes = h("div", { class: "sync-mode-grid", role: "radiogroup", "aria-label": "同步方式" });
     for (const [value, title, description] of [
-      ["full_and_incremental", "全量 + 实时增量", "先建立一致快照并写入基线，再持续按批追平 binlog 增量；可暂停、恢复、校准。"],
-      ["snapshot_only", "仅快照", "只建立一次一致快照并对账写入目标基线，完成后标记为已完成，不订阅增量。"],
+      ["full_and_incremental", "全量 + 实时增量", eventSink ? "先发送快照，再持续发送新增、修改和删除事件。" : "先建立一致快照并写入基线，再持续按批追平 binlog 增量；可暂停、恢复、校准。"],
+      ["snapshot_only", "仅快照", pagedFeed ? "分页变更流需要持续同步。" : eventSink ? "发送一次基线后停止。" : "只建立一次一致快照并对账写入目标基线，完成后标记为已完成，不订阅增量。"],
     ]) {
       modes.appendChild(h("label", { class: `sync-mode-card ${form.mode === value ? "active" : ""}`, "data-testid": `sync-mode-${value}` },
         h("input", { type: "radio", name: "sync-mode", value, checked: form.mode === value,
-          disabled: value === "snapshot_only" && form.autoIncludeTables,
+          disabled: value === "snapshot_only" && (form.autoIncludeTables || pagedFeed),
           onChange: () => { state.syncFormDirty = true; form.mode = value; render(); } }),
         h("div", {}, h("strong", { text: title }), h("p", { class: "small muted", text: description }))));
     }
     body.appendChild(modes);
     if (form.autoIncludeTables) body.append(h("p", { class: "notice info", text: "已选择自动纳入新表，需持续同步。新表的目标必须为空且映射一致。" }));
     const preflight = record.checks?.source?.result?.preflight;
-    if (preflight) {
+    if (preflight?.kind === "ordered-feed-v1") {
+      body.appendChild(h("div", { class: "card sync-preflight" },
+        h("h3", { text: "变更流预检" }),
+        h("p", { text: `源代次 ${preflight.generation} · 最早序号 ${preflight.floor} · 下一序号 ${preflight.next}。快照按页发送，请选择持续同步。` })));
+    } else if (preflight) {
       body.appendChild(h("div", { class: "card sync-preflight" },
         h("h3", { text: "源日志预检与读取范围" }),
         h("dl", { class: "kv" },
@@ -3443,7 +3465,7 @@ function renderSyncWizard(record) {
         disabled: busy || !step3Complete || state.syncFormDirty || form.mode !== record.mode,
         onClick: () => { go("sync", { syncId: record.id, step: 4 }); }, text: "下一步：字段映射" })));
   } else if (step === 4) {
-    body.appendChild(h("p", { class: "muted", text: "系统按同名列自动匹配源与目标字段，并标出缺失列、类型收窄、主键不一致与目标已有数据。当前版本只支持同表同名、同名列的一对一映射，不支持改目标表名或脱敏。" }));
+    body.appendChild(h("p", { class: "muted", text: eventSink ? "逐列核对源字段。事件保留源字段名，消息值按所选格式编码。请确认下游能处理主键变化、空值和删除事件。" : "系统按同名列自动匹配源与目标字段，并标出缺失列、类型收窄、主键不一致与目标已有数据。当前版本只支持同表同名、同名列的一对一映射，不支持改目标表名或脱敏。" }));
     const mapping = record.mapping || {};
     if (record.wizard?.scopeCurrent !== true || (!record.group && (!mapping.status || mapping.status === "unknown"))) {
       body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-mapping-stale" },
@@ -3479,7 +3501,7 @@ function renderSyncWizard(record) {
         disabled: busy || !mappingMatched,
         onChange: (event) => { state.syncFormDirty = true; form.mappingConfirmed = event.target.checked;
           viewEl.querySelector('[data-testid="sync-confirm-mapping"]').disabled = !event.target.checked; } }),
-      h("span", {}, "我已核对自动匹配的字段、类型与目标已有数据；允许按主键对账写入并在基线中删除目标多余行。"));
+      h("span", {}, eventSink ? "我已核对事件中的源字段、输出分区和消息格式，了解重试可能重复投递。" : "我已核对自动匹配的字段、类型与目标已有数据；允许按主键对账写入并在基线中删除目标多余行。"));
     body.appendChild(confirmBox);
     body.appendChild(h("div", { class: "actions-row" },
       h("button", { class: "btn ghost", type: "button", onClick: () => go("sync", { syncId: record.id, step: 3 }), text: "上一步" }),
@@ -3501,6 +3523,10 @@ function renderSyncWizard(record) {
       h("dt", { text: "调度" }), h("dd", { text: record.group ? groupPolicyText(record)
         : `仅限 ${form.workerId || "指定 Worker"} · 优先级 ${priorities[record.scheduling?.priority] || record.scheduling?.priority || "普通"} · 每批 1 个单元 · 单次插件时限 ${record.scheduling?.timeoutMs ?? 60000} ms` }));
     const targetPlugin = (state.plugins || []).find((plugin) => pluginRefKey(plugin) === form.targetPlugin);
+    if (eventSink) {
+      const { destination, format } = record.checks.target.result.sink;
+      summary.append(h("dt", { text: "事件输出" }), h("dd", { text: `${destination} · ${format} · 至少一次` }));
+    }
     if (targetPlugin?.outputLevel) {
       summary.append(h("dt", { text: "输出等级声明" }), h("dd", {}, h("span", { class: "badge ok", text: targetPlugin.outputLevel })));
     }
@@ -3578,7 +3604,7 @@ function syncDiagnosticLiveText(live) {
 
 function syncDiagnosticIssuesNodes(record, diagnostics) {
   const pendingOutput = Boolean(record.progress?.checkpoint?.pendingOutput);
-  const canCalibrate = (record.status === "paused" || record.status === "failed") && !pendingOutput;
+  const canCalibrate = record.checks?.target?.result?.sink?.mappingMode !== "event-v1" && (record.status === "paused" || record.status === "failed") && !pendingOutput;
   const nodes = [];
   for (const item of diagnostics.issues || []) {
     const tone = item.severity === "error" ? "error" : item.severity === "warning" ? "warn" : "info";
@@ -3871,7 +3897,7 @@ function renderSyncDashboard(record) {
   const lag = progress.lag || {};
   const checkpoint = progress.checkpoint || null;
   const pendingOutput = Boolean(checkpoint?.pendingOutput);
-  const canCalibrate = (record.status === "paused" || record.status === "failed") && !pendingOutput;
+  const canCalibrate = record.checks?.target?.result?.sink?.mappingMode !== "event-v1" && (record.status === "paused" || record.status === "failed") && !pendingOutput;
   const headerActions = h("div", { class: "head-actions" });
   if (!canWrite()) {
     headerActions.appendChild(h("span", { class: "badge muted", text: "只读" }));

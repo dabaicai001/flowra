@@ -70,6 +70,17 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
 }
 
 pub fn profile(name: &str) -> Result<(Profile, SecretVault)> {
+    let (profile, vault) = named::<Profile>("streams", name)?;
+    if !identifier(&profile.stream) {
+        return Err("invalid_stream");
+    }
+    Ok((profile, vault))
+}
+
+pub fn named<T: serde::de::DeserializeOwned>(
+    section: &str,
+    name: &str,
+) -> Result<(T, SecretVault)> {
     let path = |var: &str| {
         std::env::var_os(var)
             .map(PathBuf::from)
@@ -78,11 +89,8 @@ pub fn profile(name: &str) -> Result<(Profile, SecretVault)> {
     };
     let mut doc: Value = serde_json::from_slice(&read(&path("FLOWRA_NATIVE_PROFILES")?)?)
         .map_err(|_| "invalid_profiles")?;
-    let profile: Profile =
-        serde_json::from_value(doc["streams"][name].take()).map_err(|_| "unknown_profile")?;
-    if !identifier(&profile.stream) {
-        return Err("invalid_stream");
-    }
+    let profile: T =
+        serde_json::from_value(doc[section][name].take()).map_err(|_| "unknown_profile")?;
     let key = load_key_file(&path("FLOWRA_VAULT_KEY_FILE")?).map_err(|_| "vault_unavailable")?;
     let vault = SecretVault::open(&path("FLOWRA_VAULT")?, &key).map_err(|_| "vault_unavailable")?;
     Ok((profile, vault))
@@ -140,6 +148,23 @@ fn tls(ca: &Path, auth: Option<(&Path, String)>) -> Result<rustls::ClientConfig>
 }
 
 impl Database {
+    pub fn mysql(&self, vault: &SecretVault) -> Result<mysql_async::Pool> {
+        remote(&self.host, self.port)?;
+        if !identifier(&self.database) || !self.ca.is_absolute() {
+            return Err("invalid_database");
+        }
+        let mut config = flowra_store::MySqlConfig::new(
+            self.host.clone(),
+            self.port,
+            secret(vault, &self.user_secret)?,
+            secret(vault, &self.password_secret)?,
+            self.database.clone(),
+        );
+        config.root_ca = Some(self.ca.clone());
+        config.server_name = Some(self.host.clone());
+        config.ssl_mode = flowra_store::MySqlSslMode::VerifyFull;
+        flowra_mysql_source::binlog::build_config_pool(&config, 2).map_err(|_| "invalid_database")
+    }
     pub async fn connect(&self, vault: &SecretVault) -> Result<tokio_postgres::Client> {
         remote(&self.host, self.port)?;
         let connector = tokio_postgres_rustls::MakeRustlsConnect::new(tls(&self.ca, None)?);
