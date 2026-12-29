@@ -1,0 +1,9 @@
+[plugin]
+id = "org.flowra.postgres.cdc"
+name = "PostgreSQL 托管变更流"
+version = "0.1.0"
+type = "source"
+category = "变更流"
+description = "单表触发器 CDC，使用共享页和持久化序号，搭配事件输出目标。"
+sdk_version = 1
+permissions = ["rust-source-v1"]

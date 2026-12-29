@@ -2,9 +2,9 @@
 
 [文档中心](../README.md) · [预发布评审](../release-readiness.md) · [机器清单](index.json)
 
-共 **402** 份原始材料，分为 **49** 组。目录收录通过、失败、中断和历史对照，结果以对应提交的复核记录为准。
+共 **409** 份原始材料，分为 **50** 组。目录收录通过、失败、中断和历史对照，结果以对应提交的复核记录为准。
 
-CSV × 12 · JSON × 196 · JSONL × 3 · MD × 1 · PNG × 98 · SHA256 × 8 · TXT × 84
+CSV × 12 · JSON × 197 · JSONL × 3 · MD × 1 · PNG × 100 · SHA256 × 8 · TXT × 88
 
 ## 常用对照
 
@@ -22,6 +22,7 @@ CSV × 12 · JSON × 196 · JSONL × 3 · MD × 1 · PNG × 98 · SHA256 × 8 ·
 | [stream-worker](stream-worker/) | [Worker 持续写入与接管](../stream-worker.md) | 1 | JSON × 1 |
 | [f16](f16/) | [Kafka 与 Doris](../f16.md) | 3 | JSON × 1 · TXT × 2 |
 | [f18](f18/) | [PostgreSQL CDC](../f18.md) | 2 | JSON × 1 · TXT × 1 |
+| [k01](k01/) | [Kafka 输出与按键镜像](../kafka-export.md) | 7 | JSON × 1 · PNG × 2 · TXT × 4 |
 | [f21](f21/) | [分片迁移](../f21.md) | 6 | JSON × 1 · TXT × 5 |
 | [f22](f22/) | [容灾切换](../f22.md) | 3 | JSON × 1 · TXT × 2 |
 | [f23](f23/) | [权限、审计与回滚](../f23.md) | 10 | JSON × 2 · TXT × 8 |

@@ -1,5 +1,7 @@
 # AI 对 Flowra 全部功能的查看与操作
 
+[K01 / K02](kafka-export.md) 通过插件资源的 `form.fields[].options` 发现格式，`syncs.save` 提交 `target.config.format`，`syncs.test` 检查 `sink.destination` 和 `sink.format`。托管源与目标只能由同步调度写出。独立镜像用 `jobs.submit` 执行 `snapshot` 和 `apply`，从作业资源读取 `snapshot.handle` 和 `sink.nextOffset`。沿用原身份、修订校验、确认和审计。
+
 [UI-02](ui02.md) 增加 `drafts.delete`，输入 id、expectedRevision 和独立请求号。通过 capabilities 查询角色、可用操作和 limits.maxWorkerPlugins，按 nextCursor 遍历节点。Studio 会话按证书和账号绑定，CLI 继续使用独立管理凭证。离线生成与登录入口见[覆盖清单](ai-coverage.json)。
 
 [文档中心](README.md) · [发现与调用](#发现调用和验证) · [覆盖清单](ai-coverage.json) · [排期](development-plan.md) · [架构](architecture.md) · [插件契约](plugins.md) · [Studio](studio.md)

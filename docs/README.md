@@ -1,5 +1,7 @@
 # Flowra 文档中心
 
+[K01 / K02 · 数据库 → Kafka → 按键镜像](kafka-export.md) · 三种 JSON 格式、部署与恢复、真实服务测试。
+
 [UI-02 工作流与访问管理](ui02.md) · 单清单部署、登录、企业单点、工作流节点库与 Worker 按需加载。
 
 [流式新候选（准备中）](streaming-candidate.md) · 方案 2 范围、A/B/C 缺口台账、F24 边界与未验证项。

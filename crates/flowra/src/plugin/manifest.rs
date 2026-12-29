@@ -100,6 +100,7 @@ pub(crate) enum Component {
     Text,
     Number,
     ColumnSelect,
+    Select,
     SecretRef,
 }
 
@@ -109,6 +110,8 @@ pub(crate) struct FormField {
     pub key: String,
     pub label: String,
     pub component: Component,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
     pub required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Value>,
@@ -172,6 +175,8 @@ struct RawField {
     key: String,
     label: String,
     component: String,
+    #[serde(default)]
+    options: Vec<String>,
     #[serde(default)]
     required: bool,
     default: Option<Value>,
@@ -398,6 +403,7 @@ impl PluginForm {
             }
             let component = match field.component.as_str() {
                 "text" => Component::Text,
+                "select" => Component::Select,
                 "number" => Component::Number,
                 "column-select" => Component::ColumnSelect,
                 "secret-ref" => Component::SecretRef,
@@ -408,9 +414,22 @@ impl PluginForm {
                     ));
                 }
             };
+            if (component == Component::Select) == field.options.is_empty()
+                || field.options.len() > 64
+                || field.options.iter().any(|s| {
+                    s.trim().is_empty() || s.len() > 128 || s.chars().any(char::is_control)
+                })
+                || field.options.iter().collect::<BTreeSet<_>>().len() != field.options.len()
+            {
+                return Err(PluginError::at(
+                    "invalid_field_options",
+                    format!("{base}/options"),
+                ));
+            }
             if let Some(default) = &field.default {
                 let valid = match component {
                     Component::Text | Component::ColumnSelect => default.is_string(),
+                    Component::Select => field.options.iter().any(|s| default == s),
                     Component::Number => default.is_number(),
                     Component::SecretRef => {
                         return Err(PluginError::at(
@@ -430,6 +449,7 @@ impl PluginForm {
                 key: field.key,
                 label: field.label,
                 component,
+                options: field.options,
                 required: field.required,
                 default: field.default,
             });
@@ -474,6 +494,11 @@ impl PluginForm {
                 }
             };
             match field.component {
+                Component::Select => {
+                    if !field.options.iter().any(|s| value == *s) {
+                        return Err(PluginError::at("invalid_choice", path));
+                    }
+                }
                 Component::Text | Component::ColumnSelect => {
                     if !value.is_string() {
                         return Err(PluginError::at("invalid_type", path));
@@ -510,6 +535,34 @@ fn escape_pointer(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn event_output_choices_are_validated() {
+        let text = include_str!("../../../../connectors/kafka-sink-rust/schema.json");
+        let form = super::PluginForm::parse(text).unwrap();
+        for format in ["flowra", "canal", "debezium"] {
+            let v = form
+                .validate(&serde_json::json!({"profile":"p","format":format}))
+                .unwrap();
+            assert_eq!(v["format"], format);
+        }
+        assert_eq!(
+            form.validate(&serde_json::json!({"profile":"p"})).unwrap()["format"],
+            "flowra"
+        );
+        assert!(
+            form.validate(&serde_json::json!({"profile":"p","format":"other"}))
+                .is_err()
+        );
+        assert!(super::PluginForm::parse(&text.replace("canal", "flowra")).is_err());
+        assert!(super::PluginForm::parse(&text.replace("select", "text")).is_err());
+        for plugin in [
+            include_str!("../../../../connectors/kafka-sink-rust/plugin.toml"),
+            include_str!("../../../../connectors/kafka-mirror-rust/plugin.toml"),
+            include_str!("../../../../connectors/postgres-cdc-rust/plugin.toml"),
+        ] {
+            super::Manifest::parse(plugin).unwrap();
+        }
+    }
     use super::*;
     use serde_json::json;
 

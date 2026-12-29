@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 402,
+  "fileCount": 409,
   "groups": [
     {
       "id": "f14",
@@ -759,6 +759,56 @@
           "format": "json",
           "bytes": 1408,
           "gitBlob": "21ce789ad77c021459c1a1784f0900d13c90d27c"
+        }
+      ]
+    },
+    {
+      "id": "k01",
+      "title": "Kafka 输出与按键镜像",
+      "section": "候选复核和后续开发",
+      "record": "docs/kafka-export.md",
+      "files": [
+        {
+          "path": "docs/evidence/k01/e2e-log.txt",
+          "format": "txt",
+          "bytes": 7064,
+          "gitBlob": "a8dee5f141123f99a6e8dc65407ca6f81210bb97"
+        },
+        {
+          "path": "docs/evidence/k01/environment.txt",
+          "format": "txt",
+          "bytes": 1926,
+          "gitBlob": "8b0881b2424e6208dac2ec26c52c49c5246d07df"
+        },
+        {
+          "path": "docs/evidence/k01/form-dark.png",
+          "format": "png",
+          "bytes": 17361,
+          "gitBlob": "09110eec5ad298d181fd634e5fc71f43c034aa71"
+        },
+        {
+          "path": "docs/evidence/k01/form-light.png",
+          "format": "png",
+          "bytes": 16386,
+          "gitBlob": "f3c4dce20af1f064467d8f4bf9bd4baad29bc226"
+        },
+        {
+          "path": "docs/evidence/k01/rust-test-summary.txt",
+          "format": "txt",
+          "bytes": 6135,
+          "gitBlob": "7bf27c209631a3b74913328ac5511af9264e0487"
+        },
+        {
+          "path": "docs/evidence/k01/studio-form.txt",
+          "format": "txt",
+          "bytes": 1032,
+          "gitBlob": "42b49d68660047f18ca82221fd73eec3021ca4e0"
+        },
+        {
+          "path": "docs/evidence/k01/summary.json",
+          "format": "json",
+          "bytes": 4871,
+          "gitBlob": "907edd46d401e386870e628db4cfc1d93b8e911b"
         }
       ]
     },

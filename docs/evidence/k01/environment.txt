@@ -1,0 +1,31 @@
+K01 / K02 isolated connector verification environment (2026-12-29)
+
+Host
+  WSL2 Ubuntu 26.04.1, kernel 6.18.58.1-microsoft-standard-WSL2
+  CPU: AMD Ryzen 7 7735H with Radeon Graphics (16 logical CPUs visible in WSL)
+  Memory: 13 GiB total in WSL
+
+Toolchain
+  rustc 1.100.1 (20ddd0171 2026-11-25)
+  cargo 1.100.1 (3acc79c0c 2026-11-05)
+  Docker 29.1.3 (build 29.1.3-0ubuntu4.1)
+  Build profile: dev (unoptimized; CARGO_PROFILE_DEV_DEBUG=0, CARGO_BUILD_JOBS=2, CARGO_TARGET_DIR=/var/tmp/flowra-kafka-target)
+  Node.js used only for Studio component test (host Windows)
+
+Services (ephemeral Docker network, --internal, one container each, --cpus=2 --memory=1250m)
+  postgres:16-alpine   PostgreSQL 16, TLS enabled, server certificate from temporary CA (IP SAN)
+  mysql:8.0            MySQL 8.0, ROW / FULL / CRC32 binlog, --require-secure-transport=ON, TLS from temporary CA
+  apache/kafka:3.9.1   KRaft single node (broker+controller), SSL listener with KAFKA_SSL_CLIENT_AUTH=required,
+                       offsets.topic.replication.factor=1, auto.create.topics=false, heap -Xmx384m -Xms128m
+  rustfs/rustfs:latest shared object storage (S3) with TLS from temporary CA, console disabled
+
+Isolation and credentials
+  - Test creates a temporary CA and per-service/client certificates with IP SANs under /var/tmp/flowra-export.*
+  - Connectors run in production mode (reject loopback), credentials referenced by name from an encrypted vault
+  - Test data, credentials and certificates are generated per run and removed by script cleanup
+  - No test containers, networks or temporary export directories remained after the run
+
+Code under test
+  Branch: codex/kafka-cdc-sink, base commit 1b3afd2, K01/K02 working tree archived with this evidence
+  Binaries invoked by the test: flowra, flowra-kafka-source, flowra-kafka-sink, flowra-kafka-mirror,
+                             flowra-postgres-cdc, flowra-mysql-source (debug build)

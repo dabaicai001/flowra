@@ -812,6 +812,17 @@ fn target_columns(record: &SyncRecord) -> Option<(bool, Vec<Value>)> {
     Some((exists, columns))
 }
 
+fn event_target(record: &SyncRecord) -> Option<&Value> {
+    record
+        .checks
+        .target
+        .as_ref()?
+        .result
+        .as_ref()?
+        .get("sink")
+        .filter(|sink| sink["mappingMode"] == "event-v1")
+}
+
 fn mapping_blocker(code: &str, path: &str, message: &str) -> Value {
     json!({"code": code, "path": path, "message": message, "step": "mapping"})
 }
@@ -866,6 +877,52 @@ fn analyze_mapping(record: &SyncRecord) -> MappingAnalysis {
             }),
             blockers,
         };
+    };
+    let source_check = record
+        .checks
+        .source
+        .as_ref()
+        .and_then(|c| c.result.as_ref());
+    let feed = source_check.filter(|r| r["preflight"]["kind"] == "ordered-feed-v1");
+    let target = if let Some(sink) = event_target(record) {
+        let compatible = match feed {
+            Some(r) => {
+                sink["sourceContract"] == "ordered-feed-v1"
+                    && r["ownerSync"] == record.id
+                    && r["feedId"].is_string()
+                    && sink["feedId"] == r["feedId"]
+            }
+            None => {
+                sink["sourceContract"] == "snapshot-log-v1"
+                    && source_check.is_some_and(|r| r["stageVersion"] == 1)
+            }
+        };
+        if !compatible
+            || !target_exists
+            || sink["ownerSync"] != record.id
+            || sink["connected"] != true
+            || record.group_tables.is_some()
+            || record.group_parent.is_some()
+            || record.auto_include_tables
+            || record.require_empty
+        {
+            blockers.push(mapping_blocker(
+                "event_source_mismatch",
+                "/target",
+                "请选择匹配的单表事件源与目标，核对两端流标识。",
+            ));
+        }
+        // Event sinks carry the source row verbatim. They have no target table DDL.
+        source.clone()
+    } else {
+        if feed.is_some() {
+            blockers.push(mapping_blocker(
+                "event_target_required",
+                "/target",
+                "该变更流要求匹配的事件目标。",
+            ));
+        }
+        target
     };
     let has_existing_rows = record
         .checks
@@ -1153,7 +1210,24 @@ fn wizard_view(record: &SyncRecord) -> Value {
         && check_ok(&record.checks.target);
 
     let mut s3 = s2;
-    if s2 && record.mode.includes_incremental() {
+    let feed = record
+        .checks
+        .source
+        .as_ref()
+        .and_then(|c| c.result.as_ref())
+        .and_then(|r| r.get("preflight"))
+        .filter(|p| p["kind"] == "ordered-feed-v1");
+    if let Some(p) = feed.filter(|_| s2) {
+        if !record.mode.includes_incremental()
+            || p["valid"] != true
+            || p["floor"] != 0
+            || p["generation"] != 1
+            || p["next"].as_u64().is_none()
+        {
+            s3 = false;
+            blockers.push(json!({"code":"feed_not_ready","path":"/mode","message":"分页快照要求全量加增量、有效的初始代次和完整起点。","step":"mode"}));
+        }
+    } else if s2 && record.mode.includes_incremental() {
         let preflight = record
             .checks
             .source
@@ -3434,6 +3508,10 @@ pub(crate) fn resume(
 }
 
 fn calibratable(record: &SyncRecord) -> Result<(), ApiError> {
+    if event_target(record).is_some() {
+        return Err(ApiError::conflict("event_rebase_unsupported")
+            .message("事件日志不能覆盖校准，请保留原进度，使用独立目标重建。"));
+    }
     if record.retirement.is_some() {
         return Err(ApiError::conflict("sync_retired"));
     }
@@ -5121,6 +5199,39 @@ mod tests {
             .collect();
         assert!(codes.contains(&"target_column_missing"));
         assert!(codes.contains(&"target_extra_columns"));
+    }
+
+    #[test]
+    fn event_output_requires_matching_feed_and_keeps_mapping_confirmation() {
+        let mut r = draft();
+        r.mode = SyncMode::FullAndIncremental;
+        with_checks(
+            &mut r,
+            json!([column("id", "integer", "bigint", true)]),
+            json!([]),
+        );
+        r.checks.target.as_mut().unwrap().result = Some(
+            json!({"sink":{"mappingMode":"event-v1","connected":true,"tableExists":true,"sourceContract":"ordered-feed-v1","ownerSync":"orders-sync","feedId":"orders"}}),
+        );
+        assert!(!analyze_mapping(&r).blockers.is_empty());
+        let src = r.checks.source.as_mut().unwrap().result.as_mut().unwrap();
+        src["preflight"] =
+            json!({"kind":"ordered-feed-v1","valid":true,"floor":0,"generation":1,"next":100});
+        src["feedId"] = json!("orders");
+        src["ownerSync"] = json!("orders-sync");
+        assert_eq!(wizard_view(&r)["currentStep"], 4);
+        r.mapping.confirmed = true;
+        assert_eq!(wizard_view(&r)["readyToStart"], true);
+        assert!(calibratable(&r).is_err());
+        r.checks.source.as_mut().unwrap().result.as_mut().unwrap()["feedId"] = json!("other");
+        assert!(!analyze_mapping(&r).blockers.is_empty());
+        r.checks.target.as_mut().unwrap().result.as_mut().unwrap()["sink"]["sourceContract"] =
+            json!("snapshot-log-v1");
+        let src = r.checks.source.as_mut().unwrap().result.as_mut().unwrap();
+        src["stageVersion"] = json!(1);
+        src["preflight"] = json!({});
+        assert!(analyze_mapping(&r).blockers.is_empty());
+        assert_eq!(wizard_view(&r)["readyToStart"], false);
     }
 
     #[test]

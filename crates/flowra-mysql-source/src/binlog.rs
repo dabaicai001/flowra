@@ -204,8 +204,14 @@ pub(crate) fn mysql_error(error: mysql_async::Error) -> PluginError {
 }
 
 pub fn build_pool(profile: &ResolvedProfile, max_connections: usize) -> Result<Pool, PluginError> {
+    build_config_pool(&profile.mysql, max_connections)
+}
+
+pub fn build_config_pool(
+    config: &flowra_store::MySqlConfig,
+    max_connections: usize,
+) -> Result<Pool, PluginError> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let config = &profile.mysql;
     let constraints = mysql_async::PoolConstraints::new(0, max_connections.max(2))
         .ok_or_else(|| err("invalid_pool_constraints"))?;
     let mut builder = mysql_async::OptsBuilder::default()

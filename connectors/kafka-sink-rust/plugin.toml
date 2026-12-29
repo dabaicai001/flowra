@@ -1,0 +1,10 @@
+[plugin]
+id = "org.flowra.kafka.sink"
+name = "Kafka CDC 批量写入"
+version = "0.1.0"
+type = "sink"
+category = "变更流"
+description = "托管单表同步，按指定分区批量发送快照与增删改。至少一次，重放按事件 ID 去重。"
+sdk_version = 1
+permissions = ["rust-sink-v1"]
+output_level = "at_least_once"

@@ -12,17 +12,29 @@ It’s 2 a.m. The job is running again. The alerts have cleared. One message in 
 
 We built Flowra so the person on call can answer with evidence and get back to sleep.
 
-Flowra is a distributed stream processing and data replication platform written in Rust. For **MySQL → MySQL** replication, a single Studio job takes a snapshot and continues with change data capture (CDC). You can check lag, inspect checkpoints and see which writes still need confirmation. The JSON CLI gives automation the same permissions as the user running it.
+Finance needs the latest total. The warehouse needs to know which orders were canceled. The fraud team needs every price change. One table has to serve all three.
+
+Flowra is a distributed replication and stream processing platform written in Rust. Configure a snapshot and change data capture (CDC) in Studio, inspect checkpoints and track writes awaiting confirmation. The JSON CLI uses the same permissions.
+
+| Route | How it works | Scope |
+| --- | --- | --- |
+| **MySQL → MySQL** | Follow the snapshot with binlog changes. Commit rows and the batch ledger together. | [0.2 replication candidate](docs/support-matrix.md) |
+| **MySQL → Kafka** | Publish the snapshot and binlog changes in ordered batches. | [New plugin, one table per partition](docs/kafka-export.md) |
+| **PostgreSQL → Kafka** | Capture changes with triggers and follow the initial snapshot by sequence number. | [New plugin, one table per partition](docs/kafka-export.md) |
+
+Choose **Flowra JSON v1 (default), Canal JSON or Debezium JSON** for Kafka. For a view of the latest state, a separate batch job can apply Flowra JSON to dedicated **MySQL or PostgreSQL mirror tables**. It combines changes to each key within the batch and handles deletes.
+
+All six source and format combinations passed isolated local connector tests. Delivery to Kafka is at least once, so retries can duplicate events. See [setup, format limits and measurements](docs/kafka-export.md).
 
 ## When to choose Flowra
 
 If you need to keep two order tables in sync, Flowra handles binlog consumption, the handoff from snapshot to CDC and deduplication at the destination. This path runs without Kafka or Flink. You still need shared storage and dedicated Worker processes.
 
-| Project | Typical use case | Flowra 0.2 candidate |
+| Project | Typical use case | Flowra on these routes |
 | --- | --- | --- |
-| [Canal](https://github.com/alibaba/canal) | Subscribe to the MySQL binlog and forward changes to applications or a message queue | Commits order changes and the batch ledger entry in one MySQL transaction |
+| [Canal](https://github.com/alibaba/canal) | Subscribe to the MySQL binlog and forward changes to applications or a message queue | Writes directly to MySQL or publishes Canal JSON to Kafka |
 | [Apache Flink](https://flink.apache.org/what-is-flink/flink-applications/) / [Flink CDC](https://github.com/apache/flink-cdc) | Configure database replication and schema evolution with Flink CDC or compute event-time windows with Flink | Lets you map tables and select nodes in Studio. Incompatible schema changes halt writes for review |
-| [Debezium](https://github.com/debezium/debezium) | Publish database changes through Kafka Connect for multiple independent consumers | Tracks commits at the destination and checks which batches have already landed during recovery |
+| [Debezium](https://github.com/debezium/debezium) | Publish database changes through Kafka Connect for multiple independent consumers | Publishes schemaless Debezium JSON directly from a Rust plugin without a separate Kafka Connect deployment |
 | [DataX](https://github.com/alibaba/DataX) | Move data between different systems in offline batches | Follows inserts, updates and deletes after the snapshot in the same job |
 | [Apache SeaTunnel](https://github.com/apache/seatunnel) | Build batch and streaming pipelines across systems using a wide range of connectors | Focuses on MySQL replication with per-job Worker placement, resource limits and per-table recovery |
 
@@ -34,7 +46,7 @@ If you need to keep two order tables in sync, Flowra handles binlog consumption,
 
 **Streaming candidate (in preparation)** · The streaming canvas, Kafka, Doris, PostgreSQL CDC and continuous stream tasks are being brought into a new candidate; scope, the A/B/C gap ledger and unverified items are tracked in the [streaming candidate ledger](docs/streaming-candidate.md). The 0.2 candidate `5a1e1eb` is unchanged; the F24 72-hour soak has not run and independent acceptance and release authorization remain open.
 
-## How a job runs
+## How MySQL to MySQL replication works
 
 1. **Studio** lets you choose tables, check field mappings and set placement rules. The Coordinator validates the plan and schedules it.
 2. **Workers** run versioned plugins, split snapshots by primary key and exchange batches directly. The Coordinator stays out of the record path.

@@ -1,0 +1,9 @@
+{
+  "fields": [
+    {"key":"profile","label":"Worker 输出别名（已绑定主题、分区和共享存储）","component":"text","required":true},
+    {"key":"schema_policy","label":"结构变化时停写","component":"select","options":["block"],"default":"block"},
+    {"key":"format","label":"Kafka 消息格式（JSON）","component":"select","options":["flowra","canal","debezium"],"default":"flowra","required":true},
+    {"key":"batch_rows","label":"每次发送最多记录数（1–4096）","component":"number","default":500},
+    {"key":"batch_bytes","label":"每次发送字节上限（4096–921600）","component":"number","default":524288}
+  ]
+}

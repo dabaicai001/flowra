@@ -23,9 +23,14 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02"
   ],
   "readables": [
+    {
+      "id":"kafka.form", "tasks":["K01","K02"], "surface":"resources.get plugin / sync / job",
+      "fields":["form.fields[].options","checks.target.result.sink.format","result.sink.nextOffset"],
+      "test":"studio-e2e/kafka-form.mjs, scripts/test-kafka-export.sh", "evidence":"docs/kafka-export.md"
+    },
     {
       "id": "workflow.library", "tasks": ["UI-02a","UI-02b"],
       "surface": "GET /api/v1/plugins and /api/v1/drafts", "fields": ["items","nextCursor"],
@@ -1456,6 +1461,7 @@
     {
       "id": "jobs.submit.scheduled",
       "tasks": [
+        "K02",
         "F03",
         "F03a",
         "F03b"
@@ -1811,17 +1817,18 @@
     {
       "id": "syncs.save",
       "tasks": [
+        "K01",
         "F13",
         "P06a",
         "P06b",
         "P06c"
       ],
-      "surface": "flowra invoke syncs.save; POST /api/v1/syncs; Studio 向导保存",
+      "surface": "flowra invoke syncs.save; POST /api/v1/syncs; Studio 向导保存及插件动态选项 target.config.format / batch_rows / batch_bytes",
       "operation": "syncs.save",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test-kafka-export.sh, studio-e2e/kafka-form.mjs"
     },
     {
       "id": "syncs.test",

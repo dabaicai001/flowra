@@ -6,6 +6,8 @@
 
 ## 当前阶段
 
+[K01 / K02](docs/kafka-export.md) 在 `codex/kafka-cdc-sink` 增补 MySQL / PostgreSQL → Kafka 与 Flowra JSON 专用镜像；连接器隔离实测已通过。R31 继续跟踪托管整链、长稳、故障与性能缺口。Kafka 输出至少一次，禁止覆盖校准。原 F16、0.2 与发布结论不变。
+
 [0.2 冻结候选](docs/f14.md#final-review) 在 `5a1e1eb` 上已通过实现者自评。独立验收与发布授权待完成。此前 P12 授权仅限其原有范围。[F15–F23](docs/f14-f20.md) 仅按各记录的场景自评。F24 尚未执行。许可证为 [MITNC-1.0](LICENSE)，源码可用，存在主体限制。
 
 **2026-12-29 方案 2。** 用户选择将流式画布、订单改价/删除有界预览、Kafka、Doris、PostgreSQL CDC 与常驻流任务纳入新候选（工作分支 `codex/streaming-release-candidate`，基线 `1265cb5` + UI-02 提交）；旧 0.2 候选 `5a1e1eb` 及其评审记录不变。按用户同日决定，前端 SQL 计划入口隐藏（`SQL_ENTRY_ENABLED=false`），SQL 滑动/会话窗口不实现；F19 后端与历史验证保留但不属于本轮前端交付。F24 的 ≥72 小时长稳仍未执行，独立验收与发布授权未完成。新候选范围、A/B/C 缺口台账与发布前必须保留的未验证项见[流式新候选台账](docs/streaming-candidate.md)；未完成项不得写成已交付或生产就绪。

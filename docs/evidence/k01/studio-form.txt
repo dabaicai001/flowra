@@ -1,0 +1,21 @@
+Studio Kafka format select component test (host Windows, 2026-12-29)
+
+Commands
+  npm --prefix studio-e2e run check
+  node studio-e2e/kafka-form.mjs
+  node -e "JSON.parse(require('fs').readFileSync('docs/ai-coverage.json','utf8'))"
+
+Results
+  - syntax checks for studio/app.js and studio-e2e scripts: passed
+  - docs/ai-coverage.json parses as JSON: passed
+  - kafka-form.mjs: passed (exit 0, no failures)
+      * loads real studio/app.js form-rendering code (before the Boot section) and studio/app.css
+      * uses the installed schema connectors/kafka-sink-rust/schema.json
+      * default format select value: "flowra"
+      * options selectable and re-rendered: canal, debezium, flowra; values echoed after redraw
+      * keyboard ArrowDown changes the selection
+      * screenshots: form-light.png (1100 px light), form-dark.png (390 px dark)
+
+Scope
+  This is a component test of the real form renderer with the installed package schema,
+  not a full browser end-to-end sync wizard run (save, start, pause, failure, recovery).

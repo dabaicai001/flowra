@@ -1,0 +1,8 @@
+{
+  "fields": [
+    {"key":"profile","label":"Worker 托管变更流别名","component":"text","required":true},
+    {"key":"table","label":"表名","component":"text","default":""},
+    {"key":"cdc","label":"首次填 start，续读由托管作业传入","component":"text","default":""},
+    {"key":"follow_seconds","label":"托管轮询请填 0","component":"number","default":0}
+  ]
+}

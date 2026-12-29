@@ -1,0 +1,6 @@
+{
+  "fields": [
+    {"key":"profile","label":"Worker 镜像目标别名","component":"text","required":true},
+    {"key":"schema_policy","label":"结构变化时停写","component":"select","options":["block"],"default":"block"}
+  ]
+}

@@ -878,6 +878,34 @@ mod tests {
     }
 
     #[test]
+    fn event_target_accepts_managed_operations_and_format_defaults() {
+        let form = super::super::PluginForm::parse(include_str!(
+            "../../../../connectors/kafka-sink-rust/schema.json"
+        ))
+        .unwrap();
+        for op in ["test", "apply", "inspect"] {
+            let input = if op == "test" {
+                json!({"table":"orders"})
+            } else {
+                json!({"batch":"a".repeat(32)})
+            };
+            let (_, cfg) = validate_request(
+                super::super::PluginKind::Sink,
+                true,
+                &form,
+                Some(op),
+                &json!({"profile":"writer"}),
+                &input,
+            )
+            .unwrap();
+            assert_eq!(
+                cfg,
+                json!({"profile":"writer","schema_policy":"block","format":"flowra","batch_rows":500,"batch_bytes":524288})
+            );
+        }
+    }
+
+    #[test]
     fn sink_requests_and_results_use_bounded_batch_contract() {
         let form = super::super::PluginForm::parse(
             r#"{"fields":[

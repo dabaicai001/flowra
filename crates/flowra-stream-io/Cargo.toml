@@ -6,6 +6,10 @@ license-file.workspace = true
 publish = false
 
 [dependencies]
+mysql_async = {version="0.37",default-features=false,features=["default-rustls"]}
+flowra-mysql-source = { path = "../flowra-mysql-source" }
+flowra-mysql-sink = { path = "../flowra-mysql-sink" }
+flowra-store = { path = "../flowra-store" }
 flowra = { path = "../flowra" }
 flowra-native-sdk = { path = "../flowra-native-sdk" }
 flowra-security = { path = "../flowra-security" }

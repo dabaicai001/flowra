@@ -101,7 +101,29 @@ fn decode(source: &Value, mode: &str, main: &str, retract: bool) -> Result<Value
                     .ok_or("kafka_value_required")?,
             )
             .map_err(|_| "invalid_kafka_event")?;
-        return serde_json::from_slice(&raw).map_err(|_| "invalid_kafka_event");
+        let mut message: Value = serde_json::from_slice(&raw).map_err(|_| "invalid_kafka_event")?;
+        if message.get("version").is_some() {
+            if message["version"] != 1
+                || !retract
+                || message["input"] != main
+                || !message["eventId"].is_string()
+                || !message["key"].is_object()
+                || !matches!(
+                    (
+                        message["op"].as_str(),
+                        message["record"]["before"].is_object(),
+                        message["record"]["after"].is_object()
+                    ),
+                    (Some("r" | "c"), false, true)
+                        | (Some("u"), true, true)
+                        | (Some("d"), true, false)
+                )
+            {
+                return Err("invalid_kafka_event");
+            }
+            return Ok(json!({"input":main,"record":message["record"].take()}));
+        }
+        return Ok(message);
     }
     let change = matches!(event["op"].as_str(), Some("UPDATE" | "DELETE"));
     if !change && !matches!(event["op"].as_str(), Some("SNAPSHOT" | "INSERT")) {

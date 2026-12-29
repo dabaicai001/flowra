@@ -264,158 +264,167 @@ impl ProfileSource {
             }
         }
 
-        let (state, migrate) = match &self.state {
-            StateSource::Postgres {
-                host,
-                port,
-                user_secret,
-                password_secret,
-                database,
-                ssl_mode,
-                ca_cert,
-                connect_timeout_ms,
-                migrate,
-            } => {
-                validated_host(host, mode)?;
-                if *port == 0 || !(1..=300_000).contains(connect_timeout_ms) {
-                    return Err(err("invalid_state_profile"));
-                }
-                let user = secret(vault, user_secret)?;
-                let password = secret(vault, password_secret)?;
-                let mut config =
-                    PgConfig::new(host.clone(), *port, user, password, database.clone());
-                config.connect_timeout_ms = *connect_timeout_ms;
-                config.application_name = "flowra-mysql-source".into();
-                match ssl_mode {
-                    TlsMode::Disable => {
-                        if mode != Mode::Development {
-                            return Err(err("state_tls_required"));
-                        }
-                        config.ssl_mode = PgSslMode::Disable;
-                    }
-                    TlsMode::VerifyFull => {
-                        config.ssl_mode = PgSslMode::VerifyFull;
-                        if let Some(path) = ca_cert {
-                            config.ca_cert_pem = Some(read_pem(path)?);
-                        }
-                    }
-                }
-                (ResolvedState::Postgres(config), *migrate)
-            }
-            StateSource::Mysql {
-                host,
-                port,
-                user_secret,
-                password_secret,
-                database,
-                ssl_mode,
-                ca_cert,
-                server_name,
-                connect_timeout_ms,
-                migrate,
-            } => {
-                validated_host(host, mode)?;
-                if *port == 0 || !(1..=300_000).contains(connect_timeout_ms) {
-                    return Err(err("invalid_state_profile"));
-                }
-                let user = secret(vault, user_secret)?;
-                let password = secret(vault, password_secret)?;
-                let mut config =
-                    MySqlConfig::new(host.clone(), *port, user, password, database.clone());
-                config.connect_timeout_ms = *connect_timeout_ms;
-                match ssl_mode {
-                    TlsMode::Disable => {
-                        if mode != Mode::Development {
-                            return Err(err("state_tls_required"));
-                        }
-                        config.ssl_mode = MySqlSslMode::Disable;
-                    }
-                    TlsMode::VerifyFull => {
-                        let ca = ca_cert.clone().ok_or_else(|| err("ca_cert_required"))?;
-                        let server_name = server_name
-                            .clone()
-                            .ok_or_else(|| err("server_name_required"))?;
-                        if !ca.is_file() {
-                            return Err(err("ca_cert_unavailable"));
-                        }
-                        config.ssl_mode = MySqlSslMode::VerifyFull;
-                        config.root_ca = Some(ca);
-                        config.server_name = Some(server_name);
-                    }
-                }
-                (ResolvedState::Mysql(config), *migrate)
-            }
-        };
-
-        let objects = &self.objects;
-        if objects.endpoint.is_empty()
-            || objects.endpoint.len() > 512
-            || objects.endpoint.contains('@')
-            || objects.region.is_empty()
-            || objects.region.len() > 64
-            || objects.bucket.is_empty()
-            || objects.bucket.len() > 63
-            || objects.max_object_bytes == 0
-            || objects.max_object_bytes > 16 * 1024 * 1024 * 1024
-            || objects.multipart_threshold == 0
-            || objects.multipart_threshold > objects.max_object_bytes
-            || objects.part_size < 5 * 1024 * 1024
-            || objects.part_size > objects.max_object_bytes
-            || !(1..=300_000).contains(&objects.request_timeout_ms)
-        {
-            return Err(err("invalid_objects_profile"));
-        }
-        if mode.is_production()
-            && (objects.allow_insecure_http || !objects.endpoint.starts_with("https://"))
-        {
-            return Err(err("objects_tls_required"));
-        }
-        if !objects.endpoint.starts_with("https://") && !objects.endpoint.starts_with("http://") {
-            return Err(err("invalid_objects_endpoint"));
-        }
-        let access = secret(vault, &objects.access_key_secret)?;
-        let secret_key = secret(vault, &objects.secret_key_secret)?;
-        let session_token = objects
-            .session_token_secret
-            .as_deref()
-            .map(|name| secret(vault, name))
-            .transpose()?;
-        let mut config = S3Config::new(
-            objects.endpoint.clone(),
-            objects.region.clone(),
-            objects.bucket.clone(),
-            access,
-            secret_key,
-        );
-        config.prefix = objects.prefix.clone();
-        config.session_token = session_token;
-        config.allow_insecure_http = objects.allow_insecure_http;
-        config.max_object_bytes = objects.max_object_bytes;
-        config.multipart_threshold = objects.multipart_threshold as usize;
-        config.part_size = objects.part_size as usize;
-        config.request_timeout_ms = objects.request_timeout_ms;
-        config.retry = flowra_store::RetryPolicy {
-            max_attempts: 4,
-            base_delay_ms: 100,
-            max_delay_ms: 2_000,
-        };
-        if let Some(path) = &objects.extra_ca_cert {
-            config.extra_ca_pem = Some(read_pem(path)?);
-        }
-        // Validate endpoint syntax early, without network traffic.
-        flowra_store::S3ObjectStore::new(config.clone()).map_err(|error| {
-            PluginError::detail("invalid_objects_profile", None, bounded_message(error))
-        })?;
-
+        let (state, migrate, objects) = resolve_storage(&self.state, &self.objects, mode, vault)?;
         Ok(ResolvedProfile {
             name: name.to_owned(),
             mode,
             mysql,
             state,
             migrate,
-            objects: config,
+            objects,
         })
     }
+}
+
+/// Consumers of immutable batches do not need source database credentials.
+pub fn resolve_storage(
+    state: &StateSource,
+    objects: &ObjectsSource,
+    mode: Mode,
+    vault: &SecretVault,
+) -> Result<(ResolvedState, bool, S3Config), PluginError> {
+    let (state, migrate) = match state {
+        StateSource::Postgres {
+            host,
+            port,
+            user_secret,
+            password_secret,
+            database,
+            ssl_mode,
+            ca_cert,
+            connect_timeout_ms,
+            migrate,
+        } => {
+            validated_host(host, mode)?;
+            if *port == 0 || !(1..=300_000).contains(connect_timeout_ms) {
+                return Err(err("invalid_state_profile"));
+            }
+            let user = secret(vault, user_secret)?;
+            let password = secret(vault, password_secret)?;
+            let mut config = PgConfig::new(host.clone(), *port, user, password, database.clone());
+            config.connect_timeout_ms = *connect_timeout_ms;
+            config.application_name = "flowra-mysql-source".into();
+            match ssl_mode {
+                TlsMode::Disable => {
+                    if mode != Mode::Development {
+                        return Err(err("state_tls_required"));
+                    }
+                    config.ssl_mode = PgSslMode::Disable;
+                }
+                TlsMode::VerifyFull => {
+                    config.ssl_mode = PgSslMode::VerifyFull;
+                    if let Some(path) = ca_cert {
+                        config.ca_cert_pem = Some(read_pem(path)?);
+                    }
+                }
+            }
+            (ResolvedState::Postgres(config), *migrate)
+        }
+        StateSource::Mysql {
+            host,
+            port,
+            user_secret,
+            password_secret,
+            database,
+            ssl_mode,
+            ca_cert,
+            server_name,
+            connect_timeout_ms,
+            migrate,
+        } => {
+            validated_host(host, mode)?;
+            if *port == 0 || !(1..=300_000).contains(connect_timeout_ms) {
+                return Err(err("invalid_state_profile"));
+            }
+            let user = secret(vault, user_secret)?;
+            let password = secret(vault, password_secret)?;
+            let mut config =
+                MySqlConfig::new(host.clone(), *port, user, password, database.clone());
+            config.connect_timeout_ms = *connect_timeout_ms;
+            match ssl_mode {
+                TlsMode::Disable => {
+                    if mode != Mode::Development {
+                        return Err(err("state_tls_required"));
+                    }
+                    config.ssl_mode = MySqlSslMode::Disable;
+                }
+                TlsMode::VerifyFull => {
+                    let ca = ca_cert.clone().ok_or_else(|| err("ca_cert_required"))?;
+                    let server_name = server_name
+                        .clone()
+                        .ok_or_else(|| err("server_name_required"))?;
+                    if !ca.is_file() {
+                        return Err(err("ca_cert_unavailable"));
+                    }
+                    config.ssl_mode = MySqlSslMode::VerifyFull;
+                    config.root_ca = Some(ca);
+                    config.server_name = Some(server_name);
+                }
+            }
+            (ResolvedState::Mysql(config), *migrate)
+        }
+    };
+
+    if objects.endpoint.is_empty()
+        || objects.endpoint.len() > 512
+        || objects.endpoint.contains('@')
+        || objects.region.is_empty()
+        || objects.region.len() > 64
+        || objects.bucket.is_empty()
+        || objects.bucket.len() > 63
+        || objects.max_object_bytes == 0
+        || objects.max_object_bytes > 16 * 1024 * 1024 * 1024
+        || objects.multipart_threshold == 0
+        || objects.multipart_threshold > objects.max_object_bytes
+        || objects.part_size < 5 * 1024 * 1024
+        || objects.part_size > objects.max_object_bytes
+        || !(1..=300_000).contains(&objects.request_timeout_ms)
+    {
+        return Err(err("invalid_objects_profile"));
+    }
+    if mode.is_production()
+        && (objects.allow_insecure_http || !objects.endpoint.starts_with("https://"))
+    {
+        return Err(err("objects_tls_required"));
+    }
+    if !objects.endpoint.starts_with("https://") && !objects.endpoint.starts_with("http://") {
+        return Err(err("invalid_objects_endpoint"));
+    }
+    let access = secret(vault, &objects.access_key_secret)?;
+    let secret_key = secret(vault, &objects.secret_key_secret)?;
+    let session_token = objects
+        .session_token_secret
+        .as_deref()
+        .map(|name| secret(vault, name))
+        .transpose()?;
+    let mut config = S3Config::new(
+        objects.endpoint.clone(),
+        objects.region.clone(),
+        objects.bucket.clone(),
+        access,
+        secret_key,
+    );
+    config.prefix = objects.prefix.clone();
+    config.session_token = session_token;
+    config.allow_insecure_http = objects.allow_insecure_http;
+    config.max_object_bytes = objects.max_object_bytes;
+    config.multipart_threshold = objects.multipart_threshold as usize;
+    config.part_size = objects.part_size as usize;
+    config.request_timeout_ms = objects.request_timeout_ms;
+    config.retry = flowra_store::RetryPolicy {
+        max_attempts: 4,
+        base_delay_ms: 100,
+        max_delay_ms: 2_000,
+    };
+    if let Some(path) = &objects.extra_ca_cert {
+        config.extra_ca_pem = Some(read_pem(path)?);
+    }
+    // Validate endpoint syntax early, without network traffic.
+    flowra_store::S3ObjectStore::new(config.clone()).map_err(|error| {
+        PluginError::detail("invalid_objects_profile", None, bounded_message(error))
+    })?;
+
+    Ok((state, migrate, config))
 }
 
 fn read_profile_file(path: &Path) -> Result<ProfileFile, PluginError> {
