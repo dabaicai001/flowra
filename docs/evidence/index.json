@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 311,
+  "fileCount": 312,
   "groups": [
     {
       "id": "f14",
@@ -1003,6 +1003,12 @@
           "format": "json",
           "bytes": 2023,
           "gitBlob": "5d5d504760509364615768f6b63b8c19ffe88b59"
+        },
+        {
+          "path": "docs/evidence/stream-e2e/workspace-tests.txt",
+          "format": "txt",
+          "bytes": 1957,
+          "gitBlob": "c50eba314731223e9a426540351f6567f897d944"
         }
       ]
     },

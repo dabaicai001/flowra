@@ -2,9 +2,9 @@
 
 [文档中心](../README.md) · [预发布评审](../release-readiness.md) · [机器清单](index.json)
 
-共 **311** 份原始材料，分为 **43** 组。目录收录通过、失败、中断和历史对照，结果以对应提交的复核记录为准。
+共 **312** 份原始材料，分为 **43** 组。目录收录通过、失败、中断和历史对照，结果以对应提交的复核记录为准。
 
-CSV × 12 · JSON × 156 · JSONL × 3 · PNG × 98 · SHA256 × 3 · TXT × 39
+CSV × 12 · JSON × 156 · JSONL × 3 · PNG × 98 · SHA256 × 3 · TXT × 40
 
 ## 常用对照
 
@@ -26,7 +26,7 @@ CSV × 12 · JSON × 156 · JSONL × 3 · PNG × 98 · SHA256 × 3 · TXT × 39
 | [f22](f22/) | [容灾切换](../f22.md) | 3 | JSON × 1 · TXT × 2 |
 | [f23](f23/) | [权限、审计与回滚](../f23.md) | 10 | JSON × 2 · TXT × 8 |
 | [f17-fresh](f17-fresh/) | [画布、SQL 与订单预览复验](../f17.md) | 5 | JSON × 1 · PNG × 3 · TXT × 1 |
-| [stream-e2e](stream-e2e/) | [流式全链：Kafka→worker→Doris→settle](../stream-worker.md) | 10 | JSON × 2 · TXT × 8 |
+| [stream-e2e](stream-e2e/) | [流式全链：Kafka→worker→Doris→settle](../stream-worker.md) | 11 | JSON × 2 · TXT × 9 |
 
 ## 生产整改与故障演练
 
