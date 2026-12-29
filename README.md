@@ -36,7 +36,7 @@ flowra --config /etc/flowra/coord-a/node.json --identity alice resources list no
 
 ## 流处理开发进展
 
-下图展示 Studio 对订单改价和删除的有界预览。流式画布、Kafka、Doris、PostgreSQL CDC 和 SQL 各有[独立验证范围](docs/f14-f20.md)，均不属于 0.2。持续执行和故障接管见 [Worker 实测](docs/stream-worker.md)。
+下图展示 Studio 对订单改价和删除的有界预览。流式画布、Kafka、Doris、PostgreSQL CDC 和 SQL 已在当前开发树实现并有分项验证记录（[联合记录](docs/f14-f20.md)），但不属于 0.2 MySQL 同步候选；这些能力仍按各记录保留常驻执行、真实连接器全链故障恢复与生产验收缺口。持续执行和故障接管见 [Worker 实测](docs/stream-worker.md)。
 
 ![Studio 中的订单流有界预览](docs/evidence/f14/studio/18-stream.png)
 

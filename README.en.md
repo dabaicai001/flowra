@@ -36,7 +36,7 @@ flowra --config /etc/flowra/coord-a/node.json --identity alice resources list no
 
 ## Streaming development track
 
-The Studio preview below shows a bounded order update and deletion. The canvas, Kafka, Doris, PostgreSQL CDC and SQL have [separate validation scopes](docs/f14-f20.md) outside 0.2. See the [stream Worker](docs/stream-worker.md) for continuous execution and takeover.
+The Studio preview below shows a bounded order update and deletion. The canvas, Kafka, Doris, PostgreSQL CDC and SQL are implemented in the current development tree with per-item validation records ([combined record](docs/f14-f20.md)), but are outside the 0.2 MySQL replication candidate; each record still lists the gaps for continuous execution, full-chain fault recovery with the real connectors and production acceptance. See the [stream Worker](docs/stream-worker.md) for continuous execution and takeover.
 
 ![Studio showing a bounded order stream preview](docs/evidence/f14/studio/18-stream.png)
 
