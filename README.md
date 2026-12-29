@@ -8,6 +8,8 @@ Flowra 是用 Rust 编写的分布式流处理与数据同步平台。你可以�
 
 **版本状态** · 0.2 MySQL 同步候选 [`5a1e1eb`](docs/f14.md#final-review) 已通过实现者自评，仍待独立验收和发布授权。查看[预发布评审清单](docs/release-readiness.md)和[已知限制](docs/support-matrix.md)。
 
+**流式新候选（准备中）** · 流式画布、Kafka、Doris、PostgreSQL CDC 与常驻流任务已纳入新候选范围；状态、A/B/C 缺口台账与未验证项见[流式新候选台账](docs/streaming-candidate.md)。旧 0.2 候选 `5a1e1eb` 不变，F24 的 ≥72 小时长稳未执行，独立验收与发布授权未完成。
+
 ## 一笔订单如何同步
 
 1. **配置**　在 Studio 选择订单表、检查字段映射，指定可运行的节点和资源。Coordinator 校验计划并分配作业。
@@ -36,7 +38,7 @@ flowra --config /etc/flowra/coord-a/node.json --identity alice resources list no
 
 ## 流处理开发进展
 
-下图展示 Studio 对订单改价和删除的有界预览。流式画布、Kafka、Doris、PostgreSQL CDC 和 SQL 已在当前开发树实现并有分项验证记录（[联合记录](docs/f14-f20.md)），但不属于 0.2 MySQL 同步候选；这些能力仍按各记录保留常驻执行、真实连接器全链故障恢复与生产验收缺口。持续执行和故障接管见 [Worker 实测](docs/stream-worker.md)。
+下图展示 Studio 对订单改价和删除的有界预览。流式画布、Kafka、Doris、PostgreSQL CDC 与常驻流任务已纳入[流式新候选](docs/streaming-candidate.md)（准备中）。按用户决定，前端 SQL 计划入口本轮隐藏（`SQL_ENTRY_ENABLED=false`），SQL 滑动/会话窗口不实现；F19 后端与历史验证保留，但不作为本轮前端交付。这些能力仍按各记录保留常驻执行、真实连接器全链故障恢复与生产验收缺口，见[联合记录](docs/f14-f20.md)。持续执行和故障接管见 [Worker 实测](docs/stream-worker.md)。
 
 ![Studio 中的订单流有界预览](docs/evidence/f14/studio/18-stream.png)
 
