@@ -1,0 +1,28 @@
+date_utc=2026-12-29T04:54:49Z
+git_head=8e76ccf3048e81302cdb4a0c918722efb7ffda80
+git_branch=codex/streaming-release-candidate
+--- uname
+Linux localhost 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 GNU/Linux
+--- os
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+NAME="Ubuntu"
+VERSION_ID="26.04"
+--- systemd
+systemd 259 (259.5-0ubuntu3.4)
+--- docker
+client=29.1.3 server=29.1.3
+--- images
+rustfs/rustfs:latest 2b7ab5b97481 sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+postgres:16-alpine e7642ac3e515 sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+--- rust
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+--- binaries
+4e073a1038f8ad0a5b7b94f56f365da3cca716e4ab2b9b121f9348013afa3a7c  flowra
+3605e3da6f29a3ea15ec22aa0eb4df6101d6d84af60f5ba257a0f34b2a0658dc  flowra-coordinator
+d8af66a6d3ecfc5eb2782419510a90353b538f6a4cb14ee821b682451d27af39  flowra-worker
+c6e6c2ad7b21397c0b5dfaaf9a2fd9513f5905405323e95bc9abcda1a8247c91  flowra-stream-worker
+--- summary run12
+ok True checks 21 duration 15.02
+oldRun Cancelled staleRun Failed
+records 18

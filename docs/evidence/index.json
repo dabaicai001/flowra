@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 313,
+  "fileCount": 320,
   "groups": [
     {
       "id": "f14",
@@ -1009,6 +1009,56 @@
           "format": "txt",
           "bytes": 1957,
           "gitBlob": "c50eba314731223e9a426540351f6567f897d944"
+        }
+      ]
+    },
+    {
+      "id": "stream-prod",
+      "title": "流式 production 拓扑基线（1C+3W）",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-worker.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-prod/build.txt",
+          "format": "txt",
+          "bytes": 4637,
+          "gitBlob": "faf15087093386392c98841dd6d954b3dff5d4a0"
+        },
+        {
+          "path": "docs/evidence/stream-prod/environment.txt",
+          "format": "txt",
+          "bytes": 1146,
+          "gitBlob": "33f27997610dcfb85bde4951dcdca5d09c2e5ada"
+        },
+        {
+          "path": "docs/evidence/stream-prod/regression.txt",
+          "format": "txt",
+          "bytes": 10121,
+          "gitBlob": "41cf9c98a9bf2d0a53deaa2d906bb5e6438a6d57"
+        },
+        {
+          "path": "docs/evidence/stream-prod/repeat-run.txt",
+          "format": "txt",
+          "bytes": 2260,
+          "gitBlob": "7218745cbc3ce68183170febcac004fa6e6ac7d7"
+        },
+        {
+          "path": "docs/evidence/stream-prod/repeat-summary.json",
+          "format": "json",
+          "bytes": 8474,
+          "gitBlob": "1a21f5dc84b93faa67476dfe5b3d6278fb654cf4"
+        },
+        {
+          "path": "docs/evidence/stream-prod/run.txt",
+          "format": "txt",
+          "bytes": 2309,
+          "gitBlob": "def7c5dd8dfd7fe39a7225720c1d558d8eb3b7bc"
+        },
+        {
+          "path": "docs/evidence/stream-prod/summary.json",
+          "format": "json",
+          "bytes": 9687,
+          "gitBlob": "a5789fc0b8c60bfbfc874d8763d2695c9a064995"
         }
       ]
     },

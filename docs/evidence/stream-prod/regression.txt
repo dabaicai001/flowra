@@ -1,0 +1,125 @@
+A3 production-topology stream baseline — evidence notes (2026-12-29)
+===================================================================
+
+Task: task-5 / streaming candidate gap A3 (local real-service scope only).
+Base HEAD: 8e76ccf3048e81302cdb4a0c918722efb7ffda80 (task-5 changes uncommitted in the
+working tree when these runs executed). Host: WSL2 Ubuntu 26.04.1, kernel 6.18.58.1-microsoft-standard-WSL2,
+Docker 29.1.3, systemd 259, rustc/cargo 1.100.1. See environment.txt for image digests and binary SHA-256.
+
+1) Release binaries
+   cd /mnt/d/flowra
+   export PATH=/opt/rust-1.100/bin:"$PATH"
+   CARGO_TARGET_DIR=/root/flowra-f20-target cargo build --locked --release -p flowra -p flowra-stream-io --bins
+   => Finished release profile in 1m 04s (build.txt). Binaries under /root/flowra-f20-target/release:
+      flowra 4e073a10…, flowra-coordinator 3605e3da…, flowra-worker d8af66a6…,
+      flowra-stream-worker c6e6c2ad… (the last one is the digest bound by policy.json).
+
+2) Run command (script self-delegates with `systemd-run --pipe --wait --collect -p Delegate=yes`)
+   cd /mnt/d/flowra
+   FLOWRA_P05_BIN_DIR=/root/flowra-f20-target/release \
+   FLOWRA_STREAM_PROD_SUMMARY=/root/flowra-e2e/stream-prod-summary.json \
+   FLOWRA_STREAM_PROD_SHARED=1 \
+   python3 -B scripts/test_stream_prod.py
+   - The script writes a helper under /root/flowra-io-test, starts the systemd unit, and re-execs itself
+     with --delegated inside the unit cgroup; it moves itself into `<unit>/harness`, enables
+     +cpu/+memory/+io in the unit's cgroup.subtree_control, then creates the Docker topology.
+   - At the end (pass or failure) it removes its Docker containers and network; on success it also
+     removes the workspace. No test container/network remained after these runs.
+
+   Results of the final four consecutive passes (same binaries; run 14 is the archived summary.json / run.txt):
+   - run 11: 21 checks, duration 14.92 s, systemd service 17.093 s
+   - run 12: 21 checks, duration 15.02 s, systemd service 17.245 s (also archived as repeat-summary.json / repeat-run.txt)
+   - run 13: 21 checks, duration 15.45 s, systemd service 17.738 s, CPU 5.275 s, memory peak 294.4 MiB
+   - run 14: 21 checks, duration 15.78 s, systemd service 18.267 s, CPU 5.501 s, memory peak 293.9 MiB
+     (archived as summary.json / run.txt)
+   All four returned `{"ok": true, "checks": 21, "sharedRuntimeStorage": true}`.
+
+3) What the 21 checks establish (see summary.json for full records)
+   - Topology: 1 Coordinator + 3 Workers in separate Docker network namespaces on the 172.23.0.0/16
+     bridge; nodes at 172.23.0.10–13; PostgreSQL 16 at 172.23.0.20; RustFS at 172.23.0.21.
+   - All four nodes report deploymentMode=production, controlMutualTls=true, managementTls=true,
+     loopbackAllowed=false. All control/management endpoints are non-loopback Docker IPs.
+   - Shared storage: PostgreSQL metadata has flowra_runtime_records and the other 9 runtime tables
+     (18 runtime records at check time); RustFS ListObjectsV2 over signed HTTPS lists
+     streamprod/flowra/objects/v1/plugin-package/c6e6c2ad… (14,518,752 bytes).
+   - PKI/TLS: disposable CA (pki-init, 2-day validity); per-node certificates issued with
+     --role coordinator/worker, --dns <node>.internal and --ip <node Docker IP>; Coordinator
+     control.workers trusts each Worker's <node>.trust.pem; all nodes use nodes/pki.json as the
+     revocation state; management TLS serverName is <node>.internal. Test certificates, keys,
+     vaults, admin token and source password are not archived.
+   - Signed policy: flowra.native.v1, Ed25519 signature (64-byte .sig; 64-byte .trust =
+     32-byte public key + SHA-256(policy.json)); grant binds org.flowra.stream.worker@0.1.1,
+     permission=rust-source-v1, linux-x86_64, artifact digest c6e6c2ad…, disk 8:48 @ 134,217,728 B/s.
+     worker-a and worker-b logs both contain {"event":"native_authorized", ...}.
+   - cgroup v2: the live plugin process was in <FLOWRA_CGROUP_ROOT>/flowra-6438-8a9da84e478b7f59
+     with cpu.max="100000 100000", memory.max=536870912, memory.swap.max=0,
+     memory.oom.group=1, io.max="8:48 rbps=134217728 wbps=134217728 riops=max wiops=max";
+     cgroup.procs contained the plugin PID; /proc/<pid>/exe was the staged connector.exe and its
+     environment contained FLOWRA_NATIVE_RENEWAL=1.
+   - Scheduling: jobs.submit with plugin {org.flowra.stream.worker, 0.1.1}, placement required
+     worker-a, perUnit {slots:1, cpuMillis:1000, memoryMiB:512}, continuous-v1, units=1, unit=0,
+     page_rows=2, run_ms=1000 reached Running and processed a PostgreSQL trigger CDC feed
+     (ops/postgres-cdc.sql, mode=cdc) on sales.public.orders.
+   - Kill/recovery: after 6 initial inserts and a live UPDATE+DELETE (next=8, sent=8), worker-a was
+     SIGKILLed. Its plugin process disappeared, the shared advisory lock was released, the old run
+     ended as Cancelled (jobs.cancel accepted), and a further cross-group UPDATE + INSERT while no
+     worker ran left next/sent and the outbox unchanged. A replacement job submitted to worker-b
+     resumed from the shared stream_runs row to next=10, sent=11. Outbox batches were contiguous
+     from seq 0..10 (handles matched recomputed batch digests), and all 11 output events exactly
+     matched an independently written expected list (including east then west order for the
+     cross-group UPDATE). No duplicates or gaps. worker-b log records native_authorized.
+   - Old generation: a drain submitted on worker-c advanced the stream to epoch=2, paused=true,
+     next=10, sent=11; a subsequent generation=1 job reached state Failed with
+     error.code=stale_generation, and the stream row/outbox were unchanged.
+
+4) Iteration and environment notes (no product assertion was removed or weakened)
+   - Docker image cache had been cleared before this task. `postgres:16-alpine` pulled first; RustFS
+     and other pulls failed repeatedly with mirror auth/blob timeouts, and a GitHub release download
+     attempt also timed out. Later network recovered and `rustfs/rustfs:latest` pulled successfully
+     (digest sha256:2b7ab5b9…), which allowed the full shared-storage topology; no S3 mock or
+     no-storage degraded result is archived. MySQL and Kafka images were not needed for this PG CDC
+     baseline and were not used.
+   - run 1–2: the multi-line inline delegate script passed to `bash -lc` by systemd-run failed while
+     moving the shell into the harness cgroup; changed to a helper script file under
+     /root/flowra-io-test (later removed). Single-controller writes were split one at a time.
+   - run 3: PostgreSQL init's temporary server answered the unix-socket probe before the final server
+     was ready; readiness now requires a TCP `psql -h 127.0.0.1` SELECT 1.
+   - run 4: `plugins.install` on a Worker returns coordinator_only; Workers must see the plugin through
+     shared storage. A preliminary no-shared local-catalog copy path was tried and removed from the
+     verified flow (it remains only as an unused branch for FLOWRA_STREAM_PROD_SHARED=0).
+   - run 5: the no-shared production attempt reached Reserved then Failed with
+     error.code=shared_storage_required (stored in that run's coordinator.sqlite; archived only as a
+     finding that production native-plugin jobs require shared storage).
+   - run 6: kernel appends `riops=max wiops=max` to io.max; the check now verifies the device/rate
+     prefix and records the exact file content.
+   - run 7: live UPDATE/DELETE arrived between polls and became separate 1-event batches rather than
+     one 2-row batch; batch checks now require contiguity, digest/handle binding and exact flattened
+     events. The final summary records the actual boundaries
+     [[0,2],[2,4],[4,6],[6,7],[7,8],[8,11]] (three initial 2-row batches, separate 1-row UPDATE and
+     DELETE batches, then one 3-row recovery batch for the cross-group UPDATE + INSERT).
+   - run 8: drain/stale checks still assumed exactly 5 batches; replaced with the contiguous 11-row
+     check while keeping epoch/paused/next/sent assertions.
+   - run 9: passed 19 checks before shared-storage S3-listing checks were added.
+   - run 10: the RustFS object key is plugin-package/<digest> (not plugin/<digest>); expectation fixed.
+   - runs 11–14: 21/21 checks passed. Earlier WSL logs are under /root/flowra-e2e/stream-prod-run*.log.
+
+5) Not covered / limits (do not extrapolate)
+   - One WSL2 host with Docker network namespaces: not independent physical hosts, racks or zones.
+     Single Coordinator, single RustFS and single PostgreSQL instance; Coordinator failure/leader
+     election and automatic failover were not tested.
+   - Only units=1, one shard, page_rows=2, 10 CDC source changes -> 11 output events. Rescale/standby,
+     multi-shard layouts, window/timer/lookup/interval state, 16 MiB state or 500-row boundary,
+     high-rate/soak traffic and 10-minute/F24 endurance were not exercised.
+   - Fault injection is SIGKILL of flowra-worker followed by explicit jobs.cancel and an operator-
+     submitted replacement on worker-b. Automatic failure detection/rescheduling (B1) is not present
+     or tested; the dead worker's run was cancelled rather than resumed in place.
+   - Input is PostgreSQL trigger CDC only (mode=cdc). Kafka/envelope input was not run under this
+     production topology. The Kafka mTLS -> stream-worker -> rust-sink -> Doris chain is archived in
+     docs/evidence/stream-e2e/ (task-1, direct native-v1 driven by the test host, without Coordinator
+     scheduling, signed policy or cgroup); the combined Kafka+Doris chain under A3 production
+     topology remains unverified.
+   - Signed-policy rotation/revocation and wrong-digest denial were not re-run here (the valid
+     signed policy path was verified); cgroup limits were verified as configured and attached, not
+     by saturating CPU/memory/IO; no neighbor-isolation measurement.
+   - No RustFS/PostgreSQL failover, backup/restore, upgrade/rollback, performance baseline or
+     production-readiness claim. A3 shared-storage evidence is local Docker-simulated scope only.

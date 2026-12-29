@@ -1,7 +1,7 @@
 # 流式新候选（准备中）：范围、缺口台账与未验证项
 
 > **状态：准备中，不是生产就绪。**
-> - 分支：`codex/streaming-release-candidate`（基线 `main` `1265cb5` + UI-02 提交；本文件按 2026-12-29 12:00 的 HEAD `40a4ba8` 核对，task-1/task-3 已提交并归档证据，该 HEAD 另含 Windows 时序测试加固）。
+> - 分支：`codex/streaming-release-candidate`（基线 `main` `1265cb5` + UI-02 提交；本文件按 2026-12-29 13:00 的候选工作树核对，task-1/task-3/A3 已提交并归档证据）。
 > - 旧 0.2 候选：`5a1e1eb` 及其评审记录不变，不因本候选扩展而改判。
 > - F24 未执行；独立验收与发布授权未完成。
 > - 本文件是新候选范围、缺口台账与未验证项的真值；旧文档待同步处见 §6（本文件不修改旧文档）。
@@ -36,14 +36,16 @@
 
 ## 2. 本轮已完成的本地验证（只列事实）
 
-截至 2026-12-29 11:50，已提交并归档的本地事实：
+截至 2026-12-29 13:00，已提交并归档的本地事实：
 
 | 验证 | 结果与证据 | 边界（不得外推） |
 | --- | --- | --- |
 | F17 浏览器复验（2026-12-29） | 19 张截图；[result.json](evidence/f17-fresh/result.json)、[run.txt](evidence/f17-fresh/run.txt)；修复“预览完成后节点条刷新把画布嵌进原节点条/重复上游选择器”；测试断言 SQL 入口不出现（[17-sql-deferred.png](evidence/f17-fresh/17-sql-deferred.png)） | 本地 debug 构建；仅画布/预览（含 3 行事件时间聚合、改价 80、删除）；SQL 前端入口隐藏；不是 release/独立验收；慢节点端到端仍未验（[f17.md:43-45](f17.md#L43-L45)） |
 | UI-02 本地验证 | [verification.json](evidence/ui02/verification.json)、[workflow-browser.txt](evidence/ui02/workflow-browser.txt) 与截图；四角色登录/越权、11 个算子预览、节点库布局/展开、256 条目录与按需加载、deploy 生成器 | 本地开发认证集群（1 Coordinator + 2 Worker）；`productionReady:false`；真实企业 IdP、多节点轮换、容量/故障未验（[ui02.md:74-79](ui02.md#L74-L79)） |
-| task-3 OIDC 本地 IdP 与多节点会话（2026-12-29） | [oidc-e2e.json](evidence/ui02/oidc-e2e.json)（53/53 checks，最终复跑 7.32 秒，绑定提交 `3117658`）、[运行日志](evidence/ui02/oidc-e2e.txt)、[脚本](../scripts/test_oidc.py)；覆盖授权码 + PKCE S256 成功回合、错误 state/nonce/iss/aud/sub/签名/过期/PKCE/重放/绑定、强制 `caFile` 私有 CA、登出、双 Studio 粘性/非粘性/重启 | 本地临时 HTTPS IdP + 真实生产模式 Studio；**不等于真实企业 IdP**（签名策略、证书链/HSM、JWKS 轮换、多租户未验）；未启 Coordinator，只验证到管理代理 503；双进程同宿主 TCP 透传，无真实 LB/跨主机/共享会话存储；会话仍在进程内存，需粘性 |
+| task-3 OIDC 本地 IdP 与多节点会话（2026-12-29） | [oidc-e2e.json](evidence/ui02/oidc-e2e.json)（53/53 checks，候选构建最终复跑 13.86 秒，绑定提交 `40a4ba8`、二进制 SHA-256 `0454e8cf…`）、[运行日志](evidence/ui02/oidc-e2e.txt)、[脚本](../scripts/test_oidc.py)；覆盖授权码 + PKCE S256 成功回合、错误 state/nonce/iss/aud/sub/签名/过期/PKCE/重放/绑定、强制 `caFile` 私有 CA、登出、双 Studio 粘性/非粘性/重启 | 本地临时 HTTPS IdP + 真实生产模式 Studio；**不等于真实企业 IdP**（签名策略、证书链/HSM、JWKS 轮换、多租户未验）；未启 Coordinator，只验证到管理代理 503；双进程同宿主 TCP 透传，无真实 LB/跨主机/共享会话存储；会话仍在进程内存，需粘性 |
 | task-1 流式全链 Kafka→worker→Doris→settle（2026-12-29） | [summary.json](evidence/stream-e2e/summary.json)（23/23 checks，110.9 秒）、[run.txt](evidence/stream-e2e/run.txt)、[environment.txt](evidence/stream-e2e/environment.txt)、[脚本](../scripts/test_stream_e2e.py)；真实 Kafka 3.9.1 mTLS、PostgreSQL 16 暂存、Doris 4.1.5 经 BE 前 TLS 终结代理；成功自动确认、重复 label 与 partial_load 阻断、stream-worker 强杀重启恢复；同版 F16 54 项与 R29 stream-worker 41 项回归通过 | 测试宿主直接驱动 native-v1 进程并按轮续期，**未走 Coordinator/Worker 生产拓扑与签名策略**；三进程同机同 OS 用户（角色/凭据分离，非密码学隔离）；单分区/单分片、6→10 条消息；Doris 多 BE、超时恢复未验；`apply` 与 `confirm` 非原子，`Label Already Exists` 需人工对账；settler 无 HA/单例/指标/告警；不宣称生产就绪 |
+
+| A3 生产拓扑基线（2026-12-29） | [summary.json](evidence/stream-prod/summary.json)（21/21 checks，15.78 秒，归档 run14；连续 4 次通过）、[repeat-summary.json](evidence/stream-prod/repeat-summary.json)、[environment.txt](evidence/stream-prod/environment.txt)、[脚本](../scripts/test_stream_prod.py)；1C+3W Docker 网络命名空间、production/非回环/mTLS、Ed25519 签名 native 策略、cgroup v2 真实限额、共享 PostgreSQL 16 + RustFS、`jobs.submit` 调度 PostgreSQL CDC 流、SIGKILL worker-a 后人工重提同代次至 worker-b 并续跑（11 条输出逐条一致）、旧代次 `stale_generation` | 单宿主 Docker 命名空间模拟，非物理多机/机架/AZ；Coordinator/PG/RustFS 单实例；units=1、page_rows=2、10 条 CDC→11 条输出；运维显式 cancel+重提，无自动检测重调度（B1）；Kafka+Doris 未在该生产拓扑下组合复跑；策略轮换/撤销、多分片、扩缩容、Coordinator/PG/RustFS 故障、备份恢复、长时间/性能未验 |
 
 **已提交但未纳入本轮证据 / 不在范围**：
 
@@ -61,8 +63,8 @@
 | --- | --- | --- | --- |
 | A1 | **冻结新候选制品与证据绑定**：记录 commit、二进制 SHA-256、插件版本、协议/schema 与相对 `5a1e1eb` 的差异；按受影响域重跑或明确引用旧证据（UI-02 改 auth/role 影响 P03/P12/R16；R29 影响 F16/F18/F21；F17 前端）。证据：[release-readiness.md:5-14,37-41](release-readiness.md#L5-L14)、[support-matrix.md:3,9,27](support-matrix.md#L3)。判据：评审每行唯一绑定新候选或明确引用范围；旧证据不冒充新候选。 | 无（先冻结；A2–A11 依赖 A1） | 是 |
 | A2 | **发布口径、支持矩阵与未验证项统一**：按 §6 修订旧文档（本文件不改）；矩阵新增流式/UI-02/R27–R30 行；发布说明逐条保留 §5。判据：无“F15–F23 不属 0.2”等冲突表述；SQL 前端隐藏、SQL 滑动/会话不做、F24 未执行、各项未验证写明。 | A1、task-1/3 结果 | 是（文档） |
-| A3 | **未开始**：**流式生产拓扑基线**：production、TLS/mTLS、签名 native policy、cgroup v2、共享 PG/RustFS、1C+3W；调度提交 `continuous-v1`；PG CDC + envelope；运行中杀 Worker 后从共享 run 行恢复。现状为 dev_cluster/回环/SQLite（[test_stream_worker.py:18-56](../scripts/test_stream_worker.py#L18-L56)、[stream-worker.md:87](stream-worker.md#L87)）；task-1 e2e 直接调用 Native。判据：日志/JSON 证明 production/签名/cgroup/非回环；无缺重、旧代次拒绝。 | A1、task-1 | 是 |
-| A4 | **本地切片通过（2026-12-29，23/23，真实 Kafka/Doris；生产拓扑复跑归 A3）**：**task-1 验收关闭（Kafka→worker→Doris 交付与输出确认/回收）**：仅 Doris 验证成功时确认；`Label Already Exists`/`partial_load`/`commit_unknown` 停写并保持 outstanding；Worker 无 Doris/确认权限，仅 settler 可 `confirm_output`；手工对账保留；真实 Kafka mTLS + Doris 的 e2e 归档后在生产拓扑复跑一条链。证据：[stream-runs.sql:29-44](../ops/stream-runs.sql#L29-L44)、[worker/mod.rs:231-243](../crates/flowra-stream-io/src/worker/mod.rs#L231-L243)、[stream-worker.md:70,89](stream-worker.md#L70)。判据：e2e/权限/故障检查通过并有证据；未提交的 settle/e2e 不计。 | task-1；A3 | 是（Doris 镜像/TLS 代理有风险） |
+| A3 | **本地生产拓扑基线通过（2026-12-29，1C+3W，21/21，4 次连续；单宿主 Docker 模拟，人工重提）**：**流式生产拓扑基线**：production、TLS/mTLS、签名 native policy、cgroup v2、共享 PG/RustFS、1C+3W；调度提交 `continuous-v1`；PG CDC + envelope；运行中杀 Worker 后从共享 run 行恢复。现状为 dev_cluster/回环/SQLite（[test_stream_worker.py:18-56](../scripts/test_stream_worker.py#L18-L56)、[stream-worker.md:87](stream-worker.md#L87)）；task-1 e2e 直接调用 Native。判据：日志/JSON 证明 production/签名/cgroup/非回环；无缺重、旧代次拒绝。 | A1、task-1 | 是 |
+| A4 | **本地切片通过（2026-12-29，23/23，真实 Kafka/Doris；生产拓扑中的 Kafka+Doris 组合复跑仍待补，A3 只覆盖 PostgreSQL CDC）**：**task-1 验收关闭（Kafka→worker→Doris 交付与输出确认/回收）**：仅 Doris 验证成功时确认；`Label Already Exists`/`partial_load`/`commit_unknown` 停写并保持 outstanding；Worker 无 Doris/确认权限，仅 settler 可 `confirm_output`；手工对账保留；真实 Kafka mTLS + Doris 的 e2e 归档后在生产拓扑复跑一条链。证据：[stream-runs.sql:29-44](../ops/stream-runs.sql#L29-L44)、[worker/mod.rs:231-243](../crates/flowra-stream-io/src/worker/mod.rs#L231-L243)、[stream-worker.md:70,89](stream-worker.md#L70)。判据：e2e/权限/故障检查通过并有证据；未提交的 settle/e2e 不计。 | task-1；A3 | 是（Doris 镜像/TLS 代理有风险） |
 | A5 | **未开始**：**故障与恢复：主库、Coordinator、大状态**：stream-io 无 reconnect/retry，无主库提升/运行中 Coordinator 故障/大状态测试；状态行上限 16 MiB、输出 500 行/4 MiB、连续作业 24 小时边界（[mod.rs:207](../crates/flowra-stream-io/src/worker/mod.rs#L207)、[dispatch/mod.rs:31](../crates/flowra/src/dispatch/mod.rs#L31)）。判据：失效时无旧主提交；定义并验证 fail-stop/恢复/重提；接近上限的状态迁移/恢复正确或显式拒绝；记录 RTO/内存。证据：[stream-worker.md:59,89](stream-worker.md#L59)、[store.rs:21-58,126-153](../crates/flowra-stream-io/src/worker/store.rs#L21-L58)。 | A3；B1 | 是（Docker 主备/杀进程） |
 | A6 | **F20 生产复核**：production TLS 多主机 + 真实 PG/RustFS 重跑迁移正/负例与旧代次栅栏；补 `sync_managed` 进程级、连续/配置迁移边界、插件制品缺失→恢复演练；明确流运行行不走 `checkpoints.migrate`、不能原地改计划。证据：[f20.md:44-49](f20.md#L44-L49)、[stream-worker.md:72](stream-worker.md#L72)。判据：不兼容/错误不改指针/代次；旧代次全部被拒；制品恢复；证据绑定候选。 | A1、A3 | 是 |
 | A7 | **F21 生产复核**：生产拓扑 2–4 分片、窗口/定时器/lookup/interval 状态扩缩容；预置 standby；页提交前后杀 Worker/Coordinator；新页提交后 rollback 被拒；记录资源释放。证据：[f21.md:104-120](f21.md#L104-L120)、[test_stream_worker.py:194-218](../scripts/test_stream_worker.py#L194-L218)、[engine.rs:48-89](../crates/flowra-stream-io/src/worker/engine.rs#L48-L89)。判据：键集合/状态/输出逐条一致；无缺页/重复输出；有 runbook。 | A3 | 是 |
@@ -113,7 +115,7 @@
 即使 A 档完成，以下仍需在发布说明/支持矩阵保留；未完成项不得写成通过：
 
 - **候选门禁**：新候选尚无独立/用户验收与发布授权；旧 `5a1e1eb` 自评与 P12c 授权不适用于新候选；F24 未执行。
-- **流式运行时**：现有证据仅 1 行/秒、600 秒、600 行、开发拓扑；主库故障、Coordinator 故障、大状态、性能、跨区、72 小时未验；输出为至少一次 + 确认，不宣称端到端精确一次；计划/绑定不可原地变更；目标分片需预置，无自动故障调度；需全部分片在线，缺片会停。
+- **流式运行时**：现有流式证据为单分片/短窗口（A3：1C+3W production 拓扑、单分片、10 条 CDC→11 条输出、约 15 秒；R29：1C+2W 开发拓扑、600 秒/600 行）；主库故障、Coordinator 故障/自动重调度、大状态、性能、跨区、72 小时未验；输出为至少一次 + 确认，不宣称端到端精确一次；计划/绑定不可原地变更；目标分片需预置，无自动故障调度；需全部分片在线，缺片会停。
 - **Kafka/Doris**：consumer-group 再分配未验；Doris BE 需 TLS 终结代理、禁止跟随带凭据重定向（[f14-f20.md:42](f14-f20.md#L42)）；Doris 多 BE/超时/未知提交恢复未验；settler 的 HA/审计/运维未完成（B1/A10）；自动确认/回收只在 task-1 的真实服务切片验证（23/23，见 §2），`Label Already Exists` 仍需人工对账，`apply` 与 `confirm` 非原子（[stream-worker.md](stream-worker.md#交付自动确认与回收维护面)）。
 - **F16/F18**：Kafka 为单分区/显式 offset；PostgreSQL 为触发器 CDC，快照/增量各 100,000 行，超限回滚源写入，rebase/镜像修复人工执行，不是逻辑复制，无自动数据级校验（[stream-capacity.md:33-44](stream-capacity.md#L33-L44)、[stream-worker.md:76-83](stream-worker.md#L76-L83)）。
 - **F19/F15**：SQL 为受限语法（单聚合/连接、无 WHERE/子查询/ORDER BY 等；[f19.md:244](f19.md#L244)）；前端入口隐藏；滑动/会话 SQL 不做；F15 滑动/会话仅原引擎/WASM；维表缓存不持久，重试可能读到新值（[stream-worker.md:55](stream-worker.md#L55)）。
@@ -151,4 +153,4 @@
   1. 方案 2 中“SQL 纳入”的对外表述：当前仅 Worker 受限 SQL 后端，前端 SQL 计划入口隐藏。
   2. F22 现有实测仅 MySQL 同步；若本轮不补流式跨区（A8），发布说明与支持矩阵必须限定。
   3. F22 元数据主库切换是否在本轮拓扑重跑；不跑则保留“引用 P09/P11/P12c”的披露。
-- 任务边界：task-1（Kafka→worker→Doris 交付/确认）与 task-3（本地 OIDC IdP/多节点）已完成本地切片并归档证据；**A3、A5、A10、A11 与 B1–B4 仍无明确承接人**，需在排期中分配（A3 生产拓扑是 A4 之后的下一优先项）。
+- 任务边界：task-1（Kafka→worker→Doris 交付/确认）、task-3（本地 OIDC IdP/多节点）与 task-5（A3 生产拓扑基线）已完成本地切片并归档证据；**A5、A10、A11 与 B1–B4 仍无明确承接人**，A6–A8 也待补；需在排期中分配（A5 主库/Coordinator/大状态与 A10 可观测性为下一优先项）。
