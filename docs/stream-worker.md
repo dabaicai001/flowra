@@ -182,6 +182,32 @@ python3 -B scripts/test_stream_prod.py
 - 输入仅为 PostgreSQL 触发器 CDC（`mode=cdc`）。Kafka/envelope 未在该生产拓扑下复跑：Kafka mTLS→stream-worker→Doris 的真实服务链见 [A4 证据](evidence/stream-e2e/summary.json)，但那条链由测试宿主直接驱动 native-v1、未经过 Coordinator 调度/签名策略/cgroup；**Kafka+Doris 与 A3 生产拓扑的组合仍未验证**。
 - 未验证策略轮换/撤销、错误摘要拒绝、旧代次长会话、槽位满载并发、Coordinator 重启恢复、RustFS/PostgreSQL 故障切换与备份恢复、10 分钟持续/F24 72 小时长稳和性能基线。因此本基线只补充 A3 的本地功能范围，不构成生产就绪。
 
+## 故障与恢复语义（A5，2026-12-29）
+
+[test_stream_faults.py](../scripts/test_stream_faults.py) 在真实 PostgreSQL 16 TLS、临时 vault、真实 stream-worker 进程与 Docker 服务上验证故障行为；证据 [summary.json](evidence/stream-faults/summary.json)、[run.txt](evidence/stream-faults/run.txt)、[prefix-pg.txt](evidence/stream-faults/prefix-pg.txt)（修复前既有行为）、[prefix-blackhole.txt](evidence/stream-faults/prefix-blackhole.txt)（修复前缺陷）、[coord-auto-advance.txt](evidence/stream-faults/coord-auto-advance.txt)（Coordinator 自动重排观察）、[environment.txt](evidence/stream-faults/environment.txt)、[regression.txt](evidence/stream-faults/regression.txt)。最终 `--suite all` **31 项检查通过**，systemd 单元 80.714 秒、CPU 14.822 秒、内存峰值 215.5 MiB（含大状态构造）。复现：
+
+```sh
+cd /mnt/d/flowra
+FLOWRA_F16_BIN_DIR=/root/flowra-f20-target/release \
+FLOWRA_STREAM_FAULTS_SUMMARY=/root/flowra-e2e/stream-faults-summary.json \
+python3 -B scripts/test_stream_faults.py --suite all
+```
+
+**PostgreSQL 故障（已实测的既有行为）。** 连续 `continuous-v1` 流运行中：终止 `processor` 连接（`pg_terminate_backend`）、重启单个 PostgreSQL 实例、在 `stream_runs`/`batches` 事务执行中重启（测试用 `BEFORE UPDATE` 触发器 `pg_sleep` 命中提交窗口）、以及把 `stage` 设为只读后新建 worker 写入，当前实现都会快速失败为 `stream_store_unavailable`，不会静默停住或继续写入。实测耗时（最终 run）：终止连接 0.109 秒、服务重启 1.062 秒、提交中途重启 0.959 秒；连接关闭后 advisory lock 归零；提交中途重启的事务原子回滚（`next=5` 且 outbox 5 行，无半批次）；只读期间 `status` 仍可读，位点/输出不前进。故障解除后重新提交同配置、同代次/分片的作业，会从共享 `stream_runs` 续跑并输出逐条一致、无缺重。
+
+**网络黑洞缺陷与最小修复。** 修复前若 worker 与 PostgreSQL 之间 TCP 被静默丢弃（iptables `OUTPUT DROP`），共享库调用没有客户端超时，30 秒内没有错误返回（实测等待超时，含强制清理共 54.0 秒），对应“无限阻塞”风险。本次在 `crates/flowra-stream-io/src/worker/mod.rs` 为 `initialize`/`claim`/`load`/`save` 增加 20 秒客户端上界（`STORE_TIMEOUT`）：前两者及 `load` 超时返回 `stream_store_unavailable`，`save` 超时返回 `stream_commit_unknown`（事务是否提交不明，按 fail-closed 处理，共享事务是唯一对账点）。未加入自动重连或重试；源分页原有 30 秒超时与 `profile` 的 5 秒连接超时保持不变。修复后同一黑洞测试在 20.098 秒返回 `stream_store_unavailable`，事件/位点/outbox 不变，advisory lock 释放，重新提交后恰好补齐待处理输出。新增单测 `store_timeouts_are_bounded_and_keep_their_failure_code`；`cargo test --locked -p flowra-stream-io` 9 项通过，严格 Clippy 与 `cargo fmt --all -- --check` 通过。
+
+**失败后的恢复步骤。** `stream_store_unavailable` / 提交结果不明时：保持停写，检查 `stream_runs`（`next`/`sent`/`revision`）、`stream_outputs` 与 `batches`；确认旧作业/旧插件进程已结束且 advisory lock 已释放；修复数据库连通性与可写性（只读或主备切换后需让 profile 指向可写主库，当前不自动换主/换地址）后，用相同配置与 `generation`/`unit` 重新提交作业。`stream_commit_unknown` 时应先重读共享 run 行确认事务实际结果，再决定是否重提；不要手改位点或直接删除 `stream_outputs`。
+
+**Coordinator 故障（开发拓扑观察，不是生产拓扑结论）。** 在 `examples/dev_cluster` 生成的 1 Coordinator + 2 Worker（回环地址、SQLite 作业库，但共享真实 PostgreSQL 16 暂存/源库）上，连续 `continuous-v1` 作业运行中 SIGKILL Coordinator：stream-worker 插件进程在 0.26 秒内停止，停机期间写入的新 CDC 变更不会推进位点或 outbox（3 秒观察），advisory lock 为 0。以同一配置重启 Coordinator 后 Worker 重连，被中断的旧 run 不会静默留在后台：观察到既有调度器将旧 run 置为 `Recovering` 或重新排队为 `Starting`（generation 2，previous Running），并在部分运行中自动消费了待处理变更（[coord-auto-advance.txt](evidence/stream-faults/coord-auto-advance.txt) 记录 `Running` + 自动推进到 offset 6）；最终运行中旧 run 为 `Recovering` 且未推进。测试随后显式 `jobs.cancel` 旧 run（终态 `Cancelled`），确认无插件进程/无 advisory lock 后在 worker-b 重新提交：最终分支从 offset 4 续到 6，另一分支在自动推进后再补一对变更续到 8，outbox 均逐条准确、无缺重。未实现自动调度（B1），也不把既有重排行为当作本轮新增能力；**生产拓扑（签名策略/cgroup/RustFS）下的 Coordinator 故障未验证**，也未验证多 Coordinator 选主。
+
+**大状态与边界。** 用长 group key 的 keyed-sum 状态构造接近上限的 run 行（4500 个唯一分组、约 3.9 KiB 键、`page_rows=100`；引擎键上限为 4096 字节，最初 6.9 KiB 键的夹具被以 `invalid_key` 拒绝，因此改为更多较小键）。第 42 页（`next=4200`、`sent=4200`）提交后 `stream_runs.body` 为 **16,677,547 字节**（距 16,777,216 字节上限差 99,699 字节）；第 43 页（4300 组）触发 **`stream_state_full`**。失败页整体回滚：run 行仍在第 42 页、outbox 仍为 42 批/4200 行，`page` 为空、状态可读；`status` 仍返回 `next=4200`、`outputRows=4200`；重试同一页再次显式返回 `stream_state_full` 且无写入；对最后一个有效状态执行 `drain` 成功（`epoch=2`、`paused=true`）。该溢出是确定性的，恢复需要新建流/计划（当前不支持原地缩小状态）；没有静默截断。本轮未覆盖 500 行/4 MiB 输出批次、8 分片 fanout/恢复和恰好 16 MiB 的 DB 边界；未做性能基线。
+
+**边界与未验证项：**
+- 未做真实主备提升、异步/同步复制或 IP 切换；只读测试在新建连接的首个写入路径拒绝（`initialize`/`claim`），不是在线主库切只读后的连续会话切换。连接黑洞只覆盖 worker→单个 PostgreSQL 的存储调用；“save 超时后服务端实际已提交”的提交不明窗口未在线上强制注入。
+- Coordinator 故障仅在开发拓扑验证；生产拓扑（共享 metadata/对象存储、签名策略、cgroup、1C+3W）下的 Coordinator 杀进程/重启未跑。没有自动故障检测、自动重调度、Coordinator 高可用或租约接管；旧 run 的自动重排是既有调度器行为，本轮只记录并用取消+重提验证恢复。
+- 大状态仅 keyed-sum 状态与 16 MiB run 行上限；未验证 500 行/4 MiB 输出、8 分片、状态迁移/升级、10 分钟持续/F24 72 小时长稳或吞吐。不得据此宣称生产就绪。
+
 ## PostgreSQL 逐键对账与受控修复
 
 由维护者在源所在库安装 [postgres-reconcile.sql](../ops/postgres-reconcile.sql)。只用于**已备份、明确允许修复的独立镜像**。远程目标应先按共同位点导入隔离表，结果由维护者复核后另行切换。禁止向日常 Worker 授权。函数使用调用者权限，需有源及 feed 读取、表锁及镜像写入权限。两个表主键与列签名须一致，拒绝源表自身、触发器、外键、规则、生成列、RLS 及不支持的类型。每侧至多 100000 行。锁会阻塞写入，使用维护窗口、READ COMMITTED、短事务和外部语句时限。
@@ -198,7 +224,7 @@ SELECT flowra_cdc.reconcile('audit.orders_copy', 1, 120);
 - [真实 PostgreSQL 用例](../scripts/test_stream_worker.py)使用 Ubuntu 24.04 WSL2、Docker PostgreSQL 16、TLS、临时 vault、委派 cgroup v2、1 Coordinator 和 2 Worker。开发拓扑两片分别由 Studio HTTP 与 CLI 提交。验证缓存、权限、超时、杀插件进程、配额回滚、跨页恢复、切换待命、旧代拒绝、镜像修复和旧确认拒绝。运行命令见 [CI](../.github/workflows/rust.yml) 的 studio 作业。
 - [背压用例](../scripts/test_stream_transfer.py)使用 1 Coordinator、3 Worker、共享 PostgreSQL 和 RustFS，两个数据身份通过 mTLS 直传。在 65536 字节窗口延迟 ACK，Chromium 核对 A 有背压、B 为零，确认后另一笔发送完成。初测空共享目录误报 catalog_corrupt，已修复并保留空目录断言。有插件的 Worker 协商 v9，未注册插件时无直传样本。普通浏览器用例覆盖等待调度、取消和移动布局。
 - [全链真实服务用例](../scripts/test_stream_e2e.py)（2026-12-29）在 Ubuntu 26.04 WSL2、Docker 29.1.3、PostgreSQL 16-alpine、Kafka 3.9.1 mTLS、Doris 4.1.5 all-in-one（BE 前 TLS 终结）上，以独立的 `flowra-stream-worker`、`flowra-doris-sink`、`flowra-stream-settle` 进程验证 Kafka 输入→常驻 `continuous-v1`（`page_rows=2`、单分片）→共享批次→Doris 交付→自动确认/回收。**23 项检查通过，110.9 秒**；证据 [summary.json](evidence/stream-e2e/summary.json)、[run.txt](evidence/stream-e2e/run.txt)、[environment.txt](evidence/stream-e2e/environment.txt)、[regression.txt](evidence/stream-e2e/regression.txt)（含构建、Rust 单测、严格 Clippy、F16 54 项与 PostgreSQL 流 41 项同版回归）。复现：`CARGO_TARGET_DIR=/root/flowra-f20-target cargo build --locked --release -p flowra-stream-io --bins`；把 `flowra`、`flowra-stream-worker`、`flowra-stream-settle`、`flowra-doris-sink` 放入同一目录后执行 `FLOWRA_F16_BIN_DIR=<目录> FLOWRA_E2E_SUMMARY=<摘要路径> python3 scripts/test_stream_e2e.py`。覆盖：角色权限与运行时越权拒绝、Kafka mTLS 无证书拒绝、6 条输入形成 3 个两行批次、`--max` 有界自动确认、`Label Already Exists` 阻断（重复运行仍阻断且 outbox 与 Doris 行数不变）、人工核对后用 `confirm_output` 恢复、强杀 stream-worker 后共享检查点续跑（无缺重）、`partial_load` 阻断且严格表为空。该用例由测试宿主直接驱动 native-v1 进程并按轮续期，未走 Coordinator/Worker 生产拓扑（[流式新候选 A3](streaming-candidate.md)）；A3 生产拓扑下 PostgreSQL CDC→stream-worker 的调度与杀 Worker 恢复基线见上节。所有数据为一次性合成数据，不构成生产就绪。
-- 开发控制面和共享存储夹具不能证明生产多主机、性能或跨区容灾。2026-12-29 已用真实 Kafka mTLS、Doris 4.1.5 与独立 sink/settler 进程验证单分片直接 native-v1 驱动下的正常交付、重复 label、partial_load 与 stream-worker 强杀重启恢复；并在 A3 生产拓扑（1C+3W、production、mTLS、签名策略、cgroup v2、共享 PostgreSQL/RustFS）下验证 PostgreSQL CDC→stream-worker 的 `jobs.submit` 调度、杀 Worker 后人工重提交恢复与旧代次拒绝（见上节）。仍未验证 Kafka+Doris 与 A3 生产拓扑的组合、Coordinator 故障/自动重调度（B1）、多分片与扩缩容、Doris 多 BE 与提交超时后的自动恢复、settler 单例/租约与异常告警（A10）、续跑期间主库故障、任意状态格式升级、独立生产拓扑下的迁移和 F24 的 72 小时综合长稳。无新性能基线，不作吞吐或外部精确一次承诺。
+- 开发控制面和共享存储夹具不能证明生产多主机、性能或跨区容灾。2026-12-29 已用真实 Kafka mTLS、Doris 4.1.5 与独立 sink/settler 进程验证单分片直接 native-v1 驱动下的正常交付、重复 label、partial_load 与 stream-worker 强杀重启恢复；并在 A3 生产拓扑（1C+3W、production、mTLS、签名策略、cgroup v2、共享 PostgreSQL/RustFS）下验证 PostgreSQL CDC→stream-worker 的 `jobs.submit` 调度、杀 Worker 后人工重提交恢复与旧代次拒绝（见上节）。A5 已补单实例 PostgreSQL 故障/只读/网络黑洞有界失败、开发拓扑 Coordinator 杀进程停写与重提恢复、接近 16 MiB 运行状态边界（见上节）；仍未验证真实主备提升与 IP 切换、生产拓扑 Coordinator 故障与高可用、自动重调度（B1）、Kafka+Doris 与 A3 生产拓扑的组合、多分片与扩缩容、500 行/4 MiB 输出边界、Doris 多 BE 与提交超时后的自动恢复、settler 单例/租约与异常告警（A10）、任意状态格式升级、独立生产拓扑下的迁移和 F24 的 72 小时综合长稳。无新性能基线，不作吞吐或外部精确一次承诺。
 
 Windows 上 Rust 格式、严格 Clippy、工作区构建通过。串行工作区测试 367 通过，0 失败，50 个标记忽略的用例未计入通过数。Linux TLS 与调度脚本 41 项通过（19.82 秒）。Studio 语法检查和 Chromium 21 张界面截图流程通过，慢读另测 1 张。首次浏览器用例预期运行后拒绝，实测无授权的制品未被注册，作业等待调度，已按实际状态复核原因和取消。新增 AI 任务映射时范围清单未同步、区间连接夹具使用非对称边界的两次失败均已修正，保留原严格校验。远端结果按提交另查。
 

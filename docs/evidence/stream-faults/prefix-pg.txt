@@ -1,0 +1,21 @@
+Running as unit: flowra-stream-faults-55007bad.service; invocation ID: 474faa6d68e6449e8ec6386d7ed921e1
+[faults] PostgreSQL suite
+[13:11:44] ok  continuous-v1 processes three source appends into shared staging
+[13:11:44] ok  connection termination makes the worker fail fast with an explicit error
+[13:11:45] ok  terminated worker leaves stream offset, outputs and lock unchanged
+[13:11:46] ok  resubmission after termination resumes without gaps or duplicates
+[13:11:48] ok  PostgreSQL server restart makes the worker fail fast instead of hanging
+[13:11:49] ok  server restart leaves the last committed stream state intact
+[13:11:51] ok  server restart during a stream_runs/batches transaction is atomic (no half batch)
+[13:11:52] ok  recovery after mid-commit restart yields six exact outputs with no duplicates
+[13:11:52] ok  status remains readable on a read-only staging database
+[13:11:52] ok  read-only staging database rejects the worker with an explicit error
+[13:11:53] ok  read-only refusal leaves stream offset and outbox unchanged
+[13:11:54] ok  recovery after read-only refusal processes pending changes exactly once
+{"ok": true, "checks": 12, "suite": "pg"}
+          Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+               Service runtime: 23.920s
+             CPU time consumed: 5.411s
+                   Memory peak: 47.4M (swap: 0B)
+run-exit=0

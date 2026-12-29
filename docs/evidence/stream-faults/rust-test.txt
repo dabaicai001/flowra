@@ -1,0 +1,203 @@
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-resource/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ libc = "0.2"
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ libc = "0.2"
+21 + [lints]
+   |
+warning: `flowra-resource` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/native-source/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-native-source` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-plugin-sdk/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+10 ~ serde_json = "1"
+11 + [lints]
+12 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+10 ~ serde_json = "1"
+11 + [lints]
+   |
+warning: `flowra-plugin-sdk` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-native-runtime/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+25 ~ libc = "0.2"
+26 + [lints]
+27 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+25 ~ libc = "0.2"
+26 + [lints]
+   |
+warning: `flowra-native-runtime` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-operators/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+13 ~ serde_json = "1"
+14 + [lints]
+15 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+13 ~ serde_json = "1"
+14 + [lints]
+   |
+warning: `flowra-operators` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/normalize-v2/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-normalize-v2` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/synthetic-source/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-synthetic-source` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/flowra-native-sdk/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+11 ~ serde_json = "1"
+12 + [lints]
+13 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+11 ~ serde_json = "1"
+12 + [lints]
+   |
+warning: `flowra-native-sdk` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/normalize/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-normalize` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> examples/plugins/native-sink/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json = "1"
+15 + [lints]
+   |
+warning: `flowra-example-native-sink` (manifest) generated 1 warning
+   Compiling flowra v0.1.0-dev (/mnt/d/flowra/crates/flowra)
+   Compiling flowra-stream-io v0.1.0 (/mnt/d/flowra/crates/flowra-stream-io)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.98s
+     Running unittests src/lib.rs (/root/flowra-f20-target/debug/build/flowra-stream-io/6d0645846dc54cd7/out/flowra_stream_io-6d0645846dc54cd7)
+
+running 9 tests
+test settle::tests::confirmation_requires_fresh_verified_apply_with_matching_batch ... ok
+test settle::tests::config_binds_only_absolute_paths_and_blocking_policy ... ok
+test tests::filtered_unselected_unknown_and_wrong_label_never_confirm ... ok
+test settle::tests::head_validation_binds_stream_content_positions_and_staging_identity ... ok
+test worker::tests::lookup_profile_is_pinned_and_fails_closed ... ok
+test worker::tests::interval_join_keeps_buffered_rows_across_scale_out ... ok
+test worker::tests::cdc_move_between_shards_and_delete ... ok
+test worker::tests::window_migration_preserves_timers_and_late_port ... ok
+test worker::tests::store_timeouts_are_bounded_and_keep_their_failure_code ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running unittests src/bin/flowra-doris-sink.rs (/root/flowra-f20-target/debug/build/flowra-stream-io/d04ccc43e3b9f973/out/flowra_doris_sink-d04ccc43e3b9f973)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/flowra-kafka-source.rs (/root/flowra-f20-target/debug/build/flowra-stream-io/ddffe0e41ccb5929/out/flowra_kafka_source-ddffe0e41ccb5929)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/flowra-postgres-source.rs (/root/flowra-f20-target/debug/build/flowra-stream-io/12bb949366c68962/out/flowra_postgres_source-12bb949366c68962)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/flowra-stream-settle.rs (/root/flowra-f20-target/debug/build/flowra-stream-io/5de70768c63fe949/out/flowra_stream_settle-5de70768c63fe949)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/flowra-stream-worker.rs (/root/flowra-f20-target/debug/build/flowra-stream-io/c880e184c8c77764/out/flowra_stream_worker-c880e184c8c77764)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests flowra_stream_io
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

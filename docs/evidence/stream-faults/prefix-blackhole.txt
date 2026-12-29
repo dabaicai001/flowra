@@ -1,0 +1,30 @@
+Running as unit: flowra-stream-faults-bada13b4.service
+[faults] black-hole suite
+[13:12:37] ok  black-hole baseline page committed
+Traceback (most recent call last):
+  File "/mnt/d/flowra/scripts/test_stream_faults.py", line 1328, in <module>
+    main()
+    ~~~~^^
+  File "/mnt/d/flowra/scripts/test_stream_faults.py", line 1296, in main
+    direct.blackhole_suite()
+    ~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/mnt/d/flowra/scripts/test_stream_faults.py", line 864, in blackhole_suite
+    self.checks.ok(
+    ~~~~~~~~~~~~~~^
+        f"black-holed PostgreSQL connection fails within {BLACKHOLE_WAIT:g}s with an explicit error",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        not timed_out and error is not None and str(error.get("code", "")).startswith("stream_"),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        {"error": error, "seconds": elapsed, "timedOut": timed_out},
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/mnt/d/flowra/scripts/test_f16_stream_io.py", line 600, in ok
+    raise AssertionError(f"{name}: {json.dumps(detail, ensure_ascii=False)[:1500]}")
+AssertionError: black-holed PostgreSQL connection fails within 30s with an explicit error: {"error": null, "seconds": 54.005, "timedOut": true}
+          Finished with result: exit-code
+Main processes terminated with: code=exited, status=1/FAILURE
+               Service runtime: 1min 4.243s
+             CPU time consumed: 2.811s
+                   Memory peak: 94.1M (swap: 0B)
+run-exit=0

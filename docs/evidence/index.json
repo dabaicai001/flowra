@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 329,
+  "fileCount": 345,
   "groups": [
     {
       "id": "f14",
@@ -1121,6 +1121,110 @@
           "format": "txt",
           "bytes": 2109,
           "gitBlob": "876077f8f323f6f187dadfb0fca3391dc0b2607a"
+        }
+      ]
+    },
+    {
+      "id": "stream-faults",
+      "title": "流式故障与恢复语义（A5）",
+      "section": "候选复核和后续开发",
+      "record": "docs/stream-worker.md",
+      "files": [
+        {
+          "path": "docs/evidence/stream-faults/build.txt",
+          "format": "txt",
+          "bytes": 4563,
+          "gitBlob": "b54fbe9a95eb9a20dbfb2a0d9bf6ca820a9292bb"
+        },
+        {
+          "path": "docs/evidence/stream-faults/clippy.txt",
+          "format": "txt",
+          "bytes": 4642,
+          "gitBlob": "20fc269e5a0a8ffb5bfb09e5d808f333a84faa95"
+        },
+        {
+          "path": "docs/evidence/stream-faults/coord-auto-advance-summary.json",
+          "format": "json",
+          "bytes": 1597,
+          "gitBlob": "cad9d828efa74e26805b6e218d29146de5268c90"
+        },
+        {
+          "path": "docs/evidence/stream-faults/coord-auto-advance.txt",
+          "format": "txt",
+          "bytes": 1162,
+          "gitBlob": "e861c1849478111bdcac014be395af65d0b762e0"
+        },
+        {
+          "path": "docs/evidence/stream-faults/environment.txt",
+          "format": "txt",
+          "bytes": 1589,
+          "gitBlob": "2417d111a9b2809bafe5e8dd2fd4a1af781fbc01"
+        },
+        {
+          "path": "docs/evidence/stream-faults/prefix-blackhole-summary.json",
+          "format": "json",
+          "bytes": 757,
+          "gitBlob": "ce9ce7a6ef85e00eaaf038eda06090bcb6e62977"
+        },
+        {
+          "path": "docs/evidence/stream-faults/prefix-blackhole.txt",
+          "format": "txt",
+          "bytes": 1615,
+          "gitBlob": "8549cd4582e5da6f0b08d6aaa06331e0628639c6"
+        },
+        {
+          "path": "docs/evidence/stream-faults/prefix-pg-summary.json",
+          "format": "json",
+          "bytes": 2147,
+          "gitBlob": "ca0dff91fda322ae131efcf80ac31939ca8c4c35"
+        },
+        {
+          "path": "docs/evidence/stream-faults/prefix-pg.txt",
+          "format": "txt",
+          "bytes": 1414,
+          "gitBlob": "b2e5d792514b7f95bed40511c0a9a436d980d2c7"
+        },
+        {
+          "path": "docs/evidence/stream-faults/regression-stream-prod-summary.json",
+          "format": "json",
+          "bytes": 9690,
+          "gitBlob": "64f253918afd4ff313a5a9ec74e6886066d443df"
+        },
+        {
+          "path": "docs/evidence/stream-faults/regression-stream-prod.txt",
+          "format": "txt",
+          "bytes": 2263,
+          "gitBlob": "8055e8237f3ccfa9859cb00ec5706f6ba08cb930"
+        },
+        {
+          "path": "docs/evidence/stream-faults/regression-stream-worker.txt",
+          "format": "txt",
+          "bytes": 1746,
+          "gitBlob": "23fde8c275d1cd30f42cb6ee6c51aebf9e1ca790"
+        },
+        {
+          "path": "docs/evidence/stream-faults/regression.txt",
+          "format": "txt",
+          "bytes": 12177,
+          "gitBlob": "d94d2c4d3eb7def79e3d94ea2f72fb7bed35f465"
+        },
+        {
+          "path": "docs/evidence/stream-faults/run.txt",
+          "format": "txt",
+          "bytes": 3172,
+          "gitBlob": "df8e49851ade78388a00830dd62cd64f04e9bde1"
+        },
+        {
+          "path": "docs/evidence/stream-faults/rust-test.txt",
+          "format": "txt",
+          "bytes": 7148,
+          "gitBlob": "fde556b9f0d6b68f7e35294b6cc8a6e537b6d822"
+        },
+        {
+          "path": "docs/evidence/stream-faults/summary.json",
+          "format": "json",
+          "bytes": 4700,
+          "gitBlob": "1d63ffd461e8c2128fb7ddedc296304cbb4ce838"
         }
       ]
     },
