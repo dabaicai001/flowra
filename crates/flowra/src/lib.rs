@@ -4,6 +4,7 @@ mod cli;
 mod config;
 mod console;
 mod control;
+pub mod deploy;
 mod dispatch;
 mod leadership;
 mod management;

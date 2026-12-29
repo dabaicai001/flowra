@@ -357,10 +357,23 @@ struct Caller {
 
 impl Caller {
     fn restricted(&self) -> bool {
-        self.credential.is_some() && !self.role.can_write()
+        self.credential.is_some() && self.role == CallerRole::Viewer
     }
     fn readable(&self, kind: &str) -> bool {
-        !self.restricted() || matches!(kind, "node" | "security" | "algorithm" | "process")
+        if self.restricted() {
+            return matches!(kind, "node" | "security" | "algorithm" | "process");
+        }
+        match self.role {
+            CallerRole::Designer => matches!(
+                kind,
+                "node" | "algorithm" | "plugin" | "draft" | "operator" | "plan" | "job"
+            ),
+            CallerRole::Operator => matches!(
+                kind,
+                "node" | "algorithm" | "plugin" | "sync" | "job" | "process"
+            ),
+            _ => true,
+        }
     }
     fn fingerprint(&self, operation: &str, input: &Value) -> String {
         let original = fingerprint(operation, input);
@@ -808,11 +821,12 @@ fn handle_line(
     }
     let outcome = match envelope.kind.as_str() {
         "resources.list" | "resources.get" | "events.list" | "operations.status"
-            if caller.restricted()
-                && (!matches!(envelope.kind.as_str(), "resources.list" | "resources.get")
-                    || !caller.readable(
-                        envelope.params["resourceType"].as_str().unwrap_or_default(),
-                    )) =>
+            if (if matches!(envelope.kind.as_str(), "resources.list" | "resources.get") {
+                !caller.readable(envelope.params["resourceType"].as_str().unwrap_or_default())
+            } else {
+                caller.restricted()
+                    || matches!(caller.role, CallerRole::Designer | CallerRole::Operator)
+            }) =>
         {
             simple_outcome(
                 error_response(&correlation, &ApiError::denied("permission_denied"), None),
@@ -1154,7 +1168,29 @@ fn unavailable_reason(
     caller: &Caller,
     spec: &OperationSpec,
 ) -> Option<&'static str> {
-    if (spec.mutating && !caller.role.can_write())
+    if (spec.mutating && !caller.role.permits_write(spec.id))
+        || (!spec.mutating
+            && match caller.role {
+                CallerRole::Designer => !matches!(
+                    spec.id,
+                    "jobs.preview"
+                        | "jobs.validate"
+                        | "runs.status"
+                        | "plans.validate"
+                        | "plans.shards"
+                        | "jobs.queue"
+                ),
+                CallerRole::Operator => !matches!(
+                    spec.id,
+                    "jobs.queue"
+                        | "jobs.validate"
+                        | "runs.status"
+                        | "process.health"
+                        | "process.observe"
+                        | "syncs.diagnose"
+                ),
+                _ => false,
+            })
         || (caller.restricted()
             && !matches!(
                 spec.id,
@@ -1196,7 +1232,7 @@ fn unavailable_reason(
                 None
             }
         }
-        "plans.validate" | "plans.publish" | "plans.shards" => {
+        "drafts.save" | "drafts.delete" | "plans.validate" | "plans.publish" | "plans.shards" => {
             if runtime.role != Role::Coordinator {
                 Some("coordinator_only")
             } else {
@@ -1496,6 +1532,7 @@ fn limits() -> Value {
         "defaultLimit": DEFAULT_LIMIT,
         "maxLimit": MAX_LIMIT,
         "maxUnits": crate::dispatch::MAX_UNITS,
+        "maxWorkerPlugins":crate::dispatch::MAX_WORKER_PLUGINS,
         "maxRequestIdLength": MAX_REQUEST_ID_LEN,
         "maxFrameBytes": MAX_FRAME_BYTES,
         "maxResponseBytes": MAX_RESPONSE_BYTES,
@@ -1510,6 +1547,28 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
+// Keep full catalogs in the cursor-based node API. Oversized aggregate
+// health responses report counts and an explicit pointer to the complete list.
+fn bounded_health(mut value: Value) -> Value {
+    if let Some(workers) = value.get_mut("workers").and_then(Value::as_object_mut)
+        && workers
+            .values()
+            .filter_map(|w| w["resources"]["plugins"].as_array())
+            .map(Vec::len)
+            .sum::<usize>()
+            > 768
+    {
+        for w in workers.values_mut() {
+            if let Some(resources) = w.get_mut("resources").and_then(Value::as_object_mut)
+                && let Some(Value::Array(plugins)) = resources.remove("plugins")
+            {
+                resources.insert("pluginCount".into(), json!(plugins.len()));
+                resources.insert("pluginsOmitted".into(), json!(true));
+            }
+        }
+    }
+    value
+}
 fn process_resource(runtime: &Runtime) -> Value {
     json!({
         "id": runtime.node_id,
@@ -1519,7 +1578,7 @@ fn process_resource(runtime: &Runtime) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
         "config": runtime.config_summary,
-        "health": runtime.health_snapshot(),
+        "health": bounded_health(runtime.health_snapshot()),
     })
 }
 
@@ -1616,11 +1675,19 @@ fn check_filters(
 
 fn page_items(items: Vec<Value>, offset: usize, limit: usize) -> (Vec<Value>, Option<String>) {
     let total = items.len();
-    let start = offset.min(total);
-    let end = (start + limit).min(total);
-    let page = items[start..end].to_vec();
-    let next = (end < total).then(|| (offset + limit).to_string());
-    (page, next)
+    // Keep headroom for the envelope. Advance by the count actually returned.
+    let mut page = Vec::new();
+    let mut remaining = MAX_RESPONSE_BYTES - 16 * 1024;
+    for item in items.into_iter().skip(offset).take(limit) {
+        let size = serde_json::to_vec(&item).map_or(MAX_RESPONSE_BYTES, |s| s.len() + 1);
+        if !page.is_empty() && size > remaining {
+            break;
+        }
+        remaining = remaining.saturating_sub(size);
+        page.push(item);
+    }
+    let next = offset + page.len();
+    (page, (next < total).then(|| next.to_string()))
 }
 
 fn filter_matches(item: &Value, key: &str, value: &str) -> bool {
@@ -3497,7 +3564,7 @@ fn execute_read(
     match spec.id {
         "process.health" => {
             empty_input(input)?;
-            Ok(runtime.health_snapshot())
+            Ok(bounded_health(runtime.health_snapshot()))
         }
         "security.status" => {
             empty_input(input)?;
@@ -3586,6 +3653,28 @@ fn execute_mutation(
                 .map_err(job_failure)
         }
         "jobs.preview" => preview_job(runtime, input).map(|job| (job, None)),
+        "drafts.delete" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct DeleteDraft {
+                id: String,
+                expected_revision: u64,
+            }
+            let args: DeleteDraft = serde_json::from_value(input.clone())
+                .map_err(|_| ApiError::invalid("invalid_input"))?;
+            if !crate::config::valid_id(&args.id)
+                || !(1..=i64::MAX as u64).contains(&args.expected_revision)
+            {
+                return Err(ApiError::invalid("invalid_input"));
+            }
+            store
+                .delete_draft(&args.id, args.expected_revision)
+                .map_err(|e| match e {
+                    "draft_conflict" => ApiError::conflict("draft_conflict"),
+                    _ => ApiError::failed("management_store_error"),
+                })?;
+            Ok((json!({"id":args.id,"deleted":true}), None))
+        }
         "drafts.save" => save_draft(store, caller, input).map(|draft| (draft, None)),
         "plugins.install" => {
             let params: PluginInstallInput = serde_json::from_value(input.clone())
@@ -4127,6 +4216,25 @@ fn preview_operation(
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+
+    #[test]
+    fn large_catalog_pages_advance_without_skipping_nodes() {
+        let data = (0..12)
+            .map(|i| json!({"id":i,"payload":"a".repeat(78000)}))
+            .collect::<Vec<_>>();
+        let (a, cursor) = page_items(data.clone(), 0, 12);
+        let pos = cursor.unwrap().parse().unwrap();
+        assert_eq!(pos, a.len());
+        assert!(serde_json::to_vec(&a).unwrap().len() < MAX_RESPONSE_BYTES);
+        let (b, cursor) = page_items(data.clone(), pos, 12);
+        assert_eq!(cursor, None);
+        assert_eq!([a, b].concat(), data);
+        let health = json!({"workers":{"a":{"resources":{"plugins":vec![0;769]}}}});
+        let summary = bounded_health(health);
+        let r = &summary["workers"]["a"]["resources"];
+        assert_eq!(r["pluginCount"], 769);
+        assert_eq!(r["pluginsOmitted"], true);
+    }
 
     #[test]
     fn credentials_separate_authorization_and_replay() {

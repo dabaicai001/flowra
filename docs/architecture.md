@@ -1,5 +1,7 @@
 # 系统架构
 
+[UI-02](ui02.md) 将 Studio 会话绑定到已有管理身份。管理端核对角色，浏览器按权限显示入口。Worker 在注册时汇报可调度的版本元数据，作业执行时才读取并校验产物。R30 仍待企业身份源与容量验证。
+
 [文档中心](README.md) · [候选组件](#current-status) · [版本限制](support-matrix.md) · [插件](plugins.md) · [流计算与 CDC](streaming-cdc.md) · [Studio](studio.md)
 
 <details>

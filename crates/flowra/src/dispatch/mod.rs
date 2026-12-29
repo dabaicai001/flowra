@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A worst-case catalog (128 byte id, 64 byte SemVer, 64 hex digest)
+/// plus resource labels and peer metadata fits a single 128 KiB Register.
+pub const MAX_WORKER_PLUGINS: usize = 256;
 pub const MAX_UNITS: u8 = 8;
 pub const PROTOCOL: u16 = 3;
 pub const EXCHANGE_PROTOCOL: u16 = 4;
@@ -51,7 +54,7 @@ pub struct Resources {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exchange_peers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub plugins: Vec<PluginArtifact>,
+    pub plugins: std::sync::Arc<Vec<PluginArtifact>>,
     #[serde(default = "default_pool")]
     pub pool: String,
     #[serde(default)]
@@ -94,7 +97,7 @@ impl Resources {
                 .all(|id| crate::config::valid_id(id))
             && self.exchange_peers.iter().collect::<BTreeSet<_>>().len()
                 == self.exchange_peers.len()
-            && self.plugins.len() <= 16
+            && self.plugins.len() <= MAX_WORKER_PLUGINS
             && self.plugins.iter().all(PluginArtifact::valid)
             && self.plugins.iter().collect::<BTreeSet<_>>().len() == self.plugins.len()
             && (self.plugins.is_empty() || self.capabilities.iter().any(|c| c == PLUGIN))
@@ -371,7 +374,7 @@ mod tests {
             slots,
             capabilities: vec!["probe".into()],
             exchange_peers: vec![],
-            plugins: vec![],
+            plugins: Default::default(),
             pool: DEFAULT_POOL.into(),
             labels: BTreeMap::from([("zone".into(), "east".into())]),
             cpu_millis: cpu,
@@ -404,7 +407,8 @@ mod tests {
                     id: "org.example.normalize".into(),
                     version: "0.1.0".into(),
                     digest: "0".repeat(64),
-                }],
+                }]
+                .into(),
                 capabilities: vec!["probe".into()],
                 ..worker(1, 1000, 1024)
             },
@@ -485,7 +489,7 @@ mod tests {
             version: "1.0.0".into(),
             digest: "a".repeat(64),
         };
-        node.plugins.push(plugin.clone());
+        std::sync::Arc::make_mut(&mut node.plugins).push(plugin.clone());
         assert_eq!(node.protocol(), PLUGIN_PROTOCOL);
         let allocation = Allocation {
             run_id: "run".into(),

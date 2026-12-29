@@ -1,5 +1,7 @@
 # 插件契约与扩展设计
 
+[UI-02b/e](ui02.md) 新增 11 种独立的 Rust WASM 包。行动类沿用 transform 契约，以 category 分组。注册只报告元数据，启动和重连不下载可执行文件。调度匹配固定版本及摘要，执行时复核启用状态、授权和产物，失败不换版。
+
 [文档中心](README.md) · [算子样例](#stream-sum-plugin) · [Rust 连接器](p07.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)
 
 <details>

@@ -1,5 +1,7 @@
 # Flowra 部署与运行手册（0.2 生产候选与本地开发）
 
+[UI-02 新版配置与访问手册](ui02.md) 提供单清单生成、账号密码、企业 OIDC、designer / operator 角色与按节点选择插件。以下冻结版命令仍适用于原证书入口，启用登录还需指定 `--auth-file`。
+
 [文档中心](README.md) · [0.2 候选](#production) · [配置样例](#config-samples) · [本地开发](#local-dev) · [路线图](roadmap.md) · [开发排期](development-plan.md) · [排障手册](troubleshooting.md) · [支持矩阵](support-matrix.md) · [F14 验收记录](f14.md) · [F07 验收记录](f07.md)
 
 [流式 SQL 作业安装与回退](stream-worker.md)使用独立 Worker、受信 Rust 制品、共享 PostgreSQL、TLS、vault 和显式调度。镜像修复属于独立维护步骤。

@@ -1,6 +1,8 @@
+<p align="center"><img src="docs/assets/flowra.svg" width="88" height="88" alt="Flowra"></p>
+
 # Flowra · 流萤
 
-[简体中文](README.md) · **English** · [Quickstart](docs/quickstart.en.md) · [Docs](docs/README.md) · [Test evidence](docs/evidence/README.md) · [AI guide](llms.txt)
+[简体中文](README.md) · **English** · [Deployment](docs/deployment.md#production) · [Docs](docs/README.md) · [Test evidence](docs/evidence/README.md) · [AI guide](llms.txt)
 
 Flowra is a distributed stream processing and change data capture (CDC) platform written in Rust. Use Studio to configure a MySQL snapshot, follow binlog changes and inspect the last checkpoint. The JSON CLI exposes the same permission model to automation.
 
@@ -12,30 +14,25 @@ Flowra is a distributed stream processing and change data capture (CDC) platform
 2. **Workers** run versioned plugins, split snapshots by primary key and exchange batches directly. The Coordinator stays out of the record path.
 3. **Recovery** uses shared checkpoints and a target transaction ledger. A binlog gap stops replication for reconciliation. Tables commit independently.
 
-## Try it locally
+## Deployment and operation
 
-Install stable Rust, a C/C++ toolchain and CMake. From the repository root, generate a new development cluster. The certificates last one day. Existing directories are preserved.
-
-```sh
-cargo run --locked --example dev_cluster
-```
-
-Run each line in a separate terminal.
+Copy the [inventory](examples/production/cluster.json) to `cluster.json` and set node addresses, DNS domain, shared PostgreSQL and S3 endpoints, and account roles. Build the release binaries and generate per-node production settings in a new directory.
 
 ```sh
-cargo run --locked --bin flowra-coordinator -- --config run/cluster/coordinator.json --console
-cargo run --locked --bin flowra-worker -- --config run/cluster/worker-a.json --console
-cargo run --locked --bin flowra-worker -- --config run/cluster/worker-b.json --console
-cargo run --locked --bin flowra-studio -- --development --config run/cluster/coordinator.json --listen 127.0.0.1:9752
+cargo build --locked --release -p flowra -p flowra-mysql-source -p flowra-mysql-sink --bins
+target/release/flowra-deploy cluster.json rendered
 ```
 
-In the Coordinator console, enter `health` to confirm both Workers are online. Install a sample with `plugin install examples/plugins/normalize`, then enter `reload` on each Worker. Open [Studio](http://127.0.0.1:9752) to preview the plugin. Keep this development endpoint local.
-
-The [walkthrough](docs/quickstart.en.md) includes a sample that trims `"  Ada  "` to `"Ada"`, scheduling examples and checkpoint recovery. To inspect permissions with a read-only identity, run
+Follow the [deployment guide](docs/deployment.md#production) to provision certificates, encrypted vaults, signed grants, shared storage and resource isolation. Install the binaries on the service path and distribute each node’s directory under `rendered` to its host. Run the first three commands as separate services on their respective hosts. Use the last command to verify Worker registration.
 
 ```sh
-cargo run --locked --bin flowra -- --config run/cluster/coordinator.json --identity viewer capabilities --json
+flowra-coordinator --config /etc/flowra/coord-a/node.json
+flowra-worker --config /etc/flowra/worker-a/node.json
+flowra-worker --config /etc/flowra/worker-b/node.json
+flowra --config /etc/flowra/coord-a/node.json --identity alice resources list node --json
 ```
+
+[Configure Studio access and plugins](docs/ui02.md). Production requires client certificates and supports an additional password or enterprise OIDC login. Choose **Create workflow** to browse installed sources, transforms, actions and sinks. Workers fetch pinned artifacts on demand. The generator leaves infrastructure, secrets and release approval to the operator.
 
 ## Streaming development track
 

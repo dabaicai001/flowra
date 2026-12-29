@@ -9,6 +9,7 @@ use flowra_store::{ExpectedRevision, ObjectKind, RecordMutation, RecordOrder, Re
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -57,6 +58,7 @@ pub(crate) struct PluginStore {
     shared: Option<Arc<SharedBackend>>,
     production: bool,
     native_policy: Option<PathBuf>,
+    selection: Option<BTreeSet<(String, String)>>,
     transfer: Option<(PathBuf, flowra_security::Mode)>,
 }
 
@@ -160,6 +162,7 @@ impl PluginStore {
             shared: None,
             production: false,
             native_policy: None,
+            selection: None,
             transfer: None,
         })
     }
@@ -179,6 +182,7 @@ impl PluginStore {
             shared: Some(shared),
             production: false,
             native_policy: None,
+            selection: None,
             transfer: None,
         })
     }
@@ -833,11 +837,45 @@ impl PluginStore {
         Ok(record)
     }
 
-    /// Enabled artifacts whose bytes are present and match the catalog digest.
-    /// Workers advertise this list at registration time.
+    /// An explicit selection is closed: a missing pin never expands to all versions.
+    pub fn select_versions(&mut self, pins: &[String]) -> Result<(), &'static str> {
+        self.selection = Some(Self::parse_selection(pins)?);
+        Ok(())
+    }
+
+    pub(crate) fn parse_selection(
+        pins: &[String],
+    ) -> Result<BTreeSet<(String, String)>, &'static str> {
+        let mut selected = BTreeSet::new();
+        if pins.len() > crate::dispatch::MAX_WORKER_PLUGINS {
+            return Err("worker_plugin_limit_exceeded");
+        }
+        for pin in pins {
+            let Some((id, version)) = pin.split_once('@') else {
+                return Err("expected plugin id@version");
+            };
+            if !super::manifest::valid_plugin_id(id)
+                || !super::manifest::valid_version(version)
+                || !selected.insert((id.to_owned(), version.to_owned()))
+            {
+                return Err("invalid or duplicate plugin pin");
+            }
+        }
+        Ok(selected)
+    }
+
+    /// Only capability metadata travels at registration. Never fetch objects,
+    /// read executables or instantiate code until a pinned assignment needs it.
     pub fn advertised_artifacts(&self) -> Result<Vec<PluginArtifact>, PluginError> {
+        let records = match &self.selection {
+            None => self.list()?,
+            Some(pins) => pins
+                .iter()
+                .filter_map(|(id, v)| self.get(id, v).transpose())
+                .collect::<Result<Vec<_>, _>>()?,
+        };
         let mut artifacts = Vec::new();
-        for record in self.list()? {
+        for record in records {
             if !record.enabled {
                 continue;
             }
@@ -854,14 +892,18 @@ impl PluginStore {
             {
                 continue;
             }
-            let format = ArtifactFormat::of(&record.manifest);
-            match self.read_verified_artifact(&record.artifact.digest, format) {
-                Ok(Some(_)) => artifacts.push(record.artifact),
-                Ok(None) => {}
-                Err(error) if error.code == "artifact_digest_mismatch" => {}
-                Err(error) if error.code == "artifact_store_corrupt" => {}
-                Err(error) => return Err(error),
+            // For development stores a missing local file is cheap to detect.
+            // Shared storage is authoritative and checked on demand.
+            if self.shared.is_none() {
+                let path = self.artifact_path(
+                    &record.artifact.digest,
+                    ArtifactFormat::of(&record.manifest),
+                )?;
+                if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+                    continue;
+                }
             }
+            artifacts.push(record.artifact);
         }
         Ok(artifacts)
     }
@@ -958,6 +1000,11 @@ impl PluginStore {
         limits: NativeLimits,
         assignment: Option<(crate::dispatch::PluginFence, crate::dispatch::UnitResources)>,
     ) -> Result<Execution, PluginError> {
+        if self.selection.as_ref().is_some_and(|pins| {
+            !pins.contains(&(run.plugin.id.clone(), run.plugin.version.clone()))
+        }) {
+            return Err(PluginError::new("plugin_not_selected"));
+        }
         let record = self
             .get(&run.plugin.id, &run.plugin.version)?
             .ok_or_else(|| PluginError::new("plugin_not_found"))?;
@@ -1056,6 +1103,41 @@ mod tests {
             config: json!({"column": "name"}),
             input: json!({"records": [{"name": "  Ada  "}]}),
         }
+    }
+
+    #[test]
+    fn registration_never_reads_code_and_only_selected_pins_can_execute() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut catalog = PluginStore::open(tmp.path()).unwrap();
+        let (record, _) = catalog.install(package()).unwrap();
+        let pin = &record.artifact;
+        let run = catalog.prepare(&pin.id, &pin.version, &payload()).unwrap();
+        let key = format!("{}@{}", pin.id, pin.version);
+        assert!(
+            catalog
+                .select_versions(&[key.clone(), key.clone()])
+                .is_err()
+        );
+        assert!(catalog.select_versions(&["*".into()]).is_err());
+        catalog.select_versions(&[]).unwrap();
+        assert!(catalog.advertised_artifacts().unwrap().is_empty());
+        assert_eq!(
+            catalog.execute(&run).unwrap_err().code,
+            "plugin_not_selected"
+        );
+        catalog.select_versions(&[key]).unwrap();
+        let path = catalog
+            .artifact_path(&pin.digest, ArtifactFormat::Wasm)
+            .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, b"bad code").unwrap();
+        assert_eq!(catalog.advertised_artifacts().unwrap(), vec![pin.clone()]);
+        assert_eq!(
+            catalog.execute(&run).unwrap_err().code,
+            "artifact_digest_mismatch"
+        );
+        fs::write(&path, bytes).unwrap();
+        assert!(catalog.execute(&run).is_ok());
     }
 
     #[test]

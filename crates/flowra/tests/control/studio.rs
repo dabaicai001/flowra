@@ -388,6 +388,46 @@ fn catalog_resources_and_drafts_keep_configuration() {
     assert_eq!(status, 200);
     assert_eq!(nodes["result"]["items"], json!([]));
 
+    let delete_path = format!("/api/v1/drafts/{draft_id}/delete");
+    let viewer = studio_as(&dir, "viewer");
+    let delete = json!({"expectedRevision":2,"requestId":"delete-draft-2"});
+    assert_eq!(
+        http_json(
+            "POST",
+            &viewer.base,
+            &delete_path,
+            Some(&json!({"expectedRevision":2}))
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        http_json(
+            "POST",
+            &studio.base,
+            &delete_path,
+            Some(&json!({"expectedRevision":1}))
+        )
+        .0,
+        409
+    );
+    let (status, deleted) = http_json("POST", &studio.base, &delete_path, Some(&delete));
+    assert_eq!(status, 200, "{deleted}");
+    assert_eq!(deleted["result"]["deleted"], true);
+    assert_eq!(
+        http_json("POST", &studio.base, &delete_path, Some(&delete)).1["replayed"],
+        true
+    );
+    assert_eq!(
+        http_json(
+            "GET",
+            &studio.base,
+            &format!("/api/v1/drafts/{draft_id}"),
+            None
+        )
+        .0,
+        404
+    );
     c.stop("shutdown");
     // Studio survives a Coordinator outage and keeps serving the shell while
     // clearly reporting that the management API is unavailable.

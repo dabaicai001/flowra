@@ -1,6 +1,8 @@
+<p align="center"><img src="docs/assets/flowra.svg" width="88" height="88" alt="Flowra"></p>
+
 # Flowra · 流萤
 
-**简体中文** · [English](README.en.md) · [快速开始](docs/quickstart.md) · [文档中心](docs/README.md) · [测试数据](docs/evidence/README.md) · [AI 导航](llms.txt)
+**简体中文** · [English](README.en.md) · [生产部署](docs/deployment.md#production) · [文档中心](docs/README.md) · [测试数据](docs/evidence/README.md) · [AI 导航](llms.txt)
 
 Flowra 是用 Rust 编写的分布式流处理与数据同步平台。你可以在 Studio 里配置 MySQL 全量快照，接着从 binlog 捕获增量变更（CDC），查看同步延迟和最近的检查点。自动化工具可以通过 JSON CLI 在相同权限下操作。
 
@@ -12,30 +14,25 @@ Flowra 是用 Rust 编写的分布式流处理与数据同步平台。你可以�
 2. **执行**　独立 Worker 运行固定版本的插件，按主键范围分片读取快照，随后跟踪订单的修改和删除。记录在 Worker 之间直接传输。
 3. **恢复**　根据共享检查点和目标事务账本恢复处理。遇到 binlog 缺口时停写并提示校准。多表按表独立提交。
 
-## 本地试运行
+## 部署与运行
 
-准备 Rust stable、C/C++ 工具链和 CMake。在仓库根目录生成开发配置和有效期一天的测试证书。已有目录不会被覆盖。
-
-```sh
-cargo run --locked --example dev_cluster
-```
-
-在四个终端分别运行以下命令。
+以 [cluster.json](examples/production/cluster.json) 为模板，填写节点地址、域名、共享 PostgreSQL、S3 存储和账号角色。构建发行版后，一条命令生成各节点的生产配置。输出目录必须是新目录。
 
 ```sh
-cargo run --locked --bin flowra-coordinator -- --config run/cluster/coordinator.json --console
-cargo run --locked --bin flowra-worker -- --config run/cluster/worker-a.json --console
-cargo run --locked --bin flowra-worker -- --config run/cluster/worker-b.json --console
-cargo run --locked --bin flowra-studio -- --development --config run/cluster/coordinator.json --listen 127.0.0.1:9752
+cargo build --locked --release -p flowra -p flowra-mysql-source -p flowra-mysql-sink --bins
+target/release/flowra-deploy cluster.json rendered
 ```
 
-在 Coordinator 控制台输入 `health`，确认两个 Worker 在线。输入 `plugin install examples/plugins/normalize` 安装示例，再在两个 Worker 控制台分别输入 `reload`。打开 [Studio](http://127.0.0.1:9752) 预览插件。此开发服务仅供本机使用。
-
-[完整教程](docs/quickstart.md)演示如何把 `"  Ada  "` 清理为 `"Ada"`，并验证调度和检查点恢复。也可用只读身份查看可用操作。
+按[生产部署手册](docs/deployment.md#production)准备证书、加密密钥库、签名授权、共享存储和资源隔离。将发行版加入服务路径，按节点分发 `rendered` 下的对应目录。前三条命令分别由各主机的服务管理器执行，最后一条检查 Worker 注册状态。
 
 ```sh
-cargo run --locked --bin flowra -- --config run/cluster/coordinator.json --identity viewer capabilities --json
+flowra-coordinator --config /etc/flowra/coord-a/node.json
+flowra-worker --config /etc/flowra/worker-a/node.json
+flowra-worker --config /etc/flowra/worker-b/node.json
+flowra --config /etc/flowra/coord-a/node.json --identity alice resources list node --json
 ```
+
+按[登录与插件配置](docs/ui02.md)启动 Studio。生产入口校验浏览器证书，可叠加密码或企业 OIDC。进入 **创建工作流**，从数据源、转换、行动和写入目标中选择已安装的插件。Worker 只在收到任务时读取指定版本的产物。部署工具只生成配置，基础设施、密钥和发布审批仍由运维方管理。
 
 ## 流处理开发进展
 

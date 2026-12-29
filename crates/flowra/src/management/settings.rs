@@ -25,6 +25,8 @@ const MAX_SYNC_TICK_MS: u64 = 5_000;
 #[serde(rename_all = "lowercase")]
 pub(crate) enum CallerRole {
     Viewer,
+    Designer,
+    Operator,
     Admin,
 }
 
@@ -32,12 +34,28 @@ impl CallerRole {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Viewer => "viewer",
+            Self::Designer => "designer",
+            Self::Operator => "operator",
             Self::Admin => "admin",
         }
     }
 
-    pub fn can_write(self) -> bool {
-        self == Self::Admin
+    pub fn permits_write(self, action: &str) -> bool {
+        match self {
+            Self::Admin => true,
+            Self::Viewer => false,
+            Self::Designer => matches!(action, "drafts.save" | "drafts.delete" | "jobs.preview"),
+            Self::Operator => matches!(
+                action,
+                "syncs.save"
+                    | "syncs.test"
+                    | "syncs.start"
+                    | "syncs.pause"
+                    | "syncs.resume"
+                    | "syncs.stop"
+                    | "jobs.cancel"
+            ),
+        }
     }
 }
 

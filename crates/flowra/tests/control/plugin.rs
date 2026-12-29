@@ -58,6 +58,67 @@ fn both_workers(c: &mut Process, dir: &Path) -> (Process, Process) {
 }
 
 #[test]
+fn full_worker_catalog_and_explicit_selection_schedule_only_the_pinned_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("cluster");
+    let mut c = start_cluster(&dir, true);
+    let package = tmp.path().join("package");
+    fs::create_dir(&package).unwrap();
+    let template = examples().join("normalize");
+    for name in ["schema.json", "plugin.wasm"] {
+        fs::copy(template.join(name), package.join(name)).unwrap();
+    }
+    let manifest = fs::read_to_string(template.join("plugin.toml")).unwrap();
+    // Deliberately identical artifact digest. Matching the digest alone would
+    // allow the restricted Worker to run the wrong version.
+    for i in 1..=256 {
+        fs::write(
+            package.join("plugin.toml"),
+            manifest.replace("0.1.0", &format!("1.0.{i}")),
+        )
+        .unwrap();
+        let result = install(&mut c, &package);
+        assert_eq!(result["created"], true, "{result}");
+    }
+    let path = dir.join("worker-b.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    settings["control"]["plugin_versions"] = json!(["org.flowra.example.normalize@1.0.1"]);
+    fs::write(path, settings.to_string()).unwrap();
+    let (mut a, mut b) = both_workers(&mut c, &dir);
+    let online = wait_health(&mut c, |h| {
+        h["workers"]["worker-a"]["seq"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    });
+    for (id, expected) in [("worker-a", 256), ("worker-b", 1)] {
+        assert_eq!(
+            online["workers"][id]["resources"]["plugins"]
+                .as_array()
+                .unwrap()
+                .len(),
+            expected
+        );
+    }
+    assert_eq!(a.send("health")["lease"]["execution"]["pluginRuns"], 0);
+    let payload = write_json(
+        &dir,
+        "request.json",
+        &json!({
+            "config":{"column":"name"},"input":{"records":[{"name":"  Ada   "}]}
+        }),
+    );
+    c.send(&submit_line(
+        "last-pin",
+        "org.flowra.example.normalize@1.0.256",
+        &payload,
+    ));
+    let job = wait_state(&mut c, "last-pin", "Completed");
+    assert_eq!(job["result"]["records"][0]["clean_name"], "Ada");
+    assert_eq!(job["assignments"][0]["worker"], "worker-a");
+    assert_eq!(b.send("health")["lease"]["execution"]["pluginRuns"], 0);
+}
+
+#[test]
 fn examples_install_discover_and_run_in_bounded_worker_jobs() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("cluster");
