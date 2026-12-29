@@ -2,9 +2,9 @@
 
 [文档中心](../README.md) · [预发布评审](../release-readiness.md) · [机器清单](index.json)
 
-共 **398** 份原始材料，分为 **48** 组。目录收录通过、失败、中断和历史对照，结果以对应提交的复核记录为准。
+共 **402** 份原始材料，分为 **49** 组。目录收录通过、失败、中断和历史对照，结果以对应提交的复核记录为准。
 
-CSV × 12 · JSON × 195 · JSONL × 3 · MD × 1 · PNG × 98 · SHA256 × 8 · TXT × 81
+CSV × 12 · JSON × 196 · JSONL × 3 · MD × 1 · PNG × 98 · SHA256 × 8 · TXT × 84
 
 ## 常用对照
 
@@ -32,6 +32,7 @@ CSV × 12 · JSON × 195 · JSONL × 3 · MD × 1 · PNG × 98 · SHA256 × 8 ·
 | [stream-faults](stream-faults/) | [流式故障与恢复语义（A5）](../stream-worker.md) | 16 | JSON × 5 · TXT × 11 |
 | [stream-perf](stream-perf/) | [流式性能基线（B2）](../stream-perf.md) | 48 | JSON × 30 · MD × 1 · SHA256 × 5 · TXT × 12 |
 | [stream-scale](stream-scale/) | [流式扩缩容与状态迁移（A7）](../stream-worker.md) | 5 | JSON × 1 · TXT × 4 |
+| [f20-prod](f20-prod/) | [F20 生产拓扑迁移复核（A6）](../f20.md) | 4 | JSON × 1 · TXT × 3 |
 
 ## 生产整改与故障演练
 

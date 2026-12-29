@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 398,
+  "fileCount": 402,
   "groups": [
     {
       "id": "f14",
@@ -1559,6 +1559,38 @@
           "format": "json",
           "bytes": 12386,
           "gitBlob": "37cad4076c4d1958e8acaa0f150e04c6a2b76911"
+        }
+      ]
+    },
+    {
+      "id": "f20-prod",
+      "title": "F20 生产拓扑迁移复核（A6）",
+      "section": "候选复核和后续开发",
+      "record": "docs/f20.md",
+      "files": [
+        {
+          "path": "docs/evidence/f20-prod/environment.txt",
+          "format": "txt",
+          "bytes": 21128,
+          "gitBlob": "dcf40b3e8b60f0e85eb7b18a0087c192c06732f0"
+        },
+        {
+          "path": "docs/evidence/f20-prod/regression.txt",
+          "format": "txt",
+          "bytes": 11401,
+          "gitBlob": "6e4868bb3d5760283ef3d720ea1cb8012f17ca3f"
+        },
+        {
+          "path": "docs/evidence/f20-prod/run.txt",
+          "format": "txt",
+          "bytes": 5780,
+          "gitBlob": "0c7ae9916ad775efe3b4d04ac38915328d43646f"
+        },
+        {
+          "path": "docs/evidence/f20-prod/summary.json",
+          "format": "json",
+          "bytes": 27111,
+          "gitBlob": "9f4f6bd2b690053e693a2b57349e9c7e4fb61d75"
         }
       ]
     },

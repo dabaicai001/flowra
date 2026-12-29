@@ -30,6 +30,7 @@ const sections = {
     'stream-faults': '流式故障与恢复语义（A5）',
     'stream-perf': '流式性能基线（B2）',
     'stream-scale': '流式扩缩容与状态迁移（A7）',
+    'f20-prod': 'F20 生产拓扑迁移复核（A6）',
   },
   '生产整改与故障演练': {
     p00: '风险基线',
@@ -75,6 +76,7 @@ const records = {
   'f23-roles': 'f23',
   'stream-faults': 'stream-worker',
   'stream-scale': 'stream-worker',
+  'f20-prod': 'f20',
 };
 const groups = new Map();
 for (const [section, entries] of Object.entries(sections)) {

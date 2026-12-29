@@ -1,0 +1,87 @@
+Running as unit: flowra-f20-prod-72c5f49d.service; invocation ID: ef43fe91442b44a68917c3c59ec2b49f
+[f20-prod] bin=/root/flowra-f20-target/release cgroupRoot=/sys/fs/cgroup/system.slice/flowra-f20-prod-72c5f49d.service shared=1
+ok  shared PostgreSQL metadata store carries runtime records for the production run
+ok  shared RustFS object store holds the stream-worker artifact under its content digest
+ok  all four production nodes report production mode, mutual TLS and management TLS, non-loopback
+ok  installed example plugin normalize 0.1.0
+ok  installed example plugin normalize-v2 0.2.0
+ok  normalize 0.1.0 and 0.2.0 share one plugin id with distinct digests
+ok  plan v1 published as orders-migrate@1
+ok  plan v2 published as orders-migrate@2
+ok  plan rewired published as orders-migrate@3
+ok  plan other-task published as orders-migrate-other@1
+ok  plan stateful-change published as orders-migrate@4
+ok  compatible v1/v2 keep task, state identity, edges and outputs while pinning distinct plugin digests
+ok  published plans pin the normalize plugin versions and artifact digests
+ok  checkpoint run opened under pinned plan v1
+ok  checkpoint 1 started at generation 1
+ok  shared snapshot run-1@1 created
+ok  source position prepared for run-1@1
+ok  operator snapshot prepared for run-1@1
+ok  sink output prepared for run-1@1
+ok  checkpoint run-1@1 resolves to commit
+ok  committed manifest 1 binds v1 and keeps the uploaded snapshot digest
+ok  checkpoints.migrate fails with migration_blocked (f20p-migrate-pending-output)
+ok  pending output leaves run pointer is orders-migrate@1 generation 1
+ok  output run-1:1:out acknowledged at generation 1
+ok  after ack run pointer is orders-migrate@1 generation 1
+ok  run-1 is Ready with checkpoint 1 after ack
+ok  run-2 opened and checkpoint 1 preparing
+ok  checkpoints.migrate fails with migration_blocked (f20p-migrate-preparing)
+ok  preparing leaves run pointer is orders-migrate@1 generation 1
+ok  active preparing checkpoint 1 is retained on run-2
+ok  checkpoints.migrate fails with incompatible_savepoint (f20p-migrate-rewired-edges)
+ok  after rewired-edges run pointer is orders-migrate@1 generation 1
+ok  checkpoints.migrate fails with incompatible_savepoint (f20p-migrate-other-task)
+ok  after other-task run pointer is orders-migrate@1 generation 1
+ok  checkpoints.migrate fails with incompatible_savepoint (f20p-migrate-stateful-node-change)
+ok  after stateful-node-change run pointer is orders-migrate@1 generation 1
+ok  checkpoints.migrate fails with incompatible_savepoint (f20p-migrate-wrong-target-digest)
+ok  after wrong-target-digest run pointer is orders-migrate@1 generation 1
+ok  checkpoints.migrate fails with savepoint_mismatch (f20p-migrate-wrong-manifest-digest)
+ok  after wrong-manifest-digest run pointer is orders-migrate@1 generation 1
+ok  checkpoints.migrate fails with plan_not_found (f20p-migrate-alias-from)
+ok  after alias-from run pointer is orders-migrate@1 generation 1
+ok  checkpoints.migrate fails with plan_not_found (f20p-migrate-alias-to)
+ok  after alias-to run pointer is orders-migrate@1 generation 1
+ok  compatible v1->v2 migration returns clean action, generation 2 and the same immutable manifest/objects
+ok  migrated run pointer is orders-migrate@2 generation 2
+ok  migrated run keeps task/state identity and Ready state at generation 2
+ok  immutable manifest 1 still names v1 while snapshot state is readable
+ok  checkpoints.start fails with stale_generation (f20p-stale-checkpoints-start)
+ok  checkpoints.snapshot fails with stale_generation (f20p-stale-checkpoints-snapshot)
+ok  checkpoints.prepare fails with stale_generation (f20p-stale-checkpoints-prepare)
+ok  checkpoints.resolve fails with stale_generation (f20p-stale-checkpoints-resolve)
+ok  checkpoints.ackOutput fails with stale_generation (f20p-stale-checkpoints-ackOutput)
+ok  after old-generation writes run pointer is orders-migrate@2 generation 2
+ok  checkpoints.migrate fails with stale_generation (f20p-migrate-replay-old-generation)
+ok  checkpoints.migrate fails with migration_blocked (f20p-migrate-retargeted-at-generation-2)
+ok  after replay/retarget attempts run pointer is orders-migrate@2 generation 2
+ok  after coordinator restart run pointer is orders-migrate@2 generation 2
+ok  Coordinator restart preserves migrated v2 pointer, immutable v1 manifest and snapshot
+ok  checkpoint 2 starts at migrated generation 2
+ok  shared snapshot run-1@2 created
+ok  checkpoint 2 snapshot digest differs from checkpoint 1
+ok  source position prepared for run-1@2
+ok  operator snapshot prepared for run-1@2
+ok  sink output prepared for run-1@2
+ok  checkpoint run-1@2 resolves to commit
+ok  checkpoint 2 manifest pins v2 at generation 2
+ok  output run-1:2:out acknowledged at generation 2
+ok  after checkpoint 2 run pointer is orders-migrate@2 generation 2
+ok  run-1 is Ready with checkpoints 1 and 2 under v2/generation 2
+ok  run-2 after run-1 migration run pointer is orders-migrate@1 generation 1
+ok  run-2 remains pinned to v1 with its preparing checkpoint untouched
+ok  published v1/v2 plan records remain pinned to their original plugin digests
+[f20-prod] stream boundary scenario
+ok  checkpoints.migrate fails with run_not_found (f20p-migrate-stream-row)
+ok  checkpoints.migrate does not touch stream_runs rows (run_not_found, state unchanged)
+ok  stream-worker rejects an in-place plan change on the existing stream with stream_plan_mismatch
+ok  rejected stream plan change leaves stream_runs state and outbox untouched
+{"ok": true, "checks": 77, "durationSeconds": 25.68}
+          Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+               Service runtime: 28.271s
+             CPU time consumed: 9.060s
+                   Memory peak: 226.4M (swap: 0B)
+run-exit=0

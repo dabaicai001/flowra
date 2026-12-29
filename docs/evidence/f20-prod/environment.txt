@@ -1,0 +1,933 @@
+date_utc=2026-12-29T07:03:46Z
+git_head=ac39010417541ae65c16dddec3e3b29297ff38c2
+git_branch=codex/streaming-release-candidate
+note=Windows host also runs the 9952 review service (~6-9% of one core); timings are functional, not performance baselines.
+note=This is the final archived repeat run; a first run on the same binaries also passed 77/77 in 28.3s internal/30.884s unit/9.275s CPU/225.4 MiB.
+--- uname
+Linux localhost 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 GNU/Linux
+--- os
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+NAME="Ubuntu"
+VERSION_ID="26.04"
+--- systemd
+systemd 259 (259.5-0ubuntu3.4)
+--- docker
+client=29.1.3 server=29.1.3
+--- images
+rustfs/rustfs:latest 2b7ab5b97481 sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+postgres:16-alpine e7642ac3e515 sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+--- rust
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+--- binaries (release)
+4e073a1038f8ad0a5b7b94f56f365da3cca716e4ab2b9b121f9348013afa3a7c  flowra  (7890848 bytes)
+3605e3da6f29a3ea15ec22aa0eb4df6101d6d84af60f5ba257a0f34b2a0658dc  flowra-coordinator  (29678080 bytes)
+d8af66a6d3ecfc5eb2782419510a90353b538f6a4cb14ee821b682451d27af39  flowra-worker  (29678056 bytes)
+397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad  flowra-stream-worker  (14436952 bytes)
+--- topology
+{
+ "coordinators": 1,
+ "workers": 3,
+ "workerNames": [
+  "worker-a",
+  "worker-b",
+  "worker-c"
+ ],
+ "simulation": "Docker bridge network namespaces on one WSL2 host",
+ "network": {
+  "name": "flowra-p07-7fc9a276d8",
+  "subnet": "172.23.0.0/16",
+  "hosts": {
+   "coordinator": "172.23.0.10",
+   "worker-a": "172.23.0.11",
+   "worker-b": "172.23.0.12",
+   "worker-c": "172.23.0.13"
+  },
+  "services": {
+   "postgres": "172.23.0.20",
+   "rustfs": "172.23.0.21"
+  }
+ },
+ "production": true,
+ "controlMutualTls": true,
+ "managementTls": true,
+ "nativePolicySigned": true,
+ "plugin": {
+  "id": "org.flowra.stream.worker",
+  "version": "0.1.1",
+  "digest": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad"
+ },
+ "policy": {
+  "format": "flowra.native.v1",
+  "grants": [
+   {
+    "artifact": {
+     "id": "org.flowra.stream.worker",
+     "version": "0.1.1",
+     "digest": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad"
+    },
+    "permission": "rust-source-v1",
+    "platform": "linux-x86_64",
+    "disk": {
+     "major": 8,
+     "minor": 48,
+     "bytesPerSecond": 134217728
+    }
+   }
+  ],
+  "dependencyLockSha256": "036b401891a7b55a6d98661f52b9e7c79c05e604872d31fdcd655c538e8b4cc1"
+ },
+ "rustfsImage": "rustfs/rustfs:latest",
+ "rustfsImageId": "sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
+}
+--- artifacts
+{
+ "binaries": {
+  "flowra": "4e073a1038f8ad0a5b7b94f56f365da3cca716e4ab2b9b121f9348013afa3a7c",
+  "flowra-coordinator": "3605e3da6f29a3ea15ec22aa0eb4df6101d6d84af60f5ba257a0f34b2a0658dc",
+  "flowra-worker": "d8af66a6d3ecfc5eb2782419510a90353b538f6a4cb14ee821b682451d27af39",
+  "flowra-stream-worker": "397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad"
+ },
+ "plugins": {
+  "normalize": {
+   "category": "数据清洗",
+   "description": "去掉所选文本字段首尾的空白，并写入指定输出字段。",
+   "digest": "9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908",
+   "enabled": true,
+   "id": "org.flowra.example.normalize",
+   "installedAtMs": 1798527791118,
+   "name": "规范字段",
+   "permissions": [],
+   "placement": "operators",
+   "sdkVersion": 1,
+   "type": "transform",
+   "version": "0.1.0"
+  },
+  "normalize-v2": {
+   "category": "数据清洗",
+   "description": "去掉首尾空白并把连续空白合并为一个空格，再写入指定输出字段。",
+   "digest": "d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a",
+   "enabled": true,
+   "id": "org.flowra.example.normalize",
+   "installedAtMs": 1798527791308,
+   "name": "规范字段",
+   "permissions": [],
+   "placement": "operators",
+   "sdkVersion": 1,
+   "type": "transform",
+   "version": "0.2.0"
+  }
+ },
+ "plans": {
+  "v1": {
+   "created": true,
+   "digest": "8b4afa671e6e1f6098f45abe0fce78f881c88610c52bdd789759c969d7cc514b",
+   "edges": [
+    {
+     "from": "encoded",
+     "to": "out"
+    },
+    {
+     "from": "orders",
+     "to": "norm"
+    },
+    {
+     "from": "orders",
+     "to": "totals"
+    },
+    {
+     "from": "totals",
+     "to": "encoded"
+    }
+   ],
+   "name": "savepoint migration",
+   "nodes": [
+    {
+     "accepts": [
+      "upsert",
+      "retract"
+     ],
+     "config": {},
+     "id": "encoded",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.changelog-encode",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate/encoded",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {
+      "column": "name",
+      "output": "clean_name"
+     },
+     "id": "norm",
+     "kind": "plugin",
+     "operator": null,
+     "plugin": {
+      "digest": "9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908",
+      "id": "org.flowra.example.normalize",
+      "version": "0.1.0"
+     },
+     "produces": "append",
+     "stateId": "orders-migrate/norm",
+     "stateful": false
+    },
+    {
+     "accepts": [],
+     "config": {
+      "key": [],
+      "mode": "append"
+     },
+     "id": "orders",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.change-input",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate/orders",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {},
+     "id": "out",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.append-sink",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": null,
+     "stateId": "orders-migrate/out",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append",
+      "retract"
+     ],
+     "config": {
+      "groupBy": [
+       "region"
+      ],
+      "value": "amount"
+     },
+     "id": "totals",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.keyed-sum",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "retract",
+     "stateId": "orders-migrate/totals",
+     "stateful": true
+    }
+   ],
+   "outputs": [
+    {
+     "mode": "append",
+     "node": "norm"
+    }
+   ],
+   "planId": "orders-migrate@1",
+   "publishedAtMs": 1798527791437,
+   "publishedBy": "admin",
+   "scheduling": {
+    "algorithm": {
+     "id": "balanced",
+     "version": "1"
+    },
+    "perUnit": {
+     "cpuMillis": 1000,
+     "memoryMiB": 1024,
+     "slots": 1
+    },
+    "placement": {
+     "mode": "auto"
+    },
+    "pool": "default",
+    "priority": "normal"
+   },
+   "sharding": {
+    "algorithm": "flowra-keygroup",
+    "keyGroups": 128,
+    "units": 1,
+    "version": 1
+   },
+   "stateEncoding": "flowra-state@1",
+   "stateIdentity": "9282a2e6d646863b2b57ce55e96c92bb4ae5a4fa2136124d9e44a42796fc39c5",
+   "stateIdentityVersion": 1,
+   "stateSchemaVersion": 1,
+   "taskId": "orders-migrate",
+   "version": 1
+  },
+  "v2": {
+   "created": true,
+   "digest": "735fc09168b74a43264ea54631678e6a56aab7546c9c8990898801969027885f",
+   "edges": [
+    {
+     "from": "encoded",
+     "to": "out"
+    },
+    {
+     "from": "orders",
+     "to": "norm"
+    },
+    {
+     "from": "orders",
+     "to": "totals"
+    },
+    {
+     "from": "totals",
+     "to": "encoded"
+    }
+   ],
+   "name": "savepoint migration",
+   "nodes": [
+    {
+     "accepts": [
+      "upsert",
+      "retract"
+     ],
+     "config": {},
+     "id": "encoded",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.changelog-encode",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate/encoded",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {
+      "column": "name",
+      "output": "clean_name"
+     },
+     "id": "norm",
+     "kind": "plugin",
+     "operator": null,
+     "plugin": {
+      "digest": "d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a",
+      "id": "org.flowra.example.normalize",
+      "version": "0.2.0"
+     },
+     "produces": "append",
+     "stateId": "orders-migrate/norm",
+     "stateful": false
+    },
+    {
+     "accepts": [],
+     "config": {
+      "key": [],
+      "mode": "append"
+     },
+     "id": "orders",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.change-input",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate/orders",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {},
+     "id": "out",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.append-sink",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": null,
+     "stateId": "orders-migrate/out",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append",
+      "retract"
+     ],
+     "config": {
+      "groupBy": [
+       "region"
+      ],
+      "value": "amount"
+     },
+     "id": "totals",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.keyed-sum",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "retract",
+     "stateId": "orders-migrate/totals",
+     "stateful": true
+    }
+   ],
+   "outputs": [
+    {
+     "mode": "append",
+     "node": "norm"
+    }
+   ],
+   "planId": "orders-migrate@2",
+   "publishedAtMs": 1798527791564,
+   "publishedBy": "admin",
+   "scheduling": {
+    "algorithm": {
+     "id": "balanced",
+     "version": "1"
+    },
+    "perUnit": {
+     "cpuMillis": 1000,
+     "memoryMiB": 1024,
+     "slots": 1
+    },
+    "placement": {
+     "mode": "auto"
+    },
+    "pool": "default",
+    "priority": "normal"
+   },
+   "sharding": {
+    "algorithm": "flowra-keygroup",
+    "keyGroups": 128,
+    "units": 1,
+    "version": 1
+   },
+   "stateEncoding": "flowra-state@1",
+   "stateIdentity": "9282a2e6d646863b2b57ce55e96c92bb4ae5a4fa2136124d9e44a42796fc39c5",
+   "stateIdentityVersion": 1,
+   "stateSchemaVersion": 1,
+   "taskId": "orders-migrate",
+   "version": 2
+  },
+  "rewired": {
+   "created": true,
+   "digest": "a4e8acde878e621a8a2ac15e6bb7f7e70eb4c860cb83fddda54428b33c00f569",
+   "edges": [
+    {
+     "from": "encoded",
+     "to": "out"
+    },
+    {
+     "from": "norm",
+     "to": "totals"
+    },
+    {
+     "from": "orders",
+     "to": "norm"
+    },
+    {
+     "from": "totals",
+     "to": "encoded"
+    }
+   ],
+   "name": "savepoint migration",
+   "nodes": [
+    {
+     "accepts": [
+      "upsert",
+      "retract"
+     ],
+     "config": {},
+     "id": "encoded",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.changelog-encode",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate/encoded",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {
+      "column": "name",
+      "output": "clean_name"
+     },
+     "id": "norm",
+     "kind": "plugin",
+     "operator": null,
+     "plugin": {
+      "digest": "d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a",
+      "id": "org.flowra.example.normalize",
+      "version": "0.2.0"
+     },
+     "produces": "append",
+     "stateId": "orders-migrate/norm",
+     "stateful": false
+    },
+    {
+     "accepts": [],
+     "config": {
+      "key": [],
+      "mode": "append"
+     },
+     "id": "orders",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.change-input",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate/orders",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {},
+     "id": "out",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.append-sink",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": null,
+     "stateId": "orders-migrate/out",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append",
+      "retract"
+     ],
+     "config": {
+      "groupBy": [
+       "region"
+      ],
+      "value": "amount"
+     },
+     "id": "totals",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.keyed-sum",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "retract",
+     "stateId": "orders-migrate/totals",
+     "stateful": true
+    }
+   ],
+   "outputs": [],
+   "planId": "orders-migrate@3",
+   "publishedAtMs": 1798527791680,
+   "publishedBy": "admin",
+   "scheduling": {
+    "algorithm": {
+     "id": "balanced",
+     "version": "1"
+    },
+    "perUnit": {
+     "cpuMillis": 1000,
+     "memoryMiB": 1024,
+     "slots": 1
+    },
+    "placement": {
+     "mode": "auto"
+    },
+    "pool": "default",
+    "priority": "normal"
+   },
+   "sharding": {
+    "algorithm": "flowra-keygroup",
+    "keyGroups": 128,
+    "units": 1,
+    "version": 1
+   },
+   "stateEncoding": "flowra-state@1",
+   "stateIdentity": "9282a2e6d646863b2b57ce55e96c92bb4ae5a4fa2136124d9e44a42796fc39c5",
+   "stateIdentityVersion": 1,
+   "stateSchemaVersion": 1,
+   "taskId": "orders-migrate",
+   "version": 3
+  },
+  "other": {
+   "created": true,
+   "digest": "06c9c66ca36c676c588dac941371e1660cbfde08371256e9666a922f4b136f13",
+   "edges": [
+    {
+     "from": "encoded",
+     "to": "out"
+    },
+    {
+     "from": "orders",
+     "to": "norm"
+    },
+    {
+     "from": "orders",
+     "to": "totals"
+    },
+    {
+     "from": "totals",
+     "to": "encoded"
+    }
+   ],
+   "name": "savepoint migration",
+   "nodes": [
+    {
+     "accepts": [
+      "upsert",
+      "retract"
+     ],
+     "config": {},
+     "id": "encoded",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.changelog-encode",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate-other/encoded",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {
+      "column": "name",
+      "output": "clean_name"
+     },
+     "id": "norm",
+     "kind": "plugin",
+     "operator": null,
+     "plugin": {
+      "digest": "d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a",
+      "id": "org.flowra.example.normalize",
+      "version": "0.2.0"
+     },
+     "produces": "append",
+     "stateId": "orders-migrate-other/norm",
+     "stateful": false
+    },
+    {
+     "accepts": [],
+     "config": {
+      "key": [],
+      "mode": "append"
+     },
+     "id": "orders",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.change-input",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate-other/orders",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {},
+     "id": "out",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.append-sink",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": null,
+     "stateId": "orders-migrate-other/out",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append",
+      "retract"
+     ],
+     "config": {
+      "groupBy": [
+       "region"
+      ],
+      "value": "amount"
+     },
+     "id": "totals",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.keyed-sum",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "retract",
+     "stateId": "orders-migrate-other/totals",
+     "stateful": true
+    }
+   ],
+   "outputs": [
+    {
+     "mode": "append",
+     "node": "norm"
+    }
+   ],
+   "planId": "orders-migrate-other@1",
+   "publishedAtMs": 1798527791803,
+   "publishedBy": "admin",
+   "scheduling": {
+    "algorithm": {
+     "id": "balanced",
+     "version": "1"
+    },
+    "perUnit": {
+     "cpuMillis": 1000,
+     "memoryMiB": 1024,
+     "slots": 1
+    },
+    "placement": {
+     "mode": "auto"
+    },
+    "pool": "default",
+    "priority": "normal"
+   },
+   "sharding": {
+    "algorithm": "flowra-keygroup",
+    "keyGroups": 128,
+    "units": 1,
+    "version": 1
+   },
+   "stateEncoding": "flowra-state@1",
+   "stateIdentity": "7c4ece7e2a4d73cdf9caa8a2bf743940b8caff2e71943a144406ed315d45015b",
+   "stateIdentityVersion": 1,
+   "stateSchemaVersion": 1,
+   "taskId": "orders-migrate-other",
+   "version": 1
+  },
+  "changed": {
+   "created": true,
+   "digest": "fdee3569b7c3d551c1781d7a3540988908cd82702b2d2fac5fa5ea8a7a071fe8",
+   "edges": [
+    {
+     "from": "encoded",
+     "to": "out"
+    },
+    {
+     "from": "orders",
+     "to": "norm"
+    },
+    {
+     "from": "orders",
+     "to": "totals"
+    },
+    {
+     "from": "totals",
+     "to": "encoded"
+    }
+   ],
+   "name": "savepoint migration",
+   "nodes": [
+    {
+     "accepts": [
+      "upsert",
+      "retract"
+     ],
+     "config": {},
+     "id": "encoded",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.changelog-encode",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate/encoded",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {
+      "column": "name",
+      "output": "clean_name"
+     },
+     "id": "norm",
+     "kind": "plugin",
+     "operator": null,
+     "plugin": {
+      "digest": "d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a",
+      "id": "org.flowra.example.normalize",
+      "version": "0.2.0"
+     },
+     "produces": "append",
+     "stateId": "orders-migrate/norm",
+     "stateful": false
+    },
+    {
+     "accepts": [],
+     "config": {
+      "key": [],
+      "mode": "append"
+     },
+     "id": "orders",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.change-input",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "append",
+     "stateId": "orders-migrate/orders",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append"
+     ],
+     "config": {},
+     "id": "out",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.append-sink",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": null,
+     "stateId": "orders-migrate/out",
+     "stateful": false
+    },
+    {
+     "accepts": [
+      "append",
+      "retract"
+     ],
+     "config": {
+      "groupBy": [
+       "region"
+      ],
+      "value": "id"
+     },
+     "id": "totals",
+     "kind": "builtin",
+     "operator": {
+      "id": "flowra.keyed-sum",
+      "version": 1
+     },
+     "plugin": null,
+     "produces": "retract",
+     "stateId": "orders-migrate/totals",
+     "stateful": true
+    }
+   ],
+   "outputs": [
+    {
+     "mode": "append",
+     "node": "norm"
+    }
+   ],
+   "planId": "orders-migrate@4",
+   "publishedAtMs": 1798527791934,
+   "publishedBy": "admin",
+   "scheduling": {
+    "algorithm": {
+     "id": "balanced",
+     "version": "1"
+    },
+    "perUnit": {
+     "cpuMillis": 1000,
+     "memoryMiB": 1024,
+     "slots": 1
+    },
+    "placement": {
+     "mode": "auto"
+    },
+    "pool": "default",
+    "priority": "normal"
+   },
+   "sharding": {
+    "algorithm": "flowra-keygroup",
+    "keyGroups": 128,
+    "units": 1,
+    "version": 1
+   },
+   "stateEncoding": "flowra-state@1",
+   "stateIdentity": "9282a2e6d646863b2b57ce55e96c92bb4ae5a4fa2136124d9e44a42796fc39c5",
+   "stateIdentityVersion": 1,
+   "stateSchemaVersion": 1,
+   "taskId": "orders-migrate",
+   "version": 4
+  }
+ }
+}
+--- shared storage
+{
+ "metadataTables": "flowra_audit,flowra_commit_decisions,flowra_idempotency,flowra_jobs,flowra_object_refs,flowra_plans,flowra_runtime_records,flowra_schema_migrations,flowra_store_meta,flowra_sync_tasks",
+ "runtimeRecords": 18,
+ "s3Listing": {
+  "status": 0,
+  "stderr": "",
+  "head": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>flowrasp</Name><Prefix>streamprod</Prefix><MaxKeys>1000</MaxKeys><KeyCount>1</KeyCount><IsTruncated>false</IsTruncated><Contents><ETag>\"ed80005dd828eef4e93244600c4bd0d5\"</ETag><Key>streamprod/flowra/objects/v1/plugin-package/397b068ffdb9743d3eecf5d1403cbfff7517ec947ff178b7b50a134ea6b12fad</Key><LastModified>2026-12-29T07:03:09.258Z</LastModified><Size>14436952</Size><StorageClass>STANDARD</StorageClass></Contents></ListBucketResult>"
+ }
+}
+--- migration
+{
+ "previousGeneration": 1,
+ "generation": 2,
+ "action": "clean",
+ "manifestDigest": "4577aa0a51a69b8614493efdfd46edc8422d4055b05caa539292152ce9826c08",
+ "snapshotDigest": "6fea4660f3aa570d92d1be80d7606910d5e730b628a5ed3e305c1b92589c4883",
+ "checkpointId": 1,
+ "manifestPlanId": "orders-migrate@1",
+ "outputHandleId": "run-1:1:out"
+}
+--- coordinatorRestart
+{
+ "workersOnline": 3,
+ "runPlanId": "orders-migrate@2"
+}
+--- postMigrationCheckpoint
+{
+ "checkpointId": 2,
+ "generation": 2,
+ "planId": "orders-migrate@2",
+ "snapshotDigest": "88bd71957a016a413c7a2465d259389206a88b35eef2c90d67c51ef94aeaf5d8"
+}
+--- streamBoundary
+{
+ "stream": "orders_stream",
+ "runA": "9984bdbd3c05d150d7a613ba50b58b0e",
+ "runB": "a248811f4daacc44f1e518e42ca3a0f7",
+ "migrateStreamRow": "run_not_found",
+ "changedPlan": {
+  "code": "stream_plan_mismatch"
+ },
+ "stateHash": "7346e1ccb6a1f8433ca09ecc77447f78013fcff4f5ecfe1df4be17a337f7eba5",
+ "outputs": 1
+}
