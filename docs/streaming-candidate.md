@@ -1,7 +1,7 @@
 # 流式新候选（准备中）：范围、缺口台账与未验证项
 
 > **状态：准备中，不是生产就绪。**
-> - 分支：`codex/streaming-release-candidate`（基线 `main` `1265cb5` + UI-02 提交；本文件按 2026-12-29 11:50 的 HEAD `16e80c6` 核对，task-1/task-3 已提交并归档证据）。
+> - 分支：`codex/streaming-release-candidate`（基线 `main` `1265cb5` + UI-02 提交；本文件按 2026-12-29 12:00 的 HEAD `40a4ba8` 核对，task-1/task-3 已提交并归档证据，该 HEAD 另含 Windows 时序测试加固）。
 > - 旧 0.2 候选：`5a1e1eb` 及其评审记录不变，不因本候选扩展而改判。
 > - F24 未执行；独立验收与发布授权未完成。
 > - 本文件是新候选范围、缺口台账与未验证项的真值；旧文档待同步处见 §6（本文件不修改旧文档）。
@@ -41,7 +41,7 @@
 | 验证 | 结果与证据 | 边界（不得外推） |
 | --- | --- | --- |
 | F17 浏览器复验（2026-12-29） | 19 张截图；[result.json](evidence/f17-fresh/result.json)、[run.txt](evidence/f17-fresh/run.txt)；修复“预览完成后节点条刷新把画布嵌进原节点条/重复上游选择器”；测试断言 SQL 入口不出现（[17-sql-deferred.png](evidence/f17-fresh/17-sql-deferred.png)） | 本地 debug 构建；仅画布/预览（含 3 行事件时间聚合、改价 80、删除）；SQL 前端入口隐藏；不是 release/独立验收；慢节点端到端仍未验（[f17.md:43-45](f17.md#L43-L45)） |
-| UI-02 本地验证 | [verification.json](evidence/ui02/verification.json)、[workflow-browser.log](evidence/ui02/workflow-browser.log) 与截图；四角色登录/越权、11 个算子预览、节点库布局/展开、256 条目录与按需加载、deploy 生成器 | 本地开发认证集群（1 Coordinator + 2 Worker）；`productionReady:false`；真实企业 IdP、多节点轮换、容量/故障未验（[ui02.md:74-79](ui02.md#L74-L79)） |
+| UI-02 本地验证 | [verification.json](evidence/ui02/verification.json)、[workflow-browser.txt](evidence/ui02/workflow-browser.txt) 与截图；四角色登录/越权、11 个算子预览、节点库布局/展开、256 条目录与按需加载、deploy 生成器 | 本地开发认证集群（1 Coordinator + 2 Worker）；`productionReady:false`；真实企业 IdP、多节点轮换、容量/故障未验（[ui02.md:74-79](ui02.md#L74-L79)） |
 | task-3 OIDC 本地 IdP 与多节点会话（2026-12-29） | [oidc-e2e.json](evidence/ui02/oidc-e2e.json)（53/53 checks，最终复跑 7.32 秒，绑定提交 `3117658`）、[运行日志](evidence/ui02/oidc-e2e.txt)、[脚本](../scripts/test_oidc.py)；覆盖授权码 + PKCE S256 成功回合、错误 state/nonce/iss/aud/sub/签名/过期/PKCE/重放/绑定、强制 `caFile` 私有 CA、登出、双 Studio 粘性/非粘性/重启 | 本地临时 HTTPS IdP + 真实生产模式 Studio；**不等于真实企业 IdP**（签名策略、证书链/HSM、JWKS 轮换、多租户未验）；未启 Coordinator，只验证到管理代理 503；双进程同宿主 TCP 透传，无真实 LB/跨主机/共享会话存储；会话仍在进程内存，需粘性 |
 | task-1 流式全链 Kafka→worker→Doris→settle（2026-12-29） | [summary.json](evidence/stream-e2e/summary.json)（23/23 checks，110.9 秒）、[run.txt](evidence/stream-e2e/run.txt)、[environment.txt](evidence/stream-e2e/environment.txt)、[脚本](../scripts/test_stream_e2e.py)；真实 Kafka 3.9.1 mTLS、PostgreSQL 16 暂存、Doris 4.1.5 经 BE 前 TLS 终结代理；成功自动确认、重复 label 与 partial_load 阻断、stream-worker 强杀重启恢复；同版 F16 54 项与 R29 stream-worker 41 项回归通过 | 测试宿主直接驱动 native-v1 进程并按轮续期，**未走 Coordinator/Worker 生产拓扑与签名策略**；三进程同机同 OS 用户（角色/凭据分离，非密码学隔离）；单分区/单分片、6→10 条消息；Doris 多 BE、超时恢复未验；`apply` 与 `confirm` 非原子，`Label Already Exists` 需人工对账；settler 无 HA/单例/指标/告警；不宣称生产就绪 |
 

@@ -37,7 +37,7 @@
         "reference and digest details expanded and collapsed",
         "document horizontal scroll width never exceeds viewport"
       ],
-      "log": "workflow-browser.log"
+      "log": "workflow-browser.txt"
     },
     "f06aBaseBrowser": "npm --prefix studio-e2e test passed",
     "deployGenerator": "flowra-deploy examples/production/cluster.json <new dir> wrote 5 files and READY"

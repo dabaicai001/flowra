@@ -1,8 +1,8 @@
 Flowra UI-02 OIDC local IdP end-to-end verification
-workspace: D:\flowra\run\oidc-e2e-39496-6b5d61
+workspace: D:\flowra\run\oidc-e2e-40268-04d90b
 studio binary: D:\flowra\target\debug\flowra-studio.exe
 studio listen IP: 198.18.0.1
-test IdP issuer: https://127.0.0.1:56158 (RS256, PKCE S256, HTTPS with temporary CA)
+test IdP issuer: https://127.0.0.1:51466 (RS256, PKCE S256, HTTPS with temporary CA)
 
 == Single Studio: OIDC authorization-code + PKCE end to end ==
 [PASS] main.options_advertises_sso
@@ -16,7 +16,7 @@ test IdP issuer: https://127.0.0.1:56158 (RS256, PKCE S256, HTTPS with temporary
        observed: {"status": 401, "body": {"error": {"code": "login_required"}, "ok": false}}
 [PASS] main.authorize_request_shape
        expected: "303 to IdP with response_type=code, PKCE S256 challenge, state and nonce; IdP redirects with code"
-       observed: {"sso_status": 303, "authorize_params": {"response_type": "code", "client_id": "flowra-studio-oidc-e2e", "redirect_uri": "https://198.18.0.1:56159/api/v1/auth/callback", "scope": "openid", "code_challenge_method": "S256"}, "code_challenge_len": 43, "state_present": true, "nonce_present": true}
+       observed: {"sso_status": 303, "authorize_params": {"response_type": "code", "client_id": "flowra-studio-oidc-e2e", "redirect_uri": "https://198.18.0.1:51467/api/v1/auth/callback", "scope": "openid", "code_challenge_method": "S256"}, "code_challenge_len": 43, "state_present": true, "nonce_present": true}
 [PASS] main.browser_binding_cookie_attributes
        expected: "flowra_oidc HttpOnly; Path=/; SameSite=Lax; Secure; Max-Age=300"
        observed: {"set_cookie_attributes": ["HttpOnly", "Path=/", "SameSite=Lax", "Secure", "Max-Age=300"]}
@@ -171,6 +171,6 @@ test IdP issuer: https://127.0.0.1:56158 (RS256, PKCE S256, HTTPS with temporary
        expected: "fresh sign-in after restart works and is accepted (503)"
        observed: {"session_cookie_issued": true, "status": 503}
 
-Summary: 53/53 checks passed in 7.32s
-Cleanup: {"studios_stopped": ["no-ca", "wrong-ca", "nodeA", "nodeB", "main-restart"], "ports_released": {"127.0.0.1:56158": true, "198.18.0.1:56159": true, "198.18.0.1:64056": true, "198.18.0.1:64059": true, "198.18.0.1:64062": true, "198.18.0.1:64063": true, "198.18.0.1:64064": true}, "all_ports_released": true, "temp_removed": true}
+Summary: 53/53 checks passed in 13.86s
+Cleanup: {"studios_stopped": ["no-ca", "wrong-ca", "nodeA", "nodeB", "main-restart"], "ports_released": {"127.0.0.1:51466": true, "198.18.0.1:51467": true, "198.18.0.1:51691": true, "198.18.0.1:51697": true, "198.18.0.1:51700": true, "198.18.0.1:51701": true, "198.18.0.1:51702": true}, "all_ports_released": true, "temp_removed": true}
 evidence written: D:\flowra\docs\evidence\ui02\oidc-e2e.json and oidc-e2e.txt

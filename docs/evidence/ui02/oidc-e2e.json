@@ -3,24 +3,21 @@
   "result": "passed",
   "local_verification_only": true,
   "enterprise_idp_verified": false,
-  "started_at": "2026-12-29T03:23:58.827570+00:00",
-  "duration_seconds": 7.32,
-  "git_head": "3117658ab62cb1b1771c3c3ff77884d66ac73639",
-  "worktree_changes_for_this_task": [
-    "?? docs/evidence/ui02/oidc-e2e.json",
-    "?? docs/evidence/ui02/oidc-e2e.txt"
-  ],
+  "started_at": "2026-12-29T03:57:42.387976+00:00",
+  "duration_seconds": 13.86,
+  "git_head": "40a4ba8e775f58c0afe546109c101a7ff4f9e71c",
+  "worktree_changes_for_this_task": [],
   "environment": {
     "platform": "Windows-11-10.0.26300-SP0",
     "python": "3.12.14",
     "studio_binary": "D:\\flowra\\target\\debug\\flowra-studio.exe",
-    "studio_binary_sha256": "c7d3be7f4db46c3b48d7840ad82392edad800c7f625a3cd320204c210d277457",
-    "studio_binary_mtime_utc": "2026-12-29T03:21:44.093887+00:00",
+    "studio_binary_sha256": "0454e8cf23bd9e7caccc712b3350b642e129a1dfa7027f554889522d6fb428eb",
+    "studio_binary_mtime_utc": "2026-12-29T03:50:04.014828+00:00",
     "studio_listen_ip": "198.18.0.1",
     "broker": "none (temporary HTTPS IdP embedded in scripts/test_oidc.py)"
   },
   "idp": {
-    "issuer": "https://127.0.0.1:56158",
+    "issuer": "https://127.0.0.1:51466",
     "discovery_requests": 57,
     "jwks_requests": 57,
     "authorize_requests": 33,
@@ -422,7 +419,7 @@
         "authorize_params": {
           "response_type": "code",
           "client_id": "flowra-studio-oidc-e2e",
-          "redirect_uri": "https://198.18.0.1:56159/api/v1/auth/callback",
+          "redirect_uri": "https://198.18.0.1:51467/api/v1/auth/callback",
           "scope": "openid",
           "code_challenge_method": "S256"
         },
@@ -1222,13 +1219,13 @@
       "main-restart"
     ],
     "ports_released": {
-      "127.0.0.1:56158": true,
-      "198.18.0.1:56159": true,
-      "198.18.0.1:64056": true,
-      "198.18.0.1:64059": true,
-      "198.18.0.1:64062": true,
-      "198.18.0.1:64063": true,
-      "198.18.0.1:64064": true
+      "127.0.0.1:51466": true,
+      "198.18.0.1:51467": true,
+      "198.18.0.1:51691": true,
+      "198.18.0.1:51697": true,
+      "198.18.0.1:51700": true,
+      "198.18.0.1:51701": true,
+      "198.18.0.1:51702": true
     },
     "all_ports_released": true,
     "temp_removed": true

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "fileCount": 312,
+  "fileCount": 313,
   "groups": [
     {
       "id": "f14",
@@ -1915,32 +1915,38 @@
         {
           "path": "docs/evidence/ui02/library.png",
           "format": "png",
-          "bytes": 178546,
-          "gitBlob": "962cf23a133cf15799059b20c473f875ddaa21cd"
+          "bytes": 175619,
+          "gitBlob": "0674f821c779ce18e25cbf03293b7b756d10f940"
         },
         {
           "path": "docs/evidence/ui02/mobile-dark.png",
           "format": "png",
-          "bytes": 169261,
-          "gitBlob": "0eb474877017f70fe45b39362c18d9f664337caf"
+          "bytes": 170141,
+          "gitBlob": "846e558f718c15457d6138797b8fcc7ce6a9aa55"
         },
         {
           "path": "docs/evidence/ui02/oidc-e2e.json",
           "format": "json",
-          "bytes": 34872,
-          "gitBlob": "dbe6c8f44c10c2cb18d2470a296c8c8e3ce4e045"
+          "bytes": 34786,
+          "gitBlob": "eacc95b46ae53c2abd3aec53be6269762ed15423"
         },
         {
           "path": "docs/evidence/ui02/oidc-e2e.txt",
           "format": "txt",
-          "bytes": 17813,
-          "gitBlob": "9fe5dcb1cd549daa8dd7e7761d4535441b19496d"
+          "bytes": 17814,
+          "gitBlob": "43163b26fea42617776016aa46d0ed882788f4d6"
         },
         {
           "path": "docs/evidence/ui02/verification.json",
           "format": "json",
           "bytes": 3472,
-          "gitBlob": "7eddadcab902404e23a0feb4cdeef8635f8b04da"
+          "gitBlob": "67e3ca2f393e71470c35aa574152a28156fff2f4"
+        },
+        {
+          "path": "docs/evidence/ui02/workflow-browser.txt",
+          "format": "txt",
+          "bytes": 300,
+          "gitBlob": "897a3a780b3d08700db8909170fe1c9e527ad487"
         }
       ]
     },
