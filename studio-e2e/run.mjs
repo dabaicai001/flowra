@@ -253,6 +253,17 @@ async function main() {
       if (evidenceDir) screenshots++;
       if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, name), fullPage: true });
     };
+    const settleAnimations = async (timeoutMs = 1200) => {
+      await page.evaluate((timeout) => new Promise((resolve) => {
+        const start = performance.now();
+        const step = () => {
+          const running = document.getAnimations().filter((animation) => animation.playState === "running");
+          if (!running.length || performance.now() - start >= timeout) resolve(running.length);
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }), timeoutMs);
+    };
 
     // P08: exercise both the retry bound and recovery on an explicit reconnect.
     const busyPage = await context.newPage();
@@ -554,7 +565,7 @@ async function main() {
     await page.setViewportSize({width:390,height:844});
     await page.locator(".picker:not([open]) > summary").waitFor();
     await page.getByTestId("theme-toggle").click();
-    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+    await settleAnimations();
     await page.locator("#toast").waitFor({state:"hidden"});
     await page.evaluate(() => window.scrollTo(0,0));
     if (evidenceDir) {
@@ -572,7 +583,7 @@ async function main() {
     await page.getByTestId("theme-toggle").click();
     await page.locator(".brand").click();
     await page.getByTestId("no-draft").waitFor();
-    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+    await settleAnimations();
     await shot("15-recent.png");
     if (process.env.FLOWRA_STREAM_PACKAGE) {
       const install = runFlowra(["--config", coordinatorConfig, "invoke", "plugins.install", "--request-id", "f17-stream", "--json"],

@@ -29,6 +29,9 @@
   --shadow: 0 2px 8px #1018280d;
   --floating: 0 6px 24px #12132024;
   --ease: cubic-bezier(.2, 0, .2, 1);
+  --motion-fast: 120ms;
+  --motion-base: 160ms;
+  --motion-slow: 200ms;
   --mono: "Cascadia Code", Consolas, monospace;
   --sidebar: 208px;
   --gutter: clamp(18px, 2.2vw, 36px);
@@ -544,11 +547,12 @@ pre { margin: 10px 0 0; padding: 14px 16px; border-radius: var(--panel-radius); 
 
 .noscript { margin: 30px; padding: 20px; background: var(--warning-bg); color: var(--warning); border: 0; border-radius: var(--panel-radius); }
 
-@keyframes enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes reveal { from { opacity: 0; transform: scale(.99); } to { opacity: 1; transform: scale(1); } }
+@keyframes enter { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes reveal { from { opacity: 0; } to { opacity: 1; } }
 
-.view > *, details[open] > :not(summary), .toast, .validation-block { animation: enter 160ms var(--ease); }
-.result-table-wrap, .preview-wait { animation: reveal 160ms var(--ease); }
+/* Motion serves interaction feedback only: no full-page replay on render/poll. */
+.toast { animation: enter var(--motion-base) var(--ease); }
+details[open] > :not(summary) { animation: enter var(--motion-base) var(--ease); }
 
 @media (max-width: 1240px) {
   :root { --sidebar: 174px; }
@@ -962,4 +966,150 @@ pre { margin: 10px 0 0; padding: 14px 16px; border-radius: var(--panel-radius); 
   .empty-state { padding: 36px 16px; }
   .catalog-empty-summary { font-size: 13px; }
   .stage-choice { padding: 10px; gap: 8px; }
+}
+
+/* T02 third revision (2026-12-30): desktop motion, compact account menu,
+   balanced home catalog, aligned desktop cards and reusable skeletons. */
+@keyframes skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .58; } }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(4px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+
+.btn, .icon-button, .tabs a, .filter-tabs button, .sync-filters button,
+.plugin-card, .recent a, .draft-card, .node-card, .stage-choice, .sync-card,
+.sync-step, .sync-table-option, .sync-mode-card, .picker > summary,
+.account-trigger, .account-menu-item, .empty-icon, .metric, .symbol {
+  transition: background-color var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease),
+    color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease),
+    opacity var(--motion-fast) var(--ease), transform var(--motion-fast) var(--ease);
+}
+.plugin-card:hover, .recent a:hover, .draft-card:hover, .node-card:hover {
+  border-color: var(--outline); box-shadow: var(--shadow);
+}
+.tabs a.active { box-shadow: inset 2px 0 0 var(--link); }
+.tabs a:active, .btn:active:not(:disabled), .icon-button:active:not(:disabled) { transform: translateY(1px); }
+.btn.primary:active:not(:disabled) { transform: translateY(1px); }
+
+/* Account menu: fits inside the sidebar column; collapsed sidebar expands
+   smoothly while the menu is open so the popover never covers task content. */
+.account-menu {
+  width: min(192px, calc(var(--sidebar) - 16px)); max-width: calc(100vw - 24px);
+  opacity: 0; transform: translateY(4px) scale(.985); transform-origin: bottom left;
+  transition: opacity var(--motion-fast) var(--ease), transform var(--motion-fast) var(--ease);
+  pointer-events: none;
+}
+.account-menu.open { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+.account-menu[data-closing="true"] { pointer-events: none; }
+.account-summary { align-items: center; padding: 6px 8px; gap: 9px; min-width: 0; }
+.account-summary-text { flex: 1 1 auto; gap: 1px; min-width: 0; }
+.account-summary-name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.account-summary-role { white-space: nowrap; }
+.account-menu-item { min-height: 36px; padding: 6px 8px; }
+.access-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 9px 12px; border-radius: var(--radius); background: var(--subtle); color: var(--muted); font-size: 12px; line-height: 1.5; }
+.access-meta strong { color: var(--text); font-weight: 500; }
+
+@media (min-width: 761px) {
+  .sidebar { overflow-x: hidden; transition: width var(--motion-slow) var(--ease); }
+  #app { transition: margin-left var(--motion-slow) var(--ease); }
+  :root.collapsed.account-menu-open { --sidebar: 208px; }
+  .collapsed.account-menu-open .brand,
+  .collapsed.account-menu-open .tabs a { justify-content: flex-start; }
+  .collapsed.account-menu-open .brand { padding-inline: 16px; }
+  .collapsed.account-menu-open .tabs { padding-inline: 10px; }
+  .collapsed.account-menu-open .tabs a { padding-inline: 10px; }
+  .collapsed.account-menu-open :is(.brand > span, .tabs a > span) {
+    position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal;
+  }
+  .collapsed.account-menu-open .personal { padding-inline: 10px; }
+  .collapsed.account-menu-open .personal .session { display: block; }
+  .collapsed.account-menu-open .account-trigger { justify-content: flex-start; padding-inline: 8px; gap: 10px; }
+  .collapsed.account-menu-open .account-trigger .identity { display: block; }
+  .collapsed.account-menu-open .account-trigger .account-chevron { width: 16px; }
+}
+
+/* Desktop dialog motion: open fades/scales in; close is animated by openModal(). */
+.modal-dialog[open] { animation: dialog-in var(--motion-base) var(--ease); }
+.modal-dialog[open]::backdrop { animation: backdrop-in var(--motion-base) var(--ease); }
+.modal-dialog.closing { animation: none; }
+
+/* Workflow home: node library uses full-width scannable rows so a single
+   installed plugin balances the page while dense catalogs stay easy to scan. */
+.start .catalog-head { grid-template-columns: 1fr minmax(0, 320px) 32px; }
+.start .catalog-category { margin: 16px 0 8px; }
+.start .plugin-list { grid-template-columns: 1fr; gap: 8px; }
+.start .catalog-empty-summary { margin-top: 12px; }
+.plugin-card-head { display: flex; align-items: flex-start; gap: 10px; width: 100%; }
+.plugin-card-heading { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.plugin-card-head .add-node { margin-left: auto; }
+.plugin-card-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.plugin-card-badges .badge { margin-top: 0; }
+.start .plugin-card {
+  display: grid; grid-template-columns: 36px minmax(0, 1fr) 34px;
+  grid-template-areas: "sym head add" "sym desc add" "sym badges add" "sym meta add";
+  align-items: start; gap: 4px 14px; padding: 13px 16px;
+}
+.start .plugin-card-head { display: contents; }
+.start .plugin-card .symbol { grid-area: sym; }
+.start .plugin-card .plugin-card-heading { grid-area: head; flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.start .plugin-card .add-node { grid-area: add; align-self: center; margin-left: 0; }
+.start .plugin-card .plugin-description { grid-area: desc; margin-top: 0; max-width: 76ch; }
+.start .plugin-card .plugin-card-badges { grid-area: badges; margin-top: 2px; }
+.start .plugin-card .plugin-meta { grid-area: meta; margin-top: 0; }
+
+/* Desktop page, toolbar, card and empty-state alignment */
+.page-head { margin-bottom: 18px; }
+.page-head h1 { line-height: 1.3; letter-spacing: -.2px; }
+.page-subtitle { margin-top: 4px; }
+.filter-bar { min-height: 36px; }
+.drafts-toolbar { align-items: center; }
+.drafts-toolbar .filter-search { flex: 0 1 340px; min-height: 36px; }
+.drafts-toolbar .list-count { line-height: 36px; }
+.list-toolbar { min-height: 28px; margin-bottom: 10px; }
+.node-head { align-items: center; }
+.node-head > .badge { margin-top: 0; }
+.node-card .kv { grid-template-columns: 82px minmax(0, 1fr); }
+.node-card .metric-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.node-card .metric { display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 6px 8px; min-width: 0; }
+.node-card .metric strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty-state { padding: 40px 20px; }
+.empty-state .empty-icon { width: 44px; height: 44px; margin-bottom: 12px; }
+.empty-state .empty-icon .icon { width: 22px; height: 22px; }
+.empty-state h2 { font-size: 16px; margin-bottom: 6px; }
+.empty-state p { font-size: 13px; }
+
+/* Reusable skeleton: shapes follow final row geometry, no strong shimmer. */
+.syncs-notice-slot { margin-bottom: 12px; }
+.syncs-region { min-width: 0; }
+.syncs-region[aria-busy="true"] { min-height: 340px; }
+.skeleton-block {
+  display: block; max-width: 100%; border-radius: var(--tag-radius); background: var(--fill);
+  animation: skeleton-pulse 1.6s var(--ease) infinite;
+}
+.skeleton-line { height: 11px; }
+.skeleton-line-sm { height: 9px; }
+.skeleton-icon { width: 18px; height: 18px; border-radius: 50%; flex: none; }
+.skeleton-chevron { width: 14px; height: 14px; border-radius: 50%; }
+.skeleton-stack { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.skeleton-cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sk-w-40 { width: 40%; }
+.sk-w-45 { width: 45%; }
+.sk-w-55 { width: 55%; }
+.sk-w-60 { width: 60%; }
+.sk-w-65 { width: 65%; }
+.sk-w-70 { width: 70%; }
+.sk-w-75 { width: 75%; }
+.sk-w-80 { width: 80%; }
+.sk-w-85 { width: 85%; }
+.skeleton-columns { min-height: 37px; align-items: center; }
+.skeleton-row { min-height: 67px; }
+.skeleton-row .sync-name { align-items: center; }
+.skeleton-row .sync-state { align-content: center; }
+.skeleton-row .skeleton-cell { justify-content: center; }
+.skeleton-row > .skeleton-chevron { align-self: center; }
+
+@media (max-width: 760px) {
+  .account-menu { width: min(264px, calc(100vw - 24px)); transform-origin: top right; }
+  .start .plugin-card { grid-template-columns: 32px minmax(0, 1fr) 36px; gap: 4px 10px; padding: 12px; }
+  .node-card .metric-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .empty-state { padding: 36px 16px; }
+  .skeleton-row { min-height: 74px; }
 }

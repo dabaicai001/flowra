@@ -245,6 +245,8 @@ try {
     if (!trigger || !menu) return { exists: false };
     const t = trigger.getBoundingClientRect();
     const m = menu.getBoundingClientRect();
+    const sidebar = document.querySelector(".sidebar")?.getBoundingClientRect();
+    const view = document.querySelector("#view")?.getBoundingClientRect();
     return {
       exists: true,
       menuVisible: !menu.hidden && menu.getClientRects().length > 0,
@@ -257,6 +259,8 @@ try {
       triggerRect: { top: t.top, bottom: t.bottom, left: t.left, right: t.right },
       menuRect: { top: m.top, bottom: m.bottom, left: m.left, right: m.right },
       inViewport: m.left >= -1 && m.top >= -1 && m.right <= innerWidth + 1 && m.bottom <= innerHeight + 1,
+      menuWithinSidebar: Boolean(sidebar) && m.left >= sidebar.left - 1 && m.right <= sidebar.right + 1,
+      menuOverlapsContent: Boolean(view) && m.right > view.left + 1,
       placement: menu.dataset.placement || null,
       activeTestId: document.activeElement?.dataset?.testid || null,
       activeRole: document.activeElement?.getAttribute("role") || null,
@@ -340,8 +344,10 @@ try {
   let menuState = await accountMenuState();
   ok("menu.open-click", menuState.menuVisible && menuState.expanded === "true"
     && JSON.stringify(menuState.menuItems) === JSON.stringify(["我的权限", "退出登录"])
-    && menuState.menuText.includes("管理员") && menuState.menuText.includes("目录修订 1")
+    && menuState.menuText.includes("管理员") && !menuState.menuText.includes("目录修订")
+    && !/coordinator/i.test(menuState.menuText)
     && menuState.placement === "top" && menuState.menuRect.bottom <= menuState.triggerRect.top
+    && menuState.menuWithinSidebar && !menuState.menuOverlapsContent
     && menuState.inViewport && menuState.activeTestId === "session-access" && menuState.activeRole === "menuitem",
     JSON.stringify(menuState));
   await shotViewport("14-account-menu-desktop.png");
@@ -526,6 +532,226 @@ try {
     `${firstVisibleId} -> ${restoredFirstId}`);
   await page.setViewportSize({ width: 1440, height: 960 });
 
+  /* ---------- Reusable skeleton on real async first load ---------- */
+  const syncsListPattern = /\/api\/v1\/syncs\?limit=200/;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  await page.addInitScript(() => {
+    window.__skeletonSeen = false;
+    const watch = () => {
+      if (window.__skeletonSeen) return;
+      if (document.querySelector('[data-testid="syncs-skeleton"]')) window.__skeletonSeen = true;
+    };
+    const start = () => {
+      new MutationObserver(watch).observe(document.documentElement, { childList: true, subtree: true });
+      watch();
+    };
+    if (document.documentElement) start();
+    else document.addEventListener("DOMContentLoaded", start, { once: true });
+  });
+  await page.route(syncsListPattern, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await sleep(25);
+    await route.continue();
+  });
+  await page.goto(`${base}/?case=fast-syncs#/syncs`);
+  await page.getByTestId("sync-list").waitFor({ state: "visible" });
+  await page.locator(".sync-card").first().waitFor();
+  await page.unroute(syncsListPattern);
+  const fastSyncLoad = await page.evaluate(() => ({
+    skeletonSeen: window.__skeletonSeen,
+    skeletonExists: Boolean(document.querySelector('[data-testid="syncs-skeleton"]')),
+    ariaBusy: document.querySelector('[data-testid="syncs-region"]')?.getAttribute("aria-busy"),
+    rows: document.querySelectorAll(".sync-card:not([hidden])").length,
+    loadedRows: document.querySelectorAll(".sync-card").length,
+  }));
+  ok("skeleton.fast-request-no-flash", fastSyncLoad.skeletonSeen === false && !fastSyncLoad.skeletonExists
+    && fastSyncLoad.ariaBusy === "false" && fastSyncLoad.rows === 20 && fastSyncLoad.loadedRows === 25, JSON.stringify(fastSyncLoad));
+
+  let releaseSlowSyncs;
+  const slowSyncsGate = new Promise((resolve) => { releaseSlowSyncs = resolve; });
+  await page.route(syncsListPattern, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await slowSyncsGate;
+    await route.continue();
+  });
+  await page.goto(`${base}/?case=slow-syncs#/syncs`);
+  await page.getByTestId("syncs-skeleton").waitFor({ state: "visible", timeout: 10000 });
+  const skeletonState = await page.evaluate(() => {
+    const region = document.querySelector('[data-testid="syncs-region"]');
+    const skeleton = document.querySelector('[data-testid="syncs-skeleton"]');
+    const row = skeleton?.querySelector(".skeleton-row");
+    const cols = skeleton?.querySelector(".sync-columns");
+    const blocks = [...(skeleton?.querySelectorAll(".skeleton-block") || [])];
+    const firstBlock = blocks[0];
+    return {
+      skeletonSeen: Boolean(window.__skeletonSeen),
+      ariaBusy: region?.getAttribute("aria-busy"),
+      rows: skeleton?.querySelectorAll(".skeleton-row").length || 0,
+      decorative: blocks.length > 0 && blocks.every((el) => el.getAttribute("aria-hidden") === "true"),
+      rowHeight: Math.round(row?.getBoundingClientRect().height || 0),
+      colHeight: Math.round(cols?.getBoundingClientRect().height || 0),
+      regionTop: Math.round(region?.getBoundingClientRect().top || 0),
+      regionMinHeight: Math.round(region?.getBoundingClientRect().height || 0),
+      animationName: firstBlock ? getComputedStyle(firstBlock).animationName : null,
+      transitionDuration: firstBlock ? getComputedStyle(firstBlock).transitionDuration : null,
+      scrollWidth: document.documentElement.scrollWidth, innerWidth,
+    };
+  });
+  ok("skeleton.slow-initial-load-shows", skeletonState.skeletonSeen && skeletonState.ariaBusy === "true"
+    && skeletonState.rows >= 3 && skeletonState.decorative && skeletonState.regionMinHeight >= 300
+    && skeletonState.scrollWidth <= skeletonState.innerWidth + 1, JSON.stringify(skeletonState));
+  ok("skeleton.reduced-motion-static", skeletonState.animationName === "none"
+    && skeletonState.transitionDuration === "0s", JSON.stringify(skeletonState));
+  const reducedMotionStyles = await page.evaluate(() => ({
+    sidebar: getComputedStyle(document.querySelector(".sidebar")).transitionDuration,
+    button: getComputedStyle(document.querySelector(".btn")).transitionDuration,
+    viewChild: getComputedStyle(document.querySelector("#view > *") || document.querySelector("#view")).animationName,
+  }));
+  ok("motion.reduced-motion-styles", reducedMotionStyles.sidebar === "0s"
+    && reducedMotionStyles.button === "0s" && reducedMotionStyles.viewChild === "none",
+    JSON.stringify(reducedMotionStyles));
+  await shot("19-skeleton-syncs.png");
+  releaseSlowSyncs();
+  await page.getByTestId("sync-list").waitFor({ state: "visible" });
+  await page.locator(".sync-card").first().waitFor();
+  await page.unroute(syncsListPattern);
+  const loadedSyncState = await page.evaluate(() => {
+    const card = document.querySelector(".sync-card");
+    const cols = document.querySelector(".sync-list .sync-columns");
+    const region = document.querySelector('[data-testid="syncs-region"]');
+    return {
+      skeletonGone: !document.querySelector('[data-testid="syncs-skeleton"]'),
+      ariaBusy: region?.getAttribute("aria-busy"),
+      rows: document.querySelectorAll(".sync-card:not([hidden])").length,
+      loadedRows: document.querySelectorAll(".sync-card").length,
+      rowHeight: Math.round(card?.getBoundingClientRect().height || 0),
+      colHeight: Math.round(cols?.getBoundingClientRect().height || 0),
+      regionTop: Math.round(region?.getBoundingClientRect().top || 0),
+      scrollWidth: document.documentElement.scrollWidth, innerWidth,
+    };
+  });
+  ok("skeleton.exit-and-geometry-match", loadedSyncState.skeletonGone && loadedSyncState.ariaBusy === "false"
+    && loadedSyncState.rows === 20 && loadedSyncState.loadedRows === 25
+    && Math.abs(loadedSyncState.rowHeight - skeletonState.rowHeight) <= 4
+    && Math.abs(loadedSyncState.colHeight - skeletonState.colHeight) <= 4
+    && Math.abs(loadedSyncState.regionTop - skeletonState.regionTop) <= 2,
+    JSON.stringify({ skeletonState, loadedSyncState }));
+  ok("skeleton.desktop-no-overflow", loadedSyncState.scrollWidth <= loadedSyncState.innerWidth + 1,
+    JSON.stringify(loadedSyncState));
+  await shot("20-syncs-loaded.png");
+
+  await page.route(syncsListPattern, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await sleep(450);
+    await route.fulfill({ status: 200, contentType: "application/json",
+      body: JSON.stringify({ ok: true, result: { items: [], hasMore: false, nextCursor: null } }) });
+  });
+  await page.goto(`${base}/?case=empty-syncs#/syncs`);
+  await page.getByTestId("syncs-skeleton").waitFor({ state: "visible", timeout: 10000 });
+  await page.getByTestId("syncs-empty").waitFor({ state: "visible" });
+  await page.unroute(syncsListPattern);
+  const emptySyncState = await page.evaluate(() => ({
+    skeletonGone: !document.querySelector('[data-testid="syncs-skeleton"]'),
+    ariaBusy: document.querySelector('[data-testid="syncs-region"]')?.getAttribute("aria-busy"),
+    cards: document.querySelectorAll(".sync-card").length,
+    emptyText: document.querySelector('[data-testid="syncs-empty"]')?.innerText || "",
+  }));
+  ok("skeleton.empty-exits", emptySyncState.skeletonGone && emptySyncState.ariaBusy === "false"
+    && emptySyncState.cards === 0 && emptySyncState.emptyText.includes("还没有同步任务"), JSON.stringify(emptySyncState));
+
+  await page.route(syncsListPattern, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await sleep(450);
+    await route.fulfill({ status: 500, contentType: "application/json",
+      body: JSON.stringify({ ok: false, error: { code: "injected_failure", kind: "failed", message: "隔离测试故障", retryable: true } }) });
+  });
+  await page.goto(`${base}/?case=fail-syncs#/syncs`);
+  await page.getByTestId("syncs-skeleton").waitFor({ state: "visible", timeout: 10000 });
+  await page.getByTestId("syncs-error").waitFor({ state: "visible" });
+  const failedSyncState = await page.evaluate(() => ({
+    skeletonGone: !document.querySelector('[data-testid="syncs-skeleton"]'),
+    ariaBusy: document.querySelector('[data-testid="syncs-region"]')?.getAttribute("aria-busy"),
+    cards: document.querySelectorAll(".sync-card").length,
+    errorText: document.querySelector('[data-testid="syncs-error"]')?.innerText || "",
+  }));
+  ok("skeleton.failure-exits", failedSyncState.skeletonGone && failedSyncState.ariaBusy === "false"
+    && failedSyncState.cards === 0 && failedSyncState.errorText.includes("injected_failure")
+    && failedSyncState.errorText.includes("隔离测试故障"), JSON.stringify(failedSyncState));
+  await page.unroute(syncsListPattern);
+  await page.getByTestId("syncs-error").getByRole("button", { name: "重试" }).click();
+  await page.getByTestId("sync-list").waitFor({ state: "visible" });
+  await page.locator(".sync-card").first().waitFor();
+  const retrySyncState = await page.evaluate(() => ({
+    errorGone: !document.querySelector('[data-testid="syncs-error"]'),
+    skeletonGone: !document.querySelector('[data-testid="syncs-skeleton"]'),
+    ariaBusy: document.querySelector('[data-testid="syncs-region"]')?.getAttribute("aria-busy"),
+    rows: document.querySelectorAll(".sync-card:not([hidden])").length,
+  }));
+  ok("skeleton.failure-retry-recovers", retrySyncState.errorGone && retrySyncState.skeletonGone
+    && retrySyncState.ariaBusy === "false" && retrySyncState.rows === 20, JSON.stringify(retrySyncState));
+
+  /* Background poll must keep current rows, filter, focus and scroll. */
+  await page.setViewportSize({ width: 1440, height: 520 });
+  await page.locator("#filter-draft").click();
+  await page.waitForFunction(() => location.hash.includes("status=draft"));
+  await page.getByTestId("sync-search").focus();
+  await page.evaluate(() => window.scrollTo(0, 250));
+  await page.waitForTimeout(120);
+  const backgroundBefore = await page.evaluate(() => {
+    window.__skeletonSeen = false;
+    window.__refreshMarker = document.querySelector(".sync-card:not([hidden])");
+    return { scrollY: Math.round(window.scrollY), active: document.activeElement?.dataset?.testid || null,
+      filterPressed: document.querySelector("#filter-draft")?.getAttribute("aria-pressed"),
+      rows: document.querySelectorAll(".sync-card:not([hidden])").length };
+  });
+  let pollReached;
+  const pollArrived = new Promise((resolve) => { pollReached = resolve; });
+  let releasePoll;
+  const pollGate = new Promise((resolve) => { releasePoll = resolve; });
+  await page.route(syncsListPattern, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    pollReached();
+    await pollGate;
+    await route.continue();
+  });
+  await Promise.race([pollArrived, sleep(6000).then(() => { throw new Error("background poll did not arrive"); })]);
+  await sleep(100);
+  const backgroundDuring = await page.evaluate(() => ({
+    skeletonExists: Boolean(document.querySelector('[data-testid="syncs-skeleton"]')),
+    skeletonSeen: window.__skeletonSeen,
+    ariaBusy: document.querySelector('[data-testid="syncs-region"]')?.getAttribute("aria-busy"),
+    markerConnected: Boolean(window.__refreshMarker?.isConnected),
+    active: document.activeElement?.dataset?.testid || null,
+    scrollY: Math.round(window.scrollY),
+    filterPressed: document.querySelector("#filter-draft")?.getAttribute("aria-pressed"),
+    rows: document.querySelectorAll(".sync-card:not([hidden])").length,
+  }));
+  ok("skeleton.background-refresh-preserves-ui", !backgroundDuring.skeletonExists && !backgroundDuring.skeletonSeen
+    && backgroundDuring.ariaBusy === "false" && backgroundDuring.markerConnected
+    && backgroundDuring.active === "sync-search" && backgroundDuring.filterPressed === "true"
+    && backgroundDuring.scrollY === backgroundBefore.scrollY && backgroundDuring.rows === backgroundBefore.rows,
+    JSON.stringify({ backgroundBefore, backgroundDuring }));
+  releasePoll();
+  await sleep(220);
+  await page.unroute(syncsListPattern);
+  const backgroundAfter = await page.evaluate(() => ({
+    skeletonExists: Boolean(document.querySelector('[data-testid="syncs-skeleton"]')),
+    skeletonSeen: window.__skeletonSeen,
+    markerConnected: Boolean(window.__refreshMarker?.isConnected),
+    active: document.activeElement?.dataset?.testid || null,
+    scrollY: Math.round(window.scrollY),
+    filterPressed: document.querySelector("#filter-draft")?.getAttribute("aria-pressed"),
+    rows: document.querySelectorAll(".sync-card:not([hidden])").length,
+  }));
+  ok("skeleton.background-refresh-no-flicker", !backgroundAfter.skeletonExists && !backgroundAfter.skeletonSeen
+    && backgroundAfter.markerConnected && backgroundAfter.active === "sync-search"
+    && backgroundAfter.filterPressed === "true" && backgroundAfter.scrollY === backgroundBefore.scrollY
+    && backgroundAfter.rows === backgroundBefore.rows, JSON.stringify({ backgroundBefore, backgroundAfter }));
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.goto(`${base}/#/syncs`);
+  await page.getByTestId("sync-list").waitFor({ state: "visible" });
+  await page.locator(".sync-card").first().waitFor();
+
   /* ---------- Queue and nodes ---------- */
   await page.locator('[data-nav="queue"]').click();
   await page.locator("#view h1").getByText("调度队列").waitFor();
@@ -536,6 +762,7 @@ try {
   await page.waitForFunction(() => !document.querySelector("#view").innerText.includes("正在读取队列"));
   await page.reload();
   await page.locator("#view h1").getByText("调度队列").waitFor();
+  await page.waitForFunction(() => !document.querySelector("#view").innerText.includes("正在读取队列"));
   const queueState = await page.evaluate(() => ({
     hash: location.hash,
     heading: document.querySelector("#view h1")?.textContent,
@@ -595,6 +822,8 @@ try {
   const accessDialog = page.getByTestId("access-dialog");
   await accessDialog.waitFor({ state: "visible" });
   ok("dialog.access-label", (await accessDialog.getAttribute("aria-label")) === "我的权限");
+  const accessMeta = await page.getByTestId("access-meta").innerText();
+  ok("dialog.access-meta-details", /coordinator/i.test(accessMeta) && accessMeta.includes("目录修订 1"), accessMeta);
   ok("dialog.access-opened-from-menu-closes-menu", !(await accountMenuState()).menuVisible
     && await page.getByTestId("session-menu").evaluate((el) => el.hidden));
   ok("dialog.access-initial-focus", await page.evaluate(() => Boolean(document.querySelector("dialog[open]")?.contains(document.activeElement))));
@@ -744,6 +973,9 @@ try {
   await shotViewport("09-mobile-dark-syncs-end.png");
   await page.locator('[data-nav="drafts"]').click();
   await page.getByTestId("drafts-body").waitFor({ state: "visible" });
+  await page.locator('[data-testid^="draft-card-"]').first().waitFor();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForTimeout(120);
   await assertNoOverflow("390-drafts-dark");
   const draftsSpacing = await page.evaluate(() => {
     const search = document.querySelector(".drafts-toolbar .filter-search")?.getBoundingClientRect();
@@ -758,6 +990,8 @@ try {
   ok("drafts.mobile-search-count-spacing", Boolean(draftsSpacing)
     && draftsSpacing.gap >= 8 && draftsSpacing.countToCard >= 8
     && draftsSpacing.countRight <= draftsSpacing.viewport - 12, JSON.stringify(draftsSpacing));
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForTimeout(80);
   await shot("09-mobile-dark-drafts.png");
   await page.goto("/#/builder?draft=t02-legacy&node=legacy-n1");
   await page.getByTestId("node-panel").waitFor({ state: "visible" });
@@ -788,11 +1022,14 @@ try {
   await openAccountMenu();
   const collapsedMenu = await accountMenuState();
   ok("menu.collapsed-sidebar-in-viewport", collapsedMenu.menuVisible && collapsedMenu.inViewport
-    && collapsedMenu.placement === "top" && collapsedMenu.menuRect.left >= 64 - 1
+    && collapsedMenu.placement === "top" && collapsedMenu.menuWithinSidebar && !collapsedMenu.menuOverlapsContent
+    && collapsedMenu.menuRect.left >= 8 - 1
     && collapsedMenu.menuRect.bottom <= collapsedMenu.triggerRect.top, JSON.stringify(collapsedMenu));
   await shotViewport("16-collapsed-sidebar-menu.png");
   await page.keyboard.press("Escape");
   await page.getByTestId("session-menu").waitFor({ state: "hidden" });
+  const collapsedRestored = await page.evaluate(() => Math.round(document.querySelector(".sidebar")?.getBoundingClientRect().width || 0));
+  ok("menu.collapsed-sidebar-restores", collapsedRestored <= 65, String(collapsedRestored));
   await page.locator("#panel-toggle").click();
   await page.waitForFunction(() => !document.documentElement.classList.contains("collapsed"));
   await page.locator("#mode-toggle").click();
@@ -864,8 +1101,24 @@ try {
     && longDesktop.accessible && longDesktop.triggerRight <= longDesktop.viewport, JSON.stringify(longDesktop));
   await openAccountMenu();
   const longMenuDesktop = await accountMenuState();
-  ok("menu.long-username-desktop-menu-wraps", longMenuDesktop.inViewport && longMenuDesktop.menuText.includes(longUser)
-    && longMenuDesktop.menuText.includes("管理员"), JSON.stringify(longMenuDesktop));
+  const longMenuSummary = await page.evaluate(() => {
+    const name = document.querySelector(".account-summary-name");
+    const menu = document.querySelector('[data-testid="session-menu"]');
+    const rect = name?.getBoundingClientRect();
+    return {
+      nameHeight: Math.round(rect?.height || 0),
+      nameTruncated: Boolean(name && name.scrollWidth > name.clientWidth + 1),
+      nameTitle: name?.getAttribute("title") || "",
+      menuHeight: Math.round(menu?.getBoundingClientRect().height || 0),
+      menuHasMeta: /coordinator|目录修订/i.test(menu?.innerText || ""),
+    };
+  });
+  ok("menu.long-username-desktop-menu-compact", longMenuDesktop.inViewport && longMenuDesktop.menuWithinSidebar
+    && longMenuDesktop.menuText.includes(longUser) && longMenuDesktop.menuText.includes("管理员")
+    && !longMenuDesktop.menuText.includes("目录修订")
+    && longMenuSummary.nameHeight <= 24 && longMenuSummary.nameTruncated
+    && longMenuSummary.menuHeight <= 200 && longMenuSummary.nameTitle === longUser
+    && !longMenuSummary.menuHasMeta, JSON.stringify({ longMenuDesktop, longMenuSummary }));
   await shotViewport("17-long-username-menu-desktop.png");
   await page.keyboard.press("Escape");
   await page.getByTestId("session-menu").waitFor({ state: "hidden" });
@@ -883,6 +1136,276 @@ try {
   await page.getByTestId("session-logout").click();
   await page.getByLabel("账号", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
   await api("GET", "studio", undefined, 401);
+
+  /* ---------- Desktop motion timing, interruptibility and collapsed avoidance ---------- */
+  const motionContext = await browser.newContext({
+    baseURL: base, viewport: { width: 1440, height: 960 }, locale: "zh-CN", reducedMotion: "no-preference",
+  });
+  const motionPage = await motionContext.newPage();
+  motionPage.setDefaultTimeout(15000);
+  const motionErrors = [];
+  motionPage.on("pageerror", (error) => motionErrors.push(`pageerror:${error.message}`));
+  motionPage.on("console", (message) => {
+    if (message.type() === "error" && !/Failed to load resource/.test(message.text())) motionErrors.push(`console:${message.text()}`);
+  });
+  const motionReport = { ok: false, environment: { browser: browser.version(), reducedMotion: "no-preference" }, computed: {}, sidebar: {}, menu: {}, dialog: {}, collapsedMenu: null };
+  const sampleAnimation = (target, selector, ms) => target.evaluate(({ selector, ms }) => new Promise((resolve) => {
+    const start = performance.now();
+    const samples = [];
+    const tick = () => {
+      const el = document.querySelector(selector);
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        samples.push({
+          t: Math.round(performance.now() - start),
+          width: Number(rect.width.toFixed(1)),
+          left: Number(rect.left.toFixed(1)),
+          right: Number(rect.right.toFixed(1)),
+          opacity: Number(Number(style.opacity).toFixed(3)),
+          hidden: el.hidden,
+        });
+      }
+      if (performance.now() - start < ms) requestAnimationFrame(tick);
+      else resolve(samples);
+    };
+    requestAnimationFrame(tick);
+  }), { selector, ms });
+  const firstDuration = (value) => parseFloat(String(value).split(",")[0]);
+  await motionPage.goto("/");
+  await motionPage.getByLabel("账号", { exact: true }).fill("admin");
+  await motionPage.getByLabel("密码", { exact: true }).fill(passwords.admin);
+  await motionPage.getByRole("button", { name: "登录", exact: true }).click();
+  await motionPage.getByTestId("plugin-card-org.flowra.example.normalize@0.1.0").waitFor({ state: "visible", timeout: 20000 });
+  const computedMotion = await motionPage.evaluate(() => {
+    const style = (selector) => getComputedStyle(document.querySelector(selector));
+    const root = getComputedStyle(document.documentElement);
+    const viewChild = document.querySelector("#view > *") || document.querySelector("#view");
+    return {
+      tokens: {
+        fast: root.getPropertyValue("--motion-fast").trim(),
+        base: root.getPropertyValue("--motion-base").trim(),
+        slow: root.getPropertyValue("--motion-slow").trim(),
+        ease: root.getPropertyValue("--ease").trim(),
+      },
+      sidebarTransition: style(".sidebar").transitionDuration,
+      appTransition: style("#app").transitionDuration,
+      menuTransition: style(".account-menu").transitionDuration,
+      buttonTransition: style(".btn").transitionDuration,
+      viewChildAnimation: getComputedStyle(viewChild).animationName,
+    };
+  });
+  motionReport.computed = computedMotion;
+  ok("motion.tokens-and-durations", computedMotion.tokens.fast === "120ms"
+    && computedMotion.tokens.base === "160ms" && computedMotion.tokens.slow === "200ms"
+    && firstDuration(computedMotion.sidebarTransition) >= 0.18 && firstDuration(computedMotion.sidebarTransition) <= 0.22
+    && firstDuration(computedMotion.menuTransition) >= 0.12 && firstDuration(computedMotion.menuTransition) <= 0.22
+    && firstDuration(computedMotion.buttonTransition) >= 0.12 && firstDuration(computedMotion.buttonTransition) <= 0.22
+    && computedMotion.viewChildAnimation === "none", JSON.stringify(computedMotion));
+
+  if (await motionPage.evaluate(() => document.documentElement.classList.contains("collapsed"))) {
+    await motionPage.locator("#panel-toggle").click();
+    await motionPage.waitForTimeout(280);
+  }
+  const collapsePromise = sampleAnimation(motionPage, ".sidebar", 340);
+  await motionPage.waitForTimeout(30);
+  await motionPage.locator("#panel-toggle").click();
+  const collapseSamples = await collapsePromise;
+  const collapseWidths = collapseSamples.map((sample) => sample.width);
+  const collapseStart = collapseSamples.findIndex((sample) => sample.width < 207.5);
+  const collapseEnd = collapseSamples.findIndex((sample) => sample.width <= 65.5);
+  const collapseDurationMs = collapseStart >= 0 && collapseEnd >= collapseStart
+    ? collapseSamples[collapseEnd].t - collapseSamples[collapseStart].t : null;
+  const collapseIntermediate = collapseWidths.filter((width) => width > 66 && width < 206).length;
+  motionReport.sidebar.collapse = { durationMs: collapseDurationMs, samples: collapseSamples };
+  ok("motion.sidebar-collapse-timing", collapseWidths[0] >= 207 && collapseWidths[collapseWidths.length - 1] <= 65
+    && collapseIntermediate >= 2 && collapseDurationMs !== null && collapseDurationMs >= 140 && collapseDurationMs <= 300,
+    JSON.stringify(motionReport.sidebar.collapse));
+
+  await motionPage.waitForTimeout(80);
+  const interruptPromise = sampleAnimation(motionPage, ".sidebar", 500);
+  await motionPage.waitForTimeout(20);
+  await motionPage.evaluate(() => document.getElementById("panel-toggle").click());
+  await motionPage.waitForTimeout(70);
+  await motionPage.evaluate(() => document.getElementById("panel-toggle").click());
+  await motionPage.waitForTimeout(50);
+  await motionPage.evaluate(() => document.getElementById("panel-toggle").click());
+  const interruptSamples = await interruptPromise;
+  const interruptWidths = interruptSamples.map((sample) => sample.width);
+  const interruptIntermediate = interruptWidths.filter((width) => width > 66 && width < 206).length;
+  let directionChanges = 0;
+  let lastDirection = 0;
+  for (let i = 1; i < interruptSamples.length; i += 1) {
+    const delta = interruptSamples[i].width - interruptSamples[i - 1].width;
+    if (Math.abs(delta) < 0.2) continue;
+    const direction = Math.sign(delta);
+    if (lastDirection && direction !== lastDirection) directionChanges += 1;
+    lastDirection = direction;
+  }
+  const interruptFinal = await motionPage.evaluate(() => ({
+    width: Math.round(document.querySelector(".sidebar").getBoundingClientRect().width),
+    collapsed: document.documentElement.classList.contains("collapsed"),
+  }));
+  motionReport.sidebar.interrupt = { intermediate: interruptIntermediate, directionChanges, final: interruptFinal, samples: interruptSamples };
+  ok("motion.sidebar-interruptible", interruptIntermediate >= 3 && directionChanges >= 2
+    && interruptFinal.width >= 207 && !interruptFinal.collapsed, JSON.stringify(motionReport.sidebar.interrupt));
+
+  const menuOpenPromise = sampleAnimation(motionPage, '[data-testid="session-menu"]', 240);
+  await motionPage.waitForTimeout(20);
+  await motionPage.getByTestId("session-account").click();
+  const menuOpenSamples = await menuOpenPromise;
+  const menuOpenIntermediate = menuOpenSamples.filter((sample) => !sample.hidden && sample.opacity > 0 && sample.opacity < 1).length;
+  const menuOpenFinal = await motionPage.evaluate(() => {
+    const menu = document.querySelector('[data-testid="session-menu"]');
+    const view = document.querySelector("#view")?.getBoundingClientRect();
+    const sidebar = document.querySelector(".sidebar")?.getBoundingClientRect();
+    const rect = menu?.getBoundingClientRect();
+    return {
+      visible: Boolean(menu && !menu.hidden), opacity: Number(getComputedStyle(menu).opacity),
+      withinSidebar: Boolean(menu && sidebar && rect.left >= sidebar.left - 1 && rect.right <= sidebar.right + 1),
+      overlapsContent: Boolean(menu && view && rect.right > view.left + 1),
+      textHasTech: /coordinator|目录修订/i.test(menu?.innerText || ""),
+      menuHeight: Math.round(rect?.height || 0),
+    };
+  });
+  motionReport.menu.open = { intermediateOpacity: menuOpenIntermediate, final: menuOpenFinal, samples: menuOpenSamples };
+  ok("motion.menu-open-animation", menuOpenIntermediate >= 1 && menuOpenFinal.visible
+    && menuOpenFinal.opacity === 1 && menuOpenFinal.withinSidebar && !menuOpenFinal.overlapsContent
+    && !menuOpenFinal.textHasTech, JSON.stringify(motionReport.menu.open));
+  const closeStarted = Date.now();
+  await motionPage.keyboard.press("Escape");
+  const closingState = await motionPage.evaluate(() => {
+    const menu = document.querySelector('[data-testid="session-menu"]');
+    return { hidden: menu?.hidden, closing: menu?.dataset.closing || null, expanded: document.querySelector('[data-testid="session-account"]')?.getAttribute("aria-expanded") };
+  });
+  await motionPage.getByTestId("session-menu").waitFor({ state: "hidden" });
+  const closeElapsedMs = Date.now() - closeStarted;
+  motionReport.menu.close = { elapsedMs: closeElapsedMs, closingState };
+  ok("motion.menu-close-animation", closingState.hidden === false && closingState.closing === "true"
+    && closingState.expanded === "false" && closeElapsedMs >= 80 && closeElapsedMs <= 600,
+    JSON.stringify(motionReport.menu.close));
+
+  await motionPage.getByTestId("session-account").click();
+  await motionPage.waitForTimeout(40);
+  await motionPage.keyboard.press("Escape");
+  await motionPage.waitForTimeout(30);
+  await motionPage.getByTestId("session-account").click();
+  await motionPage.waitForTimeout(220);
+  const menuReopened = await motionPage.evaluate(() => {
+    const menu = document.querySelector('[data-testid="session-menu"]');
+    return { visible: Boolean(menu && !menu.hidden), open: menu?.classList.contains("open"),
+      closing: menu?.dataset.closing || null, opacity: Number(getComputedStyle(menu).opacity),
+      expanded: document.querySelector('[data-testid="session-account"]')?.getAttribute("aria-expanded") };
+  });
+  motionReport.menu.reopen = menuReopened;
+  ok("motion.menu-interruptible", menuReopened.visible && menuReopened.open && !menuReopened.closing
+    && menuReopened.opacity === 1 && menuReopened.expanded === "true", JSON.stringify(menuReopened));
+  await motionPage.keyboard.press("Escape");
+  await motionPage.getByTestId("session-menu").waitFor({ state: "hidden" });
+
+  const dialogOpenStart = Date.now();
+  await motionPage.getByTestId("session-account").click();
+  await motionPage.getByTestId("session-access").click();
+  const dialogOpenMotion = await motionPage.evaluate(() => {
+    const dialog = document.querySelector("dialog[open]");
+    if (!dialog) return { exists: false };
+    const style = getComputedStyle(dialog);
+    return {
+      exists: true,
+      animationName: style.animationName,
+      animationDuration: style.animationDuration,
+      running: dialog.getAnimations().map((animation) => ({
+        duration: animation.effect?.getTiming?.().duration ?? null,
+        playState: animation.playState,
+      })),
+      menuHidden: Boolean(document.querySelector('[data-testid="session-menu"]')?.hidden),
+    };
+  });
+  await motionPage.waitForTimeout(230);
+  const dialogMeta = await motionPage.getByTestId("access-meta").innerText();
+  motionReport.dialog.open = { ...dialogOpenMotion, elapsedToMeasuredMs: Date.now() - dialogOpenStart, meta: dialogMeta };
+  ok("motion.dialog-open-animation", dialogOpenMotion.exists && dialogOpenMotion.animationName === "dialog-in"
+    && firstDuration(dialogOpenMotion.animationDuration) >= 0.14 && firstDuration(dialogOpenMotion.animationDuration) <= 0.22
+    && dialogOpenMotion.menuHidden && /coordinator/i.test(dialogMeta) && dialogMeta.includes("目录修订 1"),
+    JSON.stringify(motionReport.dialog.open));
+  const dialogCloseStart = Date.now();
+  await motionPage.keyboard.press("Escape");
+  const dialogClosingState = await motionPage.evaluate(() => {
+    const dialog = document.querySelector("dialog[open]");
+    return { connected: Boolean(dialog), closing: Boolean(dialog?.classList.contains("closing")) };
+  });
+  await motionPage.getByTestId("access-dialog").waitFor({ state: "detached" });
+  const dialogCloseElapsedMs = Date.now() - dialogCloseStart;
+  const dialogFocusReturn = await motionPage.evaluate(() => document.activeElement?.dataset?.testid === "session-account");
+  motionReport.dialog.close = { elapsedMs: dialogCloseElapsedMs, state: dialogClosingState, focusReturn: dialogFocusReturn };
+  ok("motion.dialog-close-animation", dialogClosingState.connected && dialogClosingState.closing
+    && dialogCloseElapsedMs >= 70 && dialogCloseElapsedMs <= 600 && dialogFocusReturn,
+    JSON.stringify(motionReport.dialog.close));
+
+  await motionPage.locator("#panel-toggle").click();
+  await motionPage.waitForTimeout(300);
+  const collapsedBeforeMenu = await motionPage.evaluate(() => Math.round(document.querySelector(".sidebar").getBoundingClientRect().width));
+  await motionPage.getByTestId("session-account").click();
+  await motionPage.waitForTimeout(280);
+  const collapsedMenuState = await motionPage.evaluate(() => {
+    const menu = document.querySelector('[data-testid="session-menu"]');
+    const sidebar = document.querySelector(".sidebar")?.getBoundingClientRect();
+    const view = document.querySelector("#view")?.getBoundingClientRect();
+    const rect = menu?.getBoundingClientRect();
+    return {
+      sidebarWidth: Math.round(sidebar?.width || 0),
+      menuRect: rect ? { left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) } : null,
+      viewLeft: Math.round(view?.left || 0),
+      withinSidebar: Boolean(menu && sidebar && rect.left >= sidebar.left - 1 && rect.right <= sidebar.right + 1),
+      overlapsContent: Boolean(menu && view && rect.right > view.left + 1),
+      visible: Boolean(menu && !menu.hidden && Number(getComputedStyle(menu).opacity) === 1),
+      textHasTech: /coordinator|目录修订/i.test(menu?.innerText || ""),
+    };
+  });
+  motionReport.collapsedMenu = { beforeWidth: collapsedBeforeMenu, ...collapsedMenuState };
+  ok("motion.collapsed-menu-avoids-content", collapsedBeforeMenu <= 65 && collapsedMenuState.visible
+    && collapsedMenuState.sidebarWidth >= 205 && collapsedMenuState.withinSidebar
+    && !collapsedMenuState.overlapsContent && !collapsedMenuState.textHasTech,
+    JSON.stringify(motionReport.collapsedMenu));
+  await motionPage.keyboard.press("Escape");
+  await motionPage.getByTestId("session-menu").waitFor({ state: "hidden" });
+  await motionPage.waitForTimeout(320);
+  const collapsedAfterMenu = await motionPage.evaluate(() => Math.round(document.querySelector(".sidebar").getBoundingClientRect().width));
+  motionReport.collapsedMenu.restoredWidth = collapsedAfterMenu;
+  ok("motion.collapsed-menu-restores", collapsedAfterMenu <= 65, JSON.stringify(motionReport.collapsedMenu));
+
+  let releaseExpireGate;
+  const expireGate = new Promise((resolve) => { releaseExpireGate = resolve; });
+  await motionPage.route(syncsListPattern, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await expireGate;
+    await route.continue();
+  });
+  await motionPage.goto(`${base}/?case=expire-skeleton#/syncs`);
+  await motionPage.getByTestId("syncs-skeleton").waitFor({ state: "visible", timeout: 10000 });
+  await motionPage.request.post("/api/v1/auth/logout", { data: {} });
+  releaseExpireGate();
+  await motionPage.getByTestId("login-notice").waitFor({ state: "visible", timeout: 12000 });
+  const expiredSkeleton = await motionPage.evaluate(() => ({
+    skeleton: Boolean(document.querySelector('[data-testid="syncs-skeleton"]')),
+    region: Boolean(document.querySelector('[data-testid="syncs-region"]')),
+    rows: Boolean(document.querySelector(".sync-card")),
+    oldData: document.body.innerText.includes("T02 批量任务"),
+    notice: document.querySelector('[data-testid="login-notice"]')?.textContent || "",
+    loginForm: Boolean(document.querySelector('input[name="username"]')),
+  }));
+  await motionPage.unroute(syncsListPattern);
+  ok("skeleton.session-expiry-exits", !expiredSkeleton.skeleton && !expiredSkeleton.region
+    && !expiredSkeleton.rows && !expiredSkeleton.oldData
+    && expiredSkeleton.notice.includes("登录已失效") && expiredSkeleton.loginForm, JSON.stringify(expiredSkeleton));
+  for (const error of motionErrors) {
+    if (error.startsWith("pageerror:")) report.pageErrors.push(error.slice("pageerror:".length));
+    else report.consoleErrors.push(error);
+  }
+  motionReport.checks = Object.fromEntries(Object.entries(report.assertions).filter(([key]) => key.startsWith("motion.")));
+  motionReport.ok = !motionErrors.length;
+  fs.writeFileSync(path.join(evidenceDir, "motion-report.json"), JSON.stringify(motionReport, null, 2) + "\n");
+  await motionContext.close();
 
   await page.waitForTimeout(200);
   const seriousConsole = report.consoleErrors.filter((text) => !/Failed to load resource/.test(text));

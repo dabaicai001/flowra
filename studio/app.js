@@ -37,6 +37,10 @@ const state = {
   syncFilter: "all",
   syncsError: null,
   syncsLoading: false,
+  syncsLoaded: false,
+  syncsSkeletonVisible: false,
+  syncsLoadToken: 0,
+  syncsSkeletonTimer: null,
   sync: null,
   syncError: null,
   syncLoading: false,
@@ -117,6 +121,9 @@ function icon(name, size = 16) {
 }
 
 const themes = { indigo: "靛蓝", iris: "鸢尾", amber: "琥珀", teal: "青瓷" };
+const reducedMotionQuery = matchMedia("(prefers-reduced-motion: reduce)");
+const SKELETON_DELAY_MS = 140;
+function prefersReducedMotion() { return reducedMotionQuery.matches; }
 
 function preference(key) {
   try { return localStorage.getItem("flowra-studio-" + key); } catch { return null; }
@@ -307,11 +314,29 @@ function openModal({ title, description = null, body = null, actions = [], testI
     const finish = (value) => {
       if (settled) return;
       settled = true;
-      if (dialog.open) dialog.close();
-      dialog.remove();
-      if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
-      else if (viewEl?.isConnected) viewEl.focus({ preventScroll: true });
-      resolve(value);
+      const complete = () => {
+        if (dialog.open) dialog.close();
+        dialog.remove();
+        if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
+        else if (viewEl?.isConnected) viewEl.focus({ preventScroll: true });
+        resolve(value);
+      };
+      if (prefersReducedMotion() || typeof dialog.animate !== "function" || !dialog.open) {
+        complete();
+        return;
+      }
+      dialog.classList.add("closing");
+      let ended = false;
+      const end = () => { if (ended) return; ended = true; complete(); };
+      try {
+        const animation = dialog.animate(
+          [{ opacity: 1, transform: "translateY(0) scale(1)" }, { opacity: 0, transform: "translateY(4px) scale(.98)" }],
+          { duration: 120, easing: "cubic-bezier(.2, 0, .2, 1)", fill: "forwards" },
+        );
+        animation.addEventListener("finish", end);
+        animation.addEventListener("cancel", end);
+      } catch { end(); return; }
+      setTimeout(end, 220);
     };
     const head = h("div", { class: "modal-close-row" }, h("h2", { id: titleId, text: title }));
     if (dismissible) {
@@ -477,6 +502,11 @@ function resetUserState() {
   state.previews = new Map();
   state.syncs = [];
   state.syncsError = null;
+  state.syncsLoading = false;
+  state.syncsLoaded = false;
+  state.syncsSkeletonVisible = false;
+  state.syncsLoadToken++;
+  if (state.syncsSkeletonTimer) { clearTimeout(state.syncsSkeletonTimer); state.syncsSkeletonTimer = null; }
   state.sync = null;
   state.syncError = null;
   state.syncForm = null;
@@ -683,8 +713,10 @@ function unbindAccountMenuDocumentListeners() {
 function teardownAccountMenu() {
   if (!accountMenu) return;
   unbindAccountMenuDocumentListeners();
+  if (accountMenu.closeTimer) { clearTimeout(accountMenu.closeTimer); accountMenu.closeTimer = null; }
   accountMenu.menu?.remove();
   accountMenu = null;
+  document.documentElement.classList.remove("account-menu-open");
   sessionEl?.replaceChildren();
 }
 
@@ -698,6 +730,8 @@ function positionAccountMenu() {
   const gap = 8;
   const compact = window.matchMedia("(max-width: 760px)").matches;
   const collapsed = document.documentElement.classList.contains("collapsed");
+  if (!compact && collapsed) document.documentElement.classList.add("account-menu-open");
+  else document.documentElement.classList.remove("account-menu-open");
   menu.style.maxHeight = "none";
   const width = menu.offsetWidth;
   const naturalHeight = menu.scrollHeight;
@@ -710,8 +744,9 @@ function positionAccountMenu() {
   const height = Math.min(menu.scrollHeight, Math.max(120, Math.floor(heightLimit)));
   let top = openUp ? rect.top - gap - height : rect.bottom + gap;
   top = Math.min(Math.max(margin, top), Math.max(margin, viewportHeight - margin - height));
-  let left = compact ? rect.right - width : collapsed ? rect.right + gap : rect.left;
-  left = Math.min(Math.max(margin, left), Math.max(margin, viewportWidth - margin - width));
+  const left = compact
+    ? Math.min(Math.max(margin, rect.right - width), Math.max(margin, viewportWidth - margin - width))
+    : 8;
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
   menu.dataset.placement = openUp ? "top" : "bottom";
@@ -739,24 +774,37 @@ function bindAccountMenuDocumentListeners() {
   accountMenu.handlers = { onPointerDown, onKeyDown, onViewportChange };
 }
 
-function closeAccountMenu({ restoreFocus = false } = {}) {
+function closeAccountMenu({ restoreFocus = false, immediate = false } = {}) {
   if (!accountMenu || !accountMenu.open) {
     if (restoreFocus && accountMenu?.trigger?.isConnected) accountMenu.trigger.focus({ preventScroll: true });
     return;
   }
   const { trigger, menu } = accountMenu;
+  if (accountMenu.closeTimer) { clearTimeout(accountMenu.closeTimer); accountMenu.closeTimer = null; }
   accountMenu.open = false;
-  menu.hidden = true;
-  delete menu.dataset.placement;
   trigger.setAttribute("aria-expanded", "false");
   trigger.classList.remove("open");
+  menu.classList.remove("open");
+  menu.dataset.closing = "true";
   unbindAccountMenuDocumentListeners();
+  const finishClose = () => {
+    if (!accountMenu || accountMenu.open) return;
+    accountMenu.closeTimer = null;
+    menu.hidden = true;
+    delete menu.dataset.placement;
+    delete menu.dataset.closing;
+    document.documentElement.classList.remove("account-menu-open");
+  };
+  if (immediate || prefersReducedMotion()) finishClose();
+  else accountMenu.closeTimer = setTimeout(finishClose, 150);
   if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
 }
 
 function openAccountMenu({ focusItem = "first" } = {}) {
   if (!accountMenu) return;
   const { trigger, menu } = accountMenu;
+  if (accountMenu.closeTimer) { clearTimeout(accountMenu.closeTimer); accountMenu.closeTimer = null; }
+  delete menu.dataset.closing;
   if (accountMenu.open) {
     positionAccountMenu();
   } else {
@@ -764,7 +812,13 @@ function openAccountMenu({ focusItem = "first" } = {}) {
     accountMenu.open = true;
     trigger.setAttribute("aria-expanded", "true");
     trigger.classList.add("open");
+    menu.classList.remove("open");
     positionAccountMenu();
+    if (prefersReducedMotion()) menu.classList.add("open");
+    else {
+      void menu.offsetWidth;
+      menu.classList.add("open");
+    }
     bindAccountMenuDocumentListeners();
   }
   const items = accountMenuItems();
@@ -777,17 +831,19 @@ function updateAccountMenuCopy() {
   const target = state.boot?.target;
   if (!target) return;
   const revision = state.catalogRevision ?? "—";
-  const meta = `${target.nodeId} · 目录修订 ${revision}`;
-  if (accountMenu.meta.textContent !== meta) accountMenu.meta.textContent = meta;
-  const title = `${target.nodeId} · ${target.role} · 目录修订 ${revision}`;
+  const caller = state.boot.caller || {};
+  const roleLabel = roleNames[caller.role] || caller.role || target.role || "";
+  const title = `${roleLabel} · 目录修订 ${revision}`;
   if (accountMenu.trigger.title !== title) accountMenu.trigger.title = title;
 }
 
 function buildAccountMenu(key) {
   if (accountMenu) {
     unbindAccountMenuDocumentListeners();
+    if (accountMenu.closeTimer) { clearTimeout(accountMenu.closeTimer); accountMenu.closeTimer = null; }
     accountMenu.menu?.remove();
     accountMenu = null;
+    document.documentElement.classList.remove("account-menu-open");
   }
   const target = state.boot.target;
   const caller = state.boot.caller || {};
@@ -805,20 +861,19 @@ function buildAccountMenu(key) {
   const summary = h("div", { class: "account-summary", role: "presentation" },
     h("span", { class: "avatar avatar-lg", "aria-hidden": "true", text: initial }),
     h("div", { class: "account-summary-text" },
-      h("strong", { class: "account-summary-name", text: identity }),
+      h("strong", { class: "account-summary-name", title: identity, text: identity }),
       h("span", { class: "account-summary-role", text: roleLabel })));
-  const meta = h("p", { class: "account-meta", text: `${target.nodeId} · 目录修订 ${state.catalogRevision ?? "—"}` });
   const menu = h("div", {
     id: "session-menu", class: "account-menu", role: "menu", "aria-label": "账号菜单",
     "data-testid": "session-menu", hidden: true,
   },
-    summary, meta,
+    summary,
     h("div", { class: "account-menu-sep", role: "separator" }),
     h("button", {
       type: "button", class: "account-menu-item", role: "menuitem", "data-testid": "session-access",
       onClick: () => {
         const opener = accountMenu?.trigger || null;
-        closeAccountMenu();
+        closeAccountMenu({ immediate: true });
         if (opener) opener.focus({ preventScroll: true });
         showAccess(opener);
       },
@@ -827,7 +882,7 @@ function buildAccountMenu(key) {
       type: "button", class: "account-menu-item", role: "menuitem", "data-testid": "session-logout",
       onClick: () => {
         const opener = accountMenu?.trigger || null;
-        closeAccountMenu({ restoreFocus: true });
+        closeAccountMenu({ restoreFocus: true, immediate: true });
         signOut(opener);
       },
     }, h("span", { class: "account-menu-icon", "aria-hidden": "true" }, icon("log-out", 16)), h("span", { text: "退出登录" })));
@@ -861,7 +916,7 @@ function buildAccountMenu(key) {
     }
   });
   sessionEl.replaceChildren(trigger, menu);
-  accountMenu = { key, trigger, menu, meta, open: false, handlers: null };
+  accountMenu = { key, trigger, menu, open: false, closeTimer: null, handlers: null };
   updateAccountMenuCopy();
 }
 
@@ -886,8 +941,13 @@ async function signOut(trigger = null) {
 }
 
 function showAccess(trigger = null) {
+  const target = state.boot?.target || {};
+  const revision = state.catalogRevision ?? "—";
   const body = h("div", { class: "stack" },
     h("p", { text: state.boot.caller.identity + " · " + roleNames[state.boot.caller.role] }),
+    h("div", { class: "access-meta", "data-testid": "access-meta" },
+      h("span", {}, "Coordinator 节点 ", h("strong", { class: "mono", text: target.nodeId || "—" })),
+      h("span", {}, "目录修订 ", h("strong", { class: "mono", text: String(revision) }))),
     h("div", { class: "access-list" }, [
       ["编辑草稿","drafts.save"],["删除草稿","drafts.delete"],["运行预览","jobs.preview"],
       ["发布计划","plans.publish"],["执行原生作业","jobs.submit"],["取消运行","jobs.cancel"],
@@ -1194,9 +1254,14 @@ async function onRoute() {
       await refreshNodes();
       render();
     } else if (state.route.view === "syncs") {
-      await refreshSyncs();
-      render();
-      scheduleSyncsPoll();
+      if (!state.syncsLoaded) {
+        await loadSyncsInitial(generation);
+        if (state.expired) return;
+      } else {
+        render();
+        scheduleSyncsPoll();
+        refreshSyncsInPlace();
+      }
     } else if (state.route.view === "sync") {
       await loadSyncRoute();
       render();
@@ -1380,14 +1445,17 @@ function renderCatalogList() {
     for (const plugin of plugins) {
       const ref = `${plugin.id}@${plugin.version}`;
       list.append(h("article", { class: "plugin-card", "data-testid": `plugin-card-${ref}` },
-        h("div", { class: "row" }, pluginSymbol(key),
-          h("div", { class: "grow" }, h("h3", { text: plugin.name }), h("span", { class: "small muted", text: `v${plugin.version}` })),
+        h("div", { class: "plugin-card-head" },
+          pluginSymbol(key),
+          h("div", { class: "plugin-card-heading" }, h("h3", { text: plugin.name }), h("span", { class: "small muted", text: `v${plugin.version}` })),
           h("button", { class: "icon-button add-node", disabled: !plugin.enabled || !canWrite(), "data-testid": `add-node-${ref}`,
             "aria-label": `添加节点 ${plugin.name} v${plugin.version}`, title: "添加节点", onClick: () => addPluginNode(plugin) }, icon("add"))),
-        plugin.enabled && !state.nodes.some(n => n.resources?.plugins?.some(p => p.id === plugin.id && p.version === plugin.version && p.digest === plugin.digest))
-          && h("span", { class: "badge warn", text: "等待 Worker 加载" }),
-        !plugin.enabled && h("span", { class: "badge warn", text: "已停用" }),
-        plugin.permissions?.length > 0 && h("span", { class: "badge warn", text: `需要权限 ${plugin.permissions.join("、")}` }),
+        (plugin.enabled && !state.nodes.some(n => n.resources?.plugins?.some(p => p.id === plugin.id && p.version === plugin.version && p.digest === plugin.digest))
+          || !plugin.enabled || plugin.permissions?.length > 0) && h("div", { class: "plugin-card-badges" },
+          plugin.enabled && !state.nodes.some(n => n.resources?.plugins?.some(p => p.id === plugin.id && p.version === plugin.version && p.digest === plugin.digest))
+            && h("span", { class: "badge warn", text: "等待 Worker 加载" }),
+          !plugin.enabled && h("span", { class: "badge warn", text: "已停用" }),
+          plugin.permissions?.length > 0 && h("span", { class: "badge warn", text: `需要权限 ${plugin.permissions.join("、")}` })),
         h("p", { class: "plugin-description", text: plugin.description || pluginTypeLabel(plugin.type) }),
         h("details", { class: "plugin-meta" }, h("summary", { text: "查看引用与摘要" }),
           h("div", { class: "mono" }, ref), h("div", { class: "mono" }, plugin.digest))));
@@ -3231,17 +3299,116 @@ function stopSyncPolling() {
   }
 }
 
-async function refreshSyncs() {
-  state.syncsLoading = true;
+function cancelSyncsSkeletonTimer() {
+  if (state.syncsSkeletonTimer) {
+    clearTimeout(state.syncsSkeletonTimer);
+    state.syncsSkeletonTimer = null;
+  }
+}
+
+async function refreshSyncs({ background = false } = {}) {
+  if (!background) state.syncsLoading = true;
   try {
     const response = await api.syncs();
     state.syncs = response.result.items || [];
     state.syncsError = null;
+    return true;
   } catch (error) {
     state.syncsError = error;
+    return false;
   } finally {
-    state.syncsLoading = false;
+    if (!background) state.syncsLoading = false;
   }
+}
+
+async function loadSyncsInitial(generation = routeGeneration) {
+  const token = ++state.syncsLoadToken;
+  cancelSyncsSkeletonTimer();
+  state.syncsLoading = true;
+  state.syncsSkeletonVisible = false;
+  state.syncsError = null;
+  if (state.route.view === "syncs") render();
+  state.syncsSkeletonTimer = setTimeout(() => {
+    state.syncsSkeletonTimer = null;
+    if (token !== state.syncsLoadToken || state.expired || state.route.view !== "syncs"
+      || state.syncsLoaded || !state.syncsLoading) return;
+    state.syncsSkeletonVisible = true;
+    if (state.route.view === "syncs") render();
+  }, SKELETON_DELAY_MS);
+  const ok = await refreshSyncs();
+  if (token !== state.syncsLoadToken) return false;
+  cancelSyncsSkeletonTimer();
+  state.syncsLoading = false;
+  state.syncsSkeletonVisible = false;
+  if (state.expired) return false;
+  if (ok && !state.syncsError) state.syncsLoaded = true;
+  if (state.route.view === "syncs" && generation === routeGeneration) {
+    render();
+    if (state.syncsLoaded) scheduleSyncsPoll();
+  }
+  return ok;
+}
+
+function retrySyncsLoad() {
+  if (state.expired) return;
+  if (state.syncsLoaded) { refreshSyncsInPlace(); return; }
+  loadSyncsInitial(routeGeneration);
+}
+
+function syncsFocusSnapshot() {
+  const active = document.activeElement;
+  if (!active || !viewEl.contains(active)) return null;
+  return {
+    id: active.id || null,
+    testid: active.dataset?.testid || null,
+    selectionStart: typeof active.selectionStart === "number" ? active.selectionStart : null,
+    selectionEnd: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+  };
+}
+
+function restoreSyncsFocus(focus) {
+  if (!focus) return;
+  const el = (focus.id && document.getElementById(focus.id))
+    || (focus.testid && viewEl.querySelector(`[data-testid="${CSS.escape(focus.testid)}"]`));
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  if (focus.selectionStart != null && typeof el.setSelectionRange === "function") {
+    el.setSelectionRange(focus.selectionStart, focus.selectionEnd ?? focus.selectionStart);
+  }
+}
+
+function renderSyncsPreservingFocus() {
+  const scrollY = window.scrollY;
+  const focus = syncsFocusSnapshot();
+  render();
+  restoreSyncsFocus(focus);
+  window.scrollTo(0, scrollY);
+}
+
+async function refreshSyncsInPlace({ button = null } = {}) {
+  if (!state.syncsLoaded || state.syncsLoading) return false;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  }
+  const beforeItems = state.syncs;
+  const beforeJSON = JSON.stringify(beforeItems);
+  const ok = await refreshSyncs({ background: true });
+  if (button?.isConnected) {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+  }
+  if (state.expired || state.route.view !== "syncs") return ok;
+  renderSyncsNotice();
+  if (JSON.stringify(state.syncs) !== beforeJSON) {
+    if (!state.syncsError && canPatchSyncsList(beforeItems, state.syncs)) {
+      updateSyncsListDom(state.syncs);
+    } else if (!state.syncsError) {
+      renderSyncsPreservingFocus();
+      return ok;
+    }
+  }
+  return ok;
 }
 
 function scheduleSyncsPoll() {
@@ -3249,16 +3416,16 @@ function scheduleSyncsPoll() {
   if (state.route.view !== "syncs") return;
   state.syncPollTimer = setTimeout(async () => {
     if (state.expired || !state.boot || state.route.view !== "syncs") return;
+    if (!state.syncsLoaded) return;
     const beforeItems = state.syncs;
     const before = JSON.stringify(beforeItems);
-    const previousError = state.syncsError?.code;
     try {
-      await refreshSyncs();
-      if (state.route.view !== "syncs") return;
-      if (previousError !== state.syncsError?.code) render();
-      else if (JSON.stringify(state.syncs) !== before) {
-        if (canPatchSyncsList(beforeItems, state.syncs)) updateSyncsListDom(state.syncs);
-        else render();
+      await refreshSyncs({ background: true });
+      if (state.expired || state.route.view !== "syncs") return;
+      renderSyncsNotice();
+      if (JSON.stringify(state.syncs) !== before) {
+        if (!state.syncsError && canPatchSyncsList(beforeItems, state.syncs)) updateSyncsListDom(state.syncs);
+        else if (!state.syncsError) renderSyncsPreservingFocus();
       }
     } finally {
       if (!state.expired && state.boot && state.route.view === "syncs") scheduleSyncsPoll();
@@ -3933,6 +4100,54 @@ function syncListRow(item) {
     icon("next"));
 }
 
+function syncSkeletonLine(className) {
+  return h("span", { class: `skeleton-block skeleton-line ${className}`, "aria-hidden": "true" });
+}
+
+function renderSyncsSkeleton() {
+  const rows = [];
+  for (let i = 0; i < 4; i += 1) {
+    rows.push(h("div", { class: "sync-card skeleton-row", "aria-hidden": "true" },
+      h("div", { class: "sync-name" },
+        h("span", { class: "skeleton-block skeleton-icon", "aria-hidden": "true" }),
+        h("span", { class: "skeleton-stack", "aria-hidden": "true" },
+          syncSkeletonLine("sk-w-55"), syncSkeletonLine("skeleton-line-sm sk-w-40"))),
+      h("div", { class: "sync-state" },
+        syncSkeletonLine("sk-w-45"), syncSkeletonLine("skeleton-line-sm sk-w-65")),
+      h("div", { class: "skeleton-cell" }, syncSkeletonLine("sk-w-70")),
+      h("div", { class: "skeleton-cell" },
+        syncSkeletonLine("sk-w-55"), syncSkeletonLine("skeleton-line-sm sk-w-40")),
+      h("div", { class: "skeleton-cell" }, syncSkeletonLine("sk-w-85")),
+      h("span", { class: "skeleton-block skeleton-chevron", "aria-hidden": "true" })));
+  }
+  return h("section", {
+    class: "sync-list skeleton-list", "data-testid": "syncs-skeleton",
+    role: "status", "aria-label": "正在加载同步任务",
+  },
+    h("span", { class: "sr-only", text: "正在加载同步任务" }),
+    h("div", { class: "sync-columns skeleton-columns", "aria-hidden": "true" },
+      ["sk-w-45", "sk-w-60", "sk-w-60", "sk-w-55", "sk-w-75"].map((width) => h("span", {}, syncSkeletonLine(width))),
+      h("span", {}, syncSkeletonLine("skeleton-line-sm sk-w-80"))),
+    rows);
+}
+
+function renderSyncsNotice() {
+  const slot = document.getElementById("syncs-notice-slot");
+  if (!slot) return;
+  slot.replaceChildren();
+  if (!state.syncsError) {
+    slot.hidden = true;
+    return;
+  }
+  slot.hidden = false;
+  slot.appendChild(errorNotice(state.syncsError, {
+    title: "读取同步任务失败",
+    testId: "syncs-error",
+    hint: "请确认 Coordinator 与当前会话仍可用，然后重试。",
+    retry: () => { retrySyncsLoad(); },
+  }));
+}
+
 function renderSyncs() {
   const searchInput = h("input", {
     type: "search", value: state.syncQuery, placeholder: "搜索任务名称、ID 或表名",
@@ -3944,11 +4159,15 @@ function renderSyncs() {
       applySyncFilter();
     },
   });
+  const refreshButton = h("button", { class: "icon-button", type: "button", title: "刷新", "aria-label": "刷新同步任务",
+    "data-testid": "sync-refresh", onClick: () => {
+      if (!state.syncsLoaded) retrySyncsLoad();
+      else refreshSyncsInPlace({ button: refreshButton });
+    } }, icon("refresh"));
   viewEl.appendChild(h("div", { class: "page-head" },
     h("div", {}, h("h1", { text: "同步任务" }), h("p", { class: "page-subtitle", text: "查看、配置与恢复同步任务；筛选、搜索和分页保存在地址中，可直接分享或返回。" })),
     h("div", { class: "head-actions" },
-      h("button", { class: "icon-button", type: "button", title: "刷新", "aria-label": "刷新同步任务",
-        "data-testid": "sync-refresh", onClick: async () => { await refreshSyncs(); render(); } }, icon("refresh")),
+      refreshButton,
       h("button", { class: "btn", type: "button", disabled: !canWrite(), "data-testid": "sync-new-group",
         onClick: () => { location.hash = "#/sync?newGroup=1"; } }, icon("table"), "多表同步"),
       h("button", { class: "btn primary", type: "button", "data-testid": "sync-new", disabled: !canWrite(), onClick: createSyncDraft }, icon("add"), "新建同步"))));
@@ -3956,15 +4175,18 @@ function renderSyncs() {
     viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-readonly" },
       h("div", {}, "当前身份为只读，可以查看同步进度、延迟与诊断。")));
   }
-  if (state.syncsError) {
-    viewEl.appendChild(errorNotice(state.syncsError, {
-      title: "读取同步任务失败", testId: "syncs-error", hint: "请确认 Coordinator 与当前会话仍可用，然后重试。",
-      retry: async () => { await refreshSyncs(); render(); },
-    }));
-    if (!state.syncs.length) return;
+  viewEl.appendChild(h("div", { id: "syncs-notice-slot", class: "syncs-notice-slot", "data-testid": "syncs-notice-slot", hidden: true }));
+  const loading = state.syncsLoading && !state.syncsLoaded;
+  const region = h("div", { class: "syncs-region", "data-testid": "syncs-region", "aria-busy": loading ? "true" : "false" });
+  viewEl.appendChild(region);
+  if (loading) {
+    if (state.syncsSkeletonVisible) region.appendChild(renderSyncsSkeleton());
+    return;
   }
+  renderSyncsNotice();
+  if (state.syncsError && !state.syncsLoaded) return;
   if (!state.syncs.length) {
-    viewEl.appendChild(h("div", { class: "card empty-state", "data-testid": "syncs-empty" },
+    region.appendChild(h("div", { class: "card empty-state", "data-testid": "syncs-empty" },
       h("div", { class: "empty-icon" }, icon("sync")),
       h("h2", { text: "还没有同步任务" }),
       h("p", { text: "连接数据源和目标，选择数据表并配置同步方式。" }),
@@ -3981,7 +4203,7 @@ function renderSyncs() {
         applySyncFilter();
         revealActiveSyncFilter();
       } }, label, h("span"))));
-  viewEl.append(h("div", { class: "filter-bar" }, filters,
+  region.append(h("div", { class: "filter-bar" }, filters,
       h("label", { class: "filter-search" }, icon("search"), searchInput)),
     h("section", { class: "sync-list", "aria-label": "同步任务列表", "data-testid": "sync-list" },
       h("div", { class: "sync-columns", "aria-hidden": "true" },

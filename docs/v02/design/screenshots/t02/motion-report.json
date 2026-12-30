@@ -1,0 +1,664 @@
+{
+  "ok": true,
+  "environment": {
+    "browser": "148.0.7778.96",
+    "reducedMotion": "no-preference"
+  },
+  "computed": {
+    "tokens": {
+      "fast": "120ms",
+      "base": "160ms",
+      "slow": "200ms",
+      "ease": "cubic-bezier(.2, 0, .2, 1)"
+    },
+    "sidebarTransition": "0.2s",
+    "appTransition": "0.2s",
+    "menuTransition": "0.12s, 0.12s",
+    "buttonTransition": "0.12s, 0.12s, 0.12s, 0.12s, 0.12s, 0.12s",
+    "viewChildAnimation": "none"
+  },
+  "sidebar": {
+    "collapse": {
+      "durationMs": 168,
+      "samples": [
+        {
+          "t": 11,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 27,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 45,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 61,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 78,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 94,
+          "width": 198.4,
+          "left": 0,
+          "right": 198.4,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 112,
+          "width": 172,
+          "left": 0,
+          "right": 172,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 129,
+          "width": 143.5,
+          "left": 0,
+          "right": 143.5,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 145,
+          "width": 120.8,
+          "left": 0,
+          "right": 120.8,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 161,
+          "width": 103.6,
+          "left": 0,
+          "right": 103.6,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 179,
+          "width": 90.8,
+          "left": 0,
+          "right": 90.8,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 195,
+          "width": 81.2,
+          "left": 0,
+          "right": 81.2,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 211,
+          "width": 74.3,
+          "left": 0,
+          "right": 74.3,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 228,
+          "width": 69.5,
+          "left": 0,
+          "right": 69.5,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 244,
+          "width": 66.3,
+          "left": 0,
+          "right": 66.3,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 262,
+          "width": 64.5,
+          "left": 0,
+          "right": 64.5,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 278,
+          "width": 64,
+          "left": 0,
+          "right": 64,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 295,
+          "width": 64,
+          "left": 0,
+          "right": 64,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 311,
+          "width": 64,
+          "left": 0,
+          "right": 64,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 327,
+          "width": 64,
+          "left": 0,
+          "right": 64,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 344,
+          "width": 64,
+          "left": 0,
+          "right": 64,
+          "opacity": 1,
+          "hidden": false
+        }
+      ]
+    },
+    "interrupt": {
+      "intermediate": 17,
+      "directionChanges": 2,
+      "final": {
+        "width": 208,
+        "collapsed": false
+      },
+      "samples": [
+        {
+          "t": 0,
+          "width": 64,
+          "left": 0,
+          "right": 64,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 7,
+          "width": 64,
+          "left": 0,
+          "right": 64,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 25,
+          "width": 64,
+          "left": 0,
+          "right": 64,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 44,
+          "width": 64,
+          "left": 0,
+          "right": 64,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 59,
+          "width": 73.7,
+          "left": 0,
+          "right": 73.7,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 76,
+          "width": 100.1,
+          "left": 0,
+          "right": 100.1,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 93,
+          "width": 128.7,
+          "left": 0,
+          "right": 128.7,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 109,
+          "width": 151.3,
+          "left": 0,
+          "right": 151.3,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 129,
+          "width": 151.3,
+          "left": 0,
+          "right": 151.3,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 142,
+          "width": 135.9,
+          "left": 0,
+          "right": 135.9,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 159,
+          "width": 107.7,
+          "left": 0,
+          "right": 107.7,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 175,
+          "width": 88.5,
+          "left": 0,
+          "right": 88.5,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 195,
+          "width": 88.5,
+          "left": 0,
+          "right": 88.5,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 210,
+          "width": 100.1,
+          "left": 0,
+          "right": 100.1,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 225,
+          "width": 128.4,
+          "left": 0,
+          "right": 128.4,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 242,
+          "width": 154.1,
+          "left": 0,
+          "right": 154.1,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 259,
+          "width": 172.9,
+          "left": 0,
+          "right": 172.9,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 277,
+          "width": 186,
+          "left": 0,
+          "right": 186,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 293,
+          "width": 195.1,
+          "left": 0,
+          "right": 195.1,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 309,
+          "width": 201.3,
+          "left": 0,
+          "right": 201.3,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 325,
+          "width": 205.3,
+          "left": 0,
+          "right": 205.3,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 343,
+          "width": 207.4,
+          "left": 0,
+          "right": 207.4,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 358,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 376,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 392,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 408,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 425,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 441,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 458,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 475,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 492,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 508,
+          "width": 208,
+          "left": 0,
+          "right": 208,
+          "opacity": 1,
+          "hidden": false
+        }
+      ]
+    }
+  },
+  "menu": {
+    "open": {
+      "intermediateOpacity": 6,
+      "final": {
+        "visible": true,
+        "opacity": 1,
+        "withinSidebar": true,
+        "overlapsContent": false,
+        "textHasTech": false,
+        "menuHeight": 149
+      },
+      "samples": [
+        {
+          "t": 14,
+          "width": 0,
+          "left": 0,
+          "right": 0,
+          "opacity": 0,
+          "hidden": true
+        },
+        {
+          "t": 29,
+          "width": 0,
+          "left": 0,
+          "right": 0,
+          "opacity": 0,
+          "hidden": true
+        },
+        {
+          "t": 48,
+          "width": 0,
+          "left": 0,
+          "right": 0,
+          "opacity": 0,
+          "hidden": true
+        },
+        {
+          "t": 62,
+          "width": 0,
+          "left": 0,
+          "right": 0,
+          "opacity": 0,
+          "hidden": true
+        },
+        {
+          "t": 80,
+          "width": 189.1,
+          "left": 8,
+          "right": 197.1,
+          "opacity": 0,
+          "hidden": false
+        },
+        {
+          "t": 97,
+          "width": 189.6,
+          "left": 8,
+          "right": 197.6,
+          "opacity": 0.181,
+          "hidden": false
+        },
+        {
+          "t": 114,
+          "width": 190.6,
+          "left": 8,
+          "right": 198.6,
+          "opacity": 0.506,
+          "hidden": false
+        },
+        {
+          "t": 129,
+          "width": 191.2,
+          "left": 8,
+          "right": 199.2,
+          "opacity": 0.725,
+          "hidden": false
+        },
+        {
+          "t": 146,
+          "width": 191.6,
+          "left": 8,
+          "right": 199.6,
+          "opacity": 0.86,
+          "hidden": false
+        },
+        {
+          "t": 164,
+          "width": 191.8,
+          "left": 8,
+          "right": 199.8,
+          "opacity": 0.941,
+          "hidden": false
+        },
+        {
+          "t": 180,
+          "width": 192,
+          "left": 8,
+          "right": 200,
+          "opacity": 0.984,
+          "hidden": false
+        },
+        {
+          "t": 197,
+          "width": 192,
+          "left": 8,
+          "right": 200,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 213,
+          "width": 192,
+          "left": 8,
+          "right": 200,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 230,
+          "width": 192,
+          "left": 8,
+          "right": 200,
+          "opacity": 1,
+          "hidden": false
+        },
+        {
+          "t": 247,
+          "width": 192,
+          "left": 8,
+          "right": 200,
+          "opacity": 1,
+          "hidden": false
+        }
+      ]
+    },
+    "close": {
+      "elapsedMs": 210,
+      "closingState": {
+        "hidden": false,
+        "closing": "true",
+        "expanded": "false"
+      }
+    },
+    "reopen": {
+      "visible": true,
+      "open": true,
+      "closing": null,
+      "opacity": 1,
+      "expanded": "true"
+    }
+  },
+  "dialog": {
+    "open": {
+      "exists": true,
+      "animationName": "dialog-in",
+      "animationDuration": "0.16s",
+      "running": [
+        {
+          "duration": 160,
+          "playState": "running"
+        }
+      ],
+      "menuHidden": true,
+      "elapsedToMeasuredMs": 533,
+      "meta": "Coordinator 节点 coordinator\n目录修订 1"
+    },
+    "close": {
+      "elapsedMs": 203,
+      "state": {
+        "connected": true,
+        "closing": true
+      },
+      "focusReturn": true
+    }
+  },
+  "collapsedMenu": {
+    "beforeWidth": 64,
+    "sidebarWidth": 208,
+    "menuRect": {
+      "left": 8,
+      "right": 200,
+      "top": 751,
+      "bottom": 900
+    },
+    "viewLeft": 208,
+    "withinSidebar": true,
+    "overlapsContent": false,
+    "visible": true,
+    "textHasTech": false,
+    "restoredWidth": 64
+  },
+  "checks": {
+    "motion.reduced-motion-styles": "{\"sidebar\":\"0s\",\"button\":\"0s\",\"viewChild\":\"none\"}",
+    "motion.tokens-and-durations": "{\"tokens\":{\"fast\":\"120ms\",\"base\":\"160ms\",\"slow\":\"200ms\",\"ease\":\"cubic-bezier(.2, 0, .2, 1)\"},\"sidebarTransition\":\"0.2s\",\"appTransition\":\"0.2s\",\"menuTransition\":\"0.12s, 0.12s\",\"buttonTransition\":\"0.12s, 0.12s, 0.12s, 0.12s, 0.12s, 0.12s\",\"viewChildAnimation\":\"none\"}",
+    "motion.sidebar-collapse-timing": "{\"durationMs\":168,\"samples\":[{\"t\":11,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":27,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":45,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":61,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":78,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":94,\"width\":198.4,\"left\":0,\"right\":198.4,\"opacity\":1,\"hidden\":false},{\"t\":112,\"width\":172,\"left\":0,\"right\":172,\"opacity\":1,\"hidden\":false},{\"t\":129,\"width\":143.5,\"left\":0,\"right\":143.5,\"opacity\":1,\"hidden\":false},{\"t\":145,\"width\":120.8,\"left\":0,\"right\":120.8,\"opacity\":1,\"hidden\":false},{\"t\":161,\"width\":103.6,\"left\":0,\"right\":103.6,\"opacity\":1,\"hidden\":false},{\"t\":179,\"width\":90.8,\"left\":0,\"right\":90.8,\"opacity\":1,\"hidden\":false},{\"t\":195,\"width\":81.2,\"left\":0,\"right\":81.2,\"opacity\":1,\"hidden\":false},{\"t\":211,\"width\":74.3,\"left\":0,\"right\":74.3,\"opacity\":1,\"hidden\":false},{\"t\":228,\"width\":69.5,\"left\":0,\"right\":69.5,\"opacity\":1,\"hidden\":false},{\"t\":244,\"width\":66.3,\"left\":0,\"right\":66.3,\"opacity\":1,\"hidden\":false},{\"t\":262,\"width\":64.5,\"left\":0,\"right\":64.5,\"opacity\":1,\"hidden\":false},{\"t\":278,\"width\":64,\"left\":0,\"right\":64,\"opacity\":1,\"hidden\":false},{\"t\":295,\"width\":64,\"left\":0,\"right\":64,\"opacity\":1,\"hidden\":false},{\"t\":311,\"width\":64,\"left\":0,\"right\":64,\"opacity\":1,\"hidden\":false},{\"t\":327,\"width\":64,\"left\":0,\"right\":64,\"opacity\":1,\"hidden\":false},{\"t\":344,\"width\":64,\"left\":0,\"right\":64,\"opacity\":1,\"hidden\":false}]}",
+    "motion.sidebar-interruptible": "{\"intermediate\":17,\"directionChanges\":2,\"final\":{\"width\":208,\"collapsed\":false},\"samples\":[{\"t\":0,\"width\":64,\"left\":0,\"right\":64,\"opacity\":1,\"hidden\":false},{\"t\":7,\"width\":64,\"left\":0,\"right\":64,\"opacity\":1,\"hidden\":false},{\"t\":25,\"width\":64,\"left\":0,\"right\":64,\"opacity\":1,\"hidden\":false},{\"t\":44,\"width\":64,\"left\":0,\"right\":64,\"opacity\":1,\"hidden\":false},{\"t\":59,\"width\":73.7,\"left\":0,\"right\":73.7,\"opacity\":1,\"hidden\":false},{\"t\":76,\"width\":100.1,\"left\":0,\"right\":100.1,\"opacity\":1,\"hidden\":false},{\"t\":93,\"width\":128.7,\"left\":0,\"right\":128.7,\"opacity\":1,\"hidden\":false},{\"t\":109,\"width\":151.3,\"left\":0,\"right\":151.3,\"opacity\":1,\"hidden\":false},{\"t\":129,\"width\":151.3,\"left\":0,\"right\":151.3,\"opacity\":1,\"hidden\":false},{\"t\":142,\"width\":135.9,\"left\":0,\"right\":135.9,\"opacity\":1,\"hidden\":false},{\"t\":159,\"width\":107.7,\"left\":0,\"right\":107.7,\"opacity\":1,\"hidden\":false},{\"t\":175,\"width\":88.5,\"left\":0,\"right\":88.5,\"opacity\":1,\"hidden\":false},{\"t\":195,\"width\":88.5,\"left\":0,\"right\":88.5,\"opacity\":1,\"hidden\":false},{\"t\":210,\"width\":100.1,\"left\":0,\"right\":100.1,\"opacity\":1,\"hidden\":false},{\"t\":225,\"width\":128.4,\"left\":0,\"right\":128.4,\"opacity\":1,\"hidden\":false},{\"t\":242,\"width\":154.1,\"left\":0,\"right\":154.1,\"opacity\":1,\"hidden\":false},{\"t\":259,\"width\":172.9,\"left\":0,\"right\":172.9,\"opacity\":1,\"hidden\":false},{\"t\":277,\"width\":186,\"left\":0,\"right\":186,\"opacity\":1,\"hidden\":false},{\"t\":293,\"width\":195.1,\"left\":0,\"right\":195.1,\"opacity\":1,\"hidden\":false},{\"t\":309,\"width\":201.3,\"left\":0,\"right\":201.3,\"opacity\":1,\"hidden\":false},{\"t\":325,\"width\":205.3,\"left\":0,\"right\":205.3,\"opacity\":1,\"hidden\":false},{\"t\":343,\"width\":207.4,\"left\":0,\"right\":207.4,\"opacity\":1,\"hidden\":false},{\"t\":358,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":376,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":392,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":408,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":425,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":441,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":458,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":475,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":492,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false},{\"t\":508,\"width\":208,\"left\":0,\"right\":208,\"opacity\":1,\"hidden\":false}]}",
+    "motion.menu-open-animation": "{\"intermediateOpacity\":6,\"final\":{\"visible\":true,\"opacity\":1,\"withinSidebar\":true,\"overlapsContent\":false,\"textHasTech\":false,\"menuHeight\":149},\"samples\":[{\"t\":14,\"width\":0,\"left\":0,\"right\":0,\"opacity\":0,\"hidden\":true},{\"t\":29,\"width\":0,\"left\":0,\"right\":0,\"opacity\":0,\"hidden\":true},{\"t\":48,\"width\":0,\"left\":0,\"right\":0,\"opacity\":0,\"hidden\":true},{\"t\":62,\"width\":0,\"left\":0,\"right\":0,\"opacity\":0,\"hidden\":true},{\"t\":80,\"width\":189.1,\"left\":8,\"right\":197.1,\"opacity\":0,\"hidden\":false},{\"t\":97,\"width\":189.6,\"left\":8,\"right\":197.6,\"opacity\":0.181,\"hidden\":false},{\"t\":114,\"width\":190.6,\"left\":8,\"right\":198.6,\"opacity\":0.506,\"hidden\":false},{\"t\":129,\"width\":191.2,\"left\":8,\"right\":199.2,\"opacity\":0.725,\"hidden\":false},{\"t\":146,\"width\":191.6,\"left\":8,\"right\":199.6,\"opacity\":0.86,\"hidden\":false},{\"t\":164,\"width\":191.8,\"left\":8,\"right\":199.8,\"opacity\":0.941,\"hidden\":false},{\"t\":180,\"width\":192,\"left\":8,\"right\":200,\"opacity\":0.984,\"hidden\":false},{\"t\":197,\"width\":192,\"left\":8,\"right\":200,\"opacity\":1,\"hidden\":false},{\"t\":213,\"width\":192,\"left\":8,\"right\":200,\"opacity\":1,\"hidden\":false},{\"t\":230,\"width\":192,\"left\":8,\"right\":200,\"opacity\":1,\"hidden\":false},{\"t\":247,\"width\":192,\"left\":8,\"right\":200,\"opacity\":1,\"hidden\":false}]}",
+    "motion.menu-close-animation": "{\"elapsedMs\":210,\"closingState\":{\"hidden\":false,\"closing\":\"true\",\"expanded\":\"false\"}}",
+    "motion.menu-interruptible": "{\"visible\":true,\"open\":true,\"closing\":null,\"opacity\":1,\"expanded\":\"true\"}",
+    "motion.dialog-open-animation": "{\"exists\":true,\"animationName\":\"dialog-in\",\"animationDuration\":\"0.16s\",\"running\":[{\"duration\":160,\"playState\":\"running\"}],\"menuHidden\":true,\"elapsedToMeasuredMs\":533,\"meta\":\"Coordinator 节点 coordinator\\n目录修订 1\"}",
+    "motion.dialog-close-animation": "{\"elapsedMs\":203,\"state\":{\"connected\":true,\"closing\":true},\"focusReturn\":true}",
+    "motion.collapsed-menu-avoids-content": "{\"beforeWidth\":64,\"sidebarWidth\":208,\"menuRect\":{\"left\":8,\"right\":200,\"top\":751,\"bottom\":900},\"viewLeft\":208,\"withinSidebar\":true,\"overlapsContent\":false,\"visible\":true,\"textHasTech\":false}",
+    "motion.collapsed-menu-restores": "{\"beforeWidth\":64,\"sidebarWidth\":208,\"menuRect\":{\"left\":8,\"right\":200,\"top\":751,\"bottom\":900},\"viewLeft\":208,\"withinSidebar\":true,\"overlapsContent\":false,\"visible\":true,\"textHasTech\":false,\"restoredWidth\":64}"
+  }
+}

@@ -1,6 +1,6 @@
 # T02 导航、页面框架与设计系统实现记录
 
-> 实现者自评（DSH），2026-12-30。分支 `codex/v02-t02`，基线 `17f0826`（含 T01 成果）。本文件是 [UI-01 设计语言](../../ui-01.md) 与 [T02 评审输入](review.md) 的继任实现记录，并同步更新 [Studio 交互设计](../../studio.md)。仅本地开发验证，不等于生产就绪；远端 CI 延至全部任务完成后统一验证。2026-12-30 首轮修订按 Codex REVISE 统一验收口径并以真实断言替换两条占位断言（80→84 项断言）；同日第二轮 Codex REVISE 按用户 UI 返工要求重做账号弹出菜单与整页视觉，补充长用户名、轮询、会话失效、移动筛选与视口遮挡实测（84→111 项断言），并新增同视角改前/改后截图。历史断言、截图与失败记录保留在 Git 历史与 `t02/before/`；第二轮细节见第 7 节。
+> 实现者自评（DSH），2026-12-30。分支 `codex/v02-t02`，基线 `17f0826`（含 T01 成果）。本文件是 [UI-01 设计语言](../../ui-01.md) 与 [T02 评审输入](review.md) 的继任实现记录，并同步更新 [Studio 交互设计](../../studio.md)。仅本地开发验证，不等于生产就绪；远端 CI 延至全部任务完成后统一验证。2026-12-30 首轮修订按 Codex REVISE 统一验收口径并以真实断言替换两条占位断言（80→84 项断言）；同日第二轮 Codex REVISE 按用户 UI 返工要求重做账号弹出菜单与整页视觉（84→111 项断言）；同日第三轮按用户桌面优先决定完成账号摘要精简与技术信息迁移、可中断交互动效、真实异步骨架屏与 1280/1366/1440/1920 桌面矩阵复验（111→135 项断言），细节见第 8 节。历史断言、截图与失败记录保留在 Git 历史与 `t02/before/`。
 
 ## 1. 输入、边界与静态打包核对
 
@@ -74,4 +74,35 @@
   - 草稿页：改前搜索框与“共 N 个草稿”分别位于筛选条与列表工具条；改后同一 `.drafts-toolbar` 内桌面左右排列（总数 `margin-left:auto`），390px 上下排列间距 10px、卡片间距 ≥12px；卡片内边距/操作区间距统一。
   - 节点卡片：改前 44px 图标与 15–16px 标题仅靠行高居中，长“已注册插件 1 / 256”标签与插件徽标挤在 92px 标签列中折成两行；改后图标与标题同高 40px 对齐（实测 `avatarTop/Bottom 266/306`、`titleTop/Bottom 266/306`），插件计数与徽标改为独占整行的 `.node-plugins` 区块，插件 ID 单行完整显示。
   - 统一导航分组间距/链接高度、卡片内边距、标题正文层级、图标文字居中、胶囊筛选、按钮/图标点击区与明暗色令牌；保留既有业务范围、SQL 隐藏、无新入口。
-- **测试适配与新增断言**：`t02-framework.mjs` 84→111 项断言（新增默认菜单隐藏、账号按钮可访问名、菜单打开/点击外部/再次点击/Esc/Tab/方向键/Enter、权限弹窗返回账号按钮、轮询重绘保持菜单与焦点、390px 菜单向下越界、筛选单行/键盘/激活、底部导航实际视口命中、草稿搜索计数间距、折叠侧栏菜单、会话失效卸载菜单、设计者/长用户名菜单身份、长用户名桌面/移动截断）；`run.mjs` 适配 `#session-account` 目录修订与默认菜单隐藏；`t01-walkthrough.mjs` 适配账号菜单打开权限弹窗与退出登录（隔离临时目录实测 `ok:true`）；`workflow.mjs` 适配登录等待与菜单退出并过语法检查。旧 `01`–`12` 截图与历史记录保留；新证据文件前缀为 `fw-` 与 `visual-report.json`。修正过程失败记录：首次断言因 `position: fixed` 元素 `offsetParent===null` 误判菜单不可见，改为 `getClientRects().length` 后通过；轮询测试首次 POST 缺少 `expectedRevision` 返回 409，改为先 GET 取修订并用“修订 2”进度文本等待重绘后通过；均未删除或放宽断言。
+- **测试适配与新增断言（第二轮）**：`t02-framework.mjs` 84→111 项断言（新增默认菜单隐藏、账号按钮可访问名、菜单打开/点击外部/再次点击/Esc/Tab/方向键/Enter、权限弹窗返回账号按钮、轮询重绘保持菜单与焦点、390px 菜单向下越界、筛选单行/键盘/激活、底部导航实际视口命中、草稿搜索计数间距、折叠侧栏菜单、会话失效卸载菜单、设计者/长用户名菜单身份、长用户名桌面/移动截断）；`run.mjs` 适配 `#session-account` 目录修订与默认菜单隐藏；`t01-walkthrough.mjs` 适配账号菜单打开权限弹窗与退出登录（隔离临时目录实测 `ok:true`）；`workflow.mjs` 适配登录等待与菜单退出并过语法检查。旧 `01`–`12` 截图与历史记录保留；新证据文件前缀为 `fw-` 与 `visual-report.json`。修正过程失败记录：首次断言因 `position: fixed` 元素 `offsetParent===null` 误判菜单不可见，改为 `getClientRects().length` 后通过；轮询测试首次 POST 缺少 `expectedRevision` 返回 409，改为先 GET 取修订并用“修订 2”进度文本等待重绘后通过；均未删除或放宽断言。
+
+## 8. 2026-12-30 第三轮桌面优先返工（Codex REVISE）
+
+**用户决定**：桌面优先，移动端专项暂缓（手机布局、截图、动效、触控不再作为当期交付/验收门槛，保留兼容代码、测试与历史并标明延期）；主视角 1440，兼顾 1280/1366/1920、明暗、展开/折叠侧栏、鼠标键盘、焦点与减少动态效果。已将决定同步至 `docs/v02/README.md`、`progress.md` 维护要求、`record-template.md` 与 `docs/studio.md`；本卡之前的移动实测与截图仅作历史，不作本轮退回依据。
+
+### 8.1 账号菜单精简与避让
+
+- 弹出菜单身份摘要只保留头像、角色和**单行省略**用户名（`title`、`aria-label` 与权限弹窗可读完整名），不再显示 Coordinator 节点和目录修订号。两者移到“我的权限”弹窗的 `data-testid="access-meta"` 诊断区（实测文本：`Coordinator 节点 coordinator / 目录修订 1`）。
+- 菜单宽度限制在侧栏内（`min(192px, 侧栏宽 − 16px)`，桌面 `left: 8px`），默认向上弹出；折叠侧栏（64px）打开菜单时通过 `html.account-menu-open` 将侧栏平滑展开到 208px，关闭菜单后恢复 64px，菜单始终在侧栏列内，实测 `menuRect.left=8,right=200`、`viewLeft=208`、`menuOverlapsContent=false`，不再遮住节点卡片。长用户名菜单高度 149px（单行 ellipsis，不再换行拥挤）。点击外部、再次点击、Esc、Tab、方向键/Home/End、权限弹窗先关菜单及焦点回账号、轮询重绘保持菜单/焦点、会话失效卸载与跨账号隔离均保留并通过。
+
+### 8.2 可中断桌面动效
+
+- 令牌 `--motion-fast: 120ms`、`--motion-base: 160ms`、`--motion-slow: 200ms`、`--ease`；侧栏宽度与 `#app` 左边距 200ms 过渡（CSS transition 可中断），菜单 120ms 透明度/4px 位移/0.985 缩放进入、关闭 150ms 后隐藏并可中途重开；原生 `<dialog>` 打开 160ms `dialog-in`、关闭 120ms WAAPI 退场后销毁并归还焦点；按钮/导航/筛选/卡片/选中/`details` 展开 120–160ms。移除 `#view > *` 全页重复入场；同步列表轮询与原地补丁不重建 DOM、不重播动画。`prefers-reduced-motion: reduce` 下所有过渡/动画为 `none/0s`，JS 退场立即完成。
+- 动效时序原始采样（`t02/motion-report.json`，Chromium `148.0.7778.96`，`no-preference`）：侧栏折叠实测 167ms 完成（transition 0.2s），15+ 中间采样；连续 3 次点击中途反转方向变化 2 次、最终 208px 回正；菜单进入 6 个中间透明度采样（0→1）且 `overlapsContent=false`，关闭耗时 211ms（含 150ms 延迟与隐藏等待）；菜单中途 Esc+重开保持打开、无 closing 残留；对话框打开 `dialog-in` 160ms，关闭 205ms 后移除且焦点回账号按钮；`reduced-motion` 上下文断言侧栏/按钮 `transition-duration: 0s`、视图子项 `animation-name: none`。
+
+### 8.3 真实异步骨架屏
+
+- 新增可复用 `.skeleton-block`/`.skeleton-line`/`.skeleton-stack` 与 `renderSyncsSkeleton()`，接入同步任务列表首次真实加载 `loadSyncsInitial()`（不预载 syncs，首访确实异步）。仅等待超过 140ms 且未返回时出现；`syncs-region` 使用 `aria-busy="true"`，装饰块全部 `aria-hidden="true"` 并附 `.sr-only` 状态文本；骨架行/表头复用最终 `.sync-card` 网格与 8px/6px 圆角，1.6s 柔和透明度脉动、无强光扫动，reduce 下静止。
+- 实测（`report.json`、`visual-report.json`）：慢请求（真实本地请求被测试暂缓）骨架 4 行、`aria-busy=true`、`rowHeight=67/colHeight=37/regionTop=151`，加载后 `68/38/151`（差值 ≤1px、≤2px 阈值内）、`aria-busy=false`、无横向溢出；25ms 快请求（`skeletonSeen=false`）无闪烁；空响应显示空状态、骨架/`aria-busy` 退出；500 故障退出骨架并显示 `injected_failure` 与重试，重试恢复 20 条可见行；后台轮询请求被暂缓期间原卡片 DOM 节点保持连接、筛选 `草稿` 保持、焦点仍在 `sync-search`、滚动 250 保持、无骨架出现，响应后仍保持；登录失效发生在骨架期间时骨架/旧数据清空并显示“登录已失效”。
+
+### 8.4 桌面布局、矩阵与 401 核实
+
+- 首页节点库改为全宽行（`desktop-1440-home-light.png`），单节点卡填充率约 1.0；节点卡资源指标为 3 列等宽网格（1366/1440/1920/暗色均同顶线），图标与标题中心差 0；草稿工具栏搜索/总数中心线差 ≤2px；同步筛选/列表与列表工具栏对齐；空状态统一。
+- `t02-visual.mjs` 实测 64 组矩阵（1280×800/1366×768/1440×960/1920×1080 × 明/暗 × 展开/折叠 × builder/syncs/drafts/nodes）：全部无横向溢出、侧栏宽度符合 208/64、菜单均在侧栏内且不遮内容、分页与卡片对齐；另生成 9 张当前版本桌面实拍（含 1280 额外视角）与 `visual-report.json`。旧移动截图与 `before/` 保留为历史。
+- **visual-report.json 的 401 来源已核实**：是匿名打开 Studio 登录页时应用启动探测 `GET /api/v1/studio` 返回 401（`phase=anonymous-boot`）后进入登录表单；登录后全部认证请求无 401。`visual-report.json` 记录 `http401` 明细与 `http401Verification.verified=true`，此前 `consoleErrors` 中的一条 `Failed to load resource: 401` 即该预期匿名探测，不是会话异常或资源缺失。
+
+### 8.5 用例更新、真实失败与边界
+
+- `t02-framework.mjs` 111→135 项断言（含骨架快/慢/空/故障重试/后台刷新/会话失效、菜单技术信息迁移与避让、折叠侧栏展开恢复、长用户名单行摘要、桌面动效时序与中断、减少动态效果）；`t02-visual.mjs` 重写为桌面证据/矩阵并核实 401；`run.mjs` 增加 `settleAnimations()` 有界等待（保留 reduce 零动画与 `enter` 动画断言，解决新动效下 `Animation.finished` 不结的真实测试挂起）；`run.mjs`/`t01-walkthrough.mjs` 复跑通过；未改产品假延时、未删断言或放宽门槛。
+- 本轮真实失败与处理（保留）：①后台刷新保存了点击前 scrollY 并在响应后回写，导致返回列表滚动被重置（`syncs.back-restores-filter-page-scroll` 0 vs 176），改为不重建时不动滚动；②骨架快速加载断言把 25 个 DOM 行当成 20 个可见行；③装饰块遗漏 `aria-hidden`（`skeleton-icon`/`skeleton-chevron`）导致 `decorative=false`；④探测脚本在 `documentElement` 尚未就绪时挂载 MutationObserver，改 DOMContentLoaded 后挂载；⑤空/故障测试暂缓 220ms 时骨架仅可见 80ms 被轮询错过，测试暂缓改为 450ms；⑥Playwright 点击因侧栏过渡元素移动而等待稳定，动效中断用例改用 DOM `click()` 触发真实连续点击；⑦移除全页动画后 `run.mjs` 报 `settings motion missing`，恢复仅作用于 `details[open] > :not(summary)` 的展开动画；⑧大量短过渡使 `run.mjs` 的 `Animation.finished` 无限等待，改为有界 `settleAnimations()`；⑨移动端草稿截图因未等卡片/滚动复位出现空白，测试补等卡片与滚动复位；⑩队列刷新深链断言在 reload 后未等加载完成，补等待且仍断言非加载态；⑪初次故障页点击刷新图标无恢复（`sync-refresh` 在未首载成功时只走原地刷新），改为未加载成功时重试首载。
+- 边界与未验证：移动端专项延期（不追加手机专项）；`workflow.mjs` 仍依赖外部 MySQL 源/目标与 11 个算子包夹具，本轮未启动，仅保持语法与菜单适配；生产 HTTPS/mTLS 浏览器证书沿用既有证据未重走；无后端/权限/协议/持久化/插件/调度改动，不代表生产就绪；远端 CI 依 2026-12-30 决定延至 T01–T41 本地全部完成后统一验证，本卡未发起/查询/等待远端 CI。回退按版本整套回切 `studio/index.html`、`studio/app.css`、`studio/app.js`、测试与文档；旧草稿与 hash 兼容，无数据迁移。
