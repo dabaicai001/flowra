@@ -310,9 +310,17 @@ try {
     && detailA0.plugins.runtime.reason === "not_collected"
     && detailA0.plugins.usage.available === true,
     JSON.stringify({ registered: detailA0.plugins.registered, runtime: detailA0.plugins.runtime }));
-  ok("backend.detail.maintenance-placeholder",
-    detailA0.maintenance.readOnly === true && detailA0.maintenance.available === false
-    && detailA0.maintenance.actions.every((action) => action.enabled === false)
+  // T08 replaced the read-only placeholder with real, permission- and
+  // state-gated maintenance actions. Admin (T04 CLI default) may drain an
+  // active node; resume is disabled while the node is not draining.
+  const maintDrain = (detailA0.maintenance.actions || []).find((action) => action.id === "drain");
+  const maintResume = (detailA0.maintenance.actions || []).find((action) => action.id === "resume");
+  ok("backend.detail.maintenance-real",
+    detailA0.maintenance.readOnly === false && detailA0.maintenance.available === true
+    && detailA0.maintenance.state === "active" && detailA0.maintenance.draining === false
+    && detailA0.draining === false && detailA0.maintenance.origin.includes("T08")
+    && maintDrain?.enabled === true && maintDrain?.requiresConfirmation === true && maintDrain?.dryRun === true
+    && maintResume?.enabled === false && maintResume?.reasonCode === "not_draining"
     && detailA0.maintenance.activeAllocations === 1,
     JSON.stringify(detailA0.maintenance));
   const adminToken = fs.readFileSync(path.join(cluster, "admin.token"), "utf8").trim();
@@ -326,8 +334,9 @@ try {
     JSON.stringify(detailA0.config.omitted));
   const capabilities = runFlowra(["--config", coordinatorConfig, "capabilities", "--json"]).body;
   const operationIds = (capabilities.result?.operations || []).map((operation) => operation.id);
-  ok("backend.maintenance-no-hidden-write",
-    !operationIds.some((id) => /drain|resume_schedule|maintenance|node\.(drain|resume)/.test(id)),
+  ok("backend.maintenance-operations-registered",
+    ["nodes.drain", "nodes.resume"].every((id) => operationIds.includes(id))
+    && capabilities.result.operations.filter((op) => /^nodes\./.test(op.id)).every((op) => op.mutating === true && op.confirmationRequired === true),
     JSON.stringify(operationIds.filter((id) => /node|drain|maintenance/.test(id))));
 
   // Audit events targeted at the node (also exercises the new event filters).
@@ -769,20 +778,23 @@ try {
     && !pageText.includes("admin.token") && !pageText.includes("worker-a.key"),
     configText.slice(0, 420));
 
-  // Maintenance tab: explicit read-only placeholder, all actions disabled.
+  // Maintenance tab (T08): real actions gated by state and role.
   await page.getByTestId("node-tab-maintenance").click();
-  await page.getByTestId("node-maintenance-placeholder").waitFor({ state: "visible" });
+  await page.getByTestId("node-maintenance-state-panel").waitFor({ state: "visible" });
   const maintFacts = await page.evaluate(() => ({
     text: document.querySelector('[data-testid="node-tab-body"]')?.innerText.replace(/\s+/g, " "),
+    origin: document.querySelector('[data-testid="node-maintenance-origin"]')?.textContent,
+    state: document.querySelector('[data-testid="node-maintenance-state"]')?.textContent,
     drainDisabled: document.querySelector('[data-testid="maintenance-drain"]')?.disabled,
     resumeDisabled: document.querySelector('[data-testid="maintenance-resume"]')?.disabled,
     enabledButtons: [...document.querySelectorAll('[data-testid="node-maintenance-panel"] button:not([disabled])')].length,
     constraints: document.querySelector('[data-testid="node-maintenance-constraints"]')?.textContent,
   }));
-  ok("ui.maintenance-safe-placeholder",
-    maintFacts.text.includes("T08") && maintFacts.text.includes("只读占位")
-    && maintFacts.drainDisabled === true && maintFacts.resumeDisabled === true
-    && maintFacts.enabledButtons === 0 && maintFacts.constraints.includes("不会修改调度"),
+  ok("ui.maintenance-real-actions",
+    maintFacts.origin?.includes("T08") && maintFacts.state?.includes("正常")
+    && maintFacts.drainDisabled === false && maintFacts.resumeDisabled === true
+    && maintFacts.enabledButtons === 1 && maintFacts.constraints.includes("不强制迁移")
+    && maintFacts.text.includes("请求号") && maintFacts.text.includes("最近维护记录"),
     JSON.stringify(maintFacts));
 
   // 5. Disconnect worker-b: header and body must move to offline with last update.

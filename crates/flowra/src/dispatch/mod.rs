@@ -270,6 +270,10 @@ impl Placement {
 pub struct Node {
     pub session: String,
     pub resources: Resources,
+    /// Maintenance drain state persisted by the Coordinator. A draining node
+    /// stays live for its existing assignments, but it is never a candidate
+    /// for new placements until an operator resumes scheduling.
+    pub draining: bool,
 }
 
 pub type Nodes = BTreeMap<String, Node>;

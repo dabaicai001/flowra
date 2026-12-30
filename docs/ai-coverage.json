@@ -23,7 +23,7 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06", "T07"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06", "T07", "T08"
   ],
   "readables": [
     {
@@ -1566,6 +1566,41 @@
       "operation": "connections.test",
       "fields": ["lastTest","lastTest.workerId","lastTest.testedAtMs","lastTest.state","lastTest.result","lastTest.error","eligibleWorkers"],
       "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
+    },
+    {
+      "id": "t08.workbench",
+      "tasks": ["T08"],
+      "surface": "flowra invoke workbench.overview --json; GET /api/v1/workbench; Studio #/home（运维工作台）",
+      "operation": "workbench.overview",
+      "fields": ["schema","generatedAtMs","window","permissions","attention","alerts","tasks","nodes","syncs","events","links"],
+      "evidence": "docs/v02/records/T08.md",
+      "test": "studio-e2e/t08-ops.mjs, management::workbench::tests, control::t08::maintenance_drain_resume_audit_and_workbench_alerts"
+    },
+    {
+      "id": "t08.alerts",
+      "tasks": ["T08"],
+      "surface": "flowra invoke alerts.list --json; GET /api/v1/alerts; Studio #/alerts（告警与异常详情）",
+      "operation": "alerts.list",
+      "fields": ["schema","generatedAtMs","window","available","sources","counts","items","page","pageSize","total","hasMore","nextCursor"],
+      "evidence": "docs/v02/records/T08.md",
+      "test": "studio-e2e/t08-ops.mjs, management::workbench::tests, control::t08::maintenance_drain_resume_audit_and_workbench_alerts"
+    },
+    {
+      "id": "t08.events.search",
+      "tasks": ["T08"],
+      "surface": "flowra events search --filter identity/operation/outcome/resourceType/resourceId/requestId/from/to --page/--limit --json; flowra invoke events.search --json; GET /api/v1/events; Studio #/events（事件检索）",
+      "operation": "events.search",
+      "fields": ["schema","generatedAtMs","filters","items","page","pageSize","total","hasMore","nextCursor","scanned","scanLimited","retention"],
+      "evidence": "docs/v02/records/T08.md",
+      "test": "studio-e2e/t08-ops.mjs, management::workbench::tests, control::t08::maintenance_drain_resume_audit_and_workbench_alerts"
+    },
+    {
+      "id": "t08.node.maintenance",
+      "tasks": ["T08"],
+      "surface": "flowra resources get node <id>（maintenance/draining）; Studio #/node?id=…&tab=maintenance（排空/恢复前提、影响、确认、结果）",
+      "resourceType": "node",
+      "fields": ["draining","maintenance","maintenance.state","maintenance.actions","maintenance.history","maintenance.actor","maintenance.requestId","maintenance.operationId","maintenance.activeAllocations"],
+      "test": "studio-e2e/t08-ops.mjs, control::t08::maintenance_drain_resume_audit_and_workbench_alerts"
     }
   ],
   "actions": [
@@ -2264,6 +2299,61 @@
       "mutating": true,
       "confirmation": true,
       "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
+    },
+    {
+      "id": "t08.overview.read",
+      "tasks": ["T08"],
+      "surface": "flowra invoke workbench.overview --json; GET /api/v1/workbench; Studio #/home 卡片与下钻（保留 from/to/back）",
+      "operation": "workbench.overview",
+      "mutating": false,
+      "confirmation": false,
+      "test": "studio-e2e/t08-ops.mjs, management::workbench::tests"
+    },
+    {
+      "id": "t08.alerts.read",
+      "tasks": ["T08"],
+      "surface": "flowra invoke alerts.list --json; GET /api/v1/alerts; Studio #/alerts?id=… 详情（对象/证据/时间范围）",
+      "operation": "alerts.list",
+      "mutating": false,
+      "confirmation": false,
+      "test": "studio-e2e/t08-ops.mjs, management::workbench::tests"
+    },
+    {
+      "id": "t08.events.search",
+      "tasks": ["T08"],
+      "surface": "flowra events search ...; flowra invoke events.search --json; GET /api/v1/events; GET /api/v1/events/{seq}; Studio #/events 筛选/分页/详情/保留范围",
+      "operation": "events.search",
+      "mutating": false,
+      "confirmation": false,
+      "test": "studio-e2e/t08-ops.mjs, management::workbench::tests"
+    },
+    {
+      "id": "t08.nodes.drain",
+      "tasks": ["T08"],
+      "surface": "flowra invoke nodes.drain --dry-run/--confirm --request-id ... --json; POST /api/v1/nodes/{id}/drain; Studio #/node?id=…&tab=maintenance 排空（确认令牌、幂等、审计）",
+      "operation": "nodes.drain",
+      "resourceType": "node",
+      "mutating": true,
+      "confirmation": true,
+      "test": "studio-e2e/t08-ops.mjs, control::t08::maintenance_drain_resume_audit_and_workbench_alerts, dispatch::scheduler::tests::draining_node_finishes_existing_work_but_gets_no_new_placement"
+    },
+    {
+      "id": "t08.nodes.resume",
+      "tasks": ["T08"],
+      "surface": "flowra invoke nodes.resume --dry-run/--confirm --request-id ... --json; POST /api/v1/nodes/{id}/resume; Studio #/node?id=…&tab=maintenance 恢复调度（原规则重排、审计）",
+      "operation": "nodes.resume",
+      "resourceType": "node",
+      "mutating": true,
+      "confirmation": true,
+      "test": "studio-e2e/t08-ops.mjs, control::t08::maintenance_drain_resume_audit_and_workbench_alerts, dispatch::scheduler::tests::draining_node_finishes_existing_work_but_gets_no_new_placement"
+    },
+    {
+      "id": "t08.ui.home",
+      "tasks": ["T08"],
+      "surface": "Studio #/home、#/alerts、#/events 与 Worker 维护页（桌面 1280–1920 明暗、折叠侧栏、骨架/减少动效、空/失败/权限态）",
+      "mutating": false,
+      "confirmation": false,
+      "test": "studio-e2e/t08-ops.mjs"
     }
   ]
 }

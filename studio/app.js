@@ -7,7 +7,7 @@ const bannerEl = document.getElementById("banner");
 const toastEl = document.getElementById("toast");
 // The frontend SQL plan entry is deferred for this candidate; keep the implementation for later.
 const SQL_ENTRY_ENABLED = false;
-const KNOWN_VIEWS = ["builder", "drafts", "queue", "nodes", "node", "syncs", "sync", "job", "connections", "connection"];
+const KNOWN_VIEWS = ["home", "alerts", "events", "builder", "drafts", "queue", "nodes", "node", "syncs", "sync", "job", "connections", "connection"];
 
 const state = {
   boot: null,
@@ -133,6 +133,30 @@ const state = {
   jobsSyncOptions: null,
   jobsSyncsError: null,
   jobFilters: { status: "all", sync: "", worker: "", from: "", to: "", q: "" },
+  home: null,
+  homeKey: "",
+  homeLoading: false,
+  homeError: null,
+  homeLoaded: false,
+  homeSkeletonVisible: false,
+  homeSkeletonTimer: null,
+  homeLoadToken: 0,
+  homeRenderedSignature: null,
+  homePollTimer: null,
+  homePollError: null,
+  alertsData: null,
+  alertsLoading: false,
+  alertsError: null,
+  alertsSkeletonVisible: false,
+  alertsSkeletonTimer: null,
+  alertsLoadToken: 0,
+  eventsData: null,
+  eventsLoading: false,
+  eventsError: null,
+  eventsSkeletonVisible: false,
+  eventsSkeletonTimer: null,
+  eventsLoadToken: 0,
+  nodeMaint: { action: null, busy: false, error: null, unknown: null, result: null, preview: null, token: null, requestId: null, notice: null },
   pins: [],
   connections: [],
   connectionsLoaded: false,
@@ -377,7 +401,22 @@ const api = {
     : apiRequest("POST", "/api/v1/connections", payload),
   testConnection: (id, body = {}) => apiRequest("POST", `/api/v1/connections/${encodeURIComponent(id)}/test`, body),
   connectionAction: (id, action, body = {}) => apiRequest("POST", `/api/v1/connections/${encodeURIComponent(id)}/${action}`, body),
+  workbench: (params = {}) => apiRequest("GET", "/api/v1/workbench" + querySuffix(params)),
+  alerts: (params = {}) => apiRequest("GET", "/api/v1/alerts" + querySuffix(params)),
+  eventsSearch: (params = {}) => apiRequest("GET", "/api/v1/events" + querySuffix(params)),
+  event: (seq) => apiRequest("GET", `/api/v1/events/${encodeURIComponent(seq)}`),
+  nodeMaintenance: (id, action, body = {}) => apiRequest("POST", `/api/v1/nodes/${encodeURIComponent(id)}/${action}`, body),
 };
+
+function querySuffix(params = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === null || value === undefined || value === "") continue;
+    query.set(key, String(value));
+  }
+  const text = query.toString();
+  return text ? `?${text}` : "";
+}
 
 function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, "");
@@ -401,6 +440,9 @@ function parseRoute() {
   const atMs = atText && /^[0-9]{1,16}$/.test(atText) ? Number(atText) : null;
   const fromText = params.get("from");
   const toText = params.get("to");
+  const alertId = view === "alerts" ? params.get("id") : null;
+  const eventText = params.get("event");
+  const eventSeq = view === "events" && eventText && /^[0-9]{1,18}$/.test(eventText) ? eventText : null;
   return { view, rawPath: path, draftId: params.get("draft"), nodeId: params.get("node"),
     selectedIds: (params.get("sel") || "").split(",").map((id) => id.trim()).filter(Boolean).slice(0, 64),
     syncId: params.get("syncId") || params.get("id"), newGroup: params.get("newGroup") === "1", step: stepNumber,
@@ -415,6 +457,11 @@ function parseRoute() {
     workerFilter: params.get("worker") || null,
     from: fromText && /^[0-9]{1,16}$/.test(fromText) ? fromText : null,
     to: toText && /^[0-9]{1,16}$/.test(toText) ? toText : null,
+    alertId, eventSeq,
+    severity: params.get("severity") || null, kind: params.get("kind") || null,
+    objectType: params.get("objectType") || null, objectId: params.get("objectId") || null,
+    identity: params.get("identity") || "", operation: params.get("operation") || "", outcome: params.get("outcome") || "",
+    resourceType: params.get("resourceType") || "", resourceId: params.get("resourceId") || "", requestId: params.get("requestId") || "",
     includeOffline: params.get("includeOffline") === "1" };
 }
 
@@ -422,7 +469,9 @@ function routeHash(view, { draftId = null, nodeId = null, sel = null, syncId = n
   status = null, q = "", page = 1, cursor = null, workerId = null, tab = null, back = null,
   plugin = null, jobId = null, atMs = null, includeOffline = false, runId = null,
   syncFilter = null, groupFilter = null, workerFilter = null, from = null, to = null,
-  newSync = false, sourceConn = null, targetConn = null, newConnection = false } = {}) {
+  newSync = false, sourceConn = null, targetConn = null, newConnection = false,
+  alertId = null, eventSeq = null, severity = null, kind = null, objectType = null, objectId = null,
+  identity = null, operation = null, outcome = null, resourceType = null, resourceId = null, requestId = null } = {}) {
   const params = new URLSearchParams();
   if (draftId) params.set("draft", draftId);
   if (nodeId) params.set("node", nodeId);
@@ -450,6 +499,18 @@ function routeHash(view, { draftId = null, nodeId = null, sel = null, syncId = n
   if (newSync || newConnection) params.set("new", "1");
   if (sourceConn) params.set("sourceConn", sourceConn);
   if (targetConn) params.set("targetConn", targetConn);
+  if (alertId) params.set("id", alertId);
+  if (eventSeq) params.set("event", String(eventSeq));
+  if (severity) params.set("severity", severity);
+  if (kind) params.set("kind", kind);
+  if (objectType) params.set("objectType", objectType);
+  if (objectId) params.set("objectId", objectId);
+  if (identity) params.set("identity", identity);
+  if (operation) params.set("operation", operation);
+  if (outcome) params.set("outcome", outcome);
+  if (resourceType) params.set("resourceType", resourceType);
+  if (resourceId) params.set("resourceId", resourceId);
+  if (requestId) params.set("requestId", requestId);
   const query = params.toString();
   return `#/${view}${query ? `?${query}` : ""}`;
 }
@@ -1883,7 +1944,7 @@ function updateSession() {
 }
 
 function updateNav() {
-  const navSections = { builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", job: "运行任务", nodes: "集群", node: "集群",
+  const navSections = { home: "运维", alerts: "运维", events: "运维", builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", job: "运行任务", nodes: "集群", node: "集群",
     connections: "数据", connection: "数据" };
   let found = false;
   document.querySelectorAll("[data-nav]").forEach((link) => {
@@ -1897,7 +1958,13 @@ function updateNav() {
       found = true;
       link.setAttribute("aria-current", "page");
       document.getElementById("nav-section").textContent = navSections[link.dataset.nav] || "工作流";
-      document.getElementById("nav-page").textContent = state.route.view === "node"
+      document.getElementById("nav-page").textContent = state.route.view === "home"
+        ? "运维工作台"
+        : state.route.view === "alerts"
+          ? "告警与异常"
+          : state.route.view === "events"
+            ? "事件检索"
+          : state.route.view === "node"
         ? "Worker 详情"
         : state.route.view === "job"
           ? (state.route.jobId || state.route.runId ? "作业详情" : "运行记录")
@@ -1942,7 +2009,7 @@ let bootPromise = null;
 function viewAllowed(view) {
   if (!KNOWN_VIEWS.includes(view)) return true;
   const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",job:"job",queue:"job",nodes:"node",node:"node",
-    connections:"connection",connection:"connection"}[view];
+    connections:"connection",connection:"connection",home:"node",alerts:"node",events:"node"}[view];
   return !state.boot?.readable || state.boot.readable.includes(resource);
 }
 
@@ -2028,6 +2095,7 @@ async function onRoute() {
   stopNodePoll();
   stopJobPolling();
   stopConnectionPoll();
+  stopHomePoll();
   const targetHash = location.hash || "#/";
   const nextRoute = parseRoute();
   const previousHash = state.currentHash || targetHash;
@@ -2193,6 +2261,25 @@ async function onRoute() {
         if (generation !== routeGeneration || state.expired) return;
         render();
       }
+    } else if (state.route.view === "home") {
+      const pending = loadHomeRoute(generation);
+      render();
+      await pending;
+      if (generation !== routeGeneration || state.expired) return;
+      render();
+      scheduleHomePoll();
+    } else if (state.route.view === "alerts") {
+      const pending = loadAlertsRoute(generation);
+      render();
+      await pending;
+      if (generation !== routeGeneration || state.expired) return;
+      render();
+    } else if (state.route.view === "events") {
+      const pending = loadEventsRoute(generation);
+      render();
+      await pending;
+      if (generation !== routeGeneration || state.expired) return;
+      render();
     } else if (state.route.view === "connections") {
       const pending = loadConnectionsRoute(generation);
       render();
@@ -2290,6 +2377,9 @@ function render() {
   if (state.route.view === "builder") renderBuilder();
   else if (state.route.view === "drafts") renderDrafts();
   else if (state.route.view === "queue") renderQueue();
+  else if (state.route.view === "home") renderHome();
+  else if (state.route.view === "alerts") renderAlerts();
+  else if (state.route.view === "events") renderEvents();
   else if (state.route.view === "connections") renderConnections();
   else if (state.route.view === "connection") renderConnection();
   else if (state.route.view === "nodes") renderNodes();
@@ -6818,10 +6908,13 @@ function formatRelative(ms) {
 function nodeIsOnlineDetail(detail) { return Boolean(detail) && detail.online !== false && detail.status !== "offline"; }
 function nodeBackHref() {
   const back = state.route.back || "";
-  return back && ["#/nodes", "#/job", "#/connection", "#/sync"].some((prefix) => back.startsWith(prefix)) ? back : routeHash("nodes");
+  return back && ["#/nodes", "#/job", "#/connection", "#/sync", "#/alerts", "#/events", "#/home"].some((prefix) => back.startsWith(prefix)) ? back : routeHash("nodes");
 }
 function nodeBackLabel() {
   const back = state.route.back || "";
+  if (back.startsWith("#/alerts")) return "返回告警详情";
+  if (back.startsWith("#/events")) return "返回事件检索";
+  if (back.startsWith("#/home")) return "返回运维工作台";
   if (back.startsWith("#/job")) return "返回作业详情";
   if (back.startsWith("#/connection")) return "返回数据连接";
   if (back.startsWith("#/sync")) return "返回同步任务";
@@ -6882,6 +6975,9 @@ async function loadNodeRoute(generation, { force = false } = {}) {
     state.nodeEventsError = null;
     state.nodeFocusNotice = null;
     state.nodeRenderedSignature = null;
+    if (state.nodeMaint?.nodeId && state.nodeMaint.nodeId !== id) {
+      state.nodeMaint = { action: null, busy: false, error: null, unknown: null, result: null, preview: null, token: null, requestId: null, notice: null };
+    }
   }
   state.nodeLoading = true;
   const token = ++state.nodeLoadToken;
@@ -7782,27 +7878,224 @@ function renderNodeConfigTab(detail) {
   ];
 }
 
+function nodeMaintRequestId(action) {
+  const suffix = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `node-${action}-${suffix}`;
+}
+
+function nodeMaintActionLabel(id) {
+  return id === "drain" ? "排空（停止接收新任务）" : id === "resume" ? "恢复调度" : id;
+}
+
+async function refreshNodeAfterMaint() {
+  if (state.route.view !== "node" || !state.nodeId) { updateNodeLive(); return; }
+  const id = state.nodeId;
+  const generation = routeGeneration;
+  try {
+    const { result } = await api.node(id);
+    if (generation !== routeGeneration || state.nodeId !== id || state.route.view !== "node") return;
+    state.node = result.resource;
+    state.nodeError = null;
+    state.nodePollError = null;
+  } catch (error) {
+    if (generation === routeGeneration && state.nodeId === id) state.nodePollError = error;
+  }
+  updateNodeLive();
+}
+
+function nodeMaintConfirmDialog(action, preview, requestId, trigger) {
+  const impact = preview.impact || {};
+  const jobLine = (job, extra = null) => h("li", { class: "t08-maint-job" },
+    h("span", { class: "mono", text: job.jobId || "—" }),
+    job.state ? h("span", { class: "badge muted", text: jobStateLabel(job.state) }) : null,
+    job.reason ? h("span", { class: "badge warn", text: job.reason }) : null,
+    extra ? h("span", { class: "small muted", text: extra }) : null);
+  const strict = impact.strictPinnedWaiting || [];
+  const reroute = impact.reroutable || [];
+  const current = impact.currentJobs || [];
+  const otherWaiting = impact.otherWaiting || [];
+  const warnings = preview.warnings || [];
+  const body = h("div", { class: "stack", "data-testid": "node-maintenance-preview" },
+    h("dl", { class: "t08-facts" },
+      h("dt", { text: "节点" }), h("dd", { class: "mono", text: preview.nodeId }),
+      h("dt", { text: "状态变化" }), h("dd", { text: `${preview.currentState === "draining" ? "排空中" : "正常"} → ${preview.nextState === "draining" ? "排空中（停止新派发）" : "正常（按原规则恢复派发）"}` }),
+      h("dt", { text: "请求号" }), h("dd", { class: "mono", text: requestId }),
+      h("dt", { text: "当前分配（不强制迁移）" }), h("dd", { "data-testid": "maintenance-preview-current-count", text: `${impact.currentAssignments ?? 0} 个；保持原绑定并安全结束` }),
+      h("dt", { text: "正在等待的相关作业" }), h("dd", { text: `共 ${impact.pendingJobs ?? 0} 个：严格指定本节点 ${impact.strictPinnedCount ?? 0} 个 · 可改派 ${impact.reroutableCount ?? 0} 个 · 其他等待 ${impact.otherWaitingCount ?? 0} 个` }),
+      h("dt", { text: "节点影响" }), h("dd", { text: preview.note || "" })),
+    h("div", { class: "t08-preview-group", "data-testid": "maintenance-preview-current" },
+      h("h4", { class: "t08-sub-title", text: `当前分配（${current.length}）` }),
+      current.length ? h("ul", { class: "t08-maint-jobs" }, ...current.map((job) => jobLine(job, job.syncId ? `同步 ${job.syncId}` : null)))
+        : h("p", { class: "small muted", text: "该节点当前没有活动分配。" })),
+    h("div", { class: "t08-preview-group", "data-testid": "maintenance-preview-strict" },
+      h("h4", { class: "t08-sub-title", text: `严格指定本节点且不可迁移（${impact.strictPinnedCount ?? 0}）` }),
+      strict.length ? h("ul", { class: "t08-maint-jobs" }, ...strict.map((job) => jobLine(job, `仅允许 ${(job.placement?.workerIds || []).join("、") || "本节点"}；${action === "drain" ? "排空期间保持等待，恢复调度后按原规则派发" : "恢复后按原规则派发"}`)))
+        : h("p", { class: "small muted", text: "没有严格指定本节点的等待作业。" })),
+    h("div", { class: "t08-preview-group", "data-testid": "maintenance-preview-reroute" },
+      h("h4", { class: "t08-sub-title", text: `可改派到其他节点（${impact.reroutableCount ?? 0}，当前可立即安排 ${impact.reroutableNowCount ?? 0}）` }),
+      reroute.length ? h("ul", { class: "t08-maint-jobs" }, ...reroute.map((job) => jobLine(job, `${(job.alternativeWorkers || []).join("、") || "其他合格节点"}；${job.runnableElsewhere ? "替代节点当前有余量" : "替代节点当前容量不足，等待资源"}`)))
+        : h("p", { class: "small muted", text: "没有依赖本节点且可改派的其他等待作业。" })),
+    otherWaiting.length ? h("div", { class: "t08-preview-group", "data-testid": "maintenance-preview-waiting" },
+      h("h4", { class: "t08-sub-title", text: `其他等待作业（${impact.otherWaitingCount ?? 0}）` }),
+      h("ul", { class: "t08-maint-jobs" }, ...otherWaiting.map((job) => jobLine(job, "无其他合格替代节点；继续等待条件满足")))) : null,
+    warnings.length ? h("div", { class: "notice warn", "data-testid": "maintenance-preview-warnings" }, icon("warning", 16), h("div", { class: "grow" }, h("strong", { text: "注意" }), ...warnings.map((text) => h("div", { class: "small", text })))) : null,
+    h("p", { class: "small muted", text: "确认后才写入维护记录、操作记录与审计；提交结果未知时不会自动重发，请先刷新节点状态核对。" }));
+  return openModal({
+    title: action === "drain" ? "确认排空该 Worker？" : "确认恢复该 Worker 的调度？",
+    description: action === "drain"
+      ? "排空会立即停止向该节点派发新任务；已有分配继续运行并安全结束；严格指定该节点的等待作业在恢复调度前不会派发。"
+      : "恢复只清除排空约束并按原调度规则重新评估等待作业；不会强制迁移运行中的分配。",
+    body, testId: "node-maintenance-dialog", danger: action === "drain", trigger,
+    actions: [
+      { label: "取消", value: false, className: "btn ghost", testId: "node-maintenance-cancel", initial: true },
+      { label: action === "drain" ? "确认排空" : "确认恢复调度", value: true, className: action === "drain" ? "btn danger-solid" : "btn primary", testId: "node-maintenance-confirm" },
+    ],
+  }).then((value) => value === true);
+}
+
+async function runNodeMaintenance(action, trigger = null) {
+  const id = state.nodeId;
+  if (!id || state.nodeMaint?.busy) return;
+  const requestId = nodeMaintRequestId(action);
+  state.nodeMaint = { nodeId: id, action, stage: "preview", busy: true, requestId, error: null, unknown: null, result: null, preview: null, token: null };
+  updateNodeLive();
+  let previewResponse;
+  try {
+    previewResponse = await api.nodeMaintenance(id, action, { requestId, dryRun: true });
+  } catch (error) {
+    if (state.nodeId !== id) return;
+    state.nodeMaint = { ...state.nodeMaint, stage: null, busy: false, error, unknown: null };
+    await refreshNodeAfterMaint();
+    return;
+  }
+  if (state.nodeId !== id) return;
+  const result = previewResponse.result || {};
+  const token = result.confirmation?.token || null;
+  state.nodeMaint.preview = result.preview || null;
+  state.nodeMaint.token = token;
+  const accepted = token ? await nodeMaintConfirmDialog(action, result.preview || {}, requestId, trigger) : false;
+  if (state.nodeId !== id) return;
+  if (!accepted || !token) {
+    state.nodeMaint = { ...state.nodeMaint, stage: null, busy: false, preview: null, token: null };
+    updateNodeLive();
+    return;
+  }
+  state.nodeMaint = { ...state.nodeMaint, stage: "commit", busy: true };
+  updateNodeLive();
+  try {
+    const committed = await api.nodeMaintenance(id, action, { requestId, confirm: token });
+    if (state.nodeId !== id) return;
+    state.nodeMaint = { nodeId: id, action, stage: null, busy: false, requestId, error: null, unknown: null, result: committed.result || null, preview: null, token: null };
+  } catch (error) {
+    if (state.nodeId !== id) return;
+    const unknown = error.status === 0 || error.status >= 500 || error.kind === "unavailable" || error.retryable === true || ["studio_unreachable", "invalid_response"].includes(error.code);
+    state.nodeMaint = {
+      nodeId: id, action, stage: null, busy: false, requestId,
+      error: unknown ? null : error,
+      unknown: unknown ? { error, requestId, action } : null,
+      result: null, preview: null, token: null,
+    };
+  }
+  await refreshNodeAfterMaint();
+}
+
 function renderNodeMaintenanceTab(detail) {
   const maintenance = detail.maintenance || {};
   const actions = maintenance.actions || [];
   const activeAllocations = maintenance.activeAllocations;
-  return [
-    notice("warn", "维护操作为只读占位（T08 未交付）", maintenance.note || "排空与恢复调度由 T08 交付；当前维护区为只读占位，不会修改调度、分配、租约或作业。", { testId: "node-maintenance-placeholder" }),
-    nodePanel("维护动作", "wrench", [
-      h("p", { class: "small muted", text: "以下动作由 T08 交付；当前全部禁用，页面不会发送任何维护写请求。" }),
-      h("div", { class: "stack node-maint-actions" }, ...(actions.length ? actions : [{ id: "drain", label: "排空（停止接收新任务）", enabled: false, reason: "T08 未交付。" }, { id: "resume", label: "恢复调度", enabled: false, reason: "T08 未交付。" }]).map((action) => h("div", { class: "node-maint-action" },
-        h("div", { class: "row" },
-          h("button", { class: "btn", type: "button", disabled: true, "data-testid": `maintenance-${action.id}`, "aria-describedby": `maintenance-reason-${action.id}` }, icon("wrench", 14), action.label),
-          h("span", { class: "badge muted", text: "未启用" })),
-        h("p", { id: `maintenance-reason-${action.id}`, class: "small muted", text: action.reason || "T08 未交付；当前没有可调用的维护写接口。" })))),
+  const draining = maintenance.draining === true;
+  const maint = state.nodeMaint && state.nodeMaint.nodeId === detail.id ? state.nodeMaint : {};
+  const busy = maint.busy === true;
+  const parts = [
+    notice(draining ? "warn" : "info", draining ? "该节点正在排空中（停止接收新任务）" : "该节点当前接受新任务（未排空）",
+      draining
+        ? "排空期间不向该节点派发新任务；已有分配保持原绑定并安全结束；严格指定该节点的等待作业在恢复调度前不会派发。"
+        : "排空可停止新派发并安全处理已有分配；恢复调度按原调度规则重新评估等待作业。",
+      { testId: draining ? "node-maintenance-draining" : "node-maintenance-active" }),
+    nodePanel("维护状态与动作", "wrench", [
+      h("p", { class: "small muted", "data-testid": "node-maintenance-origin", text: "来源：T08 真实维护操作。动作先预检影响、再确认提交；需要管理员或运维（operator）角色；结果写入维护记录、操作记录与审计。" }),
       nodeKv([
+        ["当前维护状态", h("span", { "data-testid": "node-maintenance-state", text: draining ? "排空中（停止新派发）" : "正常（接受新任务）" })],
+        ["排空起始", maintenance.sinceMs ? `${formatTime(maintenance.sinceMs)}（${formatRelative(maintenance.sinceMs)}）` : "当前未排空"],
+        ["最近更新", maintenance.updatedAtMs ? `${formatTime(maintenance.updatedAtMs)}（${formatRelative(maintenance.updatedAtMs)}）` : "暂无记录"],
+        ["原因", maintenance.reasonText || "未填写"],
+        ["操作人 / 请求号", maintenance.actor ? `${maintenance.actor} / ${maintenance.requestId || "—"}` : "暂无维护操作"],
+        ["操作记录 ID", maintenance.operationId ? h("span", { class: "mono", "data-testid": "node-maintenance-operation", text: maintenance.operationId }) : "—"],
+        ["确认", maintenance.confirmed ? "已通过一次性确认令牌" : "—"],
         ["当前活动分配", activeAllocations === null || activeAllocations === undefined ? "暂无数据（当前身份不可读取或调度不可用）" : `${activeAllocations} 个`],
-        ["维护写接口", "无（T08 交付；当前不注册任何排空/恢复操作）"],
-        ["权限与审计", "T08 实现时须校验管理员权限并写入审计；本页不绕过任何服务端约束"],
+        ["权限", maintenance.available ? "当前身份可执行维护动作（管理员/运维）" : "当前身份只读：需要管理员或运维（operator）角色"],
       ]),
-    ], { testId: "node-maintenance-panel" }),
-    notice("info", "调度硬约束不受本页影响", "本页不会修改调度、分配、租约或作业；严格指定节点的作业、租约栅栏与输出待确认保护仍由服务端执行。", { testId: "node-maintenance-constraints" }),
+      h("div", { class: "stack node-maint-actions", "data-testid": "node-maintenance-panel" }, ...(actions.length ? actions : [
+        { id: "drain", label: "排空（停止接收新任务）", enabled: false, reason: "维护接口暂不可用。", reasonCode: "unavailable" },
+        { id: "resume", label: "恢复调度", enabled: false, reason: "维护接口暂不可用。", reasonCode: "unavailable" },
+      ]).map((action) => {
+        const isBusy = busy && maint.action === action.id;
+        const badge = action.enabled ? "可用" : action.reasonCode === "permission_denied" ? "只读" : action.reasonCode === "already_draining" ? "排空中" : action.reasonCode === "not_draining" ? "未排空" : "不可用";
+        return h("div", { class: `node-maint-action${action.enabled ? "" : " disabled"}` },
+          h("div", { class: "row" },
+            h("button", {
+              class: `btn${action.id === "resume" ? " primary" : ""}`, type: "button",
+              disabled: !action.enabled || busy, "data-testid": `maintenance-${action.id}`,
+              "aria-describedby": `maintenance-reason-${action.id}`,
+              onClick: (event) => runNodeMaintenance(action.id, event.currentTarget),
+            }, icon(action.id === "drain" ? "pause" : "play", 14), isBusy ? (maint.stage === "commit" ? "提交中…" : "预检中…") : action.label),
+            h("span", { class: "badge muted", text: badge })),
+          h("p", { id: `maintenance-reason-${action.id}`, class: "small muted", "data-testid": `maintenance-reason-text-${action.id}`,
+            text: action.reason || (action.id === "drain"
+              ? "停止向该节点派发新任务；已有分配保持原绑定并安全结束；严格指定该节点的等待作业保持等待，恢复调度后按原规则派发。先预检影响，再确认提交。"
+              : "清除排空约束并按原调度规则重新评估等待作业（含严格指定该节点的作业）；不强制迁移运行中的分配。先预检，再确认提交。") }));
+      })),
+    ], { testId: "node-maintenance-state-panel" }),
   ];
+  if (maint.error) {
+    const error = maint.error;
+    const code = error.code || "";
+    const next = code === "permission_denied" ? "当前身份无权执行维护操作；请使用管理员或运维（operator）身份。"
+      : code === "node_already_draining" ? "该节点已在排空中；页面已重新读取当前状态，重复操作已被服务端拒绝。"
+        : code === "node_not_draining" ? "该节点当前未排空；页面已重新读取当前状态，无需恢复。"
+          : code === "confirmation_invalid" || code === "confirmation_expired" ? "确认令牌已失效或已被使用；请重新预检后再确认。"
+            : code === "invalid_reason" ? "原因文本无效（最多 240 字符且不能包含控制字符）；请清空原因后重试。"
+              : "服务端拒绝了本次维护请求或执行失败；节点状态以当前显示为准，可重新预检后重试。";
+    parts.push(errorNotice(error, {
+      title: "维护操作未完成", testId: "node-maintenance-error", object: `Worker ${detail.id} · ${nodeMaintActionLabel(maint.action)}`,
+      impact: "节点仍保持当前显示状态；已有分配未被本页迁移或取消；没有自动重发请求。",
+      next, hint: maint.requestId ? `请求号：${maint.requestId}` : null, hintTestId: "node-maintenance-error-request",
+    }));
+  }
+  if (maint.unknown) {
+    parts.push(notice("warn", "提交结果未知，请先刷新核对状态", `请求号 ${maint.unknown.requestId} 已发出但未收到确定响应；为避免重复操作，页面不会自动重发。请先刷新节点状态确认最终结果。`, {
+      testId: "node-maintenance-unknown",
+      action: h("button", { type: "button", class: "btn small", "data-testid": "node-maintenance-recheck", disabled: busy, onClick: async () => {
+        await refreshNodeAfterMaint();
+        if (state.nodeMaint?.unknown) { state.nodeMaint = { ...state.nodeMaint, unknown: null, error: null }; updateNodeLive(); }
+      } }, icon("refresh", 14), "刷新节点状态"),
+    }));
+  }
+  if (maint.result && maint.result.nodeId === detail.id) {
+    const r = maint.result;
+    parts.push(notice("ok", r.action === "drain" ? "排空已生效" : "恢复调度已生效",
+      `节点 ${r.nodeId} 当前状态：${r.state === "draining" ? "排空中（停止新派发）" : "正常（按原规则派发）"}；操作人 ${r.actor}；请求号 ${r.requestId}；操作记录 ${r.operationId}；已通过确认令牌与审计记录。${r.dispatchRefreshed === false ? " 调度重算将在下一轮维护/轮询应用。" : ""}`,
+      { testId: "node-maintenance-result" }));
+  }
+  const history = maintenance.history || [];
+  parts.push(nodePanel("最近维护记录", "clock", [
+    history.length
+      ? h("div", { class: "stack t08-maint-history", "data-testid": "node-maintenance-history" }, ...history.map((entry, index) => h("article", { class: "t08-maint-history-row", "data-testid": `node-maintenance-history-${index}` },
+          h("div", { class: "row between" },
+            h("div", { class: "row" },
+              h("span", { class: "badge muted", text: nodeMaintActionLabel(entry.action) }),
+              h("span", { class: `badge ${entry.state === "draining" ? "warn" : "ok"}`, text: entry.state === "draining" ? "排空中" : "正常" }),
+              h("span", { class: "small mono", text: `${entry.actor} · ${entry.requestId}` })),
+            h("span", { class: "small muted", text: `${formatTime(entry.atMs)}（${formatRelative(entry.atMs)}）` })),
+          h("p", { class: "small muted", text: `${
+            entry.reason ? `原因：${entry.reason} · ` : ""
+          }影响作业 ${entry.affectedCount ?? 0} 个 · 当前分配 ${entry.currentAssignments ?? 0} 个 · 严格指定等待 ${entry.strictPinnedCount ?? 0} 个 · 已确认${entry.confirmed ? "" : "（未记录）"}${entry.operationId ? ` · 操作记录 ${entry.operationId}` : ""}` }))))
+      : h("p", { class: "small muted", "data-testid": "node-maintenance-history-empty", text: "暂无维护操作记录；排空或恢复调度后会在这里保留最近 8 次结果（操作人、请求号、确认与影响范围）。" }),
+  ], { testId: "node-maintenance-history-panel" }));
+  parts.push(notice("info", "调度硬约束与回退", "排空/恢复不修改租约、不取消运行中作业、不强制迁移；严格指定节点的作业在排空期间保持等待。回退时先停止新的维护请求，刷新确认每个节点的最终维护状态，再由管理员按原规则恢复调度；不要强行迁移任务。", { testId: "node-maintenance-constraints" }));
+  return parts;
 }
 
 function buildNodeTabBody() {
@@ -7870,6 +8163,9 @@ function nodeBodySignature() {
     lifecycle: (detail.events?.lifecycle || []).map((event) => [event.atMs, event.kind, event.session]),
     config: detail.config,
     maintenance: detail.maintenance,
+    nodeMaint: state.nodeMaint && state.nodeMaint.nodeId === (detail.id || state.nodeId)
+      ? { action: state.nodeMaint.action, stage: state.nodeMaint.stage, busy: state.nodeMaint.busy, requestId: state.nodeMaint.requestId, error: state.nodeMaint.error?.code || null, unknown: Boolean(state.nodeMaint.unknown), result: state.nodeMaint.result?.requestId || null }
+      : null,
     links: detail.links,
     tasks: nodeTaskSignature(),
     events: nodeEventsSignature(),
@@ -7962,6 +8258,913 @@ function renderNodeDetail() {
   viewEl.appendChild(buildNodeTabBody());
   state.nodeRenderedSignature = nodeBodySignature();
   updateNodePollError();
+}
+
+/* --------------------- T08 workbench, alerts, events --------------------- */
+
+const T08_PAGE_SIZE = 20;
+const T08_RANGES = [
+  ["15m", "最近 15 分钟", 15 * 60 * 1000],
+  ["1h", "最近 1 小时", 60 * 60 * 1000],
+  ["24h", "最近 24 小时", 24 * 60 * 60 * 1000],
+  ["7d", "最近 7 天", 7 * 24 * 60 * 60 * 1000],
+  ["all", "全部时间", null],
+];
+const T08_ALERT_KIND_LABELS = {
+  node_offline: "节点离线", node_slow: "慢节点/高负载", node_draining: "节点排空中",
+  capacity_pressure: "容量/背压等待", drain_pinned_waiting: "严格指定节点等待",
+  job_failed: "作业失败", sync_failed: "同步失败", pending_output: "输出待确认",
+  sync_lag: "同步延迟/积压", sync_staging_capacity: "暂存容量预警",
+};
+const T08_SEVERITIES = [["critical", "严重"], ["warning", "警告"], ["info", "提示"]];
+const T08_OUTCOMES = [["ok", "成功"], ["error", "错误"], ["denied", "拒绝"], ["replayed", "幂等重放"], ["dry_run", "预检"]];
+const T08_OBJECT_TYPES = [["node", "Worker 节点"], ["job", "作业"], ["sync", "同步任务"]];
+const T08_RESOURCE_TYPES = ["node", "job", "sync", "connection", "plugin", "draft", "plan", "event", "operation", "checkpoint", "security", "process"];
+
+function t08Now() { return Date.now(); }
+
+function rangeQuery() {
+  const out = {};
+  if (state.route.from !== null && state.route.from !== undefined) out.from = state.route.from;
+  if (state.route.to !== null && state.route.to !== undefined) out.to = state.route.to;
+  return out;
+}
+
+function rangePresetId() {
+  const from = state.route.from;
+  const to = state.route.to;
+  if (from === null && to === null) return "24h";
+  if (from === "0") return "all";
+  const diff = Number(to || Date.now()) - Number(from);
+  const match = T08_RANGES.find(([, , ms]) => ms !== null && Math.abs(diff - ms) <= 180000);
+  return match ? match[0] : "custom";
+}
+
+function rangePresetTarget(id) {
+  if (id === "all") return { from: "0", to: String(t08Now()) };
+  const preset = T08_RANGES.find(([key]) => key === id);
+  if (!preset || preset[2] === null) return { from: null, to: null };
+  const to = t08Now();
+  return { from: String(to - preset[2]), to: String(to) };
+}
+
+function t08ViewOptions(overrides = {}) {
+  const r = state.route;
+  const base = { from: r.from, to: r.to };
+  if (r.view === "alerts") Object.assign(base, {
+    severity: r.severity, kind: r.kind, objectType: r.objectType, objectId: r.objectId, alertId: r.alertId,
+  });
+  if (r.view === "events") Object.assign(base, {
+    identity: r.identity, operation: r.operation, outcome: r.outcome,
+    resourceType: r.resourceType, resourceId: r.resourceId, requestId: r.requestId,
+    eventSeq: r.eventSeq, page: r.page || 1,
+  });
+  return { ...base, ...overrides };
+}
+
+function reloadT08Route() {
+  state.route = parseRoute();
+  state.currentHash = location.hash || "#/";
+  updateNav();
+  onRoute();
+}
+
+function navigateT08(overrides = {}) {
+  const target = routeHash(state.route.view, t08ViewOptions(overrides));
+  if (location.hash === target) { reloadT08Route(); return; }
+  replaceHash(target);
+  reloadT08Route();
+}
+
+function rerenderPreservingView() {
+  const focusId = document.activeElement?.dataset?.testid || null;
+  const scrollY = window.scrollY;
+  render();
+  window.scrollTo(0, scrollY);
+  if (focusId) {
+    const target = viewEl.querySelector(`[data-testid="${CSS.escape(focusId)}"]`);
+    if (target && typeof target.focus === "function" && !target.disabled) target.focus({ preventScroll: true });
+  }
+}
+
+function armT08Skeleton({ visibleKey, timerKey, shouldShow }) {
+  if (state[timerKey]) { clearTimeout(state[timerKey]); state[timerKey] = null; }
+  state[visibleKey] = false;
+  state[timerKey] = setTimeout(() => {
+    state[timerKey] = null;
+    if (shouldShow()) { state[visibleKey] = true; render(); }
+  }, SKELETON_DELAY_MS);
+}
+
+function clearT08Skeleton(visibleKey, timerKey) {
+  if (state[timerKey]) { clearTimeout(state[timerKey]); state[timerKey] = null; }
+  state[visibleKey] = false;
+}
+
+function t08RangeControl(prefix) {
+  const active = rangePresetId();
+  return h("div", { class: "t08-range", role: "group", "aria-label": "时间范围", "data-testid": `${prefix}-range` },
+    ...T08_RANGES.map(([id, label]) => h("button", {
+      type: "button", class: `btn small ${active === id ? "primary" : ""}`, "data-testid": `${prefix}-range-${id}`,
+      "aria-pressed": active === id ? "true" : "false",
+      onClick: () => {
+        const target = rangePresetTarget(id);
+        navigateT08({ from: target.from, to: target.to, page: 1, alertId: null, eventSeq: null });
+      },
+    }, label)),
+    active === "custom" ? h("span", { class: "badge muted", "data-testid": `${prefix}-range-custom`, text: "自定义范围" }) : null);
+}
+
+function severityBadge(severity) {
+  const label = (T08_SEVERITIES.find(([key]) => key === severity) || [severity, severity || "未知"])[1];
+  const tone = severity === "critical" ? "danger" : severity === "warning" ? "warn" : "accent";
+  return h("span", { class: `badge ${tone}`, "data-testid": `severity-${severity || "unknown"}`, text: label });
+}
+
+function outcomeBadge(outcome) {
+  const tone = outcome === "ok" ? "ok" : outcome === "error" ? "danger" : outcome === "denied" ? "warn" : outcome === "replayed" ? "accent" : "muted";
+  const label = (T08_OUTCOMES.find(([key]) => key === outcome) || [outcome, outcome || "未知"])[1];
+  return h("span", { class: `badge ${tone}`, text: label });
+}
+
+function t08ObjectHref(objectType, objectId, back) {
+  const backValue = back || location.hash || "#/home";
+  if (!objectId) return null;
+  if (objectType === "node") return routeHash("node", { workerId: objectId, back: backValue });
+  if (objectType === "job") return routeHash("job", { jobId: objectId, back: backValue });
+  if (objectType === "sync") return routeHash("sync", { syncId: objectId, back: backValue });
+  return null;
+}
+
+function alertDetailHref(alert, window) {
+  const route = state.route;
+  const onAlerts = route.view === "alerts";
+  return routeHash("alerts", {
+    alertId: alert.id, from: String(window.fromMs), to: String(window.toMs), back: location.hash || "#/home",
+    severity: onAlerts ? route.severity : null, kind: onAlerts ? route.kind : null,
+    objectType: onAlerts ? route.objectType : null, objectId: onAlerts ? route.objectId : null,
+    page: onAlerts ? (route.page || 1) : 1,
+  });
+}
+
+function eventsHref(query = {}) {
+  return routeHash("events", { from: state.route.from, to: state.route.to, ...query });
+}
+
+function alertRow(alert, { window, compact = false, back = null } = {}) {
+  const href = alertDetailHref(alert, window);
+  const objectHref = t08ObjectHref(alert.objectType, alert.objectId, back || location.hash || "#/home");
+  return h("article", { class: "t08-alert-row", "data-testid": `alert-row-${alert.id}` },
+    h("div", { class: "t08-alert-main" },
+      h("div", { class: "row t08-alert-title-row" },
+        severityBadge(alert.severity),
+        h("a", { class: "t08-alert-title", href, "data-testid": `alert-open-${alert.kind}-${alert.objectId}`, text: alert.title }),
+        h("span", { class: "badge muted", text: T08_ALERT_KIND_LABELS[alert.kind] || alert.kind })),
+      h("p", { class: "small muted t08-alert-message", text: alert.message }),
+      h("div", { class: "row small muted t08-alert-meta" },
+        h("span", { class: "mono", text: `${alert.objectType}:${alert.objectId}` }),
+        h("span", { text: `${formatTime(alert.occurredAtMs)}（${formatRelative(alert.occurredAtMs)}）` }),
+        objectHref ? h("a", { href: objectHref, "data-testid": `alert-object-${alert.kind}-${alert.objectId}`, text: "打开对象" }) : null,
+        h("a", { href, "data-testid": `alert-detail-${alert.kind}-${alert.objectId}`, text: "告警详情" }))),
+    compact ? null : h("div", { class: "t08-alert-action small muted", text: alert.actionHint }));
+}
+
+async function refreshHome({ silent = false } = {}) {
+  const token = ++state.homeLoadToken;
+  state.homeLoading = true;
+  if (!silent) state.homeError = null;
+  try {
+    const { result } = await api.workbench(rangeQuery());
+    if (token !== state.homeLoadToken) return;
+    state.home = result;
+    state.homeError = null;
+    state.homePollError = null;
+  } catch (error) {
+    if (token !== state.homeLoadToken) return;
+    if (state.home) state.homePollError = error; else state.homeError = error;
+  } finally {
+    if (token === state.homeLoadToken) { state.homeLoading = false; state.homeSkeletonVisible = false; clearT08Skeleton("homeSkeletonVisible", "homeSkeletonTimer"); }
+  }
+}
+
+async function loadHomeRoute(generation) {
+  const key = JSON.stringify(rangeQuery());
+  if (state.homeKey !== key) { state.home = null; state.homeError = null; state.homeKey = key; }
+  const token = ++state.homeLoadToken;
+  state.homeLoading = true;
+  state.homeError = null;
+  state.homePollError = null;
+  if (!state.home) {
+    armT08Skeleton({
+      visibleKey: "homeSkeletonVisible", timerKey: "homeSkeletonTimer",
+      shouldShow: () => token === state.homeLoadToken && state.route.view === "home" && state.homeLoading,
+    });
+  }
+  try {
+    const { result } = await api.workbench(rangeQuery());
+    if (token !== state.homeLoadToken || generation !== routeGeneration) return;
+    state.home = result;
+    state.homeError = null;
+  } catch (error) {
+    if (token !== state.homeLoadToken || generation !== routeGeneration) return;
+    if (state.home) state.homePollError = error; else state.homeError = error;
+  } finally {
+    if (token === state.homeLoadToken && generation === routeGeneration) {
+      state.homeLoading = false;
+      clearT08Skeleton("homeSkeletonVisible", "homeSkeletonTimer");
+    }
+  }
+}
+
+function stopHomePoll() {
+  if (state.homePollTimer) { clearTimeout(state.homePollTimer); state.homePollTimer = null; }
+}
+
+function scheduleHomePoll() {
+  stopHomePoll();
+  if (state.route.view !== "home") return;
+  state.homePollTimer = setTimeout(async () => {
+    state.homePollTimer = null;
+    if (state.route.view !== "home" || state.expired) return;
+    if (!document.hidden && !document.querySelector("dialog[open]")) {
+      const before = state.home ? JSON.stringify(state.home) : null;
+      await refreshHome({ silent: true });
+      if (state.route.view !== "home") return;
+      const after = state.home ? JSON.stringify(state.home) : null;
+      if (before !== after || state.homePollError) rerenderPreservingView();
+    }
+    scheduleHomePoll();
+  }, 8000);
+}
+
+function renderHomeSkeleton() {
+  const line = (width) => h("span", { class: `skeleton-block skeleton-line-sm ${width}`, "aria-hidden": "true" });
+  const block = (width) => h("span", { class: `skeleton-block skeleton-line ${width}`, "aria-hidden": "true" });
+  return h("div", { class: "stack t08-page t08-skeleton", "data-testid": "home-skeleton", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载运维工作台" }),
+    h("div", { class: "detail-head t08-skeleton-head", "aria-hidden": "true" },
+      h("div", { class: "stack" }, block("sk-w-40"), line("sk-w-70")),
+      h("div", { class: "row" }, h("span", { class: "skeleton-block skeleton-page-btn", "aria-hidden": "true" }), h("span", { class: "skeleton-block skeleton-page-btn", "aria-hidden": "true" }))),
+    h("div", { class: "home-stats", "data-testid": "home-skeleton-stats", "aria-hidden": "true" },
+      ...Array.from({ length: 4 }, () => h("div", { class: "card card-pad home-stat home-skeleton-stat" }, line("sk-w-40"), block("sk-w-55"), line("sk-w-70")))),
+    h("div", { class: "home-grid", "aria-hidden": "true" },
+      h("div", { class: "card card-pad stack t08-skeleton-panel" }, line("sk-w-30"),
+        ...Array.from({ length: 4 }, () => h("div", { class: "t08-skeleton-row" }, line("sk-w-65"), line("sk-w-30")))),
+      h("div", { class: "card card-pad stack t08-skeleton-panel" }, line("sk-w-30"),
+        ...Array.from({ length: 5 }, () => h("div", { class: "t08-skeleton-row" }, line("sk-w-55"), line("sk-w-25"))))));
+}
+
+function homeStatCard({ testId, label, value, hint, href, tone = "" }) {
+  return h("a", { class: `card card-pad home-stat ${tone}`.trim(), href, "data-testid": testId },
+    h("span", { class: "small muted home-stat-label", text: label }),
+    h("strong", { class: "home-stat-value", "data-testid": `${testId}-value`, text: value }),
+    h("span", { class: "small muted home-stat-hint", text: hint }),
+    h("span", { class: "home-stat-go small", text: "下钻 →" }));
+}
+
+function renderHome() {
+  const data = state.home;
+  if (!data) {
+    if (state.homeError) {
+      const error = state.homeError;
+      viewEl.appendChild(h("section", { class: "card card-pad stack", "data-testid": "home-error" },
+        h("div", { class: "row" }, icon("activity", 22), h("h1", { text: "运维工作台暂时不可用" })),
+        errorNotice(error, {
+          title: "读取工作台失败", testId: "home-error-notice", object: "运维工作台总览",
+          impact: "当前未显示告警、节点与任务摘要；不会影响作业提交、调度与同步。",
+          next: "确认 Coordinator 与管理接口可用后重试；告警/工作台不可用不影响提交与派发。",
+          retry: async () => { await loadHomeRoute(routeGeneration); render(); },
+        })));
+      return;
+    }
+    if (state.homeSkeletonVisible) { viewEl.appendChild(renderHomeSkeleton()); return; }
+    viewEl.appendChild(h("section", { class: "card card-pad stack", "data-testid": "home-loading" },
+      h("div", { class: "row" }, icon("activity", 22), h("h1", { text: "正在读取运维工作台" })),
+      h("p", { class: "muted", text: "读取需处理的任务、节点容量、告警与最近事件…" })));
+    return;
+  }
+  const window = data.window || { fromMs: Number(state.route.from || t08Now() - 86400000), toMs: Number(state.route.to || t08Now()) };
+  const from = String(window.fromMs);
+  const to = String(window.toMs);
+  const alerts = data.alerts || {};
+  const attention = data.attention || {};
+  const tasks = data.tasks || {};
+  const nodes = data.nodes || {};
+  const summary = nodes.summary || {};
+  const syncs = data.syncs || {};
+  const events = data.events || {};
+  const back = location.hash || "#/home";
+  const refresh = h("button", {
+    type: "button", class: "btn small", "data-testid": "home-refresh", disabled: state.homeLoading,
+    onClick: async () => { await loadHomeRoute(routeGeneration); rerenderPreservingView(); },
+  }, icon("refresh", 14), state.homeLoading ? "刷新中…" : "刷新");
+  const head = pageHead("运维工作台", "优先呈现需处理的任务、延迟与容量异常；所有卡片与告警按时间范围下钻，返回保留筛选上下文。", [
+    refresh,
+    h("a", { class: "btn small", href: routeHash("alerts", { from, to, back }), "data-testid": "home-open-alerts" }, icon("warning", 14), "全部告警"),
+    h("a", { class: "btn small", href: routeHash("events", { from, to, back }), "data-testid": "home-open-events" }, icon("list", 14), "事件检索"),
+  ], "home-head");
+  const toolbar = h("div", { class: "t08-toolbar row between" },
+    t08RangeControl("home"),
+    h("span", { class: "small muted", "data-testid": "home-window", text: `时间范围：${formatTime(window.fromMs)} 至 ${formatTime(window.toMs)}（事件与失败作业按发生/入队时间；当前状态告警不隐藏）` }));
+  const parts = [head, toolbar];
+  if (state.homePollError) {
+    parts.push(notice("warn", "自动刷新暂时失败", `保留上一次成功读取的内容；${state.homePollError.message || state.homePollError.code || ""}`, {
+      testId: "home-poll-error",
+      action: h("button", { type: "button", class: "btn small", "data-testid": "home-poll-retry", onClick: async () => { await refreshHome(); rerenderPreservingView(); } }, "重试"),
+    }));
+  }
+  const failedCount = tasks.failed?.count ?? 0;
+  const pendingCount = tasks.pending?.count ?? 0;
+  parts.push(h("div", { class: "home-stats", "data-testid": "home-stats" },
+    homeStatCard({
+      testId: "home-stat-alerts", label: "需处理", value: String(attention.total ?? alerts.total ?? 0),
+      hint: `严重 ${attention.critical ?? 0} · 警告 ${attention.warning ?? 0} · 提示 ${attention.info ?? 0}`,
+      href: routeHash("alerts", { from, to, back }), tone: Number(attention.critical || 0) > 0 ? "attention-critical" : "",
+    }),
+    homeStatCard({
+      testId: "home-stat-tasks", label: "任务", value: String(pendingCount + failedCount),
+      hint: `等待 ${pendingCount} · 时间窗失败 ${failedCount} · 运行中 ${tasks.running?.count ?? 0}`,
+      href: routeHash("job", { from, to, back }), tone: failedCount > 0 ? "attention-warning" : "",
+    }),
+    homeStatCard({
+      testId: "home-stat-nodes", label: "节点", value: `${summary.online ?? 0}/${summary.total ?? 0}`,
+      hint: `离线 ${summary.offline ?? 0} · 排空 ${summary.draining ?? 0} · 慢节点 ${summary.slow ?? 0}`,
+      href: routeHash("alerts", { from, to, kind: "node_offline", back }), tone: Number(summary.offline || 0) > 0 || Number(summary.slow || 0) > 0 ? "attention-warning" : "",
+    }),
+    homeStatCard({
+      testId: "home-stat-events", label: "时间窗事件",
+      value: events.available ? String((events.errors ?? 0) + (events.denied ?? 0)) : "—",
+      hint: events.available ? `错误 ${events.errors ?? 0} · 拒绝 ${events.denied ?? 0} · 全部 ${events.total ?? "—"}` : "当前身份无权读取审计事件",
+      href: routeHash("events", { from, to, outcome: "error", back }), tone: Number(events.errors || 0) > 0 ? "attention-warning" : "",
+    })));
+
+  const alertItems = alerts.items || [];
+  const alertPanel = h("section", { class: "card card-pad stack home-panel", "data-testid": "home-alerts-panel" },
+    h("div", { class: "row between" },
+      h("h2", { class: "t08-panel-title" }, icon("warning", 16), "优先处理"),
+      h("a", { class: "btn ghost small", href: routeHash("alerts", { from, to, back }), "data-testid": "home-alerts-all-link", text: `全部告警（${attention.total ?? 0}）` })),
+    alerts.available === false
+      ? notice("warn", "告警暂不可用", alerts.reason || "告警数据来源当前不可读；作业提交与派发不依赖该区域。", { testId: "home-alerts-unavailable" })
+      : alertItems.length
+        ? h("div", { class: "stack t08-alert-list", "data-testid": "home-alert-list" }, ...alertItems.map((alert) => alertRow(alert, { window, compact: true, back })))
+        : h("div", { class: "t08-empty", "data-testid": "home-alerts-empty" },
+            icon("check", 20), h("strong", { text: "当前没有需要处理的告警" }),
+            h("span", { class: "small muted", text: "没有慢节点、离线、排空、容量等待、失败作业/同步或待确认输出；新异常会在下次刷新出现。" })));
+
+  const nodeItems = nodes.items || [];
+  const nodePanel = h("section", { class: "card card-pad stack home-panel", "data-testid": "home-nodes-panel" },
+    h("div", { class: "row between" },
+      h("h2", { class: "t08-panel-title" }, icon("server", 16), "容量与节点"),
+      h("a", { class: "btn ghost small", href: "#/nodes", "data-testid": "home-nodes-all-link", text: "全部节点" })),
+    summary.samplingUnavailable?.length
+      ? h("p", { class: "small muted", "data-testid": "home-nodes-no-samples", text: `暂无宿主采样：${summary.samplingUnavailable.join("、")}（未伪造 0；资源占用与容量仍以调度快照为准）` })
+      : null,
+    summary.available === false
+      ? notice("warn", "节点数据暂不可用", summary.reason || "当前身份或进程无法读取 Worker 目录。", { testId: "home-nodes-unavailable" })
+      : nodeItems.length
+        ? h("div", { class: "stack t08-node-list", "data-testid": "home-node-list" }, ...nodeItems.map((node) => h("article", { class: `t08-node-row${node.alerting ? " attention" : ""}`, "data-testid": `home-node-${node.id}` },
+            h("div", { class: "row between" },
+              h("div", { class: "row" },
+                h("a", { class: "mono t08-node-id", href: routeHash("node", { workerId: node.id, back }), "data-testid": `home-node-link-${node.id}`, text: node.id }),
+                h("span", { class: `badge ${node.online ? "ok" : "danger"}`, text: node.online ? "在线" : "离线" }),
+                node.draining ? h("span", { class: "badge warn", text: "排空中" }) : null,
+                node.alerting ? h("span", { class: "badge danger", text: "需处理" }) : null),
+              h("a", { class: "btn ghost small", href: routeHash("node", { workerId: node.id, tab: "resources", back }), "data-testid": `home-node-resources-${node.id}`, text: "资源趋势" })),
+            h("div", { class: "t08-node-metrics small" },
+              h("span", { text: `CPU ${node.cpuPercent === null || node.cpuPercent === undefined ? "暂无数据" : `${Number(node.cpuPercent).toFixed(1)}%`}` }),
+              h("span", { text: `内存 ${node.memoryPercent === null || node.memoryPercent === undefined ? "暂无数据" : `${Number(node.memoryPercent).toFixed(1)}%`}` }),
+              h("span", { text: `空闲槽 ${node.free?.slots ?? "暂无数据"}` }),
+              h("span", { text: `运行任务 ${node.runningJobs ?? 0}` }),
+              h("span", { text: `租约剩余 ${node.leaseRemainingMs ?? "—"} ms` }),
+              node.lastSeenAtMs ? h("span", { class: "muted", text: `最后更新 ${formatTime(node.lastSeenAtMs)}` }) : null),
+            (node.strains || []).length
+              ? h("div", { class: "row t08-strains" }, ...(node.strains || []).map((strain) => h("span", { class: "badge warn", text: `${strain.metric} ${Number(strain.value).toFixed ? Number(strain.value).toFixed(1) : strain.value}` })))
+              : null)))
+        : h("div", { class: "t08-empty", "data-testid": "home-nodes-empty" }, icon("server", 20), h("strong", { text: "暂无节点数据" }),
+            h("span", { class: "small muted", text: "尚未有 Worker 注册或目录已淘汰离线记录。" })));
+
+  const jobRow = (job, kind) => h("article", { class: "t08-task-row", "data-testid": `home-${kind}-${job.job_id}` },
+    h("div", { class: "row between" },
+      h("div", { class: "row" },
+        h("a", { class: "mono", href: routeHash("job", { jobId: job.job_id, back }), "data-testid": `home-job-link-${job.job_id}`, text: job.job_id }),
+        jobStateBadge(job.state),
+        job.sync_id ? h("a", { class: "small", href: routeHash("sync", { syncId: job.sync_id, back }), text: `同步 ${job.sync_id}` }) : null),
+      h("span", { class: "small muted", text: kind === "pending" ? `等待 ${formatElapsedMs(job.waitedMs || 0)}${job.reason ? ` · ${job.reason}` : ""}` : job.error?.code ? `失败码 ${job.error.code}` : formatTime(job.enqueuedAtMs) })),
+    kind === "failed"
+      ? h("p", { class: "small muted", text: `能力 ${job.capability || "—"} · 入队 ${formatTime(job.enqueuedAtMs)}；打开作业详情查看诊断与恢复入口。` })
+      : kind === "pending"
+        ? h("p", { class: "small muted", text: `能力 ${job.capability || "—"} · 优先级 ${job.priority || "normal"} · ${job.units ?? 1} 单元；${job.reason === "node_draining" ? "等待的节点排空中，恢复调度后按原规则派发。" : "容量或匹配条件满足后由调度器按原规则派发。"}` })
+        : h("p", { class: "small muted", text: `状态 ${jobStateLabel(job.state)} · 能力 ${job.capability || "—"} · ${(job.assignments || []).map((item) => item.worker).join("、") || "尚未绑定节点"}` }));
+  const taskPanel = h("section", { class: "card card-pad stack home-panel", "data-testid": "home-tasks-panel" },
+    h("div", { class: "row between" },
+      h("h2", { class: "t08-panel-title" }, icon("list", 16), "任务"),
+      h("a", { class: "btn ghost small", href: routeHash("job", { from, to, back }), "data-testid": "home-tasks-all-link", text: "运行记录" })),
+    tasks.available === false
+      ? notice("warn", "任务数据暂不可用", tasks.reason || "当前身份或调度器无法读取任务。", { testId: "home-tasks-unavailable" })
+      : h("div", { class: "stack t08-task-groups" },
+          (tasks.pending?.items || []).length
+            ? h("div", { class: "stack" }, h("h3", { class: "t08-sub-title", text: `等待调度（${tasks.pending.count}）` }), ...tasks.pending.items.map((job) => jobRow(job, "pending")))
+            : null,
+          (tasks.failed?.items || []).length
+            ? h("div", { class: "stack" }, h("h3", { class: "t08-sub-title", text: `时间窗内失败（${tasks.failed.count}）` }), ...tasks.failed.items.map((job) => jobRow(job, "failed")))
+            : null,
+          (tasks.running?.items || []).length
+            ? h("div", { class: "stack" }, h("h3", { class: "t08-sub-title", text: `进行中（${tasks.running.count}）` }), ...tasks.running.items.map((job) => jobRow(job, "running")))
+            : null,
+          !(tasks.pending?.items || []).length && !(tasks.failed?.items || []).length && !(tasks.running?.items || []).length
+            ? h("div", { class: "t08-empty", "data-testid": "home-tasks-empty" }, icon("check", 20), h("strong", { text: "当前没有等待、运行中或时间窗内失败的作业" }))
+            : null));
+
+  const syncPanel = h("section", { class: "card card-pad stack home-panel", "data-testid": "home-syncs-panel" },
+    h("div", { class: "row between" },
+      h("h2", { class: "t08-panel-title" }, icon("sync", 16), "同步任务"),
+      h("a", { class: "btn ghost small", href: "#/syncs", "data-testid": "home-syncs-all-link", text: "全部同步" })),
+    syncs.available === false
+      ? notice("info", "同步数据不可用", syncs.reason === "permission_denied" ? "当前身份无权读取同步任务；作业与节点告警仍按权限显示。" : (syncs.reason || "同步记录暂不可读。"), { testId: "home-syncs-unavailable" })
+      : (syncs.items || []).length
+        ? h("div", { class: "stack" }, ...syncs.items.map((sync) => h("article", { class: "t08-task-row", "data-testid": `home-sync-${sync.id}` },
+            h("div", { class: "row between" },
+              h("div", { class: "row" },
+                h("a", { class: "mono", href: routeHash("sync", { syncId: sync.id, back }), "data-testid": `home-sync-link-${sync.id}`, text: sync.name || sync.id }),
+                h("span", { class: `badge ${sync.status === "failed" ? "danger" : sync.status === "running" ? "accent" : "muted"}`, text: sync.status || "—" }),
+                sync.pendingOutput ? h("span", { class: "badge warn", text: "输出待确认" }) : null),
+              h("span", { class: "small muted", text: formatTime(sync.updatedAtMs) })),
+            h("p", { class: "small muted", text: `${sync.id}${sync.table ? ` · 表 ${sync.table}` : ""} · 积压 ${sync.lag?.backlogChanges ?? "—"} · 延迟 ${sync.lag?.endToEndLagMs ?? "—"} ms${sync.lastErrorCode ? ` · 错误 ${sync.lastErrorCode}` : ""}` }))))
+        : h("div", { class: "t08-empty", "data-testid": "home-syncs-empty" }, icon("check", 20), h("strong", { text: "没有失败、待确认输出或积压的同步任务" })));
+
+  const eventItems = events.items || [];
+  const eventPanel = h("section", { class: "card card-pad stack home-panel", "data-testid": "home-events-panel" },
+    h("div", { class: "row between" },
+      h("h2", { class: "t08-panel-title" }, icon("clock", 16), "最近事件（错误与拒绝）"),
+      h("a", { class: "btn ghost small", href: routeHash("events", { from, to, back }), "data-testid": "home-events-all-link", text: "打开事件检索" })),
+    events.available === false
+      ? notice("info", "审计事件不可用", events.reason === "permission_denied" ? "当前身份无权读取审计事件（管理员与未受限只读身份可读）；仍可查看节点、任务与同步摘要。" : (events.note || "审计存储暂不可读；不影响提交与派发。"), { testId: "home-events-restricted" })
+      : eventItems.length
+        ? h("div", { class: "stack t08-event-list" }, ...eventItems.map((event) => h("article", { class: "t08-event-row", "data-testid": `home-event-${event.seq}` },
+            h("div", { class: "row between" },
+              h("div", { class: "row" },
+                outcomeBadge(event.outcome),
+                h("a", { class: "mono", href: routeHash("events", { eventSeq: event.seq, from, to, back }), "data-testid": `home-event-link-${event.seq}`, text: event.operation }),
+                h("span", { class: "small muted", text: `${event.identity}${event.resourceType ? ` · ${event.resourceType}:${event.resourceId ?? "—"}` : ""}` })),
+              h("span", { class: "small muted mono", text: formatTime(event.timestampMs) })),
+            event.requestId ? h("p", { class: "small muted mono", text: `请求号 ${event.requestId}${event.detail ? ` · ${event.detail}` : ""}` }) : (event.detail ? h("p", { class: "small muted", text: `详情 ${event.detail}` }) : null))))
+        : h("div", { class: "t08-empty", "data-testid": "home-events-empty" }, icon("check", 20), h("strong", { text: "该时间范围内没有错误或拒绝事件" })));
+
+  parts.push(h("div", { class: "home-grid", "data-testid": "home-grid" },
+    h("div", { class: "stack" }, alertPanel, taskPanel),
+    h("div", { class: "stack" }, nodePanel, syncPanel, eventPanel)));
+  parts.push(h("p", { class: "small muted t08-note", "data-testid": "home-note", text: data.note || "只读工作台：告警由真实数据进行有界推导，不写入调度或业务状态；告警/工作台不可用不影响作业提交与派发。" }));
+  viewEl.append(...parts);
+}
+
+function t08Select(name, options, current, testId) {
+  return h("select", { name, "data-testid": testId },
+    ...options.map(([value, label]) => h("option", { value, selected: String(current ?? "") === String(value), text: label })));
+}
+
+function alertsQuery() {
+  return {
+    from: state.route.from, to: state.route.to, severity: state.route.severity, kind: state.route.kind,
+    objectType: state.route.objectType, objectId: state.route.objectId, page: state.route.page || 1, limit: T08_PAGE_SIZE,
+  };
+}
+
+function alertsKey() {
+  return JSON.stringify({ ...alertsQuery(), alertId: state.route.alertId || "" });
+}
+
+async function loadAlertsRoute(generation) {
+  const key = alertsKey();
+  const token = ++state.alertsLoadToken;
+  state.alertsLoading = true;
+  state.alertsError = null;
+  if (!state.alertsData || state.alertsData.key !== key) {
+    state.alertsData = null;
+    armT08Skeleton({
+      visibleKey: "alertsSkeletonVisible", timerKey: "alertsSkeletonTimer",
+      shouldShow: () => token === state.alertsLoadToken && state.route.view === "alerts" && state.alertsLoading,
+    });
+  }
+  try {
+    const { result } = await api.alerts(alertsQuery());
+    if (token !== state.alertsLoadToken || generation !== routeGeneration) return;
+    let detail = null; let detailError = null;
+    const alertId = state.route.alertId;
+    if (alertId) {
+      const parts = String(alertId).split("~");
+      if (parts.length >= 3) {
+        const [kind, objectType, ...rest] = parts;
+        const objectId = rest.join("~");
+        try {
+          const found = await api.alerts({ kind, objectType, objectId, from: state.route.from, to: state.route.to, limit: 20 });
+          detail = (found.result.items || []).find((item) => item.id === alertId) || null;
+        } catch (error) { detailError = error; }
+      }
+    }
+    if (token !== state.alertsLoadToken || generation !== routeGeneration) return;
+    state.alertsData = { key, result, detail, detailId: alertId || null, detailError };
+  } catch (error) {
+    if (token !== state.alertsLoadToken || generation !== routeGeneration) return;
+    state.alertsError = error;
+    state.alertsData = null;
+  } finally {
+    if (token === state.alertsLoadToken && generation === routeGeneration) {
+      state.alertsLoading = false;
+      clearT08Skeleton("alertsSkeletonVisible", "alertsSkeletonTimer");
+    }
+  }
+}
+
+function renderAlertsSkeleton() {
+  const line = (width) => h("span", { class: `skeleton-block skeleton-line-sm ${width}`, "aria-hidden": "true" });
+  const block = (width) => h("span", { class: `skeleton-block skeleton-line ${width}`, "aria-hidden": "true" });
+  return h("div", { class: "stack t08-page t08-skeleton", "data-testid": "alerts-skeleton", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载告警与异常" }),
+    h("div", { class: "detail-head", "aria-hidden": "true" }, h("div", { class: "stack" }, block("sk-w-40"), line("sk-w-70"))),
+    h("div", { class: "card card-pad row t08-skeleton-row", "aria-hidden": "true" }, line("sk-w-20"), line("sk-w-20"), line("sk-w-20"), line("sk-w-15")),
+    h("div", { class: "stack", "aria-hidden": "true" }, ...Array.from({ length: 4 }, () => h("div", { class: "card card-pad stack t08-skeleton-panel" }, line("sk-w-60"), line("sk-w-85"), line("sk-w-45")))));
+}
+
+function alertDetailCard(alert, data, window) {
+  const related = alert.related || {};
+  const back = location.hash || "#/alerts";
+  const listHref = routeHash("alerts", t08ViewOptions({ alertId: null }));
+  const objectHref = t08ObjectHref(alert.objectType, alert.objectId, back);
+  const jobHref = related.jobId ? routeHash("job", { jobId: related.jobId, back }) : null;
+  const eventQuery = { from: String(window.fromMs), to: String(window.toMs) };
+  if (alert.objectType === "node") { eventQuery.resourceType = "node"; eventQuery.resourceId = alert.objectId; }
+  if (alert.objectType === "job") { eventQuery.resourceType = "job"; eventQuery.resourceId = alert.objectId; }
+  if (alert.objectType === "sync") { eventQuery.resourceType = "sync"; eventQuery.resourceId = alert.objectId; }
+  return h("section", { class: "card card-pad stack t08-alert-detail", "data-testid": "alert-detail" },
+    h("div", { class: "row between" },
+      h("div", { class: "row" }, backLink(listHref, "alert-detail-back", "返回告警列表"), severityBadge(alert.severity), h("span", { class: "badge muted", text: T08_ALERT_KIND_LABELS[alert.kind] || alert.kind })),
+      h("span", { class: "small muted mono", "data-testid": "alert-detail-id", text: alert.id })),
+    h("h2", { class: "t08-detail-title", "data-testid": "alert-detail-title", text: alert.title }),
+    h("p", { class: "t08-detail-message", "data-testid": "alert-detail-message", text: alert.message }),
+    h("dl", { class: "t08-facts" },
+      h("dt", { text: "发生 / 观察时间" }), h("dd", { text: `${formatTime(alert.occurredAtMs)}（${formatRelative(alert.occurredAtMs)}） · 观察于 ${formatTime(alert.observedAtMs)}` }),
+      h("dt", { text: "对象" }), h("dd", {}, h("span", { class: "mono", text: `${alert.objectType}:${alert.objectId}` }), objectHref ? h("a", { class: "t08-inline-link", href: objectHref, "data-testid": "alert-detail-object", text: "打开对象详情" }) : null, jobHref && alert.objectType !== "job" ? h("a", { class: "t08-inline-link", href: jobHref, "data-testid": "alert-detail-job", text: `打开相关作业 ${related.jobId}` }) : null),
+      h("dt", { text: "来源 / 状态" }), h("dd", { text: `${alert.source || "—"} · ${alert.state === "active" ? "当前状态" : "时间窗内近期"} · 证据来自真实观测数据` }),
+      h("dt", { text: "处理建议" }), h("dd", { "data-testid": "alert-detail-hint", text: alert.actionHint || "—" })),
+    h("div", { class: "stack" },
+      h("h3", { class: "t08-sub-title", text: "证据（真实来源字段）" }),
+      h("pre", { class: "t08-evidence mono", "data-testid": "alert-evidence", text: JSON.stringify(alert.evidence || {}, null, 2) })),
+    h("div", { class: "row" },
+      objectHref ? h("a", { class: "btn primary small", href: objectHref, "data-testid": "alert-detail-open-object", text: "打开对象详情" }) : null,
+      h("a", { class: "btn small", href: routeHash("events", { ...eventQuery, back }), "data-testid": "alert-detail-events", text: "查看同对象/时间范围事件" }),
+      h("a", { class: "btn ghost small", href: listHref, "data-testid": "alert-detail-return", text: "返回告警列表" })));
+}
+
+function renderAlerts() {
+  const data = state.alertsData;
+  if (!data) {
+    if (state.alertsError) {
+      const error = state.alertsError;
+      viewEl.appendChild(h("section", { class: "card card-pad stack", "data-testid": "alerts-error" },
+        h("div", { class: "row" }, icon("warning", 22), h("h1", { text: "告警与异常暂时不可用" })),
+        errorNotice(error, {
+          title: "读取告警失败", testId: "alerts-error-notice", object: "告警与异常",
+          impact: "当前无法展示告警列表；作业提交、调度与同步不受影响。",
+          next: "确认 Coordinator 可用后重试；也可以直接打开 Worker、作业与同步页面排查。",
+          retry: async () => { await loadAlertsRoute(routeGeneration); render(); },
+        }),
+        h("div", { class: "row" }, h("a", { class: "btn", href: "#/home", text: "返回工作台" }))));
+      return;
+    }
+    if (state.alertsSkeletonVisible) { viewEl.appendChild(renderAlertsSkeleton()); return; }
+    viewEl.appendChild(h("section", { class: "card card-pad stack", "data-testid": "alerts-loading" },
+      h("div", { class: "row" }, icon("warning", 22), h("h1", { text: "正在读取告警与异常" })),
+      h("p", { class: "muted", text: "由真实节点、调度、同步与审计数据推导…" })));
+    return;
+  }
+  const result = data.result || {};
+  const window = result.window || { fromMs: Number(state.route.from || t08Now() - 86400000), toMs: Number(state.route.to || t08Now()) };
+  const from = String(window.fromMs); const to = String(window.toMs);
+  const back = location.hash || "#/alerts";
+  const items = result.items || [];
+  const refresh = h("button", {
+    type: "button", class: "btn small", "data-testid": "alerts-refresh", disabled: state.alertsLoading,
+    onClick: async () => { await loadAlertsRoute(routeGeneration); rerenderPreservingView(); },
+  }, icon("refresh", 14), state.alertsLoading ? "刷新中…" : "刷新");
+  const parts = [pageHead("告警与异常", "由真实节点目录/宿主采样、调度作业、同步记录、共享暂存与审计推导；状态类告警反映当前问题，失败作业按时间窗筛选。", [
+    refresh,
+    h("a", { class: "btn small", href: routeHash("events", { from, to, back }), "data-testid": "alerts-open-events" }, icon("list", 14), "事件检索"),
+    h("a", { class: "btn ghost small", href: routeHash("home", { from, to, back }), "data-testid": "alerts-open-home" }, icon("activity", 14), "工作台"),
+  ], "alerts-head")];
+  if (state.alertsError) parts.push(notice("warn", "刷新失败，保留上一次结果", state.alertsError.message || state.alertsError.code || "", { testId: "alerts-refresh-error" }));
+  if (result.available === false) parts.push(notice("warn", "告警暂不可用", result.reason || "告警数据来源当前不可读；不影响提交与派发。", { testId: "alerts-unavailable" }));
+  const counts = result.counts || {};
+  const form = h("form", {
+    class: "card card-pad t08-filter-form", "data-testid": "alerts-filters",
+    onSubmit: (event) => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      const pick = (key) => { const value = String(values.get(key) || "").trim(); return value && value !== "all" ? value : null; };
+      navigateT08({
+        severity: pick("severity"), kind: pick("kind"), objectType: pick("objectType"),
+        objectId: pick("objectId"), alertId: null, page: 1,
+      });
+    },
+  },
+    h("label", { class: "t08-field" }, h("span", { text: "严重级别" }), t08Select("severity", [["all", "全部级别"], ...T08_SEVERITIES], state.route.severity || "all", "alerts-filter-severity")),
+    h("label", { class: "t08-field" }, h("span", { text: "告警类型" }), t08Select("kind", [["all", "全部类型"], ...Object.entries(T08_ALERT_KIND_LABELS)], state.route.kind || "all", "alerts-filter-kind")),
+    h("label", { class: "t08-field" }, h("span", { text: "对象类型" }), t08Select("objectType", [["all", "全部对象"], ...T08_OBJECT_TYPES], state.route.objectType || "all", "alerts-filter-object-type")),
+    h("label", { class: "t08-field grow" }, h("span", { text: "对象 ID" }), h("input", { type: "text", name: "objectId", value: state.route.objectId || "", maxlength: "128", placeholder: "如 worker-a、作业 ID", "data-testid": "alerts-filter-object-id" })),
+    h("div", { class: "t08-filter-actions row" },
+      h("button", { type: "submit", class: "btn primary small", "data-testid": "alerts-filter-apply" }, icon("search", 14), "筛选"),
+      h("button", { type: "button", class: "btn small", "data-testid": "alerts-filter-reset", onClick: () => navigateT08({ severity: null, kind: null, objectType: null, objectId: null, alertId: null, page: 1 }) }, "清除筛选")));
+  parts.push(h("div", { class: "t08-toolbar row between" },
+    t08RangeControl("alerts"),
+    h("div", { class: "row t08-counts", "data-testid": "alerts-counts" },
+      h("span", { class: "badge danger", text: `严重 ${counts.critical ?? 0}` }),
+      h("span", { class: "badge warn", text: `警告 ${counts.warning ?? 0}` }),
+      h("span", { class: "badge accent", text: `提示 ${counts.info ?? 0}` }),
+      h("span", { class: "small muted", "data-testid": "alerts-total", text: `共 ${result.total ?? 0} 项 · 第 ${result.page ?? 1} 页` }))));
+  parts.push(form);
+  if (state.route.alertId) {
+    if (data.detail) parts.push(alertDetailCard(data.detail, data, window));
+    else if (data.detailError) parts.push(h("section", { class: "card card-pad stack", "data-testid": "alert-detail-error" },
+      h("div", { class: "row" }, backLink(routeHash("alerts", t08ViewOptions({ alertId: null })), "alert-detail-back", "返回告警列表")),
+      errorNotice(data.detailError, { title: "读取告警详情失败", testId: "alert-detail-error-notice", object: state.route.alertId, impact: "仅影响告警详情；告警列表与对象未被修改。", next: "确认 Coordinator 可用后重试或返回告警列表。", retry: async () => { await loadAlertsRoute(routeGeneration); rerenderPreservingView(); } })));
+    else parts.push(h("section", { class: "card card-pad stack", "data-testid": "alert-detail-missing" },
+      notice("warn", "告警已解除或不在当前窗口/筛选范围", `告警 ${state.route.alertId} 当前不可见；它可能已恢复（例如节点已恢复调度、作业已重试成功）或不在所选时间范围内。`, {
+        testId: "alert-detail-missing-notice",
+        action: h("div", { class: "row" }, h("a", { class: "btn small", href: routeHash("alerts", t08ViewOptions({ alertId: null })), "data-testid": "alert-detail-back-list", text: "返回告警列表" }), h("a", { class: "btn ghost small", href: routeHash("alerts", { from, to, back }), text: "查看全部告警" })),
+      })));
+  }
+  if (!items.length) {
+    parts.push(h("section", { class: "card card-pad stack t08-empty-card", "data-testid": "alerts-empty" },
+      icon("check", 26), h("h2", { text: "当前筛选与时间范围内没有告警/异常" }),
+      h("p", { class: "muted", text: "没有匹配的慢节点、离线、排空、容量等待、失败作业/同步、待确认输出或延迟积压；可清除筛选或扩大时间范围。" }),
+      h("div", { class: "row" }, h("button", { type: "button", class: "btn small", "data-testid": "alerts-empty-reset", onClick: () => navigateT08({ severity: null, kind: null, objectType: null, objectId: null, alertId: null, page: 1 }) }, "清除筛选"), h("a", { class: "btn ghost small", href: routeHash("alerts", { from: "0", to: String(t08Now()), back }), "data-testid": "alerts-empty-all-time", text: "查看全部时间" }))));
+  } else {
+    parts.push(h("div", { class: "stack t08-alert-list", "data-testid": "alerts-list" }, ...items.map((alert) => h("section", { class: "card card-pad", "data-testid": `alert-card-${alert.id}` },
+      alertRow(alert, { window, back })))));
+    if (result.total !== null && result.total !== undefined) {
+      const alertPager = pager({ page: result.page || 1, total: result.total || 0, pageSize: result.pageSize || T08_PAGE_SIZE, label: "告警分页", onPage: (page) => navigateT08({ page, alertId: null }) });
+      if (alertPager) parts.push(alertPager);
+    } else if (result.hasMore) {
+      parts.push(h("div", { class: "row between" }, h("span", { class: "small muted", text: "还有更多告警" }), h("button", { type: "button", class: "btn small", "data-testid": "alerts-next", onClick: () => navigateT08({ page: (result.page || 1) + 1, alertId: null }) }, "下一页")));
+    }
+  }
+  if ((result.notes || []).length) parts.push(h("p", { class: "small muted", text: result.notes.join("；") }));
+  parts.push(h("p", { class: "small muted t08-note", "data-testid": "alerts-note", text: result.note || "告警为读取时从真实数据推导的当前/近期异常，不持久化；告警读取失败不影响提交与派发。" }));
+  viewEl.append(...parts);
+}
+
+function eventsQuery(page = state.route.page || 1) {
+  const outcome = state.route.outcome;
+  return {
+    identity: state.route.identity, operation: state.route.operation,
+    outcome: outcome && outcome !== "all" ? outcome : null,
+    resourceType: state.route.resourceType && state.route.resourceType !== "all" ? state.route.resourceType : null,
+    resourceId: state.route.resourceId, requestId: state.route.requestId,
+    from: state.route.from, to: state.route.to, page, limit: T08_PAGE_SIZE,
+  };
+}
+
+function eventsKey() {
+  return JSON.stringify({ ...eventsQuery(), eventSeq: state.route.eventSeq || "" });
+}
+
+async function loadEventsRoute(generation) {
+  const key = eventsKey();
+  const token = ++state.eventsLoadToken;
+  state.eventsLoading = true;
+  state.eventsError = null;
+  if (!state.eventsData || state.eventsData.key !== key) {
+    state.eventsData = null;
+    armT08Skeleton({
+      visibleKey: "eventsSkeletonVisible", timerKey: "eventsSkeletonTimer",
+      shouldShow: () => token === state.eventsLoadToken && state.route.view === "events" && state.eventsLoading,
+    });
+  }
+  try {
+    const { result } = await api.eventsSearch(eventsQuery());
+    if (token !== state.eventsLoadToken || generation !== routeGeneration) return;
+    let detail = null; let detailError = null;
+    const seq = state.route.eventSeq;
+    if (seq) {
+      detail = (result.items || []).find((item) => String(item.seq) === String(seq)) || null;
+      if (!detail) {
+        try { detail = (await api.event(seq)).result.resource; } catch (error) { detailError = error; }
+      }
+    }
+    if (token !== state.eventsLoadToken || generation !== routeGeneration) return;
+    state.eventsData = { key, result, detail, detailSeq: seq || null, detailError };
+  } catch (error) {
+    if (token !== state.eventsLoadToken || generation !== routeGeneration) return;
+    state.eventsError = error;
+    state.eventsData = null;
+  } finally {
+    if (token === state.eventsLoadToken && generation === routeGeneration) {
+      state.eventsLoading = false;
+      clearT08Skeleton("eventsSkeletonVisible", "eventsSkeletonTimer");
+    }
+  }
+}
+
+function renderEventsSkeleton() {
+  const line = (width) => h("span", { class: `skeleton-block skeleton-line-sm ${width}`, "aria-hidden": "true" });
+  const block = (width) => h("span", { class: `skeleton-block skeleton-line ${width}`, "aria-hidden": "true" });
+  return h("div", { class: "stack t08-page t08-skeleton", "data-testid": "events-skeleton", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载事件检索" }),
+    h("div", { class: "detail-head", "aria-hidden": "true" }, h("div", { class: "stack" }, block("sk-w-40"), line("sk-w-70"))),
+    h("div", { class: "card card-pad row t08-skeleton-row", "aria-hidden": "true" }, line("sk-w-20"), line("sk-w-20"), line("sk-w-20"), line("sk-w-15")),
+    h("div", { class: "card card-pad stack", "aria-hidden": "true" }, ...Array.from({ length: 6 }, () => h("div", { class: "t08-skeleton-row" }, line("sk-w-25"), line("sk-w-55"), line("sk-w-15"), line("sk-w-20")))));
+}
+
+function retentionText(retention) {
+  if (!retention || retention.available === false) return "暂无可检索的审计事件记录（保留范围不可用）";
+  const oldest = retention.oldestAtMs ? formatTime(retention.oldestAtMs) : "—";
+  const newest = retention.newestAtMs ? formatTime(retention.newestAtMs) : "—";
+  const counts = retention.archived
+    ? `共 ${retention.events} 条（热区 ${retention.hot} · 已归档 ${retention.archived}${retention.capacity ? ` · 容量 ${retention.capacity}` : ""}）`
+    : `共 ${retention.events} 条`;
+  return `保留范围：最早 ${oldest} · 最新 ${newest} · ${counts}`;
+}
+
+function eventDetailCard(event, result, data) {
+  const window = result.window || { fromMs: Number(state.route.from || 0), toMs: Number(state.route.to || t08Now()) };
+  const back = location.hash || "#/events";
+  const clearHref = routeHash("events", t08ViewOptions({ eventSeq: null }));
+  const objectHref = t08ObjectHref(event.resourceType, event.resourceId, back);
+  return h("section", { class: "card card-pad stack t08-event-detail", "data-testid": "event-detail" },
+    h("div", { class: "row between" },
+      h("div", { class: "row" }, backLink(clearHref, "event-detail-back", "返回事件列表"), outcomeBadge(event.outcome), h("span", { class: "mono small", "data-testid": "event-detail-seq", text: `#${event.seq}` })),
+      h("a", { class: "btn ghost small", href: routeHash("events", t08ViewOptions({ eventSeq: null, resourceType: event.resourceType, resourceId: event.resourceId, page: 1 })), "data-testid": "event-detail-same-object", text: "查看同对象全部事件" })),
+    h("h2", { class: "t08-detail-title", "data-testid": "event-detail-title", text: `${event.operation} · ${event.identity}` }),
+    h("dl", { class: "t08-facts" },
+      h("dt", { text: "时间" }), h("dd", { text: `${formatTime(event.timestampMs)}（${formatRelative(event.timestampMs)}）` }),
+      h("dt", { text: "操作人" }), h("dd", { class: "mono", "data-testid": "event-detail-identity", text: event.identity }),
+      h("dt", { text: "操作" }), h("dd", { class: "mono", "data-testid": "event-detail-operation", text: event.operation }),
+      h("dt", { text: "结果" }), h("dd", { "data-testid": "event-detail-outcome", text: `${(T08_OUTCOMES.find(([key]) => key === event.outcome) || [event.outcome, event.outcome])[1]}${event.dryRun ? "（预检）" : ""}${event.detail ? ` · ${event.detail}` : ""}` }),
+      h("dt", { text: "请求号" }), h("dd", { class: "mono", "data-testid": "event-detail-request", text: event.requestId || "未记录" }),
+      h("dt", { text: "对象" }), h("dd", {}, h("span", { class: "mono", "data-testid": "event-detail-resource", text: `${event.resourceType || "—"}:${event.resourceId || "—"}` }),
+        objectHref ? h("a", { class: "t08-inline-link", href: objectHref, "data-testid": "event-detail-object", text: "打开对象详情" }) : null),
+      h("dt", { text: "序号 / 事件" }), h("dd", { class: "mono", text: `seq ${event.seq} · ${event.resourceType || "无对象"} · ${event.outcome}` })),
+    h("div", { class: "row" },
+      objectHref ? h("a", { class: "btn primary small", href: objectHref, "data-testid": "event-detail-open-object", text: "打开对象详情" }) : null,
+      h("a", { class: "btn small", href: routeHash("events", { from: String(window.fromMs), to: String(window.toMs), resourceType: event.resourceType, resourceId: event.resourceId, back }), "data-testid": "event-detail-related", text: "按同对象与时间范围检索" }),
+      h("button", { type: "button", class: "btn ghost small", "data-testid": "event-detail-clear", onClick: () => navigateT08({ eventSeq: null }) }, "清除事件详情")),
+    data ? null : h("p", { class: "small muted", text: "该事件通过单条读取加载（不在当前分页结果中）。" }));
+}
+
+function renderEvents() {
+  const data = state.eventsData;
+  if (!data) {
+    if (state.eventsError) {
+      const error = state.eventsError;
+      viewEl.appendChild(h("section", { class: "card card-pad stack", "data-testid": "events-error" },
+        h("div", { class: "row" }, icon("list", 22), h("h1", { text: error.code === "permission_denied" ? "当前身份无权读取审计事件" : "事件检索暂时不可用" })),
+        errorNotice(error, {
+          title: error.code === "permission_denied" ? "无权读取审计事件" : "读取审计事件失败",
+          testId: "events-error-notice", object: "管理审计事件",
+          impact: error.code === "permission_denied" ? "设计者、运维与受限只读身份不能检索审计事件；服务端按同一身份拒绝，页面不泄露事件内容。" : "当前无法展示事件检索结果；不影响作业提交、调度与同步。",
+          next: error.code === "permission_denied" ? `当前身份：${state.boot?.caller?.identity || "未知"}（${roleNames[state.boot?.caller?.role] || "未知"}）；可返回工作台查看当前身份可读的告警与节点。` : "确认 Coordinator 可用后重试，或返回工作台。",
+          retry: error.code === "permission_denied" ? null : async () => { await loadEventsRoute(routeGeneration); render(); },
+        }),
+        h("div", { class: "row" },
+          h("a", { class: "btn", href: "#/home", "data-testid": "events-error-home", text: "返回工作台" }),
+          error.code === "permission_denied" ? h("a", { class: "btn ghost", href: "#/alerts", text: "查看告警与异常" }) : null)));
+      return;
+    }
+    if (state.eventsSkeletonVisible) { viewEl.appendChild(renderEventsSkeleton()); return; }
+    viewEl.appendChild(h("section", { class: "card card-pad stack", "data-testid": "events-loading" },
+      h("div", { class: "row" }, icon("list", 22), h("h1", { text: "正在检索事件" })),
+      h("p", { class: "muted", text: "读取管理审计流并应用筛选…" })));
+    return;
+  }
+  const result = data.result || {};
+  const window = result.window || { fromMs: Number(state.route.from || 0), toMs: Number(state.route.to || t08Now()) };
+  const from = String(window.fromMs); const to = String(window.toMs);
+  const back = location.hash || "#/events";
+  const items = result.items || [];
+  const retention = result.retention || {};
+  const refresh = h("button", {
+    type: "button", class: "btn small", "data-testid": "events-refresh", disabled: state.eventsLoading,
+    onClick: async () => { await loadEventsRoute(routeGeneration); rerenderPreservingView(); },
+  }, icon("refresh", 14), state.eventsLoading ? "检索中…" : "刷新");
+  const parts = [pageHead("事件检索", "按操作人、对象、结果、操作、请求号与时间范围检索管理审计事件；按最新优先分页，并显示当前可检索的保留范围。", [
+    refresh,
+    h("a", { class: "btn small", href: routeHash("alerts", { from, to, back }), "data-testid": "events-open-alerts" }, icon("warning", 14), "告警与异常"),
+    h("a", { class: "btn ghost small", href: routeHash("home", { from, to, back }), "data-testid": "events-open-home" }, icon("activity", 14), "工作台"),
+  ], "events-head")];
+  if (state.eventsError) parts.push(notice("warn", "刷新失败，保留上一次检索结果", state.eventsError.message || state.eventsError.code || "", { testId: "events-refresh-error" }));
+  const retentionCard = h("div", { class: "card card-pad t08-retention", "data-testid": "events-retention" },
+    h("div", { class: "row between" },
+      h("div", { class: "row" }, icon("clock", 16), h("strong", { text: "可检索保留范围" }), retention.available === false ? h("span", { class: "badge muted", text: "暂无事件" }) : h("span", { class: "badge ok", text: "可检索" })),
+      h("span", { class: "small muted", "data-testid": "events-retention-text", text: retentionText(retention) })),
+    retention.warning ? h("p", { class: "small warn-text", text: "审计容量接近上限或热区超出策略，旧事件会归档/受容量策略约束；请按 T17/T38 治理。" }) : null,
+    h("p", { class: "small muted", text: retention.note || "保留范围按当前可检索审计记录计算。" }),
+    state.route.from && state.route.from !== "0" && retention.oldestAtMs && Number(state.route.from) < retention.oldestAtMs
+      ? h("p", { class: "small warn-text", "data-testid": "events-retention-warning", text: `所选起始时间早于可检索的最早事件（${formatTime(retention.oldestAtMs)}）；更早记录不在当前保留范围。` })
+      : null);
+  const form = h("form", {
+    class: "card card-pad t08-filter-form", "data-testid": "events-filters",
+    onSubmit: (event) => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      const value = (key) => String(values.get(key) || "").trim();
+      const orNull = (key) => { const text = value(key); return text ? text : null; };
+      const pick = (key) => { const text = value(key); return text && text !== "all" ? text : null; };
+      navigateT08({
+        identity: orNull("identity"), operation: orNull("operation"), outcome: pick("outcome"),
+        resourceType: pick("resourceType"), resourceId: orNull("resourceId"), requestId: orNull("requestId"),
+        page: 1, eventSeq: null,
+      });
+    },
+  },
+    h("label", { class: "t08-field" }, h("span", { text: "操作人" }), h("input", { type: "text", name: "identity", value: state.route.identity || "", maxlength: "128", placeholder: "如 admin", "data-testid": "events-filter-identity" })),
+    h("label", { class: "t08-field" }, h("span", { text: "操作" }), h("input", { type: "text", name: "operation", value: state.route.operation || "", maxlength: "128", placeholder: "如 nodes.drain", "data-testid": "events-filter-operation" })),
+    h("label", { class: "t08-field" }, h("span", { text: "结果" }), t08Select("outcome", [["all", "全部结果"], ...T08_OUTCOMES], state.route.outcome || "all", "events-filter-outcome")),
+    h("label", { class: "t08-field" }, h("span", { text: "对象类型" }), t08Select("resourceType", [["all", "全部对象"], ...T08_RESOURCE_TYPES.map((type) => [type, type])], state.route.resourceType || "all", "events-filter-resource-type")),
+    h("label", { class: "t08-field" }, h("span", { text: "对象 ID" }), h("input", { type: "text", name: "resourceId", value: state.route.resourceId || "", maxlength: "128", placeholder: "如 worker-a", "data-testid": "events-filter-resource-id" })),
+    h("label", { class: "t08-field" }, h("span", { text: "请求号" }), h("input", { type: "text", name: "requestId", value: state.route.requestId || "", maxlength: "128", placeholder: "如 t08-drain-1", "data-testid": "events-filter-request-id" })),
+    h("div", { class: "t08-filter-actions row" },
+      h("button", { type: "submit", class: "btn primary small", "data-testid": "events-filter-apply" }, icon("search", 14), "检索"),
+      h("button", { type: "button", class: "btn small", "data-testid": "events-filter-reset", onClick: () => navigateT08({ identity: null, operation: null, outcome: null, resourceType: null, resourceId: null, requestId: null, page: 1, eventSeq: null }) }, "清除筛选")));
+  const custom = h("form", {
+    class: "card card-pad row t08-custom-range", "data-testid": "events-custom-range",
+    onSubmit: (event) => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      const fromValue = String(values.get("from") || "");
+      const toValue = String(values.get("to") || "");
+      const fromMs = fromValue ? new Date(fromValue).getTime() : null;
+      const toMs = toValue ? new Date(toValue).getTime() : null;
+      if ((fromMs !== null && !Number.isFinite(fromMs)) || (toMs !== null && !Number.isFinite(toMs)) || (fromMs !== null && toMs !== null && fromMs > toMs)) {
+        setToast("时间范围无效：请确保起始时间不晚于结束时间", "warn");
+        return;
+      }
+      navigateT08({ from: fromMs === null ? null : String(Math.max(0, Math.floor(fromMs))), to: toMs === null ? null : String(Math.max(0, Math.floor(toMs))), page: 1, eventSeq: null });
+    },
+  },
+    h("label", { class: "t08-field" }, h("span", { text: "自定义起始时间" }), h("input", { type: "datetime-local", name: "from", value: datetimeLocalValue(state.route.from), "data-testid": "events-custom-from" })),
+    h("label", { class: "t08-field" }, h("span", { text: "自定义结束时间" }), h("input", { type: "datetime-local", name: "to", value: datetimeLocalValue(state.route.to), "data-testid": "events-custom-to" })),
+    h("div", { class: "t08-filter-actions row" }, h("button", { type: "submit", class: "btn small", "data-testid": "events-custom-apply" }, icon("clock", 14), "应用自定义时间范围")));
+  parts.push(h("div", { class: "t08-toolbar row between" },
+    t08RangeControl("events"),
+    h("div", { class: "row" },
+      h("span", { class: "small muted", "data-testid": "events-count", text: result.total !== null && result.total !== undefined ? `匹配 ${result.total} 条 · 第 ${result.page ?? 1} 页 · 扫描 ${result.scanned ?? 0} 条` : `匹配总数因扫描上限未计算 · 第 ${result.page ?? 1} 页 · 已扫描 ${result.scanned ?? 0} 条${result.scanLimited ? "（达到上限）" : ""}` }),
+      state.route.eventSeq ? h("span", { class: "badge accent", "data-testid": "events-detail-open-tag", text: `详情 #${state.route.eventSeq}` }) : null)));
+  parts.push(retentionCard, custom, form);
+  if (state.route.eventSeq) {
+    if (data.detail) parts.push(eventDetailCard(data.detail, result, items.some((item) => String(item.seq) === String(state.route.eventSeq))));
+    else if (data.detailError) parts.push(h("section", { class: "card card-pad stack", "data-testid": "event-detail-error" },
+      h("div", { class: "row" }, backLink(routeHash("events", t08ViewOptions({ eventSeq: null })), "event-detail-back", "返回事件列表")),
+      errorNotice(data.detailError, { title: "读取事件详情失败", testId: "event-detail-error-notice", object: `事件 #${state.route.eventSeq}`, impact: "仅影响事件详情；列表与其它筛选结果未受影响。", next: data.detailError?.code === "resource_not_found" ? "该事件序号不存在或已不在保留范围；返回列表按筛选条件检索。" : "确认 Coordinator 可用后重试或清除事件详情。", retry: async () => { await loadEventsRoute(routeGeneration); rerenderPreservingView(); } })));
+    else parts.push(h("section", { class: "card card-pad stack", "data-testid": "event-detail-missing" },
+      notice("warn", "未找到该事件", `事件 #${state.route.eventSeq} 不在当前保留范围或不存在；可返回事件列表继续检索。`, { testId: "event-detail-missing-notice", action: h("button", { type: "button", class: "btn small", "data-testid": "event-detail-missing-clear", onClick: () => navigateT08({ eventSeq: null }) }, "清除事件详情") })));
+  }
+  if (!items.length) {
+    parts.push(h("section", { class: "card card-pad stack t08-empty-card", "data-testid": "events-empty" },
+      icon("search", 26), h("h2", { text: "当前条件下没有匹配的审计事件" }),
+      h("p", { class: "muted", text: "可清除筛选或扩大时间范围；审计保留范围见上方卡片。" }),
+      h("div", { class: "row" }, h("button", { type: "button", class: "btn small", "data-testid": "events-empty-reset", onClick: () => navigateT08({ identity: null, operation: null, outcome: null, resourceType: null, resourceId: null, requestId: null, page: 1, eventSeq: null }) }, "清除筛选"), h("a", { class: "btn ghost small", href: routeHash("events", { from: "0", to: String(t08Now()), back }), "data-testid": "events-empty-all-time", text: "查看全部时间" }))));
+  } else {
+    parts.push(h("div", { class: "card t08-events-card" },
+      h("div", { class: "data-table-wrap" },
+        h("table", { class: "data-table t08-events-table", "data-testid": "events-table" },
+          h("thead", {}, h("tr", {}, ...["时间", "序号", "操作人", "操作", "结果", "对象", "请求号", ""].map((label) => h("th", { text: label })))),
+          h("tbody", {}, ...items.map((event) => {
+            const detailHref = routeHash("events", t08ViewOptions({ eventSeq: event.seq, page: state.route.page || 1 }));
+            const detailActive = String(state.route.eventSeq || "") === String(event.seq);
+            const objectHref = t08ObjectHref(event.resourceType, event.resourceId, location.hash || "#/events");
+            return h("tr", { class: detailActive ? "t08-event-active" : "", "data-testid": `event-row-${event.seq}` },
+              h("td", { class: "small mono", text: formatTime(event.timestampMs) }),
+              h("td", { class: "small mono", text: `#${event.seq}` }),
+              h("td", { class: "small mono", text: event.identity }),
+              h("td", { class: "small mono", text: event.operation }),
+              h("td", {}, outcomeBadge(event.outcome), event.dryRun ? h("span", { class: "badge muted", text: "预检" }) : null),
+              h("td", { class: "small mono" }, event.resourceType
+                ? (objectHref
+                  ? h("a", { href: objectHref, "data-testid": `event-object-${event.seq}`, text: `${event.resourceType}:${event.resourceId ?? "—"}` })
+                  : `${event.resourceType}:${event.resourceId ?? "—"}`)
+                : "—"),
+              h("td", { class: "small mono", text: event.requestId || "—" }),
+              h("td", {}, h("a", { class: "btn ghost small", href: detailHref, "data-testid": `event-open-${event.seq}`, text: detailActive ? "查看中" : "详情" })));
+          }))))));
+    if (result.total !== null && result.total !== undefined) {
+      const eventPager = pager({ page: result.page || 1, total: result.total || 0, pageSize: result.pageSize || T08_PAGE_SIZE, label: "事件分页", onPage: (page) => navigateT08({ page, eventSeq: null }) });
+      if (eventPager) parts.push(eventPager);
+    } else {
+      parts.push(h("div", { class: "row between" },
+        h("button", { type: "button", class: "btn small", "data-testid": "events-prev", disabled: (result.page || 1) <= 1, onClick: () => navigateT08({ page: (result.page || 1) - 1, eventSeq: null }) }, "上一页"),
+        h("span", { class: "small muted", text: `第 ${result.page ?? 1} 页${result.hasMore ? " · 还有更多" : ""}` }),
+        h("button", { type: "button", class: "btn small", "data-testid": "events-next", disabled: !result.hasMore, onClick: () => navigateT08({ page: (result.page || 1) + 1, eventSeq: null }) }, "下一页")));
+    }
+  }
+  parts.push(h("p", { class: "small muted t08-note", "data-testid": "events-note", text: result.note || "按 seq 倒序分页；共享存储最多回溯扫描 20000 条。" }));
+  viewEl.append(...parts);
+}
+
+function datetimeLocalValue(value) {
+  if (value === null || value === undefined || value === "") return "";
+  const date = new Date(Number(value));
+  if (!Number.isFinite(date.getTime())) return "";
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /* ------------------------- Job detail & run list ------------------------- */
@@ -8386,6 +9589,9 @@ function jobSyncLabel(job) {
 function jobBackInfo(job) {
   const back = state.route.back;
   if (back && back.startsWith("#/")) {
+    if (back.startsWith("#/alerts")) return { href: back, label: "返回告警详情" };
+    if (back.startsWith("#/events")) return { href: back, label: "返回事件检索" };
+    if (back.startsWith("#/home")) return { href: back, label: "返回运维工作台" };
     if (back.startsWith("#/sync")) return { href: back, label: "返回同步任务" };
     if (back.startsWith("#/node")) return { href: back, label: "返回 Worker" };
     if (back.startsWith("#/job")) return { href: back, label: "返回运行记录" };
@@ -13027,7 +14233,10 @@ function renderSyncDetail() {
   }
   const record = state.sync;
   if (state.route.back && state.route.back.startsWith("#/") && !state.route.back.startsWith("#/syncs")) {
-    const label = state.route.back.startsWith("#/job") ? "返回作业详情"
+    const label = state.route.back.startsWith("#/alerts") ? "返回告警详情"
+      : state.route.back.startsWith("#/events") ? "返回事件检索"
+      : state.route.back.startsWith("#/home") ? "返回运维工作台"
+      : state.route.back.startsWith("#/job") ? "返回作业详情"
       : state.route.back.startsWith("#/node") ? "返回 Worker 任务"
         : state.route.back.startsWith("#/connection") ? "返回数据连接" : "返回上一页";
     viewEl.append(h("div", { class: "row sync-context-back" }, backLink(state.route.back, "sync-context-back", label)));

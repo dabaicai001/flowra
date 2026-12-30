@@ -196,6 +196,29 @@ impl Runtime {
             .is_some_and(|control| control.dispatch.is_some())
     }
 
+    /// Seed the in-memory drain set from durable maintenance records.
+    pub(crate) fn load_node_draining(&self, ids: impl IntoIterator<Item = String>) {
+        if let Some(control) = self.control.as_ref() {
+            control.load_draining(ids);
+        }
+    }
+
+    /// Update one node's maintenance drain flag. Callers persist the durable
+    /// record and audit event first, then call `refresh_dispatch` so pending
+    /// jobs are re-planned before the next Worker poll.
+    pub(crate) fn set_node_draining(&self, id: &str, draining: bool) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(|control| control.set_draining(id, draining))
+    }
+
+    pub(crate) fn refresh_dispatch(&self) -> Result<(), &'static str> {
+        if let Some(dispatch) = self.control.as_ref().and_then(|c| c.dispatch.as_ref()) {
+            dispatch.refresh()?;
+        }
+        Ok(())
+    }
+
     /// Paginated current/history jobs assigned to one Worker. The scheduler
     /// owns the authoritative active overlay and the bounded history scan.
     pub fn node_jobs(

@@ -27,6 +27,7 @@ mod studio;
 mod t04;
 mod t06;
 mod t07;
+mod t08;
 mod t20;
 
 fn cluster(dir: &Path) -> Process {

@@ -34,6 +34,7 @@ const OPERATION: &str = "management.operation";
 const EVENT: &str = "management.event";
 const META: &str = "management.meta";
 const CONFIRMATION: &str = "management.confirmation";
+const MAINTENANCE: &str = "management.maintenance";
 
 #[derive(Debug)]
 pub(crate) struct StoredRequest {
@@ -95,6 +96,52 @@ pub(crate) struct NewConfirmation<'a> {
     pub summary: &'a Value,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
+}
+
+/// Bounded audit search parameters. `total` may be `None` on shared storage
+/// when the scan cap is reached; `scanned` always reports the examined rows.
+pub(crate) struct EventQuery<'a> {
+    pub identity: Option<&'a str>,
+    pub operation: Option<&'a str>,
+    pub outcome: Option<&'a str>,
+    pub resource_type: Option<&'a str>,
+    pub resource_id: Option<&'a str>,
+    pub request_id: Option<&'a str>,
+    pub from_ms: Option<u64>,
+    pub to_ms: Option<u64>,
+    pub page: usize,
+    pub limit: usize,
+}
+
+pub(crate) struct EventPage {
+    pub items: Vec<Value>,
+    pub total: Option<u64>,
+    pub scanned: u64,
+    pub scan_limited: bool,
+    pub has_more: bool,
+}
+
+const MAX_EVENT_SCAN: u64 = 20_000;
+
+fn event_matches(value: &Value, query: &EventQuery<'_>) -> bool {
+    query.identity.is_none_or(|v| value["identity"] == v)
+        && query.operation.is_none_or(|v| value["operation"] == v)
+        && query.outcome.is_none_or(|v| value["outcome"] == v)
+        && query
+            .resource_type
+            .is_none_or(|v| value["resourceType"] == v)
+        && query.resource_id.is_none_or(|v| value["resourceId"] == v)
+        && query.request_id.is_none_or(|v| value["requestId"] == v)
+        && query.from_ms.is_none_or(|from| {
+            value["timestampMs"]
+                .as_u64()
+                .is_some_and(|stamp| stamp >= from)
+        })
+        && query.to_ms.is_none_or(|to| {
+            value["timestampMs"]
+                .as_u64()
+                .is_some_and(|stamp| stamp <= to)
+        })
 }
 
 impl Store {
@@ -262,8 +309,15 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX connections_updated ON connections(updated_at_ms DESC, id);
+                    CREATE TABLE node_maintenance (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
                     PRAGMA application_id=1179406170;
-                    PRAGMA user_version=5;
+                    PRAGMA user_version=6;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot initialize management store")?;
@@ -306,7 +360,14 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS connections_updated ON connections(updated_at_ms DESC, id);
-                    PRAGMA user_version=5;
+                    CREATE TABLE IF NOT EXISTS node_maintenance (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    PRAGMA user_version=6;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
@@ -341,7 +402,14 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS connections_updated ON connections(updated_at_ms DESC, id);
-                    PRAGMA user_version=5;
+                    CREATE TABLE IF NOT EXISTS node_maintenance (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    PRAGMA user_version=6;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
@@ -366,7 +434,14 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS connections_updated ON connections(updated_at_ms DESC, id);
-                    PRAGMA user_version=5;
+                    CREATE TABLE IF NOT EXISTS node_maintenance (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    PRAGMA user_version=6;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
@@ -383,12 +458,34 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX connections_updated ON connections(updated_at_ms DESC, id);
-                    PRAGMA user_version=5;
+                    CREATE TABLE node_maintenance (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    PRAGMA user_version=6;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
             }
-            (5, APPLICATION_ID) => {}
+            (5, APPLICATION_ID) => {
+                db.execute_batch(
+                    "BEGIN IMMEDIATE;
+                    CREATE TABLE node_maintenance (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    PRAGMA user_version=6;
+                    COMMIT;",
+                )
+                .map_err(|_| "cannot migrate management store")?;
+            }
+            (6, APPLICATION_ID) => {}
             _ => return Err("unsupported management store version"),
         }
         let checkpoints = match checkpoint_dir {
@@ -1862,6 +1959,303 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Latest maintenance record for one node (durable across restarts).
+    pub fn maintenance_record(
+        &self,
+        id: &str,
+    ) -> Result<Option<(Value, Option<u64>)>, &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            return shared
+                .get_record(MAINTENANCE, id)
+                .map(|record| record.map(|record| (record.value, Some(record.revision))))
+                .map_err(|_| "maintenance_store_error");
+        }
+        let db = self.local()?;
+        let row: Option<(String, u64)> = db
+            .query_row(
+                "SELECT record, revision FROM node_maintenance WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| "maintenance_store_error")?;
+        row.map(|(text, revision)| {
+            serde_json::from_str(&text)
+                .map(|value| (value, Some(revision)))
+                .map_err(|_| "maintenance_store_corrupt")
+        })
+        .transpose()
+    }
+
+    pub fn maintenance_records(&self) -> Result<Vec<(Value, Option<u64>)>, &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            let mut values: Vec<_> = list_all(shared, MAINTENANCE, "")
+                .map_err(|_| "maintenance_store_error")?
+                .into_iter()
+                .map(|record| (record.value, Some(record.revision)))
+                .collect();
+            values.sort_by(|(left, _), (right, _)| {
+                left["id"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(right["id"].as_str().unwrap_or(""))
+            });
+            return Ok(values);
+        }
+        let db = self.local()?;
+        let mut statement = db
+            .prepare("SELECT record, revision FROM node_maintenance ORDER BY id")
+            .map_err(|_| "maintenance_store_error")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+            })
+            .map_err(|_| "maintenance_store_error")?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (text, revision) = row.map_err(|_| "maintenance_store_error")?;
+            records.push((
+                serde_json::from_str(&text).map_err(|_| "maintenance_store_corrupt")?,
+                Some(revision),
+            ));
+        }
+        Ok(records)
+    }
+
+    /// Persist one node's maintenance state with an optimistic revision. The
+    /// caller serializes read/check/write through the management API, so a
+    /// concurrent operator update becomes `maintenance_stale_revision`.
+    pub fn save_maintenance_record(
+        &self,
+        record: &Value,
+        revision: Option<u64>,
+    ) -> Result<Option<u64>, &'static str> {
+        let id = record["id"].as_str().ok_or("maintenance_encode_error")?;
+        let state = record["state"].as_str().unwrap_or("active");
+        let updated = record["updatedAtMs"].as_i64().unwrap_or(0);
+        if let Backend::Shared(shared) = &self.backend {
+            let mut write = Self::record_write(MAINTENANCE, id, record.clone(), updated);
+            write.expected = revision.map_or(ExpectedRevision::Missing, ExpectedRevision::Revision);
+            return shared
+                .mutate_records(&[RecordMutation::Write(write)])
+                .map_err(|error| match error {
+                    flowra_store::StoreError::Fenced(_) => "maintenance_stale_revision",
+                    _ => "maintenance_store_error",
+                })?
+                .into_iter()
+                .next()
+                .flatten()
+                .map(|record| Some(record.revision))
+                .ok_or("maintenance_store_error");
+        }
+        let db = self.local()?;
+        let text = serde_json::to_string(record).map_err(|_| "maintenance_encode_error")?;
+        let next = revision
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("maintenance_store_error")?;
+        let changed = match revision {
+            Some(expected) => db.execute(
+                "UPDATE node_maintenance SET revision=?2, state=?3, updated_at_ms=?4, record=?5
+                 WHERE id=?1 AND revision=?6",
+                params![id, next, state, updated, text, expected],
+            ),
+            None => db.execute(
+                "INSERT INTO node_maintenance(id, revision, state, updated_at_ms, record)
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO NOTHING",
+                params![id, next, state, updated, text],
+            ),
+        }
+        .map_err(|_| "maintenance_store_error")?;
+        if changed == 0 {
+            return Err("maintenance_stale_revision");
+        }
+        Ok(Some(next))
+    }
+
+    /// Audit search newest-first with server-side filtering and pagination.
+    /// Local SQL scans matching rows; shared storage walks durable audit
+    /// blocks backwards so archived events stay searchable.
+    pub fn search_events(&self, query: &EventQuery<'_>) -> Result<EventPage, &'static str> {
+        let offset = query.page.saturating_sub(1).saturating_mul(query.limit);
+        if let Backend::Shared(shared) = &self.backend {
+            let high = audit::head(shared)?;
+            let mut matches: Vec<Value> = Vec::new();
+            let mut scanned = 0u64;
+            let mut limited = false;
+            let mut cursor = high;
+            while cursor > 0 {
+                let block = audit::page(shared, cursor)?;
+                let first = (cursor / 100 * 100).max(1);
+                for value in block.iter().rev() {
+                    let Some(seq) = value["seq"].as_u64() else {
+                        return Err("audit_gap");
+                    };
+                    if seq > cursor {
+                        continue;
+                    }
+                    if scanned >= MAX_EVENT_SCAN {
+                        limited = true;
+                        break;
+                    }
+                    scanned += 1;
+                    if event_matches(value, query) {
+                        matches.push(value.clone());
+                    }
+                }
+                if limited || first <= 1 {
+                    break;
+                }
+                cursor = first - 1;
+            }
+            let matched = matches.len();
+            let start = offset.min(matched);
+            let end = offset.saturating_add(query.limit).min(matched);
+            let items = matches[start..end].to_vec();
+            let total = (!limited).then_some(matched as u64);
+            let has_more = limited || end < matched;
+            return Ok(EventPage {
+                items,
+                total,
+                scanned,
+                scan_limited: limited,
+                has_more,
+            });
+        }
+        let db = self.local()?;
+        let mut statement = db
+            .prepare(
+                "SELECT seq, timestamp_ms, identity, operation, request_id,
+                        resource_type, resource_id, outcome, detail, dry_run
+                 FROM events
+                 WHERE (?1 IS NULL OR identity=?1)
+                   AND (?2 IS NULL OR operation=?2)
+                   AND (?3 IS NULL OR outcome=?3)
+                   AND (?4 IS NULL OR resource_type=?4)
+                   AND (?5 IS NULL OR resource_id=?5)
+                   AND (?6 IS NULL OR request_id=?6)
+                   AND (?7 IS NULL OR timestamp_ms>=?7)
+                   AND (?8 IS NULL OR timestamp_ms<=?8)
+                 ORDER BY seq DESC LIMIT ?9 OFFSET ?10",
+            )
+            .map_err(|_| "cannot read events")?;
+        let rows = statement
+            .query_map(
+                params![
+                    query.identity,
+                    query.operation,
+                    query.outcome,
+                    query.resource_type,
+                    query.resource_id,
+                    query.request_id,
+                    query.from_ms.map(|v| v as i64),
+                    query.to_ms.map(|v| v as i64),
+                    (query.limit + 1) as i64,
+                    offset as i64
+                ],
+                event_row,
+            )
+            .map_err(|_| "cannot read events")?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(|_| "cannot read events")??);
+        }
+        let has_more = items.len() > query.limit;
+        items.truncate(query.limit);
+        let mut count_statement = db
+            .prepare(
+                "SELECT count(*) FROM events
+                 WHERE (?1 IS NULL OR identity=?1)
+                   AND (?2 IS NULL OR operation=?2)
+                   AND (?3 IS NULL OR outcome=?3)
+                   AND (?4 IS NULL OR resource_type=?4)
+                   AND (?5 IS NULL OR resource_id=?5)
+                   AND (?6 IS NULL OR request_id=?6)
+                   AND (?7 IS NULL OR timestamp_ms>=?7)
+                   AND (?8 IS NULL OR timestamp_ms<=?8)",
+            )
+            .map_err(|_| "cannot read events")?;
+        let total: i64 = count_statement
+            .query_row(
+                params![
+                    query.identity,
+                    query.operation,
+                    query.outcome,
+                    query.resource_type,
+                    query.resource_id,
+                    query.request_id,
+                    query.from_ms.map(|v| v as i64),
+                    query.to_ms.map(|v| v as i64),
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|_| "cannot read events")?;
+        let total = u64::try_from(total).unwrap_or(0);
+        Ok(EventPage {
+            items,
+            total: Some(total),
+            scanned: total,
+            scan_limited: false,
+            has_more,
+        })
+    }
+
+    /// Retention metadata for the event search page. Shared audit archives
+    /// stay searchable after hot rows are removed; local SQLite keeps all rows
+    /// until the future T17/T38 retention governance runs.
+    pub fn event_retention(&self) -> Result<Value, &'static str> {
+        let (events, oldest, newest) = if let Backend::Shared(shared) = &self.backend {
+            let head = audit::head(shared)?;
+            let oldest = if head == 0 {
+                None
+            } else {
+                audit::event(shared, 1)?.and_then(|value| value["timestampMs"].as_u64())
+            };
+            let newest = if head == 0 {
+                None
+            } else {
+                audit::event(shared, head)?.and_then(|value| value["timestampMs"].as_u64())
+            };
+            (head, oldest, newest)
+        } else {
+            let db = self.local()?;
+            db.query_row(
+                "SELECT count(*), min(timestamp_ms), max(timestamp_ms) FROM events",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, u64>(0)?,
+                        row.get::<_, Option<u64>>(1)?,
+                        row.get::<_, Option<u64>>(2)?,
+                    ))
+                },
+            )
+            .map_err(|_| "cannot read events")?
+        };
+        let stats = self.audit_stats()?;
+        let archived = stats
+            .as_ref()
+            .and_then(|value| value["archived"].as_u64())
+            .unwrap_or(0);
+        let hot = stats
+            .as_ref()
+            .and_then(|value| value["hot"].as_u64())
+            .unwrap_or(events.saturating_sub(archived));
+        Ok(serde_json::json!({
+            "available": events > 0,
+            "events": events,
+            "archived": archived,
+            "hot": hot,
+            "capacity": stats.as_ref().and_then(|value| value["capacity"].as_u64()),
+            "warning": stats.as_ref().and_then(|value| value["warning"].as_u64()).unwrap_or(0) == 1,
+            "oldestAtMs": oldest,
+            "newestAtMs": newest,
+            "basis": "createdAtMs",
+            "source": if matches!(&self.backend, Backend::Shared(_)) { "shared_audit" } else { "local_audit" },
+            "note": "保留范围按当前可检索审计记录计算；共享存储归档后的块仍可检索，本地存储保留全部事件。容量与清理策略由 T17/T38 统一治理。",
+        }))
+    }
 }
 
 fn list_all(
@@ -2225,7 +2619,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let marker: i64 = db
             .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
             .unwrap();
@@ -2256,7 +2650,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let marker: i64 = db
             .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
             .unwrap();
@@ -2360,7 +2754,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let index: i64 = db
             .query_row(
                 "SELECT count(*) FROM sqlite_schema
@@ -2395,7 +2789,7 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE future_marker (value INTEGER);
              INSERT INTO future_marker VALUES (7);
-             PRAGMA user_version=6;",
+             PRAGMA user_version=7;",
         )
         .unwrap();
         drop(db);
@@ -2409,7 +2803,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6, "a rejected newer store must stay untouched");
+        assert_eq!(version, 7, "a rejected newer store must stay untouched");
         let marker: i64 = db
             .query_row("SELECT value FROM future_marker", [], |row| row.get(0))
             .unwrap();
@@ -2420,7 +2814,7 @@ mod tests {
         assert_eq!(events, 1);
         // The rejection itself did not damage the existing rows: a compatible
         // schema marker can read them without a re-migration.
-        db.execute_batch("PRAGMA user_version=5;").unwrap();
+        db.execute_batch("PRAGMA user_version=6;").unwrap();
         drop(db);
         let store = Store::open(&path).unwrap();
         assert_eq!(
@@ -2447,6 +2841,172 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
+    }
+
+    #[test]
+    fn maintenance_records_survive_reopen_and_reject_stale_revision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t08.sqlite");
+        let record = |state: &str, revision: u64| {
+            json!({
+                "id": "worker-a",
+                "state": state,
+                "sinceMs": 100,
+                "updatedAtMs": 100 + revision,
+                "reason": "演练",
+                "actor": "admin",
+                "requestId": format!("req-{revision}"),
+                "operationId": format!("op-{revision}"),
+                "confirmed": true,
+                "history": [{"action":"drain","state":state,"requestId":format!("req-{revision}")}],
+            })
+        };
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(store.maintenance_records().unwrap().is_empty());
+            let saved = store
+                .save_maintenance_record(&record("draining", 1), None)
+                .unwrap();
+            assert_eq!(saved, Some(1));
+        }
+        let store = Store::open(&path).unwrap();
+        let (value, revision) = store.maintenance_record("worker-a").unwrap().unwrap();
+        assert_eq!(value["state"], "draining");
+        assert_eq!(value["actor"], "admin");
+        assert_eq!(revision, Some(1));
+        // Stale revision is fenced; a fresh save moves to active and keeps the
+        // bounded history in the same durable record.
+        assert_eq!(
+            store.save_maintenance_record(&record("active", 2), Some(0)),
+            Err("maintenance_stale_revision")
+        );
+        assert_eq!(
+            store.save_maintenance_record(&record("active", 2), Some(1)),
+            Ok(Some(2))
+        );
+        let records = store.maintenance_records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0["state"], "active");
+    }
+
+    #[test]
+    fn event_search_filters_time_outcome_request_and_keeps_newest_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&tmp.path().join("events.sqlite")).unwrap();
+        let event = |operation: &str,
+                     outcome: &str,
+                     request_id: &str,
+                     stamp: u64,
+                     resource: Option<&str>| {
+            EventRecord {
+                timestamp_ms: stamp,
+                identity: "admin".into(),
+                operation: operation.into(),
+                request_id: Some(request_id.into()),
+                resource_type: resource.map(|_| "node".into()),
+                resource_id: resource.map(str::to_owned),
+                outcome: outcome.into(),
+                detail: None,
+                dry_run: false,
+            }
+        };
+        for record in [
+            event("nodes.drain", "ok", "req-1", 1000, Some("worker-a")),
+            event("nodes.drain", "denied", "req-2", 2000, Some("worker-a")),
+            event("nodes.drain", "ok", "req-3", 3000, Some("worker-b")),
+            event("nodes.resume", "ok", "req-1", 4000, Some("worker-a")),
+        ] {
+            store.record_event(&record).unwrap();
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn query<'a>(
+            operation: Option<&'a str>,
+            outcome: Option<&'a str>,
+            request_id: Option<&'a str>,
+            resource_id: Option<&'a str>,
+            from_ms: Option<u64>,
+            to_ms: Option<u64>,
+            page: usize,
+            limit: usize,
+        ) -> EventQuery<'a> {
+            EventQuery {
+                identity: None,
+                operation,
+                outcome,
+                resource_type: None,
+                resource_id,
+                request_id,
+                from_ms,
+                to_ms,
+                page,
+                limit,
+            }
+        }
+        let all = store
+            .search_events(&query(
+                Some("nodes.drain"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                1,
+                10,
+            ))
+            .unwrap();
+        assert_eq!(all.total, Some(3));
+        assert_eq!(
+            all.items
+                .iter()
+                .map(|item| item["seq"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            vec![3, 2, 1],
+            "newest matching event must be first"
+        );
+        let page = store
+            .search_events(&query(
+                Some("nodes.drain"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                2,
+                2,
+            ))
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0]["seq"], 1);
+        assert!(!page.has_more);
+        let by_outcome = store
+            .search_events(&query(None, Some("denied"), None, None, None, None, 1, 10))
+            .unwrap();
+        assert_eq!(by_outcome.items.len(), 1);
+        assert_eq!(by_outcome.items[0]["requestId"], "req-2");
+        let by_request = store
+            .search_events(&query(None, None, Some("req-1"), None, None, None, 1, 10))
+            .unwrap();
+        assert_eq!(by_request.items.len(), 2);
+        assert_eq!(by_request.items[0]["operation"], "nodes.resume");
+        let by_time = store
+            .search_events(&query(
+                None,
+                None,
+                None,
+                Some("worker-a"),
+                Some(1500),
+                Some(3500),
+                1,
+                10,
+            ))
+            .unwrap();
+        assert_eq!(by_time.items.len(), 1);
+        assert_eq!(by_time.items[0]["seq"], 2);
+        let retention = store.event_retention().unwrap();
+        assert_eq!(retention["available"], true);
+        assert_eq!(retention["events"], 4);
+        assert_eq!(retention["oldestAtMs"], 1000);
+        assert_eq!(retention["newestAtMs"], 4000);
     }
 }

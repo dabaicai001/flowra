@@ -94,6 +94,7 @@ impl Dispatch {
                         Node {
                             session: s.session.clone(),
                             resources: s.resources.clone()?,
+                            draining: state.draining.contains(id),
                         },
                     ))
                 })
@@ -161,6 +162,17 @@ impl Dispatch {
             self.wake_workers();
         }
         result
+    }
+
+    /// Recompute placements after an out-of-band scheduling constraint change
+    /// (for example a node entering or leaving maintenance drain). Existing
+    /// running bindings stay live; only pending jobs are re-planned. Workers
+    /// are woken even when no job state changed, so the next poll pulls any
+    /// order created by the new constraint.
+    pub fn refresh(&self) -> Result<()> {
+        let result = self.run(|scheduler, nodes| scheduler.tick(nodes, None));
+        self.wake_workers();
+        result.map(|_| ())
     }
 
     pub fn list_jobs(&self, limit: usize, offset: usize) -> Result<Vec<Value>> {

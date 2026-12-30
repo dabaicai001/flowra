@@ -15,7 +15,7 @@ use dispatch::Dispatch;
 pub(crate) use dispatch::TerminalHook;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -331,6 +331,9 @@ struct Online {
 struct State {
     online: BTreeMap<String, Online>,
     directory: NodeDirectory,
+    /// Stable node IDs whose maintenance state is `draining`. Loaded from the
+    /// management store at startup and updated only by audited operations.
+    draining: BTreeSet<String>,
     last_error: Option<&'static str>,
     metrics: Arc<ControlMetrics>,
 }
@@ -340,6 +343,7 @@ impl Default for State {
         Self {
             online: BTreeMap::new(),
             directory: NodeDirectory::default(),
+            draining: BTreeSet::new(),
             last_error: None,
             metrics: Arc::new(ControlMetrics::default()),
         }
@@ -949,6 +953,33 @@ impl Control {
         };
         reload.store(true, Ordering::Release);
         true
+    }
+
+    /// Replace the in-memory drain set from the durable maintenance records.
+    pub(crate) fn load_draining(&self, ids: impl IntoIterator<Item = String>) {
+        let mut state = self.state.lock().unwrap();
+        state.draining = ids.into_iter().collect();
+    }
+
+    /// Mark one node as draining or active. The scheduler reads this flag
+    /// through `Dispatch::run`; it never changes leases or running bindings.
+    pub(crate) fn set_draining(&self, id: &str, draining: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if draining {
+            state.draining.insert(id.to_owned())
+        } else {
+            state.draining.remove(id)
+        }
+    }
+
+    pub(crate) fn draining_ids(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .draining
+            .iter()
+            .cloned()
+            .collect()
     }
 }
 

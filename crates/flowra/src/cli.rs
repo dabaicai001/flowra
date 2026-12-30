@@ -36,7 +36,8 @@ Discovery and resources:
   flowra capabilities describe OPERATION_ID [--json]
   flowra resources list RESOURCE_TYPE [--cursor C] [--limit N] [--filter key=value] [--json]
   flowra resources get RESOURCE_TYPE RESOURCE_ID [--json]
-  flowra events list [--cursor SEQ] [--limit N] [--filter key=value] [--json]
+ flowra events list [--cursor SEQ] [--limit N] [--filter key=value] [--json]
+ flowra events search [--filter key=value]... [--page N] [--limit N] [--json]
   flowra operations status EXECUTION_ID [--json]
   flowra plugins list [--json]
   flowra plugins show ID@VERSION [--json]
@@ -831,10 +832,50 @@ fn run_inner(args: Vec<String>) -> Result<Value, Value> {
         }
         "events" => {
             let request_id = random_id("req");
+            if tail.first().map(String::as_str) == Some("search") {
+                let options = parse_options(
+                    &tail[1..],
+                    &[("--page", true), ("--limit", true), ("--filter", true)],
+                )
+                .map_err(|error| error.response(Some(&request_id)))?;
+                let filter = filter_option(&options).map_err(|e| e.response(Some(&request_id)))?;
+                let mut input = serde_json::Map::new();
+                for (key, value) in &filter {
+                    let numeric = matches!(key.as_str(), "from" | "to" | "page" | "limit")
+                        .then(|| value.parse::<u64>().ok())
+                        .flatten();
+                    input.insert(
+                        key.clone(),
+                        numeric.map_or_else(|| json!(value), |number| json!(number)),
+                    );
+                }
+                if let Some(page) =
+                    one_option(&options, "--page").map_err(|e| e.response(Some(&request_id)))?
+                {
+                    let page = page.parse::<u64>().map_err(|_| {
+                        CliError::invalid("invalid_page", "--page expects a positive integer")
+                            .response(Some(&request_id))
+                    })?;
+                    input.insert("page".into(), json!(page));
+                }
+                if let Some(limit) =
+                    parse_limit_option(&options).map_err(|e| e.response(Some(&request_id)))?
+                {
+                    input.insert("limit".into(), json!(limit));
+                }
+                let endpoint =
+                    load_endpoint(&globals).map_err(|error| error.response(Some(&request_id)))?;
+                return Ok(send(
+                    &endpoint,
+                    "invoke",
+                    &request_id,
+                    invoke_params("events.search", None, false, None, Value::Object(input)),
+                ));
+            }
             if tail.first().map(String::as_str) != Some("list") {
                 return Err(CliError::invalid(
                     "invalid_command",
-                    "usage: flowra events list [options]",
+                    "usage: flowra events list [options] | events search [--filter key=value]... [--page N] [--limit N]",
                 )
                 .response(Some(&request_id)));
             }

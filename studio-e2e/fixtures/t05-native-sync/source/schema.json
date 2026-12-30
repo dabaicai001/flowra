@@ -8,6 +8,7 @@
     {"key": "state_dir", "label": "测试标记目录（Worker 可写）", "component": "text", "default": ""},
     {"key": "table", "label": "源表（同步控制器管理）", "component": "text", "default": ""},
     {"key": "cdc", "label": "增量游标（同步控制器管理）", "component": "text", "default": ""},
-    {"key": "follow_seconds", "label": "追平秒数（固定 0）", "component": "number", "default": 0}
+    {"key": "follow_seconds", "label": "追平秒数（固定 0）", "component": "number", "default": 0},
+    {"key": "slow_discover_ms", "label": "发现延迟毫秒（仅 T08 隔离慢节点注入）", "component": "number", "default": 0}
   ]
 }

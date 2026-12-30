@@ -180,19 +180,29 @@ fn worker_detail_reports_identity_leases_samples_and_redacted_config() {
                 .as_f64()
                 .is_some_and(|value| (0.0..=100.0).contains(&value)))
     );
-    // Registry vs runtime boundary and read-only maintenance placeholder.
+    // Registry vs runtime boundary and T08 real maintenance state.
     assert_eq!(detail["plugins"]["runtime"]["available"], false);
     assert_eq!(detail["plugins"]["runtime"]["reason"], "not_collected");
     assert_eq!(detail["plugins"]["usage"]["available"], true);
-    assert_eq!(detail["maintenance"]["readOnly"], true);
-    assert_eq!(detail["maintenance"]["available"], false);
-    assert!(
-        detail["maintenance"]["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|action| action["enabled"] == false)
-    );
+    assert_eq!(detail["maintenance"]["readOnly"], false);
+    assert_eq!(detail["maintenance"]["available"], true);
+    assert_eq!(detail["maintenance"]["state"], "active");
+    assert_eq!(detail["maintenance"]["draining"], false);
+    assert_eq!(detail["draining"], false);
+    let actions = detail["maintenance"]["actions"].as_array().unwrap();
+    let drain = actions
+        .iter()
+        .find(|action| action["id"] == "drain")
+        .unwrap();
+    assert_eq!(drain["enabled"], true);
+    assert_eq!(drain["requiresConfirmation"], true);
+    assert_eq!(drain["dryRun"], true);
+    let resume = actions
+        .iter()
+        .find(|action| action["id"] == "resume")
+        .unwrap();
+    assert_eq!(resume["enabled"], false);
+    assert_eq!(resume["reasonCode"], "not_draining");
     assert_eq!(detail["config"]["redacted"], true);
     let omitted = detail["config"]["omitted"].as_array().unwrap();
     for category in ["secrets", "tokens", "connectionStrings", "privateKeys"] {

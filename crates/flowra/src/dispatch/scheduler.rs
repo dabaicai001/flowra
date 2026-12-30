@@ -362,6 +362,7 @@ impl Job {
         }
         peers.iter().any(|other| {
             trusts(other)
+                && nodes.get(other).is_some_and(|node| !node.draining)
                 && self.hard_match(&nodes[other])
                 && (self.placement.mode != PlacementMode::Required
                     || self.placement.worker_ids.contains(other))
@@ -386,6 +387,7 @@ impl Job {
             .iter()
             .filter_map(|(id, node)| {
                 if !self.hard_match(node)
+                    || node.draining
                     || (self.capability == EXCHANGE && !self.has_peer(id, nodes, free, additions))
                     || self
                         .rejected
@@ -446,6 +448,7 @@ impl Job {
                     let preferred_eligible = nodes.iter().any(|(id, node)| {
                         preferred(id.as_str())
                             && self.hard_match(node)
+                            && !node.draining
                             && !self.rejected.iter().any(|(rejected_unit, worker)| {
                                 *rejected_unit == unit && worker == id
                             })
@@ -539,6 +542,13 @@ impl Job {
             .collect();
         if labelled.is_empty() {
             return Wait::simple("labels_unavailable");
+        }
+        let labelled: Vec<(&String, &Node)> = labelled
+            .into_iter()
+            .filter(|(_, node)| !node.draining)
+            .collect();
+        if labelled.is_empty() {
+            return Wait::simple("node_draining");
         }
         if self.capability == EXCHANGE
             && !labelled
@@ -1435,6 +1445,7 @@ impl Scheduler {
                 }
                 Some(node) if !trial.labels_match(node) => Some("labels_unavailable"),
                 Some(node) if !trial.hard_match(node) => Some("plugin_unavailable"),
+                Some(node) if node.draining => Some("draining"),
                 Some(_) if !trial.per_unit.fits(&free[id]) => Some("insufficient_resources"),
                 Some(_)
                     if trial.capability == EXCHANGE && !trial.has_peer(id, nodes, &free, &[]) =>
@@ -1543,6 +1554,7 @@ mod tests {
                     (*id).to_owned(),
                     Node {
                         session: format!("session-{id}"),
+                        draining: false,
                         resources: Resources {
                             exchange_peers: vec![],
                             slots: *slots,
@@ -2437,5 +2449,146 @@ mod tests {
                 "invalid_timeout"
             );
         }
+    }
+
+    #[test]
+    fn draining_node_finishes_existing_work_but_gets_no_new_placement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 16).unwrap();
+        let mut nodes = nodes(&[
+            ("a", 2, 4000, 4096, "default", &["probe"], &[]),
+            ("b", 2, 4000, 4096, "default", &["probe"], &[]),
+        ]);
+        let mut pinned = submit("on-a", 1, "probe");
+        pinned.placement = Placement {
+            mode: PlacementMode::Required,
+            worker_ids: vec!["a".into()],
+            labels: BTreeMap::new(),
+        };
+        let started = scheduler.handle(&Command::Submit(pinned), &nodes).unwrap();
+        assert_eq!(started["state"], "Reserving");
+        let allocation = scheduler
+            .poll(&nodes, "a", "session-a", &[])
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("reserve order")
+            .allocation;
+        let receipt = |outcome| Receipt {
+            allocation: allocation.clone(),
+            outcome,
+        };
+        scheduler
+            .poll(&nodes, "a", "session-a", &[receipt(Outcome::Reserved)])
+            .unwrap();
+        scheduler
+            .poll(&nodes, "a", "session-a", &[receipt(Outcome::Running)])
+            .unwrap();
+        let running = scheduler
+            .handle(&Command::Status("on-a".into()), &nodes)
+            .unwrap();
+        assert_eq!(running["state"], "Running");
+
+        // Operator drains worker a while its allocation is still running.
+        nodes.get_mut("a").unwrap().draining = true;
+        let after = scheduler
+            .handle(&Command::Status("on-a".into()), &nodes)
+            .unwrap();
+        assert_eq!(
+            after["state"], "Running",
+            "draining must not fence or migrate a running allocation"
+        );
+        let completed = scheduler
+            .poll(
+                &nodes,
+                "a",
+                "session-a",
+                &[receipt(Outcome::Completed {
+                    result: json!({"ok": true}),
+                })],
+            )
+            .unwrap();
+        assert!(completed.is_empty());
+        assert_eq!(
+            scheduler
+                .handle(&Command::Status("on-a".into()), &nodes)
+                .unwrap()["state"],
+            "Completed"
+        );
+
+        // A strict pin to the draining node waits explicitly; no order is sent.
+        let mut waiting = submit("wait-for-a", 1, "probe");
+        waiting.placement = Placement {
+            mode: PlacementMode::Required,
+            worker_ids: vec!["a".into()],
+            labels: BTreeMap::new(),
+        };
+        let pending = scheduler
+            .handle(&Command::Submit(waiting.clone()), &nodes)
+            .unwrap();
+        assert_eq!(pending["state"], "Pending");
+        assert_eq!(pending["reason"], "node_draining", "{pending}");
+        assert_eq!(pending["assignments"], json!([]));
+        assert!(
+            scheduler
+                .poll(&nodes, "a", "session-a", &[])
+                .unwrap()
+                .is_empty()
+        );
+        let mut preview_request = waiting.clone();
+        preview_request.id = "wait-for-a-preview".into();
+        let preview = scheduler
+            .validate_submit(&preview_request, &nodes, unix_ms())
+            .unwrap();
+        assert_eq!(preview["waitReason"], "node_draining");
+        assert_eq!(preview["wouldStart"], false);
+        assert!(
+            preview["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["worker"] == "a" && item["reason"] == "draining")
+        );
+
+        // Auto placement is routed to the remaining healthy node.
+        let moved = scheduler
+            .handle(&Command::Submit(submit("elsewhere", 1, "probe")), &nodes)
+            .unwrap();
+        assert_eq!(moved["state"], "Reserving");
+        assert_eq!(moved["assignments"][0]["worker"], "b");
+
+        // Resume clears only the drain constraint: the pinned job is placed on
+        // its required node again by the original placement rule.
+        nodes.get_mut("a").unwrap().draining = false;
+        let resumed = scheduler
+            .handle(&Command::Status("wait-for-a".into()), &nodes)
+            .unwrap();
+        assert_eq!(resumed["state"], "Reserving");
+        let assignments = resumed["assignments"].as_array().unwrap();
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0]["worker"], "a");
+    }
+
+    #[test]
+    fn preferred_drain_falls_back_with_explicit_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut scheduler = Scheduler::open(&tmp.path().join("jobs.db"), 8).unwrap();
+        let mut nodes = nodes(&[
+            ("a", 2, 4000, 4096, "default", &["probe"], &[]),
+            ("b", 2, 4000, 4096, "default", &["probe"], &[]),
+        ]);
+        nodes.get_mut("a").unwrap().draining = true;
+        let mut preferred = submit("preferred", 1, "probe");
+        preferred.placement = Placement {
+            mode: PlacementMode::Preferred,
+            worker_ids: vec!["a".into()],
+            labels: BTreeMap::new(),
+        };
+        let event = scheduler
+            .handle(&Command::Submit(preferred), &nodes)
+            .unwrap();
+        assert_eq!(event["state"], "Reserving");
+        assert_eq!(event["assignments"][0]["worker"], "b");
+        assert_eq!(event["assignments"][0]["fallback"], "preferred_unavailable");
     }
 }

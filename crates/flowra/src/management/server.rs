@@ -4,12 +4,15 @@ use super::catalog::{
 };
 use super::connections;
 use super::controller;
+use super::maintenance;
 use super::settings::{CallerRole, Settings, TokenMaterial};
 use super::store::{
-    Confirmation, EventRecord, NewConfirmation, OperationRecord, RequestIndex, Store,
+    Confirmation, EventPage, EventQuery, EventRecord, NewConfirmation, OperationRecord,
+    RequestIndex, Store,
 };
 use super::sync as sync_tasks;
 use super::trace;
+use super::workbench;
 use crate::Role;
 use crate::console::{Command, Submit};
 use crate::control::{MAX_NODE_SAMPLES, NodeView};
@@ -193,6 +196,22 @@ pub(crate) fn start(
     let mut worker_stores = Vec::with_capacity(settings.api_workers);
     for _ in 0..settings.api_workers {
         worker_stores.push(super::open_store(&settings, base, role, shared.clone())?);
+    }
+    if role == Role::Coordinator
+        && let Some(store) = worker_stores.first()
+    {
+        // Drain state is durable in the management store; re-apply it before
+        // the control plane accepts new Worker polls so a Coordinator restart
+        // never silently resumes dispatch to a drained node.
+        match store.maintenance_records() {
+            Ok(records) => runtime.load_node_draining(
+                records
+                    .into_iter()
+                    .filter(|(value, _)| value["state"] == "draining")
+                    .filter_map(|(value, _)| value["id"].as_str().map(str::to_owned)),
+            ),
+            Err(_) => eprintln!(r#"{{"event":"maintenance_load_failed"}}"#),
+        }
     }
     let controller_store = if role == Role::Coordinator && runtime.has_dispatch() {
         Some(super::open_store(&settings, base, role, shared.clone())?)
@@ -1268,6 +1287,8 @@ fn unavailable_reason(
                         | "plans.diagnose"
                         | "plans.shards"
                         | "jobs.queue"
+                        | "workbench.overview"
+                        | "alerts.list"
                 ),
                 CallerRole::Operator => !matches!(
                     spec.id,
@@ -1277,13 +1298,19 @@ fn unavailable_reason(
                         | "process.health"
                         | "process.observe"
                         | "syncs.diagnose"
+                        | "workbench.overview"
+                        | "alerts.list"
                 ),
                 _ => false,
             })
         || (caller.restricted()
             && !matches!(
                 spec.id,
-                "process.observe" | "process.health" | "security.status"
+                "process.observe"
+                    | "process.health"
+                    | "security.status"
+                    | "workbench.overview"
+                    | "alerts.list"
             ))
     {
         return Some("permission_denied");
@@ -1372,6 +1399,24 @@ fn unavailable_reason(
                 Some("coordinator_only")
             } else if !runtime.has_dispatch() {
                 Some("dispatch_unavailable")
+            } else {
+                None
+            }
+        }
+        "nodes.drain" | "nodes.resume" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
+            } else if !runtime.has_dispatch() {
+                Some("dispatch_unavailable")
+            } else if runtime.control.is_none() {
+                Some("control_unavailable")
+            } else {
+                None
+            }
+        }
+        "workbench.overview" | "alerts.list" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
             } else {
                 None
             }
@@ -1700,6 +1745,11 @@ pub(super) fn node_items(runtime: &Runtime) -> Vec<Value> {
     let health = runtime.health_snapshot();
     let now = unix_ms();
     let mut items = Vec::new();
+    let draining: BTreeSet<String> = runtime
+        .control
+        .as_ref()
+        .map(|control| control.draining_ids().into_iter().collect())
+        .unwrap_or_default();
     match runtime.role {
         Role::Coordinator => {
             if let Some(workers) = health.get("workers").and_then(Value::as_object) {
@@ -1710,6 +1760,7 @@ pub(super) fn node_items(runtime: &Runtime) -> Vec<Value> {
                     item.entry("execution").or_insert(Value::Null);
                     item.insert("online".into(), json!(true));
                     item.insert("status".into(), json!("online"));
+                    item.insert("draining".into(), json!(draining.contains(id)));
                     if let Some(view) = runtime
                         .control
                         .as_ref()
@@ -1729,6 +1780,7 @@ pub(super) fn node_items(runtime: &Runtime) -> Vec<Value> {
                 item.insert("id".into(), json!(runtime.node_id));
                 item.entry("resources").or_insert(Value::Null);
                 item.entry("execution").or_insert(Value::Null);
+                item.insert("draining".into(), json!(false));
                 items.push(Value::Object(item));
             }
         }
@@ -2063,30 +2115,10 @@ fn node_detail(
             }),
         );
         object.insert("config".into(), node_config(record));
-        object.insert(
-            "maintenance".into(),
-            json!({
-                "readOnly": true,
-                "available": false,
-                "reason": "not_implemented_in_t04",
-                "note": "排空与恢复调度由 T08 交付；当前维护区为只读占位，不会修改调度、分配、租约或作业。",
-                "actions": [
-                    {
-                        "id": "drain",
-                        "label": "排空（停止接收新任务）",
-                        "enabled": false,
-                        "reason": "T08 未交付；当前没有可调用的维护写接口。",
-                    },
-                    {
-                        "id": "resume",
-                        "label": "恢复调度",
-                        "enabled": false,
-                        "reason": "T08 未交付；当前没有可调用的维护写接口。",
-                    },
-                ],
-                "activeAllocations": active_allocations,
-            }),
-        );
+        let maintenance_state =
+            maintenance::state_view(store, caller, id, active_allocations.clone());
+        object.insert("draining".into(), maintenance_state["draining"].clone());
+        object.insert("maintenance".into(), maintenance_state);
         object.insert(
             "links".into(),
             json!({
@@ -2311,7 +2343,14 @@ fn handle_resources_list(
                         .iter()
                         .any(|item| item["id"].as_str() == Some(view.record.id.as_str()));
                     if !view.online || !present {
-                        items.push(node_item_from_view(&view));
+                        let mut item = node_item_from_view(&view);
+                        item["draining"] = json!(
+                            control
+                                .draining_ids()
+                                .iter()
+                                .any(|id| id == &view.record.id)
+                        );
+                        items.push(item);
                     }
                 }
                 items.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
@@ -2979,6 +3018,123 @@ struct EventsParams {
     filter: BTreeMap<String, String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EventsSearchInput {
+    #[serde(default)]
+    identity: Option<String>,
+    #[serde(default)]
+    operation: Option<String>,
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    resource_type: Option<String>,
+    #[serde(default)]
+    resource_id: Option<String>,
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    from: Option<u64>,
+    #[serde(default)]
+    to: Option<u64>,
+    #[serde(default)]
+    page: Option<u64>,
+    #[serde(default)]
+    limit: Option<u64>,
+}
+
+fn events_search(store: &Store, input: &Value) -> Result<Value, ApiError> {
+    let parsed: EventsSearchInput = serde_json::from_value(input.clone())
+        .map_err(|_| ApiError::invalid("invalid_input").path("/"))?;
+    let check =
+        |value: &Option<String>, path: &str, max: usize, safe: bool| -> Result<(), ApiError> {
+            if let Some(value) = value
+                && (value.is_empty()
+                    || value.len() > max
+                    || (safe
+                        && !value.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric()
+                                || matches!(byte, b'.' | b'_' | b'-' | b':')
+                        }))
+                    || value.chars().any(char::is_control))
+            {
+                return Err(ApiError::invalid("invalid_filter").path(path));
+            }
+            Ok(())
+        };
+    check(&parsed.identity, "/identity", 128, false)?;
+    check(&parsed.operation, "/operation", 128, true)?;
+    check(&parsed.outcome, "/outcome", 32, true)?;
+    check(&parsed.resource_type, "/resourceType", 64, true)?;
+    check(&parsed.resource_id, "/resourceId", 128, false)?;
+    if let Some(request_id) = &parsed.request_id
+        && !valid_request_id(request_id)
+    {
+        return Err(ApiError::invalid("invalid_filter").path("/requestId"));
+    }
+    let page = parsed.page.unwrap_or(1);
+    if !(1..=1000).contains(&page) {
+        return Err(ApiError::invalid("invalid_page").path("/page"));
+    }
+    let limit = parsed.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err(ApiError::invalid("invalid_limit").path("/limit"));
+    }
+    if let (Some(from), Some(to)) = (parsed.from, parsed.to)
+        && from > to
+    {
+        return Err(ApiError::invalid("invalid_range").path("/from"));
+    }
+    let query = EventQuery {
+        identity: parsed.identity.as_deref(),
+        operation: parsed.operation.as_deref(),
+        outcome: parsed.outcome.as_deref(),
+        resource_type: parsed.resource_type.as_deref(),
+        resource_id: parsed.resource_id.as_deref(),
+        request_id: parsed.request_id.as_deref(),
+        from_ms: parsed.from,
+        to_ms: parsed.to,
+        page: page as usize,
+        limit: limit as usize,
+    };
+    let EventPage {
+        items,
+        total,
+        scanned,
+        scan_limited,
+        has_more,
+    } = store
+        .search_events(&query)
+        .map_err(|_| ApiError::failed("management_store_error"))?;
+    let retention = store
+        .event_retention()
+        .unwrap_or_else(|_| json!({"available": false, "reason": "audit_unavailable"}));
+    Ok(json!({
+        "schema": "flowra.events@1",
+        "generatedAtMs": unix_ms(),
+        "filters": {
+            "identity": parsed.identity,
+            "operation": parsed.operation,
+            "outcome": parsed.outcome,
+            "resourceType": parsed.resource_type,
+            "resourceId": parsed.resource_id,
+            "requestId": parsed.request_id,
+            "from": parsed.from,
+            "to": parsed.to,
+        },
+        "items": items,
+        "page": page,
+        "pageSize": limit,
+        "total": total,
+        "hasMore": has_more,
+        "nextCursor": has_more.then(|| (page + 1).to_string()),
+        "scanned": scanned,
+        "scanLimited": scan_limited,
+        "retention": retention,
+        "note": "按 seq 倒序分页（最新在前）；支持按人/操作/结果/对象/请求号/时间筛选。共享存储最多回溯扫描 20000 条，达到上限时 scanLimited=true 且 total=null。",
+    }))
+}
+
 fn handle_events_list(
     _runtime: &Runtime,
     store: &mut Store,
@@ -3288,6 +3444,12 @@ fn injective_target(
             .get("id")
             .and_then(Value::as_str)
             .map(|id| ("connection", id.to_owned()));
+    }
+    if spec_id.starts_with("nodes.") {
+        return input
+            .get("nodeId")
+            .and_then(Value::as_str)
+            .map(|id| ("node", id.to_owned()));
     }
     None
 }
@@ -3782,8 +3944,17 @@ fn handle_invoke_request(
             }
         };
         let made_at = unix_ms();
-        let execution =
-            execute_mutation(runtime, store, settings, base, caller, spec, &params.input);
+        let execution = execute_mutation(
+            runtime,
+            store,
+            settings,
+            base,
+            caller,
+            spec,
+            &params.input,
+            &op_id,
+            &request_id,
+        );
         let (status, result, error) = match &execution {
             Ok((value, _)) => ("completed", Some(value.clone()), None),
             Err(error) => ("failed", None, Some(error.to_value())),
@@ -4272,10 +4443,14 @@ fn execute_read(
             }
         }
         "syncs.diagnose" => sync_tasks::diagnose(runtime, store, input),
+        "events.search" => events_search(store, input),
+        "workbench.overview" => workbench::overview(runtime, store, caller, input),
+        "alerts.list" => workbench::alerts(runtime, store, caller, input),
         _ => Err(ApiError::failed("operation_not_implemented")),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_mutation(
     runtime: &Runtime,
     store: &mut Store,
@@ -4284,6 +4459,8 @@ fn execute_mutation(
     caller: &Caller,
     spec: &OperationSpec,
     input: &Value,
+    operation_id: &str,
+    request_id: &str,
 ) -> Result<(Value, Option<PostAction>), ApiError> {
     match spec.id {
         "plans.publish" => {
@@ -4496,6 +4673,23 @@ fn execute_mutation(
             .map(|value| (value, None)),
         "connections.delete" => {
             connections::delete(store, settings, base, input).map(|value| (value, None))
+        }
+        "nodes.drain" | "nodes.resume" => {
+            let action = if spec.id == "nodes.drain" {
+                "drain"
+            } else {
+                "resume"
+            };
+            maintenance::change(
+                runtime,
+                store,
+                caller,
+                action,
+                input,
+                request_id,
+                operation_id,
+            )
+            .map(|value| (value, None))
         }
         _ => Err(ApiError::failed("operation_not_implemented")),
     }
@@ -4891,6 +5085,8 @@ fn preview_operation(
         }
         "connections.rotate" => connections::preview_rotate(store, settings, input),
         "connections.delete" => connections::preview_delete(store, input),
+        "nodes.drain" => maintenance::preview(runtime, store, "drain", input),
+        "nodes.resume" => maintenance::preview(runtime, store, "resume", input),
         _ => Err(ApiError::invalid("dry_run_not_supported")),
     }
 }

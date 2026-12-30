@@ -35,7 +35,7 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
     ResourceSpec {
         kind: "node",
         title: "节点与租约",
-        description: "在线 Worker 的注册、租约、资源及执行快照；resources.get 返回 T04 Worker 详情（身份、在线/心跳/租约、容量、宿主采样、插件注册与引用、任务摘要、事件、脱敏配置与只读维护占位）。列表默认只含在线 Worker，--filter includeOffline=true 追加最近离线的有界目录记录。Worker 上只列出自身注册状态。",
+        description: "在线 Worker 的注册、租约、资源及执行快照；resources.get 返回 T04 Worker 详情（身份、在线/心跳/租约、容量、宿主采样、插件注册与引用、任务摘要、事件、脱敏配置与 T08 真实维护状态：排空中/正常、最近维护操作与可用动作）。列表默认只含在线 Worker，--filter includeOffline=true 追加最近离线的有界目录记录；每项含 draining 标记。维护写操作使用 nodes.drain/nodes.resume（先 dry-run 预览再确认）。Worker 上只列出自身注册状态。",
         filters: &["includeOffline"],
         schema: node_schema,
     },
@@ -65,7 +65,7 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
     ResourceSpec {
         kind: "event",
         title: "审计事件",
-        description: "按递增序号记录所有管理 API 调用、身份、目标、结果与错误码。",
+        description: "按递增序号记录所有管理 API 调用、身份、目标、结果与错误码。events list 保持按序号升序游标分页（节点事件等既有入口）；events.search 提供按人/操作/结果/对象/请求号/时间筛选、按最新优先分页与保留范围。",
         filters: &[
             "identity",
             "operation",
@@ -601,6 +601,56 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         input: connection_delete_input_schema,
         output: connection_delete_output_schema,
     },
+    OperationSpec {
+        id: "workbench.overview",
+        title: "运维工作台总览",
+        description: "首页/工作台只读投影：优先呈现需处理的异常（慢节点、离线/租约异常、排空、容量/背压等待、失败作业/同步、待确认输出、延迟积压、暂存容量）、任务与节点摘要、时间窗内事件和保留范围，并给出时间范围/对象下钻链接。告警在读取时由真实数据进行有界推导，不持久化、不参与提交或派发路径；某一数据源不可读时仅该分区降级为 available=false。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: workbench_input_schema,
+        output: workbench_overview_schema,
+    },
+    OperationSpec {
+        id: "alerts.list",
+        title: "告警与异常列表",
+        description: "只读返回由真实节点目录/宿主采样、调度作业、同步记录、共享暂存与审计推导的告警/异常（critical/warning/info），支持 kind/severity/objectType/objectId 与时间窗筛选、分页。状态类告警反映当前问题；失败作业按时间窗筛选。不存在持久化告警服务，告警读取失败不影响作业提交与派发。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: alerts_input_schema,
+        output: alerts_list_schema,
+    },
+    OperationSpec {
+        id: "events.search",
+        title: "检索审计事件",
+        description: "按人（identity）、操作、结果、对象类型/ID、请求号与时间范围检索管理审计事件，按最新优先分页，并返回当前可检索的保留范围与共享审计归档/热区统计。仅管理员与未受限只读身份可读；Designer/Operator/受限身份拒绝。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: events_search_input_schema,
+        output: events_search_schema,
+    },
+    OperationSpec {
+        id: "nodes.drain",
+        title: "排空 Worker（停止接收新任务）",
+        description: "仅管理员/运维（operator）。先 --dry-run 预览该节点当前分配、受影响等待作业、严格指定该节点而不可迁移的作业与替代节点容量，再凭一次性确认令牌提交。成功后节点进入 draining 状态：停止新派发；已有分配保持原绑定并安全结束；严格指定该节点的等待作业在恢复调度前不派发；不修改租约、不强制迁移。操作人、请求号、确认与结果写入维护记录、操作记录与审计；重复排空返回 node_already_draining 或按请求号幂等重放。",
+        mutating: true,
+        confirmation_required: true,
+        dry_run: true,
+        input: node_maintenance_input_schema,
+        output: node_maintenance_output_schema,
+    },
+    OperationSpec {
+        id: "nodes.resume",
+        title: "恢复 Worker 调度",
+        description: "仅管理员/运维（operator），需先 --dry-run 预览再确认。清除节点 draining 状态后按原调度规则重新评估等待作业（含严格指定该节点的作业）；不强制迁移运行中的分配。若节点未排空返回 node_not_draining；恢复后节点重新参与原算法候选。操作记录、确认与审计同 nodes.drain。",
+        mutating: true,
+        confirmation_required: true,
+        dry_run: true,
+        input: node_maintenance_input_schema,
+        output: node_maintenance_output_schema,
+    },
 ];
 
 pub(crate) fn operation(id: &str) -> Option<&'static OperationSpec> {
@@ -828,6 +878,7 @@ fn node_schema() -> Value {
             "execution":{"type":["object","null"],"additionalProperties":true,"description":"最近一次上报的执行快照：starts、pluginRuns、tasks、capacity、reserved、free；v10 Worker 还会附带 agent（版本/协议/平台）与每 2 秒采样的 host 样本（缺失字段为 null）。离线节点保留最后一次上报值。"},
             "online":{"type":"boolean","description":"Coordinator 当前是否存在有效租约。"},
             "status":{"type":"string","enum":["online","offline"],"description":"列表/详情在线状态。"},
+            "draining":{"type":"boolean","description":"维护排空状态：true 时停止新派发，已有分配安全结束，严格指定该节点的等待作业在恢复前不派发；在线状态仍为 online。"},
             "firstSeenAtMs":{"type":"integer","description":"本次 Coordinator 进程首次观察到该 Worker 的墙钟时间；目录有界，重启后重新计数。"},
             "onlineSinceAtMs":{"type":"integer","description":"当前连续在线区间的开始时间。"},
             "lastSeenAtMs":{"type":"integer","description":"最后一次注册、心跳或结果帧的墙钟时间；离线后即为最后更新时间。"},
@@ -849,8 +900,8 @@ fn node_schema() -> Value {
             "tasks":{"type":"object","description":"当前分配摘要（available/currentCount/current 至多 8 条）；历史作业通过 resources.list job --filter worker=… --filter scope=history 分页；viewer 等受限身份 available=false。"},
             "events":{"type":"object","description":"lifecycle[] 为有界节点生命周期事件；audit 为最近审计事件（仅管理员可用）；受限身份 available=false 且不返回 audit。"},
             "config":{"type":"object","description":"脱敏后的注册/会话元数据（池、标签、能力、资源、协议、心跳、平台），omitted 列明未收集的密钥/令牌/连接串/私钥/本地配置。"},
-            "maintenance":{"type":"object","description":"T04 只读维护占位：readOnly=true、available=false，不提供排空/恢复写操作（T08 交付）；含禁用动作与活动分配数。"},
-            "links":{"type":"object","description":"任务/插件深链边界：T05/T12 未交付时的占位说明。"}
+            "maintenance":{"type":"object","description":"T08 真实维护状态：state=draining|active、draining、sinceMs/updatedAtMs、reasonText、actor、requestId、operationId、confirmed、lastOperation、history、actions（drain/resume 的 enabled/reason/requiresConfirmation/dryRun/operation/impact）、activeAllocations、readOnly/available（无维护权限时为 true/false）。"},
+            "links":{"type":"object","description":"任务/插件深链边界说明；T05 任务详情与 T12 插件中心已分别交付独立页面/边界。"}
         }
     })
 }
@@ -983,6 +1034,154 @@ fn event_schema() -> Value {
             "outcome":{"type":"string","description":"ok、replayed、denied、error 或 dry_run。"},
             "detail":{"type":["string","null"],"description":"只含稳定错误码或原因，不含输入正文或令牌。"},
             "dryRun":{"type":"boolean"}
+        }
+    })
+}
+
+fn workbench_input_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "properties":{
+            "from":{"type":"integer","minimum":0,"description":"时间窗起点（Unix 毫秒，含）；省略时默认最近 24 小时，0 表示不限起点。"},
+            "to":{"type":"integer","minimum":0,"description":"时间窗终点（Unix 毫秒，含）；省略或超过当前时间时以当前时间为准。"}
+        }
+    })
+}
+
+fn window_schema() -> Value {
+    json!({"type":"object","properties":{
+        "fromMs":{"type":"integer"},"toMs":{"type":"integer"},"defaulted":{"type":"boolean"},"basis":{"type":"string"}
+    }})
+}
+
+fn workbench_overview_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["schema","generatedAtMs","window","permissions","attention","alerts","tasks","nodes","syncs","events","links"],
+        "properties":{
+            "schema":{"type":"string","const":"flowra.workbench@1"},
+            "generatedAtMs":{"type":"integer"},
+            "window":window_schema(),
+            "permissions":{"type":"object","description":"audit/jobs/sync/nodes 读取权限、maintenance 写权限与角色。"},
+            "attention":{"type":"object","description":"优先处理列表：total/critical/warning/info/items（已按严重度与发生时间排序，最多 8 条）/truncated。"},
+            "alerts":{"type":"object","description":"告警可用性、计数、items 与 sources（各来源 available/reason）。"},
+            "tasks":{"type":"object","description":"pending/failed/running 任务摘要（各最多 6 条）、failedTotal、scanned、scanLimited；不可读时 available=false。"},
+            "nodes":{"type":"object","description":"summary（total/online/offline/draining/slow/samplingUnavailable）与 items（最多 12 个节点，需处理优先，含 cpu/memory/disk 百分比、free/capacity、runningJobs、strains）。"},
+            "syncs":{"type":"object","description":"同步摘要：available/reason/total/failed/pendingOutput/running/items（失败、待确认输出、积压优先）。"},
+            "events":{"type":"object","description":"时间窗内事件摘要：available/reason/total/errors/denied/items（错误与拒绝优先，最多 8 条）/retention/scanLimited。"},
+            "links":{"type":"object","description":"时间范围与筛选下钻链接：alerts/events/queue/nodes/refresh。"},
+            "notes":{"type":"array","items":{"type":"string"}},
+            "note":{"type":"string"}
+        }
+    })
+}
+
+fn alerts_input_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "properties":{
+            "from":{"type":"integer","minimum":0,"description":"时间窗起点（Unix 毫秒）；失败作业按发生时间筛选，状态类告警不隐藏。"},
+            "to":{"type":"integer","minimum":0},
+            "kind":{"type":"string","enum":["node_offline","node_slow","node_draining","capacity_pressure","drain_pinned_waiting","job_failed","sync_failed","pending_output","sync_lag","sync_staging_capacity"]},
+            "severity":{"type":"string","enum":["critical","warning","info"]},
+            "objectType":{"type":"string","enum":["node","job","sync","cluster"]},
+            "objectId":{"type":"string","maxLength":128},
+            "page":{"type":"integer","minimum":1,"maximum":1000,"default":1},
+            "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
+        }
+    })
+}
+
+fn alerts_list_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["schema","generatedAtMs","window","available","items","page","pageSize","total","hasMore"],
+        "properties":{
+            "schema":{"type":"string","const":"flowra.alerts@1"},
+            "generatedAtMs":{"type":"integer"},
+            "window":window_schema(),
+            "available":{"type":"boolean"},
+            "reason":{"type":["string","null"]},
+            "filters":{"type":"object","description":"kind/severity/objectType/objectId 回显。"},
+            "sources":{"type":"object","description":"各真实来源可用性：nodes/jobs/syncs/audit/stagingCapacity。"},
+            "counts":{"type":"object","description":"筛选前的 critical/warning/info 计数。"},
+            "items":{"type":"array","items":{"type":"object","description":"告警：id/kind/severity/title/message/objectType/objectId/related/occurredAtMs/observedAtMs/evidence/actionHint/source/state。"}},
+            "page":{"type":"integer"},"pageSize":{"type":"integer"},"total":{"type":"integer"},
+            "hasMore":{"type":"boolean"},"nextCursor":{"type":["string","null"]},
+            "notes":{"type":"array","items":{"type":"string"}},"note":{"type":"string"}
+        }
+    })
+}
+
+fn events_search_input_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "properties":{
+            "identity":{"type":"string","maxLength":128,"description":"操作人身份。"},
+            "operation":{"type":"string","maxLength":128,"description":"操作 ID，如 nodes.drain、syncs.start、resources.get。"},
+            "outcome":{"type":"string","maxLength":32,"description":"ok/error/denied/replayed/dry_run。"},
+            "resourceType":{"type":"string","maxLength":64},
+            "resourceId":{"type":"string","maxLength":128},
+            "requestId":{"type":"string","maxLength":128,"description":"请求号（安全 ASCII）。"},
+            "from":{"type":"integer","minimum":0,"description":"事件时间下界（Unix 毫秒，含）。"},
+            "to":{"type":"integer","minimum":0,"description":"事件时间上界（Unix 毫秒，含）。"},
+            "page":{"type":"integer","minimum":1,"maximum":1000,"default":1},
+            "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
+        }
+    })
+}
+
+fn events_search_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["schema","generatedAtMs","filters","items","page","pageSize","total","hasMore","scanned","scanLimited","retention"],
+        "properties":{
+            "schema":{"type":"string","const":"flowra.events@1"},
+            "generatedAtMs":{"type":"integer"},
+            "filters":{"type":"object","description":"回显 identity/operation/outcome/resourceType/resourceId/requestId/from/to。"},
+            "items":{"type":"array","items":event_schema()},
+            "page":{"type":"integer"},"pageSize":{"type":"integer"},
+            "total":{"type":["integer","null"],"description":"匹配总数；共享审计扫描达到上限时为 null。"},
+            "hasMore":{"type":"boolean"},"nextCursor":{"type":["string","null"]},
+            "scanned":{"type":"integer","description":"本次实际检查的事件数。"},
+            "scanLimited":{"type":"boolean","description":"共享审计回溯达到 20000 条上限。"},
+            "retention":{"type":"object","description":"当前可检索保留范围：available/events/archived/hot/capacity/warning/oldestAtMs/newestAtMs/source/note。"},
+            "note":{"type":"string"}
+        }
+    })
+}
+
+fn node_maintenance_input_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["nodeId"],
+        "properties":{
+            "nodeId":{"type":"string","description":"目标 Worker 稳定 node_id。"},
+            "reason":{"type":"string","maxLength":240,"description":"可选维护原因（不含密钥/凭证）；写入维护记录与审计详情。"}
+        }
+    })
+}
+
+fn node_maintenance_output_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":true,
+        "required":["action","nodeId","state","changed","actor","requestId","operationId","atMs","confirmed"],
+        "properties":{
+            "action":{"type":"string","enum":["drain","resume"]},
+            "nodeId":{"type":"string"},
+            "state":{"type":"string","enum":["draining","active"]},
+            "previousState":{"type":"string"},
+            "changed":{"type":"boolean"},
+            "actor":{"type":"string"},"requestId":{"type":"string"},"operationId":{"type":"string"},
+            "atMs":{"type":"integer"},"confirmed":{"type":"boolean"},"revision":{"type":"integer"},
+            "reason":{"type":["string","null"]},
+            "impact":{"type":"object","description":"currentAssignments/currentJobs/pendingJobs/strictPinnedWaiting/reroutable/otherWaiting/affectedJobIds/availableOtherWorkers。"},
+            "effect":{"type":"object","description":"stopsNewDispatches/existingAssignments/migratesRunningJobs/strictPinned/leases。"},
+            "warnings":{"type":"array","items":{"type":"string"}},
+            "node":{"type":"object","description":"操作后的节点快照（id/online/status/draining/leaseRemainingMs/lastSeenAtMs）。"},
+            "dispatchRefreshed":{"type":"boolean","description":"是否已同步触发调度重算；false 时下一轮维护循环或 Worker 轮询会应用同一约束。"},
+            "dryRun":{"type":"boolean","description":"仅 --dry-run 结果：true。"},
+            "preview":{"type":"object","description":"仅 --dry-run 结果：action/nodeId/node/currentState/nextState/effect/impact/warnings。"},
+            "note":{"type":"string"}
         }
     })
 }

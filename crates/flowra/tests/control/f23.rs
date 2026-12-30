@@ -1531,7 +1531,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
     // Matrix source of truth: CallerRole::permits_write / Caller::readable /
     // unavailable_reason in management/{settings,server}.rs. Keep this list in
     // catalog order so a missing or new operation fails the count assertion.
-    let all_operations: [&str; 42] = [
+    let all_operations: [&str; 47] = [
         "process.observe",
         "process.health",
         "jobs.queue",
@@ -1574,6 +1574,11 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "connections.test",
         "connections.rotate",
         "connections.delete",
+        "workbench.overview",
+        "alerts.list",
+        "events.search",
+        "nodes.drain",
+        "nodes.resume",
     ];
     let designer_readable = [
         "node",
@@ -1586,15 +1591,18 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "connection",
     ];
     let designer_available = [
+        "alerts.list",
         "drafts.delete",
         "drafts.save",
         "jobs.validate",
         "plans.diagnose",
         "plans.shards",
         "plans.validate",
+        "workbench.overview",
     ];
     let designer_dispatch = ["jobs.preview", "jobs.queue", "runs.status"];
     let designer_access = [
+        "alerts.list",
         "drafts.delete",
         "drafts.save",
         "jobs.preview",
@@ -1604,6 +1612,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "plans.shards",
         "plans.validate",
         "runs.status",
+        "workbench.overview",
     ];
     let operator_readable = [
         "node",
@@ -1615,14 +1624,18 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "connection",
     ];
     let operator_available = [
+        "alerts.list",
         "jobs.validate",
         "process.health",
         "process.observe",
         "syncs.diagnose",
         "syncs.save",
         "connections.save",
+        "workbench.overview",
     ];
     let operator_dispatch = [
+        "nodes.drain",
+        "nodes.resume",
         "jobs.cancel",
         "jobs.queue",
         "runs.status",
@@ -1634,6 +1647,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "connections.test",
     ];
     let operator_access = [
+        "alerts.list",
         "jobs.cancel",
         "jobs.queue",
         "jobs.validate",
@@ -1649,6 +1663,9 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "syncs.test",
         "connections.save",
         "connections.test",
+        "nodes.drain",
+        "nodes.resume",
+        "workbench.overview",
     ];
 
     let cli = |identity: &str, args: &[&str], input: Option<&Value>| -> (i32, Value) {

@@ -1273,6 +1273,120 @@ fn serve_api(
             invoke_params("syncs.diagnose", None, json!({"syncId": id})),
             &rid,
         ),
+        ("GET", ["api", "v1", "workbench"]) => {
+            let mut input = serde_json::Map::new();
+            for key in ["from", "to"] {
+                if let Some(value) = query_string(key) {
+                    input.insert(
+                        key.into(),
+                        value
+                            .parse::<u64>()
+                            .map_or_else(|_| json!(value), |number| json!(number)),
+                    );
+                }
+            }
+            call_with(
+                &client,
+                "invoke",
+                invoke_params("workbench.overview", None, Value::Object(input)),
+                &rid,
+            )
+        }
+        ("GET", ["api", "v1", "alerts"]) => {
+            let mut input = serde_json::Map::new();
+            for key in ["kind", "severity", "objectType", "objectId"] {
+                if let Some(value) = query_string(key) {
+                    input.insert(key.into(), json!(value));
+                }
+            }
+            for key in ["from", "to", "page", "limit"] {
+                if let Some(value) = query_string(key) {
+                    input.insert(
+                        key.into(),
+                        value
+                            .parse::<u64>()
+                            .map_or_else(|_| json!(value), |number| json!(number)),
+                    );
+                }
+            }
+            call_with(
+                &client,
+                "invoke",
+                invoke_params("alerts.list", None, Value::Object(input)),
+                &rid,
+            )
+        }
+        ("GET", ["api", "v1", "events"]) => {
+            let mut input = serde_json::Map::new();
+            for key in [
+                "identity",
+                "operation",
+                "outcome",
+                "resourceType",
+                "resourceId",
+                "requestId",
+            ] {
+                if let Some(value) = query_string(key) {
+                    input.insert(key.into(), json!(value));
+                }
+            }
+            for key in ["from", "to", "page", "limit"] {
+                if let Some(value) = query_string(key) {
+                    input.insert(
+                        key.into(),
+                        value
+                            .parse::<u64>()
+                            .map_or_else(|_| json!(value), |number| json!(number)),
+                    );
+                }
+            }
+            call_with(
+                &client,
+                "invoke",
+                invoke_params("events.search", None, Value::Object(input)),
+                &rid,
+            )
+        }
+        ("GET", ["api", "v1", "events", seq]) => call_with(
+            &client,
+            "resources.get",
+            json!({"resourceType":"event","id": seq}),
+            &rid,
+        ),
+        ("POST", ["api", "v1", "nodes", id, action @ ("drain" | "resume")]) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            let dry_run = body
+                .remove("dryRun")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            let confirm = body
+                .remove("confirm")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            let mut input = json!({"nodeId": id});
+            if let Some(reason) = body.remove("reason") {
+                input["reason"] = reason;
+            }
+            let idempotency = if dry_run {
+                None
+            } else {
+                Some(request_id.unwrap_or_else(|| random_id("studio")))
+            };
+            let mut params =
+                invoke_params(&format!("nodes.{action}"), idempotency.as_deref(), input);
+            if dry_run {
+                params["dryRun"] = json!(true);
+            }
+            if let Some(token) = confirm {
+                params["confirm"] = json!(token);
+            }
+            call_with(&client, "invoke", params, &rid)
+        }
         (_, ["api", "v1", ..]) => {
             json!({"ok": false, "error": {"code": "not_found", "kind": "failed", "retryable": false}})
         }

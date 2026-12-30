@@ -137,6 +137,13 @@ impl NativePlugin for Source {
                         "证书校验失败（隔离测试夹具）；请核对 CA、服务器名与证书有效期。",
                     ));
                 }
+                // T08 slow-node injection: an explicit, bounded delay used by
+                // the isolated E2E only. Absent/zero keeps T05 behavior intact.
+                if let Some(delay) = request.config.get("slow_discover_ms").and_then(Value::as_u64) {
+                    if delay > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(delay.min(60_000)));
+                    }
+                }
                 Ok(json!({
                     "schema": schema(),
                     "table": text(&request.config, "table", ""),

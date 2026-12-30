@@ -56,6 +56,8 @@ impl CallerRole {
                     | "jobs.cancel"
                     | "connections.save"
                     | "connections.test"
+                    | "nodes.drain"
+                    | "nodes.resume"
             ),
         }
     }
