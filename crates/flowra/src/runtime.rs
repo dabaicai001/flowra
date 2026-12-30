@@ -5,8 +5,11 @@ use crate::dispatch::{AlgorithmRef, DEFAULT_POOL, Placement, Priority, UnitResou
 use crate::plugin::{Package, PluginError, PluginRecord, RunPayload, load_payload};
 use crate::queue::PendingJobs;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 
 /// Shared command execution for the development console, the management API
 /// and local lifecycle actions. The console and management server call this
@@ -22,7 +25,8 @@ pub(crate) struct Runtime {
     /// Optional wake handle for the dedicated management sync controller.
     /// API handlers only coalesce a non-blocking wake; they never run the
     /// controller loop or submit managed sync jobs themselves.
-    pub sync_wake: Mutex<Option<mpsc::SyncSender<()>>>,
+    /// `Mutex::new(None)` still infers this type at every construction site.
+    pub sync_wake: Mutex<Option<Arc<SyncWake>>>,
 }
 
 impl Runtime {
@@ -136,11 +140,11 @@ impl Runtime {
         self.shutdown.try_send(Command::Stop("management")).is_ok()
     }
 
-    pub(crate) fn install_sync_wake(&self, sender: mpsc::SyncSender<()>) -> bool {
+    pub(crate) fn install_sync_wake(&self, wake: Arc<SyncWake>) -> bool {
         self.sync_wake
             .lock()
             .map(|mut slot| {
-                *slot = Some(sender);
+                *slot = Some(wake);
                 true
             })
             .unwrap_or(false)
@@ -157,9 +161,32 @@ impl Runtime {
     /// pending wakeup, so bursts of API mutations cannot grow memory.
     pub(crate) fn wake_sync_controller(&self) {
         if let Ok(slot) = self.sync_wake.lock()
-            && let Some(sender) = slot.as_ref()
+            && let Some(wake) = slot.as_ref()
         {
-            let _ = sender.try_send(());
+            wake.wake_all();
+        }
+    }
+
+    /// Coalesce targeted wakes for persisted sync record ids named by a
+    /// management mutation. The ids are only hints; the controller reloads each
+    /// record before acting. Never blocks on the controller or a store lock.
+    pub(crate) fn wake_sync_ids(&self, ids: &[String]) {
+        if let Ok(slot) = self.sync_wake.lock()
+            && let Some(wake) = slot.as_ref()
+        {
+            wake.wake_records(ids);
+        }
+    }
+
+    /// Coalesce scheduler terminal-state hints. Called by the dispatch hook
+    /// after a managed job terminal state has been committed; the hook must not
+    /// block on the controller, so this only touches the bounded wake set and
+    /// the capacity-one channel.
+    pub(crate) fn wake_sync_jobs(&self, ids: &[String]) {
+        if let Ok(slot) = self.sync_wake.lock()
+            && let Some(wake) = slot.as_ref()
+        {
+            wake.wake_jobs(ids);
         }
     }
 
@@ -493,6 +520,239 @@ pub(crate) fn plugin_summary(record: &PluginRecord) -> Value {
         summary["outputLevel"] = json!(level);
     }
     summary
+}
+
+/// Maximum number of distinct sync record ids coalesced between controller
+/// rounds. The dirty set is deduplicated and bounded: overflowing it is not a
+/// lost wakeup, it escalates the next controller round to a full persisted
+/// scan. The capacity-one signal channel only ever carries one pending hint.
+pub(crate) const SYNC_WAKE_QUEUE_CAPACITY: usize = 1024;
+
+/// One coalesced wake hint for a persisted sync record.
+#[derive(Clone, Debug)]
+pub(crate) struct WakeEntry {
+    pub(crate) id: String,
+    /// True when the hint came from a scheduler terminal-state hook. Only these
+    /// entries feed the terminal-commit to controller-processing latency ring.
+    pub(crate) job: bool,
+    pub(crate) enqueued_at: Instant,
+    pub(crate) enqueued_at_ms: u64,
+}
+
+#[derive(Debug)]
+pub(crate) enum WakeBatch {
+    Empty,
+    All,
+    Ids(Vec<WakeEntry>),
+}
+
+struct WakeState {
+    entries: Vec<WakeEntry>,
+    index: HashMap<String, usize>,
+    full: bool,
+}
+
+/// Producer side of the sync controller wakeup path.
+///
+/// A capacity-one `mpsc` signal wakes the controller promptly; the bounded
+/// dirty set records which persisted sync ids deserve a targeted re-read. The
+/// signal itself is only a hint, never authoritative state: the controller
+/// reloads the sync record and the scheduler job before deciding anything. A
+/// dirty-set overflow (or a non-targeted wake) sets the full flag and the next
+/// round performs the full persisted fallback scan instead.
+pub(crate) struct SyncWake {
+    capacity: usize,
+    signal: mpsc::SyncSender<()>,
+    state: Mutex<WakeState>,
+    signals: AtomicU64,
+    signals_coalesced: AtomicU64,
+    wake_all_requests: AtomicU64,
+    wake_job_requests: AtomicU64,
+    wake_record_requests: AtomicU64,
+    ids_offered: AtomicU64,
+    ids_queued: AtomicU64,
+    ids_deduped: AtomicU64,
+    ids_dropped: AtomicU64,
+    ids_coalesced_by_full: AtomicU64,
+    overflows: AtomicU64,
+}
+
+impl SyncWake {
+    /// Build the shared wake handle together with the receiving end of the
+    /// capacity-one signal channel. `capacity` bounds distinct pending ids.
+    pub(crate) fn new(capacity: usize) -> (Arc<Self>, mpsc::Receiver<()>) {
+        let (signal, receiver) = mpsc::sync_channel::<()>(1);
+        (
+            Arc::new(Self {
+                capacity: capacity.max(1),
+                signal,
+                state: Mutex::new(WakeState {
+                    entries: Vec::new(),
+                    index: HashMap::new(),
+                    full: false,
+                }),
+                signals: AtomicU64::new(0),
+                signals_coalesced: AtomicU64::new(0),
+                wake_all_requests: AtomicU64::new(0),
+                wake_job_requests: AtomicU64::new(0),
+                wake_record_requests: AtomicU64::new(0),
+                ids_offered: AtomicU64::new(0),
+                ids_queued: AtomicU64::new(0),
+                ids_deduped: AtomicU64::new(0),
+                ids_dropped: AtomicU64::new(0),
+                ids_coalesced_by_full: AtomicU64::new(0),
+                overflows: AtomicU64::new(0),
+            }),
+            receiver,
+        )
+    }
+
+    /// Non-blocking coalesced wake used by shutdown. Never panics and never
+    /// waits for the controller.
+    pub(crate) fn signal(&self) {
+        match self.signal.try_send(()) {
+            Ok(()) => {
+                self.signals.fetch_add(1, Ordering::Relaxed);
+            }
+            // A pending signal already guarantees a wakeup results; the extra
+            // hint is coalesced into that one capacity slot.
+            Err(_) => {
+                self.signals_coalesced.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Request a full persisted fallback scan on the next controller round.
+    pub(crate) fn wake_all(&self) {
+        self.wake_all_requests.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut state) = self.state.lock() {
+            let coalesced = state.entries.len() as u64;
+            state.entries.clear();
+            state.index.clear();
+            state.full = true;
+            self.ids_coalesced_by_full
+                .fetch_add(coalesced, Ordering::Relaxed);
+        }
+        self.signal();
+    }
+
+    /// Coalesce scheduler terminal-state hints for managed sync record ids.
+    pub(crate) fn wake_jobs(&self, ids: &[String]) {
+        self.wake_job_requests.fetch_add(1, Ordering::Relaxed);
+        self.enqueue(ids, true);
+    }
+
+    /// Coalesce targeted record hints from management mutations.
+    pub(crate) fn wake_records(&self, ids: &[String]) {
+        self.wake_record_requests.fetch_add(1, Ordering::Relaxed);
+        self.enqueue(ids, false);
+    }
+
+    fn enqueue(&self, ids: &[String], job: bool) {
+        if ids.is_empty() {
+            return;
+        }
+        let now_ms = unix_ms();
+        let mut signal = false;
+        if let Ok(mut state) = self.state.lock() {
+            let offered = ids.len() as u64;
+            self.ids_offered.fetch_add(offered, Ordering::Relaxed);
+            if state.full {
+                // A full scan is already pending and subsumes every id.
+                self.ids_coalesced_by_full
+                    .fetch_add(offered, Ordering::Relaxed);
+            } else {
+                for id in ids {
+                    if !crate::config::valid_id(id) {
+                        self.ids_dropped.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    if let Some(&index) = state.index.get(id) {
+                        self.ids_deduped.fetch_add(1, Ordering::Relaxed);
+                        if job {
+                            let entry = &mut state.entries[index];
+                            if !entry.job {
+                                // Prefer the terminal-commit arrival time for
+                                // the latency histogram when an API hint was
+                                // already pending for the same record.
+                                entry.job = true;
+                                entry.enqueued_at = Instant::now();
+                                entry.enqueued_at_ms = now_ms;
+                            }
+                        }
+                        continue;
+                    }
+                    if state.entries.len() >= self.capacity {
+                        let dropped = state.entries.len() as u64 + 1;
+                        state.entries.clear();
+                        state.index.clear();
+                        state.full = true;
+                        self.overflows.fetch_add(1, Ordering::Relaxed);
+                        self.ids_dropped.fetch_add(dropped, Ordering::Relaxed);
+                        break;
+                    }
+                    let index = state.entries.len();
+                    state.entries.push(WakeEntry {
+                        id: id.clone(),
+                        job,
+                        enqueued_at: Instant::now(),
+                        enqueued_at_ms: now_ms,
+                    });
+                    state.index.insert(id.clone(), index);
+                    self.ids_queued.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            signal = state.full || !state.entries.is_empty();
+        }
+        if signal {
+            self.signal();
+        }
+    }
+
+    /// Drain the coalesced hints. A full flag wins over individual ids because
+    /// the full scan re-reads every persisted record anyway.
+    pub(crate) fn take(&self) -> WakeBatch {
+        let Ok(mut state) = self.state.lock() else {
+            return WakeBatch::Empty;
+        };
+        if state.full {
+            state.full = false;
+            state.entries.clear();
+            state.index.clear();
+            return WakeBatch::All;
+        }
+        if state.entries.is_empty() {
+            return WakeBatch::Empty;
+        }
+        let entries = std::mem::take(&mut state.entries);
+        state.index.clear();
+        WakeBatch::Ids(entries)
+    }
+
+    /// Bounded observability snapshot for the controller metrics projection.
+    pub(crate) fn snapshot(&self) -> Value {
+        let (depth, full) = self
+            .state
+            .lock()
+            .map(|state| (state.entries.len(), state.full))
+            .unwrap_or((0, false));
+        json!({
+            "queueCapacity": self.capacity,
+            "queueDepth": depth,
+            "queueFull": full,
+            "queueOverflow": self.overflows.load(Ordering::Relaxed),
+            "wakeSignals": self.signals.load(Ordering::Relaxed),
+            "wakeSignalsCoalesced": self.signals_coalesced.load(Ordering::Relaxed),
+            "wakeAllRequests": self.wake_all_requests.load(Ordering::Relaxed),
+            "wakeJobRequests": self.wake_job_requests.load(Ordering::Relaxed),
+            "wakeRecordRequests": self.wake_record_requests.load(Ordering::Relaxed),
+            "wakeIdsOffered": self.ids_offered.load(Ordering::Relaxed),
+            "wakeIdsQueued": self.ids_queued.load(Ordering::Relaxed),
+            "wakeIdsDeduped": self.ids_deduped.load(Ordering::Relaxed),
+            "wakeIdsDropped": self.ids_dropped.load(Ordering::Relaxed),
+            "wakeIdsCoalescedByFull": self.ids_coalesced_by_full.load(Ordering::Relaxed),
+        })
+    }
 }
 
 pub(crate) fn unix_ms() -> u64 {

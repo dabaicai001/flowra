@@ -7,6 +7,8 @@
 <details>
 <summary>按版本查阅实现变化与兼容性说明</summary>
 
+[T20-A](v02/records/T20-A.md) 将 Coordinator/Worker 控制面统一为全双工协议 v10：复用 TLS/mTLS 长连接，独立读写任务、500 ms 心跳与 3 s 租约、主动派发/取消、进度/终态回执、指令 ID/序号/ACK、会话与连接令牌隔离、断线恢复对账及有界背压；v1–v9 轮询 Worker 明确拒绝且不降级。同步控制器改为作业终态落库后按 `sync_id` 定向唤醒（有界去重 + 定期兜底），增量任务按持久 `nextPollAtMs` 最早截止时间精确定时。业务数据仍走 Worker 间 FRT1 直传，Coordinator 不执行插件、不转发业务行；控制面指标经 `process.health`/`process.observe` 暴露。
+
 [P12c](p12c.md) 将原生执行授权与目录分开，Worker 依赖独立部署的发行者公钥和获准文档摘要。生产 Studio 在请求体到齐后按已验证的客户端证书映射管理身份，最终授权与审计由管理服务执行。
 
 [P11](p11.md) 的 `process.observe` 在管理工作线程按需读取控制器原子计数和最多 16 个成员的持久状态。Prometheus 采集独立于写入和续租。采集不会触发连接器执行，数据面不回调监控服务。审计与令牌遵循管理权限。监测历史归外部系统，R24 跟进审计容量。[P12](p12.md) 的历史重放与候选准入分开。
@@ -32,7 +34,7 @@
 | 组件 | 当前职责与实现 | 边界 |
 | --- | --- | --- |
 | Coordinator | 3 实例经 PostgreSQL 主租约选主（`coordinator_lease_ms` 默认 9000）；仅有效 leader 监听并派发/决断；共享记录批写在事务内锁租约行并前后复核；管理 API TLS 1.3、admin/viewer 角色、幂等/确认/审计；`process.health`/`process.observe` 观测 | 不做数据库选主/复制管理；MySQL 元数据无 HA；备机不监听、客户端不自动发现新主；应用栅栏不限制绕开 API 的 DBA |
-| Worker | 控制面 mTLS 长连接（0.2 候选插件协议 v8）与多候选地址重连；Ed25519 签名原生策略 + 独立 `.trust` 固定；Rust MySQL 源 1.3.1/目标 1.3.0 常驻连接器；Linux 每分配 cgroup v2（CPU/内存/交换/整盘 IO）+ reaper；Windows Job Object（CPU/内存/进程树，无磁盘限速）；FRT1 有界直传（独立数据身份） | 生产签名原生连接器为 Linux；源 MySQL 与元数据存储必须分离；跨批常驻会话/自动分段与通用有状态算子执行器未交付；数据身份不得加入控制 Worker 允许列表 |
+| Worker | 控制面 mTLS 全双工长连接 v10（T20-A；插件订单协议 v8）与多候选地址重连；Ed25519 签名原生策略 + 独立 `.trust` 固定；Rust MySQL 源 1.3.1/目标 1.3.0 常驻连接器；Linux 每分配 cgroup v2（CPU/内存/交换/整盘 IO）+ reaper；Windows Job Object（CPU/内存/进程树，无磁盘限速）；FRT1 有界直传（独立数据身份） | 生产签名原生连接器为 Linux；源 MySQL 与元数据存储必须分离；跨批常驻会话/自动分段与通用有状态算子执行器未交付；数据身份不得加入控制 Worker 允许列表 |
 | Studio / CLI | Studio 生产入口为 HTTPS + 浏览器 mTLS（`--tls-ca` + `--browser-identities`），按叶证书 DER 摘要映射管理身份，拒绝匿名/未绑定/跨站/非 JSON 写；CLI 与管理 API 同源、同权限、同幂等/确认/审计；`flowra security` 离线 PKI/vault 运维 | 仅角色级授权，无逐表/逐列 ACL；无登录会话体系；未验证 Firefox/Safari、企业代理/HSM 客户端证书；F15–F20 新画布/SQL 页面不在 0.2；浏览器基线为 Chromium（Playwright/真实 Chrome） |
 
 **数据路径与共享状态（0.2 已验证范围）：** MySQL 8 源表 → 源 Worker 一致快照/增量 binlog → 共享元数据（PostgreSQL `flowra-store` schema v3）与内容寻址不可变对象（S3 兼容对象存储，RustFS 实测）→ 目标 Worker 优先经 FRT1 直传读取、缓存失效/故障时回退共享对象 → 目标 MySQL 单事务提交数据、`_flowra_sink_*` 账本、`_flowra_sink_fences` 栅栏与账本裁剪。Coordinator 只处理计划、调度、检查点决议、引用与确认，**不承载业务记录，也不在内部执行算子/连接器**。检查点先持久化提交决议再派发目标；待确认输出保留原决议，由新代次幂等重试。本地 `cache_dir`/`plugin-cache`/`checkpoint-cache` 只是可重建缓存，不是权威状态。

@@ -4,8 +4,22 @@ Worker 注册最多 256 个插件版本的身份摘要。配置 `control.plugin_
 
 [文档中心](README.md) · [注册与派发](#注册与批量派发) · [流作业](stream-worker.md) · [系统架构](architecture.md) · [检查点与恢复](streaming-cdc.md)
 
+## 全双工控制协议 v10（T20-A）
+
+**2026-12-30 起控制协议统一为 v10。** Worker 仍主动建立 TLS/mTLS 长连接，但同一条连接改为全双工：双方各有独立读、写任务，Coordinator 主动推送 `Dispatch`，Worker 主动回报 `Result`、`Progress` 与独立 `Heartbeat`。v1–v9 轮询/长轮询路径已删除；旧 Worker 的注册在 `incompatible_version` 明确拒绝，不降级、不派单。`PLUGIN_PROTOCOL=8` 仅表示插件订单格式版本，不再用于推导连接握手版本。
+
+- **注册与恢复**：`Register{node_id,instance,min_version,max_version,resources,resume?}` → `Registered{version,session,conn,lease_ms,heartbeat_ms,resumed,server_seq,worker_seq,result_seq,pending?}`。`session` 是会话代次，`conn` 是当前连接令牌；断线重连可在同一实例证明后携带 `resume{previous session}` 接管仍有效的租约，旧连接被停止且不能再续租/写入。恢复时 Coordinator 重发未确认的同一指令（建议携带 `pending`），Worker 先查结果缓存并重放回执，不重复执行。
+- **派发**：`Dispatch{session,conn,instruction{instructionId,seq,orders,urgent,sentAtNs}}`。每个连接最多一个未确认指令（`MAX_INFLIGHT=1`），`seq` 单调递增；`Cancel` 订单在批次内优先并带 `urgent`。Worker 应用订单后以 `Result{session,conn,seq,instruction_id,receipts,received_at_ns,applied_at_ns}` 回报；Coordinator 以 `ResultAck{instruction_id,server_seq}` 确认，并立即计算/推送下一批。结果序号与指令序号乱序、未知指令或回执不匹配会明确拒绝并关闭会话。
+- **独立心跳与租约**：Worker 每 `500 ms` 发送 `Heartbeat{session,conn,seq,execution,transfer?}`（与业务帧独立），Coordinator 回 `HeartbeatAck` 并续 `3 s` 租约；心跳序号必须连续。`execution` 持续携带资源、任务与直传计数快照，替代原 v9 `Poll.transfer`。`LEASE` 到期、旧连接帧、错误会话/连接令牌都会使会话失效；原生插件执行仍受租约栅栏约束。
+- **有界背压**：控制帧（心跳确认/结果确认/拒绝）与派发帧使用独立有界队列（控制 64 帧、派发 1 帧、每个方向 128 KiB 帧上限）。慢读节点的控制队列满时只以 `backpressure` 关闭该会话，不阻塞其他 Worker 或调度线程；Worker 出站队列同样有界，心跳无法入队即重连；结果在收到 `ResultAck` 前保存在至多 64 条的有界重放缓存中。
+- **幂等**：指令 ID 在重连/重放中保持不变；Worker 对已应用指令直接重放缓存回执，`Executor` 对重复 `Reserve/Start/StartPlugin` 仍按槽位与代次幂等处理；重复指令不会重复启动插件（`starts/pluginRuns` 可核对）。持久 `PluginFence`/`SyncFence` 与目标账本仍是跨进程的最终权威。
+- **派单唤醒**：提交/取消/回执/插件完成/租约变化会唤醒相关连接立即取单；空闲时没有业务轮询帧。维护 tick 仅兜底超时/重排，不代替事件推送。
+- **可观测**：`process.health` 的 `control` 字段给出 `businessPolls`（v10 恒 0）、心跳/派发/结果计数与 `dispatch`（发出→应用）、`report`（应用→收到结果）、`transport` 的微秒/纳秒环形分位；`process.observe` 同时输出控制器唤醒/定时指标。延迟样本为同主机墙钟纳秒，跨主机测量需按 T32 校准时钟。
+
 <details>
 <summary>按版本查阅实现变化与兼容性说明</summary>
+
+以下为 F02–P09 的历史演进记录；其中 Poll/v1–v9 轮询与 v9 `Poll.transfer` 均已被上面的 v10 全双工协议取代，仅作历史与冻结候选说明，不是当前兼容路径。
 
 [Rust 流作业](stream-worker.md)复用 native-v1 与分片作业，流代次和调度代次分别校验。直传节点需配置独立数据身份并注册插件后协商 v9。未上报的样本不得当成零背压。原生流作业可选择[同进程续跑](plugins.md)，单轮超时不变，续跑不重复分配资源。
 

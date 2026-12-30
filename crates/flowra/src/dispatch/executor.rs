@@ -11,7 +11,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -45,6 +45,7 @@ pub struct Executor {
     starts: u64,
     plugins: Option<Arc<Mutex<PluginStore>>>,
     plugin_runs: u64,
+    completion: Arc<Notify>,
 }
 
 impl Executor {
@@ -66,7 +67,30 @@ impl Executor {
             starts: 0,
             plugins,
             plugin_runs: 0,
+            completion: Arc::new(Notify::new()),
         }
+    }
+
+    /// Notification channel for completed asynchronous plugin runs. The
+    /// session loop selects on this instead of polling plugin slots.
+    pub(crate) fn completion_notify(&self) -> Arc<Notify> {
+        self.completion.clone()
+    }
+
+    /// Return allocations whose asynchronous plugin task has finished but
+    /// whose terminal receipt has not yet been reported to the Coordinator.
+    pub(crate) fn take_completed(&mut self) -> Vec<Allocation> {
+        let mut completed = Vec::new();
+        for (allocation, slot) in &mut self.slots {
+            if slot.source.is_some()
+                && !slot.completion_notified
+                && slot.task.as_ref().is_some_and(JoinHandle::is_finished)
+            {
+                slot.completion_notified = true;
+                completed.push(allocation.clone());
+            }
+        }
+        completed
     }
 
     pub fn renew(&self, expires: Instant) {
@@ -76,6 +100,7 @@ impl Executor {
     /// Wake the control loop once per completed plugin allocation. Joining
     /// never consumes the result or frees the slot. InspectPlugin/Cancel
     /// still own those transitions, in the Coordinator's order.
+    #[allow(dead_code)]
     pub(crate) async fn plugin_finished(&mut self) {
         std::future::poll_fn(|cx| {
             for slot in self.slots.values_mut() {
@@ -345,7 +370,11 @@ impl Executor {
         match result {
             Ok(Execution::Pending(task, rx)) => {
                 let slot = self.slots.get_mut(id).expect("reserved slot");
-                slot.task = Some(task);
+                let notify = self.completion.clone();
+                slot.task = Some(tokio::spawn(async move {
+                    let _ = task.await;
+                    notify.notify_one();
+                }));
                 slot.source = Some(rx);
                 Outcome::Running
             }

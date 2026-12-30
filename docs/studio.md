@@ -224,7 +224,7 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 
 当节点对象带有 `execution.transfer` 时，节点卡片在资源指标下方显示 `aria-label="直传诊断"` 的通知块：第一行“直传背压累计 N 次”，第二行“在途 X B · 峰值 Y B · 已发送 Z B · 失败 K 次”，依次对应 `backpressure`、`inFlightBytes`、`peakInFlightBytes`、`remoteBytes`、`failures`。`backpressure > 0` 时改用警告样式并追加“刷新节点比较计数增量。若持续增长，检查接收端读取速度及网络。”；为 0 时只显示普通通知。该模块没有单独的加载占位；字段缺失（未配置直传、未协商到 v9 或旧版 Worker）时不显示该块，也不显示 0。
 
-计数仅在 Worker 协商到控制协议 v9 时随 Poll 帧上报，帧内只有固定宽度数字，不含身份或记录数据。具备直传指标的 Worker（配置 `control.transfer` 等前提见 [P07 直传](p07-transfer.md)）注册时提供 v8 至 v9 的范围，Coordinator 在双方支持时选 v9；否则仍按旧协议协商，Poll 不带 `transfer`。计数自 Worker 进程启动累计、重启清零：`backpressure` 是等待在途字节额度或数据面连接槽位的累计次数，`inFlightBytes` 为当前占用额度字节，`peakInFlightBytes` 为启动以来峰值，`remoteBytes` 为实际向对端发送的远端命中字节，`failures` 为接受连接或数据面会话失败次数。该诊断只读取计数，不修改配置或任务；持续背压时检查接收端读取速度、链路和额度，不得以放宽身份校验处理。
+计数由 Worker 在控制协议 v10 的独立心跳 `Heartbeat.execution.transfer` 中持续上报（取代 T20-A 前的 v9 `Poll.transfer`），帧内只有固定宽度数字，不含身份或记录数据。具备直传指标的 Worker（配置 `control.transfer` 等前提见 [P07 直传](p07-transfer.md)）注册后随心跳携带；旧 v1–v9 轮询连接已明确拒绝，不存在 v9 协商回退。计数自 Worker 进程启动累计、重启清零：`backpressure` 是等待在途字节额度或数据面连接槽位的累计次数，`inFlightBytes` 为当前占用额度字节，`peakInFlightBytes` 为启动以来峰值，`remoteBytes` 为实际向对端发送的远端命中字节，`failures` 为接受连接或数据面会话失败次数。该诊断只读取计数，不修改配置或任务；持续背压时检查接收端读取速度、链路和额度，不得以放宽身份校验处理。
 
 ## 任务中心
 

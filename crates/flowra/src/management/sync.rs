@@ -2363,7 +2363,13 @@ fn save_group(
         None,
     );
     store_group(store, &record, &children).map_err(|_| store_error())?;
-    runtime.wake_sync_controller();
+    if existed {
+        runtime.wake_sync_ids(std::slice::from_ref(&record.id));
+    } else {
+        // A brand-new record has no timer yet; a non-targeted wake performs one
+        // full persisted scan so it cannot be missed.
+        runtime.wake_sync_controller();
+    }
     attach_group_value(runtime, store, &record)
 }
 
@@ -2505,7 +2511,13 @@ pub(crate) fn save(
         None,
     );
     store_record(store, &record).map_err(|_| store_error())?;
-    runtime.wake_sync_controller();
+    if existed {
+        runtime.wake_sync_ids(std::slice::from_ref(&record.id));
+    } else {
+        // A brand-new record has no timer yet; a non-targeted wake performs one
+        // full persisted scan so it cannot be missed.
+        runtime.wake_sync_controller();
+    }
     Ok(record_value(runtime, &record))
 }
 
@@ -2820,7 +2832,7 @@ pub(crate) fn test_connections(
         return Err(store_error());
     }
     // The controller owns subsequent check-result writes.
-    runtime.wake_sync_controller();
+    runtime.wake_sync_ids(std::slice::from_ref(&record.id));
     Ok(record_value(runtime, &record))
 }
 
@@ -2892,7 +2904,7 @@ fn test_group_discovery(
     }
     for _ in 0..4 {
         if store_record(store, &record).is_ok() {
-            runtime.wake_sync_controller();
+            runtime.wake_sync_ids(std::slice::from_ref(&record.id));
             return attach_group_value(runtime, store, &record);
         }
         let Ok(Some(mut latest)) = load_record(store, &record.id) else {
@@ -3270,7 +3282,7 @@ fn start_group(
         None,
     );
     store_group(store, &parent, &children).map_err(|_| store_error())?;
-    runtime.wake_sync_controller();
+    runtime.wake_sync_ids(std::slice::from_ref(&parent.id));
     attach_group_value(runtime, store, &parent)
 }
 
@@ -3299,7 +3311,7 @@ pub(crate) fn start(
     let now = unix_ms();
     apply_start(&mut record, &prepared, now);
     store_record(store, &record).map_err(|_| store_error())?;
-    runtime.wake_sync_controller();
+    runtime.wake_sync_ids(std::slice::from_ref(&record.id));
     attach_group_value(runtime, store, &record)
 }
 
@@ -3324,7 +3336,7 @@ pub(crate) fn pause(
             }
         }
     }
-    runtime.wake_sync_controller();
+    runtime.wake_sync_ids(std::slice::from_ref(&params.sync_id));
     let record = load_record(store, &params.sync_id)
         .map_err(|_| store_error())?
         .ok_or_else(store_error)?;
@@ -3446,7 +3458,7 @@ fn resume_group(
             parent.updated_at_ms = now;
             parent.history_push(now, "resumed", None, None);
             store_group(store, &parent, &changes).map_err(|_| store_error())?;
-            runtime.wake_sync_controller();
+            runtime.wake_sync_ids(std::slice::from_ref(&parent.id));
         }
         SyncStatus::Running => {}
         SyncStatus::Completed => {
@@ -3491,7 +3503,7 @@ pub(crate) fn resume(
             record.updated_at_ms = now;
             record.history_push(now, "resumed", None, None);
             store_record(store, &record).map_err(|_| store_error())?;
-            runtime.wake_sync_controller();
+            runtime.wake_sync_ids(std::slice::from_ref(&record.id));
         }
         SyncStatus::Running => {}
         SyncStatus::Completed => {
@@ -3675,7 +3687,7 @@ pub(crate) fn calibrate(
         None,
     );
     store_record(store, &record).map_err(|_| store_error())?;
-    runtime.wake_sync_controller();
+    runtime.wake_sync_ids(std::slice::from_ref(&record.id));
     let record = load_record(store, &params.sync_id)
         .map_err(|_| store_error())?
         .ok_or_else(store_error)?;
@@ -4461,18 +4473,192 @@ fn tick_group(store: &Store, record: &mut SyncRecord, now: u64) -> bool {
     false
 }
 
-/// Drive draft checks and running sync tasks from the dedicated controller.
-/// Every transition is persisted before a job is submitted or a poll interval
-/// starts; an in-progress round checks `stop` between records so shutdown does
-/// not start new work for subsequent syncs.
-pub(crate) fn tick_until(
+/// Persisted scheduling view for one sync record after a controller round.
+///
+/// `due_at_ms` is derived only from durable fields (`nextPollAtMs`,
+/// `pollIntervalMs`, pause intent, pending batch and active job state); the
+/// controller arms a monotonic wait from it. `fallback` is true while an
+/// outstanding managed job exists whose terminal wake could be lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SyncSchedule {
+    pub(crate) id: String,
+    pub(crate) due_at_ms: Option<u64>,
+    pub(crate) fallback: bool,
+}
+
+impl SyncSchedule {
+    fn idle(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            due_at_ms: None,
+            fallback: false,
+        }
+    }
+}
+
+fn checks_pending(record: &SyncRecord) -> bool {
+    [record.checks.source.as_ref(), record.checks.target.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|check| check.state == CheckStatus::Pending)
+}
+
+/// Derive the controller's next action deadline from persistent state only.
+/// This is deliberately side-effect free so the timer view cannot drift from
+/// what a reload of the record would decide.
+fn sync_schedule(record: &SyncRecord, now: u64, tick_ms: u64) -> SyncSchedule {
+    let id = record.id.clone();
+    if record.retirement.is_some() {
+        return SyncSchedule {
+            id,
+            due_at_ms: None,
+            fallback: false,
+        };
+    }
+    if record.group_tables.is_some() {
+        // Group parents coordinate member records; members carry their own
+        // timers and fallback hints. Draft discovery/check polling and the
+        // opt-in automatic table refresh need a parent timer.
+        let due_at_ms = if (record.status == SyncStatus::Draft && checks_pending(record))
+            || (record.auto_include_tables && record.status == SyncStatus::Running)
+        {
+            Some(now.saturating_add(tick_ms))
+        } else {
+            None
+        };
+        return SyncSchedule {
+            id,
+            due_at_ms,
+            fallback: false,
+        };
+    }
+    match record.status {
+        SyncStatus::Draft => {
+            // Check jobs carry no managed sync id, so a draft with a pending
+            // probe is polled on the configured controller cadence.
+            let due_at_ms = checks_pending(record).then_some(now.saturating_add(tick_ms));
+            SyncSchedule {
+                id,
+                due_at_ms,
+                fallback: false,
+            }
+        }
+        SyncStatus::Running | SyncStatus::Pausing => {
+            // A managed job is in flight: wait for its terminal hint, with the
+            // periodic fallback as the safety net for a lost hint. Pending
+            // batches and pause boundaries are never hidden behind a poll
+            // interval; they are settled by the next non-job round.
+            let fallback = record.runtime.active_job_id.is_some();
+            let due_at_ms = if fallback {
+                None
+            } else if record.runtime.pending.is_some()
+                || record.status == SyncStatus::Pausing
+                || record.runtime.pause_requested
+            {
+                // A persisted pending batch (including a checkpoint pending
+                // output decision) always pre-empts the incremental poll timer:
+                // schedule_next handles pending before `nextPollAtMs`.
+                Some(now)
+            } else {
+                match record.runtime.next_poll_at_ms {
+                    // Never schedule an incremental poll before the persisted
+                    // deadline: `next_poll_at_ms` is computed from
+                    // `pollIntervalMs` at the last completed batch.
+                    Some(at) if at > now => Some(at),
+                    _ => None,
+                }
+            };
+            SyncSchedule {
+                id,
+                due_at_ms,
+                fallback,
+            }
+        }
+        _ => SyncSchedule {
+            id,
+            due_at_ms: None,
+            fallback: false,
+        },
+    }
+}
+
+/// Apply exactly the old `tick_until` state machine to one loaded record. The
+/// boolean `changed` result is persisted when the caller does not persist it
+/// itself (`tick_running` persists its own transitions).
+fn tick_record(
+    runtime: &Runtime,
+    store: &Store,
+    record: &mut SyncRecord,
+    now: u64,
+) -> Result<(), &'static str> {
+    if record.retirement.is_some() {
+        return Ok(());
+    }
+    let changed = if record.group_tables.is_some() {
+        if record.status == SyncStatus::Failed {
+            // A failed group drains the remaining members at their own safe
+            // boundaries. Retry on the next round after CAS conflicts.
+            let mut drain_failed = false;
+            for child in load_group_children(store, record)? {
+                if child.status == SyncStatus::Running {
+                    drain_failed |= request_pause(store, child, true).is_err();
+                }
+            }
+            if drain_failed {
+                return Err("sync_tick_conflict_or_storage_failure");
+            }
+            false
+        } else if record.status == SyncStatus::Draft {
+            let polled = tick_checks(runtime, record, now);
+            match resolve_group_discovery(store, record, now) {
+                Ok(true) => record
+                    .checks
+                    .source
+                    .as_ref()
+                    .is_some_and(|check| check.state == CheckStatus::Error),
+                Ok(false) => polled,
+                Err(_) => return Err("sync_tick_conflict_or_storage_failure"),
+            }
+        } else if tick_group(store, record, now) {
+            true
+        } else {
+            if record.auto_include_tables && record.status == SyncStatus::Running {
+                discovery::refresh(runtime, store, record, now)
+                    .map_err(|_| "sync_tick_conflict_or_storage_failure")?;
+            }
+            false
+        }
+    } else {
+        match record.status {
+            SyncStatus::Draft => tick_checks(runtime, record, now),
+            // tick_running persists its own transitions.
+            SyncStatus::Running | SyncStatus::Pausing => {
+                tick_running(runtime, store, record, now)
+                    .map_err(|_| "sync_tick_conflict_or_storage_failure")?;
+                false
+            }
+            _ => false,
+        }
+    };
+    if changed {
+        store_record(store, record).map_err(|_| "sync_tick_conflict_or_storage_failure")?;
+    }
+    Ok(())
+}
+
+/// Full persisted scan and fallback recovery. Reads every non-retired record,
+/// processes it, and returns the timer/fallback view for the controller. Kept
+/// as the full fallback for startup recovery, dirty-set overflow and
+/// non-targeted wakes; ordinary terminal wakes use `tick_ids` instead.
+pub(crate) fn tick_all(
     runtime: &Runtime,
     store: &mut Store,
     stop: &AtomicBool,
     metrics: &super::controller::ControllerMetrics,
-) -> Result<(), &'static str> {
+    tick_ms: u64,
+) -> Result<Vec<SyncSchedule>, &'static str> {
     if runtime.role != crate::Role::Coordinator || !runtime.has_dispatch() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let started = std::time::Instant::now();
     let records = load_all(store);
@@ -4480,64 +4666,277 @@ pub(crate) fn tick_until(
     let records = records?;
     let now = unix_ms();
     let mut failed = false;
-    for mut record in records {
+    let mut schedules: BTreeMap<String, SyncSchedule> = BTreeMap::new();
+    let mut singles: Vec<SyncRecord> = Vec::new();
+    let mut groups: Vec<SyncRecord> = Vec::new();
+    for record in records {
+        if record.group_tables.is_some() {
+            groups.push(record);
+        } else {
+            singles.push(record);
+        }
+    }
+    let mut draining_groups: Vec<String> = Vec::new();
+    // Members and single-table syncs first: a group parent processed later in
+    // the same scan sees the state its members just committed.
+    for mut record in singles.into_iter().chain(groups) {
         if record.retirement.is_some() {
             continue;
         }
         if stop.load(Ordering::Acquire) {
             break;
         }
-        let changed = if record.group_tables.is_some() {
-            if record.status == SyncStatus::Failed {
-                // A failed group drains the remaining members at their own
-                // safe boundaries. Retry on the next tick after CAS conflicts.
-                for child in load_group_children(store, &record)? {
-                    if child.status == SyncStatus::Running {
-                        failed |= request_pause(store, child, true).is_err();
-                    }
-                }
-                false
-            } else if record.status == SyncStatus::Draft {
-                let polled = tick_checks(runtime, &mut record, now);
-                match resolve_group_discovery(store, &mut record, now) {
-                    Ok(true) => record
-                        .checks
-                        .source
-                        .as_ref()
-                        .is_some_and(|c| c.state == CheckStatus::Error),
-                    Ok(false) => polled,
-                    Err(_) => {
-                        failed = true;
-                        continue;
-                    }
-                }
-            } else if tick_group(store, &mut record, now) {
-                true
-            } else {
-                if record.auto_include_tables && record.status == SyncStatus::Running {
-                    failed |= discovery::refresh(runtime, store, &mut record, now).is_err();
-                }
-                false
-            }
-        } else {
-            match record.status {
-                SyncStatus::Draft => tick_checks(runtime, &mut record, now),
-                // tick_running persists its own transitions.
-                SyncStatus::Running | SyncStatus::Pausing => {
-                    failed |= tick_running(runtime, store, &mut record, now).is_err();
-                    false
-                }
-                _ => false,
-            }
+        let is_group = record.group_tables.is_some();
+        if tick_record(runtime, store, &mut record, now).is_err() {
+            failed = true;
+        }
+        if is_group && matches!(record.status, SyncStatus::Failed | SyncStatus::Pausing) {
+            draining_groups.push(record.id.clone());
+        }
+        schedules.insert(record.id.clone(), sync_schedule(&record, now, tick_ms));
+    }
+    // A group that turned failed/pausing during this scan may have requested a
+    // pause for members already processed above. Refresh their schedules from
+    // the persisted record so a member without an active job settles on the
+    // next loop round instead of waiting for its poll interval.
+    for parent_id in draining_groups {
+        let Ok(Some(mut parent)) = load_record(store, &parent_id) else {
+            continue;
         };
-        if changed {
-            failed |= store_record(store, &record).is_err();
+        // The failed transition is now persisted. Re-enter the failed-group
+        // branch so running members receive their pause fence immediately;
+        // `request_pause` rejects members when the store still says Running.
+        if parent.status == SyncStatus::Failed
+            && tick_record(runtime, store, &mut parent, now).is_err()
+        {
+            failed = true;
+        }
+        let Ok(members) = load_group_children(store, &parent) else {
+            continue;
+        };
+        for member in members {
+            if matches!(member.status, SyncStatus::Running | SyncStatus::Pausing) {
+                schedules.insert(member.id.clone(), sync_schedule(&member, now, tick_ms));
+            }
         }
     }
     if failed {
         return Err("sync_tick_conflict_or_storage_failure");
     }
-    Ok(())
+    Ok(schedules.into_values().collect())
+}
+
+/// Targeted persisted processing for the sync ids named by a wake hint or a
+/// due timer. Each id is re-read from the store; a group member also refreshes
+/// its parent aggregate, and a group parent expands to its members. Missing or
+/// retired ids return an idle schedule so the controller clears any stale timer.
+pub(crate) fn tick_ids(
+    runtime: &Runtime,
+    store: &mut Store,
+    stop: &AtomicBool,
+    requested: &[String],
+    tick_ms: u64,
+) -> Result<Vec<SyncSchedule>, &'static str> {
+    // The controller only runs when dispatch is available; targeted processing
+    // itself does not require a job submission (for example a pause boundary or
+    // parent aggregation settles purely from persisted state).
+    if runtime.role != crate::Role::Coordinator {
+        return Ok(Vec::new());
+    }
+    let now = unix_ms();
+    let mut requested_ids: Vec<String> = Vec::new();
+    let mut requested_seen: BTreeSet<String> = BTreeSet::new();
+    for id in requested {
+        if crate::config::valid_id(id) && requested_seen.insert(id.clone()) {
+            requested_ids.push(id.clone());
+        }
+    }
+    let mut member_ids: Vec<String> = Vec::new();
+    let mut member_seen: BTreeSet<String> = BTreeSet::new();
+    let mut parent_ids: BTreeSet<String> = BTreeSet::new();
+    for id in &requested_ids {
+        let record = load_record(store, id)?;
+        let Some(record) = record else {
+            continue;
+        };
+        if record.group_tables.is_some() {
+            parent_ids.insert(record.id.clone());
+            for child in load_group_children(store, &record)? {
+                if member_seen.insert(child.id.clone()) {
+                    member_ids.push(child.id);
+                }
+            }
+        } else if let Some(parent) = record.group_parent.clone() {
+            parent_ids.insert(parent);
+            if member_seen.insert(record.id.clone()) {
+                member_ids.push(record.id.clone());
+            }
+        } else if member_seen.insert(record.id.clone()) {
+            member_ids.push(record.id.clone());
+        }
+    }
+    let parent_list: Vec<String> = parent_ids.iter().cloned().collect();
+    let mut schedules: BTreeMap<String, SyncSchedule> = BTreeMap::new();
+    let mut failed = false;
+
+    for id in member_ids.into_iter().filter(|id| !parent_ids.contains(id)) {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let mut record = match load_record(store, &id) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                schedules.insert(id.clone(), SyncSchedule::idle(&id));
+                continue;
+            }
+            Err(_) => {
+                failed = true;
+                schedules.insert(id.clone(), SyncSchedule::idle(&id));
+                continue;
+            }
+        };
+        if record.retirement.is_some() {
+            schedules.insert(id.clone(), SyncSchedule::idle(&id));
+            continue;
+        }
+        if tick_record(runtime, store, &mut record, now).is_err() {
+            failed = true;
+        }
+        schedules.insert(id.clone(), sync_schedule(&record, now, tick_ms));
+    }
+
+    for parent_id in &parent_list {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let mut parent = match load_record(store, parent_id) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                schedules.insert(parent_id.clone(), SyncSchedule::idle(parent_id));
+                continue;
+            }
+            Err(_) => {
+                failed = true;
+                schedules.insert(parent_id.clone(), SyncSchedule::idle(parent_id));
+                continue;
+            }
+        };
+        if parent.retirement.is_some() {
+            schedules.insert(parent_id.clone(), SyncSchedule::idle(parent_id));
+            continue;
+        }
+        if tick_record(runtime, store, &mut parent, now).is_err() {
+            failed = true;
+        }
+        // Persist the failed aggregate first, then request pauses for any
+        // still-running members. `request_pause` fences the member against the
+        // parent's persisted Failed/Pausing state, so this second pass is
+        // required for a group that failed in this very round.
+        if parent.status == SyncStatus::Failed
+            && tick_record(runtime, store, &mut parent, now).is_err()
+        {
+            failed = true;
+        }
+        let parent_draining = matches!(parent.status, SyncStatus::Failed | SyncStatus::Pausing);
+        schedules.insert(parent.id.clone(), sync_schedule(&parent, now, tick_ms));
+        if !parent_draining {
+            continue;
+        }
+        // The parent may have just requested a pause on running members. Re-read
+        // and process those members now so a member without an active job
+        // settles at its boundary in this round, not after its poll interval.
+        let children = match load_group_children(store, &parent) {
+            Ok(children) => children,
+            Err(_) => {
+                failed = true;
+                continue;
+            }
+        };
+        for child in children {
+            if !matches!(child.status, SyncStatus::Running | SyncStatus::Pausing) {
+                continue;
+            }
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let mut current = match load_record(store, &child.id) {
+                Ok(Some(record)) => record,
+                Ok(None) => {
+                    schedules.insert(child.id.clone(), SyncSchedule::idle(&child.id));
+                    continue;
+                }
+                Err(_) => {
+                    failed = true;
+                    continue;
+                }
+            };
+            if current.retirement.is_some() {
+                schedules.insert(current.id.clone(), SyncSchedule::idle(&current.id));
+                continue;
+            }
+            if tick_record(runtime, store, &mut current, now).is_err() {
+                failed = true;
+            }
+            schedules.insert(current.id.clone(), sync_schedule(&current, now, tick_ms));
+        }
+        // Members without an active job have now settled at their pause
+        // boundary. Re-read the parent aggregate once so a group pause/failure
+        // is not left dangling after its members became paused.
+        let mut refreshed = match load_record(store, parent_id) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                schedules.insert(parent_id.clone(), SyncSchedule::idle(parent_id));
+                continue;
+            }
+            Err(_) => {
+                failed = true;
+                continue;
+            }
+        };
+        if refreshed.retirement.is_some() {
+            schedules.insert(parent_id.clone(), SyncSchedule::idle(parent_id));
+            continue;
+        }
+        if tick_record(runtime, store, &mut refreshed, now).is_err() {
+            failed = true;
+        }
+        schedules.insert(
+            refreshed.id.clone(),
+            sync_schedule(&refreshed, now, tick_ms),
+        );
+    }
+
+    // Every requested id and every expanded parent gets an explicit schedule
+    // (possibly idle) so stale timers or fallback hints are cleared even when
+    // the record disappeared, retired or is a group parent.
+    for id in requested_ids.iter().chain(parent_list.iter()) {
+        schedules
+            .entry(id.clone())
+            .or_insert_with(|| SyncSchedule::idle(id));
+    }
+    if failed {
+        return Err("sync_tick_conflict_or_storage_failure");
+    }
+    Ok(schedules.into_values().collect())
+}
+
+/// Full persisted fallback used by legacy callers and tests. The controller
+/// loop calls `tick_all` directly so it can rebuild its timer view.
+#[allow(dead_code)]
+pub(crate) fn tick_until(
+    runtime: &Runtime,
+    store: &mut Store,
+    stop: &AtomicBool,
+    metrics: &super::controller::ControllerMetrics,
+) -> Result<(), &'static str> {
+    tick_all(
+        runtime,
+        store,
+        stop,
+        metrics,
+        super::settings::DEFAULT_SYNC_TICK_MS,
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]
@@ -5750,5 +6149,254 @@ mod tests {
             assert_eq!(child.group_parent.as_deref(), Some("discover-all"));
             assert!(child.auto_placement && child.worker_id.is_none());
         }
+    }
+
+    #[test]
+    fn incremental_schedule_respects_poll_interval_and_pending_priority() {
+        let mut record = draft();
+        record.status = SyncStatus::Running;
+        record.poll_interval_ms = 250;
+        record.runtime.next_poll_at_ms = Some(1_000);
+        let schedule = sync_schedule(&record, 900, 120);
+        assert_eq!(schedule.due_at_ms, Some(1_000));
+        assert!(!schedule.fallback);
+
+        // A persisted pending batch (including a checkpoint pending output
+        // decision) always pre-empts the incremental poll interval.
+        record.runtime.checkpoint = Some(checkpoint::Cursor::new(&record));
+        record.runtime.pending = Some(PendingBatch {
+            kind: BatchKind::Incremental,
+            handle: "a".repeat(32),
+            parent: None,
+            changes: 1,
+            transactions: 1,
+            rows: 0,
+            shards: 0,
+            position: None,
+            source_finished_at_ms: 890,
+        });
+        let schedule = sync_schedule(&record, 900, 120);
+        assert_eq!(schedule.due_at_ms, Some(900));
+        assert!(!schedule.fallback);
+
+        // Pausing settles at the next round without waiting for the poll timer.
+        record.runtime.pending = None;
+        record.runtime.pause_requested = true;
+        assert_eq!(sync_schedule(&record, 900, 120).due_at_ms, Some(900));
+        record.runtime.pause_requested = false;
+
+        // A job in flight waits for its terminal hint, protected by fallback.
+        record.runtime.active_job_id = Some("job-1".into());
+        let schedule = sync_schedule(&record, 900, 120);
+        assert_eq!(schedule.due_at_ms, None);
+        assert!(schedule.fallback);
+
+        // Without an in-flight job the persisted poll deadline is the only timer.
+        record.runtime.active_job_id = None;
+        record.runtime.next_poll_at_ms = Some(950);
+        let schedule = sync_schedule(&record, 900, 120);
+        assert_eq!(schedule.due_at_ms, Some(950));
+        assert!(!schedule.fallback);
+
+        // Settled states have no timer and no fallback.
+        record.status = SyncStatus::Paused;
+        assert_eq!(
+            sync_schedule(&record, 900, 120),
+            SyncSchedule {
+                id: "orders-sync".into(),
+                due_at_ms: None,
+                fallback: false,
+            }
+        );
+    }
+
+    #[test]
+    fn draft_checks_and_group_discovery_poll_on_controller_cadence() {
+        let mut record = draft();
+        assert_eq!(sync_schedule(&record, 100, 120).due_at_ms, None);
+        record.checks.source = Some(CheckState {
+            state: CheckStatus::Pending,
+            job_id: "sc-1".into(),
+            wait_reason: None,
+            checked_at_ms: None,
+            result: None,
+            error: None,
+        });
+        let schedule = sync_schedule(&record, 100, 120);
+        assert_eq!(schedule.due_at_ms, Some(220));
+        assert!(!schedule.fallback);
+
+        let mut group = draft();
+        group.id = "fanout".into();
+        group.group_tables = Some(vec!["orders".into()]);
+        assert_eq!(sync_schedule(&group, 100, 120).due_at_ms, None);
+        group.checks.source = Some(CheckState {
+            state: CheckStatus::Pending,
+            job_id: "sc-2".into(),
+            wait_reason: None,
+            checked_at_ms: None,
+            result: None,
+            error: None,
+        });
+        assert_eq!(sync_schedule(&group, 100, 120).due_at_ms, Some(220));
+        group.checks.source = None;
+        group.status = SyncStatus::Running;
+        group.auto_include_tables = true;
+        assert_eq!(sync_schedule(&group, 100, 120).due_at_ms, Some(220));
+        group.auto_include_tables = false;
+        assert_eq!(sync_schedule(&group, 100, 120).due_at_ms, None);
+        group.status = SyncStatus::Paused;
+        assert_eq!(
+            sync_schedule(&group, 100, 120),
+            SyncSchedule {
+                id: "fanout".into(),
+                due_at_ms: None,
+                fallback: false,
+            }
+        );
+    }
+
+    #[test]
+    fn pause_boundary_preempts_incremental_poll_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("pause-boundary.sqlite")).unwrap();
+        let runtime = test_runtime();
+        let mut record = draft();
+        record.status = SyncStatus::Pausing;
+        record.runtime.pause_requested = true;
+        record.runtime.next_poll_at_ms = Some(unix_ms() + 60_000);
+        store_record(&store, &record).unwrap();
+        let now = unix_ms();
+        tick_record(&runtime, &store, &mut record, now).unwrap();
+        assert_eq!(record.status, SyncStatus::Paused);
+        assert!(!record.runtime.pause_requested);
+        assert_eq!(record.runtime.next_poll_at_ms, None);
+        assert_eq!(record.history.last().unwrap().event, "paused");
+        let stored = load_record(&store, &record.id).unwrap().unwrap();
+        assert_eq!(stored.status, SyncStatus::Paused);
+        assert_eq!(
+            sync_schedule(&stored, now, 120),
+            SyncSchedule {
+                id: "orders-sync".into(),
+                due_at_ms: None,
+                fallback: false,
+            }
+        );
+    }
+
+    #[test]
+    fn pending_batch_preempts_incremental_poll_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("pending-preempt.sqlite")).unwrap();
+        let runtime = test_runtime();
+        let mut record = draft();
+        record.status = SyncStatus::Running;
+        record.runtime.next_poll_at_ms = Some(unix_ms() + 60_000);
+        record.runtime.pending = Some(PendingBatch {
+            kind: BatchKind::Incremental,
+            handle: "a".repeat(32),
+            parent: None,
+            changes: 1,
+            transactions: 1,
+            rows: 0,
+            shards: 0,
+            position: None,
+            source_finished_at_ms: 1,
+        });
+        store_record(&store, &record).unwrap();
+        let now = unix_ms();
+        tick_record(&runtime, &store, &mut record, now).unwrap();
+        // The pending target batch was attempted immediately (and fails closed
+        // without a plugin catalog) instead of waiting for nextPollAtMs.
+        assert_eq!(record.status, SyncStatus::Failed);
+        assert!(record.runtime.last_error.is_some());
+        let stored = load_record(&store, &record.id).unwrap().unwrap();
+        assert_eq!(stored.status, SyncStatus::Failed);
+        assert!(
+            !stored
+                .history
+                .iter()
+                .any(|entry| entry.event == "incremental_applied")
+        );
+    }
+
+    #[test]
+    fn targeted_group_parent_expands_members_and_settles_pause_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("targeted-group.sqlite")).unwrap();
+        let runtime = test_runtime();
+        let mut parent = draft();
+        parent.id = "fanout".into();
+        parent.group_tables = Some(vec!["orders".into(), "invoices".into()]);
+        parent.status = SyncStatus::Pausing;
+        parent.runtime.pause_requested = true;
+        let mut orders = draft();
+        orders.id = "fanout.t0".into();
+        orders.group_parent = Some("fanout".into());
+        orders.table = Some("orders".into());
+        orders.status = SyncStatus::Running;
+        orders.runtime.base.state = "done".into();
+        orders.runtime.next_poll_at_ms = Some(unix_ms() + 60_000);
+        let mut invoices = draft();
+        invoices.id = "fanout.t1".into();
+        invoices.group_parent = Some("fanout".into());
+        invoices.table = Some("invoices".into());
+        invoices.status = SyncStatus::Running;
+        invoices.runtime.base.state = "done".into();
+        invoices.runtime.next_poll_at_ms = Some(unix_ms() + 60_000);
+        store_group(&store, &parent, &[orders, invoices]).unwrap();
+        let stop = AtomicBool::new(false);
+        let schedules = tick_ids(&runtime, &mut store, &stop, &["fanout".to_owned()], 120).unwrap();
+        let by_id: BTreeMap<String, SyncSchedule> = schedules
+            .into_iter()
+            .map(|schedule| (schedule.id.clone(), schedule))
+            .collect();
+        assert!(by_id.contains_key("fanout"));
+        assert!(by_id.contains_key("fanout.t0"));
+        assert!(by_id.contains_key("fanout.t1"));
+        for id in ["fanout.t0", "fanout.t1"] {
+            let stored = load_record(&store, id).unwrap().unwrap();
+            assert_eq!(stored.status, SyncStatus::Paused, "{id} did not settle");
+            assert!(!stored.runtime.pause_requested);
+        }
+        let stored_parent = load_record(&store, "fanout").unwrap().unwrap();
+        assert_eq!(stored_parent.status, SyncStatus::Paused);
+        assert!(
+            by_id
+                .values()
+                .all(|schedule| schedule.due_at_ms.is_none() && !schedule.fallback)
+        );
+    }
+
+    #[test]
+    fn targeted_member_hint_also_aggregates_group_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("targeted-parent.sqlite")).unwrap();
+        let runtime = test_runtime();
+        let mut parent = draft();
+        parent.id = "fanout".into();
+        parent.group_tables = Some(vec!["orders".into(), "invoices".into()]);
+        parent.status = SyncStatus::Running;
+        let mut orders = draft();
+        orders.id = "fanout.t0".into();
+        orders.group_parent = Some("fanout".into());
+        orders.table = Some("orders".into());
+        orders.status = SyncStatus::Completed;
+        let mut invoices = draft();
+        invoices.id = "fanout.t1".into();
+        invoices.group_parent = Some("fanout".into());
+        invoices.table = Some("invoices".into());
+        invoices.status = SyncStatus::Completed;
+        store_group(&store, &parent, &[orders, invoices]).unwrap();
+        let stop = AtomicBool::new(false);
+        let schedules =
+            tick_ids(&runtime, &mut store, &stop, &["fanout.t0".to_owned()], 120).unwrap();
+        let by_id: BTreeMap<String, SyncSchedule> = schedules
+            .into_iter()
+            .map(|schedule| (schedule.id.clone(), schedule))
+            .collect();
+        assert!(by_id.contains_key("fanout"));
+        let stored_parent = load_record(&store, "fanout").unwrap().unwrap();
+        assert_eq!(stored_parent.status, SyncStatus::Completed);
     }
 }

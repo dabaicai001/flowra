@@ -1,0 +1,16 @@
+   Compiling flowra v0.1.0-dev (D:\flowra\crates\flowra)
+warning: linker stdout: 正在创建库 D:\flowra\target\debug\deps\flowra-fdf3dbc5cf2b044e.lib 和对象 D:\flowra\target\debug\deps\flowra-fdf3dbc5cf2b044e.exp
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flowra` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 43.75s
+     Running unittests src\lib.rs (target\debug\deps\flowra-fdf3dbc5cf2b044e.exe)
+
+running 2 tests
+T20_CONTROLLER_WAKE_BENCH {"elapsedMs":249,"fullScans":1,"p50Us":25,"p95Us":47,"p99Us":56,"queueOverflow":0,"targetedBatches":500,"wakeCount":500}
+test management::controller::tests::t20_controller_wake_latency_500 ... ok
+T20_TIMER_BENCH {"fallbackScans":0,"fullScans":1,"timerEarly":0,"timerFires":200,"timerLateMaxUs":1000,"timerLateP50Us":0,"timerLateP95Us":1000,"timerLateP99Us":1000}
+test management::controller::tests::t20_timer_precision_50ms_x50_rounds ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 228 filtered out; finished in 2.52s

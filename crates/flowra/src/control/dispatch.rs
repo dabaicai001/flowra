@@ -4,13 +4,17 @@ use crate::dispatch::{Node, Nodes, Order, Receipt, Scheduler};
 use crate::plugin::{PluginError, PluginStore};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 use tokio::time::Instant;
+
+pub(crate) type TerminalHook = Arc<dyn Fn(&[String]) + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct Dispatch {
     state: Shared,
     scheduler: Arc<Mutex<Option<Scheduler>>>,
     plugins: Option<Arc<Mutex<PluginStore>>>,
+    terminal_wake: Arc<Mutex<Option<TerminalHook>>>,
 }
 
 impl Dispatch {
@@ -23,6 +27,43 @@ impl Dispatch {
             state,
             scheduler: Arc::new(Mutex::new(Some(scheduler))),
             plugins,
+            terminal_wake: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Install the management callback invoked after a terminal scheduling
+    /// transaction is committed. The hook receives only `sync_id` hints and
+    /// must not block on the caller or trust the hint as authoritative state.
+    pub(crate) fn install_terminal_wake(&self, hook: TerminalHook) {
+        if let Ok(mut slot) = self.terminal_wake.lock() {
+            *slot = Some(hook);
+        }
+    }
+
+    fn notify_terminals(&self, ids: &[String]) {
+        let hook = self.terminal_wake.lock().ok().and_then(|slot| slot.clone());
+        if let Some(hook) = hook {
+            hook(ids);
+        }
+    }
+
+    /// Wake every live Worker connection so it can pull any new orders from
+    /// the scheduler. Waking is coalesced per connection by `Notify`.
+    fn wake_workers(&self) {
+        let wakes: Vec<Arc<Notify>> = {
+            let Ok(state) = self.state.lock() else {
+                return;
+            };
+            let now = Instant::now();
+            state
+                .online
+                .values()
+                .filter(|online| online.expires > now)
+                .map(|online| online.wake.clone())
+                .collect()
+        };
+        for wake in wakes {
+            wake.notify_one();
         }
     }
 
@@ -89,11 +130,37 @@ impl Dispatch {
                 serde_json::json!({"event":"scheduler_error","reason":reason})
             );
         }
+        // Terminal notifications are emitted only for transitions whose
+        // store commit succeeded. Drain them before releasing the lock.
+        let notices = guard
+            .as_mut()
+            .map(Scheduler::take_terminals)
+            .unwrap_or_default();
+        let changed = guard.as_mut().is_some_and(Scheduler::take_changed);
+        drop(guard);
+        if changed {
+            self.wake_workers();
+        }
+        if !notices.is_empty() {
+            let ids: Vec<String> = notices
+                .into_iter()
+                .filter_map(|notice| notice.sync_id)
+                .collect();
+            if !ids.is_empty() {
+                self.notify_terminals(&ids);
+            }
+        }
         result
     }
 
     pub fn command(&self, cmd: &Command) -> Result<Value> {
-        self.run(|scheduler, nodes| scheduler.handle(cmd, nodes))
+        let result = self.run(|scheduler, nodes| scheduler.handle(cmd, nodes));
+        if result.is_ok() {
+            // Submit/Cancel change the order set even when no job state
+            // transition occurred during the same call.
+            self.wake_workers();
+        }
+        result
     }
 
     pub fn list_jobs(&self, limit: usize, offset: usize) -> Result<Vec<Value>> {
@@ -141,6 +208,24 @@ impl Dispatch {
         .map_err(|_| "scheduler failed")?
     }
 
+    /// Recompute orders for one live session without new receipts. Used by
+    /// pushed dispatch (event-driven wake) and after a Worker registers.
+    pub async fn pump(&self, id: String, session: String) -> Result<Vec<Order>> {
+        let dispatch = self.clone();
+        tokio::task::spawn_blocking(move || {
+            dispatch
+                .run(|scheduler, nodes| {
+                    if nodes.get(&id).is_none_or(|n| n.session != session) {
+                        return Ok(None);
+                    }
+                    scheduler.poll(nodes, &id, &session, &[]).map(Some)
+                })?
+                .ok_or("expired")
+        })
+        .await
+        .map_err(|_| "scheduler failed")?
+    }
+
     pub async fn maintain(self) {
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -149,7 +234,7 @@ impl Dispatch {
             // the committed state instead of abandoning the queue.
             if !matches!(
                 tokio::task::spawn_blocking(move || dispatch.run(|s, n| s.tick(n, None))).await,
-                Ok(Ok(()))
+                Ok(Ok(_))
             ) && let Ok(mut state) = self.state.lock()
             {
                 if state.last_error != Some("scheduler_failed") {

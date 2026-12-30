@@ -59,7 +59,9 @@ fn slow_peer_bounds_bytes_and_does_not_block_renewal_or_cancellation() {
             start["workers"][id]["session"],
             online["workers"][id]["session"]
         );
-        assert!(online["workers"][id].get("execution").is_none());
+        // v10 heartbeats carry the Worker's health snapshot continuously;
+        // there is no separate transfer-only Poll frame anymore.
+        assert!(online["workers"][id]["execution"].is_object());
     }
     let later = channel(&mut a);
     assert!(later["records"].as_u64().unwrap() > sender["records"].as_u64().unwrap());

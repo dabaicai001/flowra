@@ -1,0 +1,68 @@
+{
+  "label": "baseline",
+  "scenario": "legacy",
+  "protocol": "legacy-poll",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "binDir": "D:\\flowra\\target\\baseline-bins",
+    "binaries": {
+      "flowra": "f01dbfe9f9dd2cc2fb30717182995998294f1e193c952ee70f2f93f1d2ebdf88",
+      "flowra-coordinator": "82cbdbded1b68d203e4547c139b1a21d9ba3723357bfbf99c32a981fbe12cc5e",
+      "flowra-worker": "8c77744669553b4fe6115345c48079bf3baa46540c3978cd22664e598666a812"
+    }
+  },
+  "workdir": "C:\\Users\\fgz17\\AppData\\Local\\Temp\\flowra-t20-baseline-gwpwetvr",
+  "legacy": {
+    "scenario": "legacy",
+    "idle": {
+      "scenario": "legacy_idle",
+      "seconds": 5.0,
+      "workerSeqDelta": 25,
+      "workerPollRatePerSecond": 5.0,
+      "controllerTickDelta": 40.0,
+      "controllerTickIntervalMs": 125.0,
+      "controllerScanUs": 232.0,
+      "controllerErrorsDelta": 0.0,
+      "checks": {
+        "legacy_polling_present": true,
+        "fixed_controller_tick_present": true
+      },
+      "ok": true
+    },
+    "probe": {
+      "scenario": "legacy_probe",
+      "jobs": 50,
+      "rounds": 2,
+      "totalJobs": 100,
+      "roundsReport": [
+        {
+          "round": 1,
+          "jobs": 50,
+          "submitToRunningP50Ms": 612.743,
+          "submitToRunningP99Ms": 635.905,
+          "runningToCancelledP50Ms": 411.009,
+          "runningToCancelledP99Ms": 424.928
+        },
+        {
+          "round": 2,
+          "jobs": 50,
+          "submitToRunningP50Ms": 613.359,
+          "submitToRunningP99Ms": 640.377,
+          "runningToCancelledP50Ms": 410.879,
+          "runningToCancelledP99Ms": 436.051
+        }
+      ],
+      "workerStarts": 120,
+      "expectedStarts": 120,
+      "checks": {
+        "duplicate_starts_zero": true,
+        "legacy_poll_latency_above_10ms": true
+      },
+      "ok": true
+    },
+    "ok": true,
+    "note": "Pre-T20 binaries have no Worker Push/Result instrumentation or terminal-wake path; controller response is bounded by the measured fixed tick (~120 ms) and not directly sampled."
+  },
+  "ok": true
+}

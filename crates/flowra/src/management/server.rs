@@ -20,7 +20,7 @@ use crate::plan::{self, CompiledPlan, EngineError, PlanError, PluginResolver, Re
 use crate::plugin::{
     Package, PluginError, PluginRecord, RunPayload, valid_plugin_id, valid_version,
 };
-use crate::runtime::{Runtime, plugin_summary, unix_ms};
+use crate::runtime::{Runtime, SYNC_WAKE_QUEUE_CAPACITY, SyncWake, plugin_summary, unix_ms};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -49,7 +49,7 @@ pub(crate) struct ServerMetrics {
     requests: AtomicU64,
     in_flight: AtomicU64,
     max_in_flight: AtomicU64,
-    pub(crate) controller: controller::ControllerMetrics,
+    pub(crate) controller: Arc<controller::ControllerMetrics>,
 }
 
 impl ServerMetrics {
@@ -64,7 +64,7 @@ impl ServerMetrics {
             requests: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
             max_in_flight: AtomicU64::new(0),
-            controller: controller::ControllerMetrics::default(),
+            controller: Arc::new(controller::ControllerMetrics::default()),
         }
     }
 
@@ -161,6 +161,7 @@ pub(crate) struct Handle {
 impl Drop for Handle {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
+        uninstall_terminal_wake(&self.runtime);
         self.runtime.clear_sync_wake();
         if let Some(thread) = self.accept_thread.take() {
             let _ = thread.join();
@@ -232,22 +233,33 @@ pub(crate) fn start(
 
     let mut controller_handle = None;
     if let Some(store) = controller_store {
-        let (wake_tx, wake_rx) = mpsc::sync_channel::<()>(1);
-        if !runtime.install_sync_wake(wake_tx) {
-            return Err("cannot install sync controller wakeup".to_owned());
-        }
-        match controller::Controller::spawn(
+        // The capacity-one signal channel only hints the controller; the bounded
+        // dirty set inside SyncWake names the persisted records to re-read. Build
+        // it first, start the controller, then publish it to API handlers and the
+        // dispatch terminal-state hook (in that order).
+        let (sync_wake, wake_rx) = SyncWake::new(SYNC_WAKE_QUEUE_CAPACITY);
+        metrics.controller.attach_wake(sync_wake.clone());
+        let handle = controller::Controller::spawn(
             runtime.clone(),
             store,
             &settings,
+            sync_wake.clone(),
             wake_rx,
-            metrics.clone(),
-        ) {
-            Ok(handle) => controller_handle = Some(handle),
-            Err(reason) => {
-                runtime.clear_sync_wake();
-                return Err(reason);
+            metrics.controller.clone(),
+        )?;
+        controller_handle = Some(handle);
+        if !runtime.install_sync_wake(sync_wake.clone()) {
+            if let Some(controller) = controller_handle.take() {
+                drop(controller);
             }
+            return Err("cannot install sync controller wakeup".to_owned());
+        }
+        if !install_terminal_wake(&runtime) {
+            runtime.clear_sync_wake();
+            if let Some(controller) = controller_handle.take() {
+                drop(controller);
+            }
+            return Err("cannot install sync terminal wakeup".to_owned());
         }
     }
 
@@ -275,6 +287,7 @@ pub(crate) fn start(
             Ok(handle) => workers.push(handle),
             Err(_) => {
                 shutdown.store(true, Ordering::Release);
+                uninstall_terminal_wake(&runtime);
                 runtime.clear_sync_wake();
                 if let Some(controller) = controller_handle.take() {
                     drop(controller);
@@ -340,6 +353,44 @@ pub(crate) fn start(
         address,
         metrics,
     })
+}
+
+/// Install the scheduler terminal-state hook. The hook receives only `sync_id`
+/// hints after a terminal transaction has committed and must not block on the
+/// controller or a store lock; `SyncWake` only touches its bounded dirty set and
+/// the capacity-one signal channel.
+fn install_terminal_wake(runtime: &Arc<Runtime>) -> bool {
+    let Some(dispatch) = runtime
+        .control
+        .as_ref()
+        .and_then(|control| control.dispatch.as_ref())
+    else {
+        return false;
+    };
+    // The hook must not hold a strong Runtime reference: the dispatch table is
+    // itself owned by Runtime. A weak handle avoids a reference cycle while the
+    // server handle, controller thread and callers keep Runtime alive.
+    let runtime = Arc::downgrade(runtime);
+    dispatch.install_terminal_wake(Arc::new(move |ids: &[String]| {
+        if let Some(runtime) = runtime.upgrade() {
+            runtime.wake_sync_jobs(ids);
+        }
+    }));
+    true
+}
+
+/// Replace the terminal hook with a no-op so dropping the server releases the
+/// wake handle and late scheduler commits cannot enqueue hints for a stopped
+/// controller.
+fn uninstall_terminal_wake(runtime: &Runtime) {
+    if let Some(dispatch) = runtime
+        .control
+        .as_ref()
+        .and_then(|control| control.dispatch.as_ref())
+    {
+        let noop: crate::control::TerminalHook = Arc::new(|_: &[String]| {});
+        dispatch.install_terminal_wake(noop);
+    }
 }
 
 struct TokenEntry {
@@ -2937,7 +2988,7 @@ fn handle_invoke_request(
             }
         };
         let made_at = unix_ms();
-        match execute_read(runtime, &*store, spec, &params.input) {
+        match execute_read(runtime, &*store, spec, &params.input, metrics) {
             Ok(result) => {
                 let operation = OperationRecord {
                     id: op_id.clone(),
@@ -3560,11 +3611,17 @@ fn execute_read(
     store: &Store,
     spec: &OperationSpec,
     input: &Value,
+    metrics: &ServerMetrics,
 ) -> Result<Value, ApiError> {
     match spec.id {
         "process.health" => {
             empty_input(input)?;
-            Ok(bounded_health(runtime.health_snapshot()))
+            let mut health = bounded_health(runtime.health_snapshot());
+            // Expose the controller's bounded wake/timer/latency projection so
+            // health probes and benchmarks can verify wake-to-processing latency
+            // and idle behaviour without scraping the capabilities catalog.
+            health["controller"] = metrics.controller.snapshot();
+            Ok(health)
         }
         "security.status" => {
             empty_input(input)?;

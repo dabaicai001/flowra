@@ -9,20 +9,158 @@ use crate::Role;
 use crate::dispatch::{PLUGIN, Resources, Scheduler};
 use crate::plugin::PluginStore;
 use dispatch::Dispatch;
+pub(crate) use dispatch::TerminalHook;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Notify;
 use tokio::time::{Instant, timeout_at};
 
 pub(crate) const LEASE: Duration = Duration::from_secs(3);
 const HANDSHAKE: Duration = Duration::from_secs(3);
+const SAMPLE_CAP: usize = 8192;
 type Result<T> = std::result::Result<T, &'static str>;
+
+pub(crate) fn unix_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
+
+fn remember(samples: &Mutex<Vec<u64>>, value: u64) {
+    if value > 60_000_000_000 {
+        return;
+    }
+    if let Ok(mut values) = samples.lock() {
+        if values.len() >= SAMPLE_CAP {
+            values.remove(0);
+        }
+        values.push(value);
+    }
+}
+
+fn percentile(sorted: &[u64], percent: usize) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let rank = (percent * sorted.len())
+        .div_ceil(100)
+        .clamp(1, sorted.len());
+    sorted[rank - 1]
+}
+
+fn latency_stats(samples: &Mutex<Vec<u64>>) -> Value {
+    let mut values = samples
+        .lock()
+        .map(|values| values.clone())
+        .unwrap_or_default();
+    values.sort_unstable();
+    let max = values.last().copied().unwrap_or(0);
+    json!({
+        "samples": values.len(),
+        "p50Ns": percentile(&values, 50),
+        "p95Ns": percentile(&values, 95),
+        "p99Ns": percentile(&values, 99),
+        "maxNs": max,
+    })
+}
+
+/// Bounded, lock-light protocol counters for T20-A latency and idle polling
+/// evidence. Samples are local wall-clock nanoseconds; same-host benchmarks
+/// share a clock and cross-host runs must calibrate it (T32).
+#[derive(Default)]
+pub(crate) struct ControlMetrics {
+    heartbeats: AtomicU64,
+    dispatch_sent: AtomicU64,
+    results: AtomicU64,
+    progress: AtomicU64,
+    errors: AtomicU64,
+    backpressure: AtomicU64,
+    business_polls: AtomicU64,
+    dispatch: Mutex<Vec<u64>>,
+    report: Mutex<Vec<u64>>,
+    transport: Mutex<Vec<u64>>,
+    first_dispatch_ns: AtomicU64,
+    last_dispatch_ns: AtomicU64,
+}
+
+impl ControlMetrics {
+    pub(crate) fn heartbeat(&self) {
+        self.heartbeats.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn result(&self) {
+        self.results.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn progress(&self) {
+        self.progress.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn error(&self) {
+        self.errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn backpressure(&self) {
+        self.backpressure.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn dispatch_sent(&self, sent_at_ns: u64) {
+        self.dispatch_sent.fetch_add(1, Ordering::Relaxed);
+        let _ = self.first_dispatch_ns.compare_exchange(
+            0,
+            sent_at_ns,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+        self.last_dispatch_ns.store(sent_at_ns, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_latency(
+        &self,
+        sent_at: u64,
+        received_at: u64,
+        applied_at: u64,
+        observed_at: u64,
+    ) {
+        if sent_at == 0 {
+            return;
+        }
+        if received_at >= sent_at {
+            remember(&self.transport, received_at - sent_at);
+        }
+        if applied_at >= sent_at {
+            remember(&self.dispatch, applied_at - sent_at);
+        }
+        if applied_at > 0 && observed_at >= applied_at {
+            remember(&self.report, observed_at - applied_at);
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> Value {
+        json!({
+            "businessPolls": self.business_polls.load(Ordering::Relaxed),
+            "heartbeats": self.heartbeats.load(Ordering::Relaxed),
+            "dispatchSent": self.dispatch_sent.load(Ordering::Relaxed),
+            "results": self.results.load(Ordering::Relaxed),
+            "progress": self.progress.load(Ordering::Relaxed),
+            "errors": self.errors.load(Ordering::Relaxed),
+            "backpressure": self.backpressure.load(Ordering::Relaxed),
+            "dispatch": latency_stats(&self.dispatch),
+            "report": latency_stats(&self.report),
+            "transport": latency_stats(&self.transport),
+            "firstDispatchAtNs": self.first_dispatch_ns.load(Ordering::Relaxed),
+            "lastDispatchAtNs": self.last_dispatch_ns.load(Ordering::Relaxed),
+        })
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -148,12 +286,39 @@ struct Online {
     execution: Option<Value>,
     #[serde(skip)]
     expires: Instant,
+    /// Connection token of the currently owning TLS stream. A resumed session
+    /// keeps its session id but replaces this token so frames from the old
+    /// stream can never renew or mutate the new connection's state.
+    #[serde(skip)]
+    conn: String,
+    #[serde(skip)]
+    wake: Arc<Notify>,
+    #[serde(skip)]
+    stop: Arc<Notify>,
+    #[serde(skip)]
+    pending: Option<wire::Instruction>,
+    #[serde(skip)]
+    server_seq: u64,
+    #[serde(skip)]
+    result_seq: u64,
+    #[serde(skip)]
+    acked_instruction: Option<String>,
 }
 
-#[derive(Default)]
 struct State {
     online: BTreeMap<String, Online>,
     last_error: Option<&'static str>,
+    metrics: Arc<ControlMetrics>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            online: BTreeMap::new(),
+            last_error: None,
+            metrics: Arc::new(ControlMetrics::default()),
+        }
+    }
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -178,23 +343,33 @@ struct Lease {
     state: Shared,
     id: String,
     session: String,
+    conn: String,
 }
 
 impl Lease {
+    #[allow(clippy::too_many_arguments)]
     fn register(
         state: Shared,
         id: String,
         instance: String,
         session: String,
+        conn: String,
         expires: Instant,
         resources: Option<Resources>,
         execution: Option<Value>,
     ) -> Option<Self> {
+        let mut old_stop = None;
         {
             let mut status = state.lock().unwrap();
             let now = Instant::now();
-            if expires <= now || status.online.get(&id).is_some_and(|old| old.expires > now) {
+            if expires <= now {
                 return None;
+            }
+            if let Some(old) = status.online.get(&id) {
+                if old.expires > now {
+                    return None;
+                }
+                old_stop = Some(old.stop.clone());
             }
             status.online.insert(
                 id.clone(),
@@ -205,10 +380,74 @@ impl Lease {
                     resources,
                     execution,
                     expires,
+                    conn: conn.clone(),
+                    wake: Arc::new(Notify::new()),
+                    stop: Arc::new(Notify::new()),
+                    pending: None,
+                    server_seq: 0,
+                    result_seq: 0,
+                    acked_instruction: None,
                 },
             );
         }
-        Some(Self { state, id, session })
+        if let Some(stop) = old_stop {
+            stop.notify_one();
+        }
+        Some(Self {
+            state,
+            id,
+            session,
+            conn,
+        })
+    }
+
+    /// Take over a live session from a previous connection of the same Worker
+    /// process. The caller already proved possession of the node certificate
+    /// and the opaque session id; instance identity must also match.
+    fn resume(
+        state: Shared,
+        id: String,
+        instance: String,
+        session: String,
+        conn: String,
+        expires: Instant,
+        resources: Option<Resources>,
+    ) -> Option<(Self, Option<wire::Instruction>, u64)> {
+        let old_stop;
+        let (pending, server_seq, original_session) = {
+            let mut status = state.lock().unwrap();
+            let now = Instant::now();
+            let entry = status.online.get_mut(&id)?;
+            if entry.session != session || entry.instance != instance || entry.expires <= now {
+                return None;
+            }
+            old_stop = Some(entry.stop.clone());
+            entry.conn = conn.clone();
+            entry.expires = expires;
+            if resources.is_some() {
+                entry.resources = resources;
+            }
+            entry.wake = Arc::new(Notify::new());
+            entry.stop = Arc::new(Notify::new());
+            (
+                entry.pending.clone(),
+                entry.server_seq,
+                entry.session.clone(),
+            )
+        };
+        if let Some(stop) = old_stop {
+            stop.notify_one();
+        }
+        Some((
+            Self {
+                state,
+                id,
+                session: original_session,
+                conn,
+            },
+            pending,
+            server_seq,
+        ))
     }
 
     fn renew(&self, seq: u64, expires: Instant) -> Result<()> {
@@ -216,6 +455,7 @@ impl Lease {
         let entry = status.online.get_mut(&self.id).ok_or("expired")?;
         let now = Instant::now();
         if entry.session != self.session
+            || entry.conn != self.conn
             || now >= entry.expires
             || now >= expires
             || entry.seq.checked_add(1) != Some(seq)
@@ -226,6 +466,35 @@ impl Lease {
         entry.expires = expires;
         Ok(())
     }
+
+    fn touch(&self, expires: Instant) -> Result<()> {
+        let mut status = self.state.lock().unwrap();
+        let entry = status.online.get_mut(&self.id).ok_or("expired")?;
+        let now = Instant::now();
+        if entry.session != self.session
+            || entry.conn != self.conn
+            || now >= entry.expires
+            || now >= expires
+        {
+            return Err("expired");
+        }
+        entry.expires = expires;
+        Ok(())
+    }
+
+    fn with_online<R>(&self, f: impl FnOnce(&mut Online) -> R) -> Option<R> {
+        let mut status = self.state.lock().unwrap();
+        let now = Instant::now();
+        let entry = status.online.get_mut(&self.id)?;
+        if entry.session != self.session || entry.conn != self.conn || now >= entry.expires {
+            return None;
+        }
+        Some(f(entry))
+    }
+
+    fn current(&self) -> bool {
+        self.with_online(|_| ()).is_some()
+    }
 }
 
 impl Drop for Lease {
@@ -234,7 +503,7 @@ impl Drop for Lease {
         if state
             .online
             .get(&self.id)
-            .is_some_and(|s| s.session == self.session)
+            .is_some_and(|s| s.session == self.session && s.conn == self.conn)
         {
             state.online.remove(&self.id);
         }
@@ -490,8 +759,10 @@ impl Control {
         match role {
             Role::Coordinator => {
                 let online = state.online.clone();
+                let metrics = state.metrics.snapshot();
                 drop(state);
                 event["workers"] = json!(online);
+                event["control"] = metrics;
             }
             Role::Worker => {
                 if let Some(transfer) = &self.transfer {
@@ -499,6 +770,7 @@ impl Control {
                 }
                 event["registered"] = json!(!state.online.is_empty());
                 event["lease"] = json!(state.online.values().next());
+                event["control"] = state.metrics.snapshot();
             }
         }
     }
@@ -577,9 +849,11 @@ mod tests {
             .unwrap()
             .block_on(async {
                 let (mut writer, _stalled) = tokio::io::duplex(1);
-                let msg = wire::Message::Ack {
+                let msg = wire::Message::HeartbeatAck {
                     session: "test".into(),
+                    conn: "conn".into(),
                     seq: 1,
+                    server_seq: 0,
                 };
                 assert_eq!(
                     before(
@@ -611,6 +885,7 @@ mod tests {
             "worker".into(),
             "instance".into(),
             "session".into(),
+            "conn".into(),
             Instant::now() + LEASE,
             Some(resources),
             Some(executor.health()),
@@ -624,27 +899,93 @@ mod tests {
     #[test]
     fn old_session_cannot_renew_or_remove_replacement() {
         let state = Shared::default();
-        let register = |session: &str| {
+        let register = |session: &str, conn: &str| {
             Lease::register(
                 state.clone(),
                 "a".into(),
                 "i".into(),
                 session.into(),
+                conn.into(),
                 Instant::now() + LEASE,
                 None,
                 None,
             )
         };
-        let old = register("old").unwrap();
-        assert!(register("duplicate").is_none());
+        let old = register("old", "old-conn").unwrap();
+        assert!(register("duplicate", "other-conn").is_none());
         state.lock().unwrap().online.get_mut("a").unwrap().expires = Instant::now();
         assert!(old.renew(1, Instant::now() + LEASE).is_err());
-        let current = register("new").unwrap();
+        let current = register("new", "new-conn").unwrap();
         assert!(old.renew(1, Instant::now() + LEASE).is_err());
         drop(old);
         current.renew(1, Instant::now() + LEASE).unwrap();
         assert!(current.renew(1, Instant::now() + LEASE).is_err());
         assert!(current.renew(3, Instant::now() + LEASE).is_err());
         assert_eq!(state.lock().unwrap().online["a"].seq, 1);
+    }
+
+    #[test]
+    fn resume_keeps_session_but_isolates_the_old_connection() {
+        let state = Shared::default();
+        let conn = |name: &str| {
+            Lease::register(
+                state.clone(),
+                "a".into(),
+                "i".into(),
+                "session".into(),
+                name.into(),
+                Instant::now() + LEASE,
+                None,
+                None,
+            )
+        };
+        let old = conn("first").unwrap();
+        drop(old);
+        // A fresh registration after drop gets a brand new session.
+        let first = conn("first").unwrap();
+        let first_stop = state.lock().unwrap().online.get("a").unwrap().stop.clone();
+        first.with_online(|online| {
+            online.server_seq = 4;
+            online.pending = Some(wire::Instruction {
+                instruction_id: "s-4".into(),
+                seq: 4,
+                orders: vec![],
+                urgent: false,
+                sent_at_ns: 0,
+            });
+        });
+        let (resumed, pending, seq) = Lease::resume(
+            state.clone(),
+            "a".into(),
+            "i".into(),
+            "session".into(),
+            "second".into(),
+            Instant::now() + LEASE,
+            None,
+        )
+        .unwrap();
+        assert_eq!(seq, 4);
+        assert_eq!(pending.unwrap().instruction_id, "s-4");
+        assert!(!first.current());
+        assert!(resumed.current());
+        // The superseded connection cannot renew or remove the replacement.
+        let _ = first_stop;
+        drop(first);
+        assert!(state.lock().unwrap().online.contains_key("a"));
+        // Resuming a mismatched instance or expired lease must fail.
+        assert!(
+            Lease::resume(
+                state.clone(),
+                "a".into(),
+                "other-instance".into(),
+                "session".into(),
+                "third".into(),
+                Instant::now() + LEASE,
+                None,
+            )
+            .is_none()
+        );
+        drop(resumed);
+        assert!(!state.lock().unwrap().online.contains_key("a"));
     }
 }

@@ -15,6 +15,13 @@ use tokio::time::{Duration, Instant};
 
 const DECISION_TIMEOUT: Duration = Duration::from_secs(4);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TerminalNotice {
+    pub sync_id: Option<String>,
+    pub job_id: String,
+    pub state: &'static str,
+}
+
 fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -713,6 +720,8 @@ pub struct Scheduler {
     active: Vec<Job>,
     limit: usize,
     needs_reload: bool,
+    terminals: Vec<TerminalNotice>,
+    changed: bool,
 }
 
 impl Scheduler {
@@ -734,7 +743,37 @@ impl Scheduler {
             active,
             limit,
             needs_reload: false,
+            terminals: Vec::new(),
+            changed: false,
         })
+    }
+
+    /// Drain terminal transitions that were committed by earlier operations.
+    /// Notices are only recorded after the corresponding store commit succeeds.
+    pub(crate) fn take_terminals(&mut self) -> Vec<TerminalNotice> {
+        std::mem::take(&mut self.terminals)
+    }
+
+    /// Whether any scheduling state changed since the last drain.
+    pub(crate) fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    fn record_terminal(&mut self, jobs: &[Job]) {
+        for job in jobs {
+            if job.phase.is_terminal() {
+                self.terminals.push(TerminalNotice {
+                    sync_id: job.sync_id.clone(),
+                    job_id: job.job_id.clone(),
+                    state: match job.phase {
+                        Phase::Completed => "Completed",
+                        Phase::Failed => "Failed",
+                        Phase::Cancelled => "Cancelled",
+                        _ => "Unknown",
+                    },
+                });
+            }
+        }
     }
 
     fn load_active(store: &Store, limit: usize) -> Result<Vec<Job>, &'static str> {
@@ -786,9 +825,9 @@ impl Scheduler {
         &mut self,
         nodes: &Nodes,
         report: Option<(&str, &str, &[Receipt])>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         if self.active.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         // Persist all acknowledgements and placements from this round in one
         // atomic batch before returning any commands. On failure the
@@ -823,6 +862,12 @@ impl Scheduler {
                 }
             }
         }
+        let terminals: Vec<Job> = self
+            .active
+            .iter()
+            .filter(|job| job.phase.is_terminal())
+            .cloned()
+            .collect();
         self.active.retain(|job| !job.phase.is_terminal());
         let order = self.scheduling_order(now_ms);
         for index in order {
@@ -833,7 +878,12 @@ impl Scheduler {
                 changed.push(job.clone());
             }
         }
-        self.store.save_many(&changed)
+        self.store.save_many(&changed)?;
+        self.record_terminal(&terminals);
+        if !changed.is_empty() {
+            self.changed = true;
+        }
+        Ok(!changed.is_empty())
     }
 
     fn scheduling_order(&self, now_ms: u64) -> Vec<usize> {
@@ -915,7 +965,7 @@ impl Scheduler {
     pub fn fail_missing_pinned(
         &mut self,
         check: impl Fn(&PluginArtifact) -> Result<(), PluginError>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         let mut changed = Vec::new();
         for job in &mut self.active {
             if job.phase != Phase::Pending
@@ -948,9 +998,17 @@ impl Scheduler {
             }
         }
         if changed.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
-        self.store.save_many(&changed)
+        self.store.save_many(&changed)?;
+        let failed: Vec<Job> = changed
+            .iter()
+            .filter(|job| job.phase == Phase::Failed)
+            .cloned()
+            .collect();
+        self.record_terminal(&failed);
+        self.changed = true;
+        Ok(true)
     }
 
     pub fn handle(&mut self, cmd: &Command, nodes: &Nodes) -> Result<Value, &'static str> {
@@ -1005,11 +1063,13 @@ impl Scheduler {
                 };
                 self.store.save(&job)?;
                 self.active.push(job);
+                self.changed = true;
                 self.tick(nodes, None)?;
                 &request.id
             }
             Command::Status(id) => id,
             Command::Cancel(id) => {
+                let mut ended = None;
                 if let Some(job) = self
                     .active
                     .iter_mut()
@@ -1018,7 +1078,27 @@ impl Scheduler {
                     job.release(Phase::Cancelling);
                     job.advance(nodes, Instant::now())?;
                     self.store.save(job)?;
+                    if job.phase.is_terminal() {
+                        ended = Some((
+                            job.sync_id.clone(),
+                            job.job_id.clone(),
+                            match job.phase {
+                                Phase::Completed => "Completed",
+                                Phase::Failed => "Failed",
+                                Phase::Cancelled => "Cancelled",
+                                _ => "Unknown",
+                            },
+                        ));
+                    }
+                    self.changed = true;
                     self.active.retain(|j| !j.phase.is_terminal());
+                }
+                if let Some((sync_id, job_id, state)) = ended {
+                    self.terminals.push(TerminalNotice {
+                        sync_id,
+                        job_id,
+                        state,
+                    });
                 }
                 id
             }

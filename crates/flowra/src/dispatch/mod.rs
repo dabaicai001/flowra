@@ -17,8 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 /// plus resource labels and peer metadata fits a single 128 KiB Register.
 pub const MAX_WORKER_PLUGINS: usize = 256;
 pub const MAX_UNITS: u8 = 8;
+/// Capability/order-format versions retained for stored job records, tests and
+/// documentation. The control wire protocol is `control::wire::VERSION` (v10),
+/// independent from these capability-derived values.
+#[allow(dead_code)]
 pub const PROTOCOL: u16 = 3;
+#[allow(dead_code)]
 pub const EXCHANGE_PROTOCOL: u16 = 4;
+#[allow(dead_code)]
 pub const PLUGIN_PROTOCOL: u16 = 8;
 pub const EXCHANGE: &str = "exchange";
 pub const PLUGIN: &str = crate::plugin::PLUGIN_CAPABILITY;
@@ -77,6 +83,7 @@ fn valid_labels(labels: &BTreeMap<String, String>) -> bool {
 }
 
 impl Resources {
+    #[allow(dead_code)]
     pub fn protocol(&self) -> u16 {
         if !self.plugins.is_empty() {
             PLUGIN_PROTOCOL
@@ -327,7 +334,7 @@ pub enum Outcome {
     PluginFailed { error: PluginError },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
     pub allocation: Allocation,

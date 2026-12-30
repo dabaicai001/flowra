@@ -1,0 +1,469 @@
+{
+  "label": "candidate",
+  "scenario": "all",
+  "protocol": 10,
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "binDir": "D:\\flowra\\target\\debug",
+    "binaries": {
+      "flowra": "1f2174fc23f91dc215ba7dd72c51b1eb9fce3de7ffe7584a0418eb33a291dff7",
+      "flowra-coordinator": "60b82073b9f71401187b5ef70e58d366640666cc5cc56815a03278fbd737fc38",
+      "flowra-worker": "8bbfea749cb0664bda259aa6393c40cc3a6f252c8f4eb0577d4aad797baca634"
+    }
+  },
+  "workdir": "C:\\Users\\fgz17\\AppData\\Local\\Temp\\flowra-t20-candidate-5h5klwyx",
+  "idle": {
+    "scenario": "idle",
+    "seconds": 5.0,
+    "expectedHeartbeatsAtLeast": 8,
+    "delta": {
+      "heartbeats": 9,
+      "dispatchSent": 0,
+      "results": 0,
+      "progress": 0,
+      "businessPolls": 0,
+      "controllerFullScans": 0,
+      "controllerFallbackScans": 0,
+      "controllerTargetedBatches": 0,
+      "controllerIdleRounds": 40,
+      "controllerIdleSleeps": 40,
+      "controllerSleeps": 40,
+      "controllerScanUs": 219
+    },
+    "checks": {
+      "zero_business_polls": true,
+      "zero_dispatches_while_idle": true,
+      "zero_results_while_idle": true,
+      "heartbeats_continue": true,
+      "no_controller_full_scan_while_idle": true,
+      "no_controller_fallback_scan_while_idle": true,
+      "no_controller_targeted_work_while_idle": true,
+      "controller_sleeps_not_busy": true
+    },
+    "ok": true,
+    "raw": {
+      "before": {
+        "control": {
+          "backpressure": 0,
+          "businessPolls": 0,
+          "dispatch": {
+            "maxNs": 0,
+            "p50Ns": 0,
+            "p95Ns": 0,
+            "p99Ns": 0,
+            "samples": 0
+          },
+          "dispatchSent": 0,
+          "errors": 0,
+          "firstDispatchAtNs": 0,
+          "heartbeats": 2,
+          "lastDispatchAtNs": 0,
+          "progress": 0,
+          "report": {
+            "maxNs": 0,
+            "p50Ns": 0,
+            "p95Ns": 0,
+            "p99Ns": 0,
+            "samples": 0
+          },
+          "results": 0,
+          "transport": {
+            "maxNs": 0,
+            "p50Ns": 0,
+            "p95Ns": 0,
+            "p99Ns": 0,
+            "samples": 0
+          }
+        },
+        "controller": {
+          "errors": 0,
+          "fallbackRecords": 0,
+          "fallbackScans": 0,
+          "fullScans": 1,
+          "idleRounds": 7,
+          "idleSleepMs": 879.11,
+          "idleSleeps": 7,
+          "jobTerminalWakeCount": 0,
+          "jobTerminalWakeP50Us": 0,
+          "jobTerminalWakeP95Us": 0,
+          "jobTerminalWakeP99Us": 0,
+          "jobTerminalWakeSamples": [],
+          "lastTickAtMs": 1798618190860,
+          "lastTickDurationMs": 0.011,
+          "maxTickDurationMs": 0.297,
+          "queueCapacity": 1024,
+          "queueDepth": 0,
+          "queueFull": false,
+          "queueOverflow": 0,
+          "running": true,
+          "scanErrors": 0,
+          "scanFailed": false,
+          "scanUs": 219,
+          "sleeps": 8,
+          "targetedBatches": 0,
+          "targetedRecords": 0,
+          "ticks": 8,
+          "timeouts": 7,
+          "timerEarly": 0,
+          "timerFires": 0,
+          "timerLateMaxUs": 0,
+          "timerLateP50Us": 0,
+          "timerLateP95Us": 0,
+          "timerLateP99Us": 0,
+          "timerLateUs": 0,
+          "timerSamples": [],
+          "wakeAllRequests": 0,
+          "wakeIdsCoalescedByFull": 0,
+          "wakeIdsDeduped": 0,
+          "wakeIdsDropped": 0,
+          "wakeIdsOffered": 0,
+          "wakeIdsQueued": 0,
+          "wakeJobRequests": 0,
+          "wakeRecordRequests": 0,
+          "wakeSignals": 0,
+          "wakeSignalsCoalesced": 0,
+          "wakeups": 0
+        }
+      },
+      "after": {
+        "control": {
+          "backpressure": 0,
+          "businessPolls": 0,
+          "dispatch": {
+            "maxNs": 0,
+            "p50Ns": 0,
+            "p95Ns": 0,
+            "p99Ns": 0,
+            "samples": 0
+          },
+          "dispatchSent": 0,
+          "errors": 0,
+          "firstDispatchAtNs": 0,
+          "heartbeats": 11,
+          "lastDispatchAtNs": 0,
+          "progress": 0,
+          "report": {
+            "maxNs": 0,
+            "p50Ns": 0,
+            "p95Ns": 0,
+            "p99Ns": 0,
+            "samples": 0
+          },
+          "results": 0,
+          "transport": {
+            "maxNs": 0,
+            "p50Ns": 0,
+            "p95Ns": 0,
+            "p99Ns": 0,
+            "samples": 0
+          }
+        },
+        "controller": {
+          "errors": 0,
+          "fallbackRecords": 0,
+          "fallbackScans": 0,
+          "fullScans": 1,
+          "idleRounds": 47,
+          "idleSleepMs": 5870.527,
+          "idleSleeps": 47,
+          "jobTerminalWakeCount": 0,
+          "jobTerminalWakeP50Us": 0,
+          "jobTerminalWakeP95Us": 0,
+          "jobTerminalWakeP99Us": 0,
+          "jobTerminalWakeSamples": [],
+          "lastTickAtMs": 1798618195853,
+          "lastTickDurationMs": 0.027,
+          "maxTickDurationMs": 0.297,
+          "queueCapacity": 1024,
+          "queueDepth": 0,
+          "queueFull": false,
+          "queueOverflow": 0,
+          "running": true,
+          "scanErrors": 0,
+          "scanFailed": false,
+          "scanUs": 219,
+          "sleeps": 48,
+          "targetedBatches": 0,
+          "targetedRecords": 0,
+          "ticks": 48,
+          "timeouts": 47,
+          "timerEarly": 0,
+          "timerFires": 0,
+          "timerLateMaxUs": 0,
+          "timerLateP50Us": 0,
+          "timerLateP95Us": 0,
+          "timerLateP99Us": 0,
+          "timerLateUs": 0,
+          "timerSamples": [],
+          "wakeAllRequests": 0,
+          "wakeIdsCoalescedByFull": 0,
+          "wakeIdsDeduped": 0,
+          "wakeIdsDropped": 0,
+          "wakeIdsOffered": 0,
+          "wakeIdsQueued": 0,
+          "wakeJobRequests": 0,
+          "wakeRecordRequests": 0,
+          "wakeSignals": 0,
+          "wakeSignalsCoalesced": 0,
+          "wakeups": 0
+        }
+      }
+    }
+  },
+  "probe": {
+    "scenario": "probe",
+    "jobs": 200,
+    "rounds": 3,
+    "totalJobs": 600,
+    "warmupJobs": 20,
+    "expectedMinSamples": 1800,
+    "dispatch": {
+      "samples": 1860,
+      "p50Ms": 0.501,
+      "p95Ms": 0.747,
+      "p99Ms": 0.861,
+      "maxMs": 1.294
+    },
+    "report": {
+      "samples": 1860,
+      "p50Ms": 0.485,
+      "p95Ms": 0.667,
+      "p99Ms": 0.795,
+      "maxMs": 1.315
+    },
+    "transport": {
+      "samples": 1860,
+      "p50Ms": 0.461,
+      "p95Ms": 0.696,
+      "p99Ms": 0.805,
+      "maxMs": 1.247
+    },
+    "workerStarts": 620,
+    "expectedStarts": 620,
+    "workerPluginRuns": 0,
+    "observedEndToEnd": {
+      "submitToRunningMs": {
+        "p50": 10.956,
+        "p99": 15.322
+      },
+      "runningToCancelledMs": {
+        "p50": 5.769,
+        "p99": 8.016
+      }
+    },
+    "roundsReport": [
+      {
+        "round": 1,
+        "jobs": 200,
+        "dispatchSentDelta": 600,
+        "resultsDelta": 600,
+        "dispatch": {
+          "samples": 660,
+          "p50Ms": 0.458,
+          "p95Ms": 0.723,
+          "p99Ms": 0.798,
+          "maxMs": 0.951
+        },
+        "report": {
+          "samples": 660,
+          "p50Ms": 0.469,
+          "p95Ms": 0.643,
+          "p99Ms": 0.784,
+          "maxMs": 1.315
+        },
+        "transport": {
+          "samples": 660,
+          "p50Ms": 0.422,
+          "p95Ms": 0.672,
+          "p99Ms": 0.74,
+          "maxMs": 0.9
+        },
+        "submitToRunningP99Ms": 17.313,
+        "runningToCancelledP99Ms": 8.498
+      },
+      {
+        "round": 2,
+        "jobs": 200,
+        "dispatchSentDelta": 600,
+        "resultsDelta": 600,
+        "dispatch": {
+          "samples": 1260,
+          "p50Ms": 0.498,
+          "p95Ms": 0.745,
+          "p99Ms": 0.864,
+          "maxMs": 1.23
+        },
+        "report": {
+          "samples": 1260,
+          "p50Ms": 0.484,
+          "p95Ms": 0.664,
+          "p99Ms": 0.791,
+          "maxMs": 1.315
+        },
+        "transport": {
+          "samples": 1260,
+          "p50Ms": 0.457,
+          "p95Ms": 0.692,
+          "p99Ms": 0.809,
+          "maxMs": 1.182
+        },
+        "submitToRunningP99Ms": 14.786,
+        "runningToCancelledP99Ms": 7.719
+      },
+      {
+        "round": 3,
+        "jobs": 200,
+        "dispatchSentDelta": 600,
+        "resultsDelta": 600,
+        "dispatch": {
+          "samples": 1860,
+          "p50Ms": 0.501,
+          "p95Ms": 0.747,
+          "p99Ms": 0.861,
+          "maxMs": 1.294
+        },
+        "report": {
+          "samples": 1860,
+          "p50Ms": 0.485,
+          "p95Ms": 0.667,
+          "p99Ms": 0.795,
+          "maxMs": 1.315
+        },
+        "transport": {
+          "samples": 1860,
+          "p50Ms": 0.461,
+          "p95Ms": 0.696,
+          "p99Ms": 0.805,
+          "maxMs": 1.247
+        },
+        "submitToRunningP99Ms": 14.243,
+        "runningToCancelledP99Ms": 7.427
+      }
+    ],
+    "checks": {
+      "zero_business_polls": true,
+      "dispatch_samples_complete": true,
+      "report_samples_complete": true,
+      "dispatch_p99_within_10ms": true,
+      "report_p99_within_10ms": true,
+      "duplicate_starts_zero": true,
+      "no_control_errors": true
+    },
+    "ok": true,
+    "raw": {
+      "control": {
+        "backpressure": 0,
+        "businessPolls": 0,
+        "dispatch": {
+          "maxNs": 1294100,
+          "p50Ns": 501000,
+          "p95Ns": 747200,
+          "p99Ns": 860900,
+          "samples": 1860
+        },
+        "dispatchSent": 1860,
+        "errors": 0,
+        "firstDispatchAtNs": 1798618195970873100,
+        "heartbeats": 33,
+        "lastDispatchAtNs": 1798618206587412000,
+        "progress": 0,
+        "report": {
+          "maxNs": 1315500,
+          "p50Ns": 484900,
+          "p95Ns": 666600,
+          "p99Ns": 795300,
+          "samples": 1860
+        },
+        "results": 1860,
+        "transport": {
+          "maxNs": 1247200,
+          "p50Ns": 460800,
+          "p95Ns": 695900,
+          "p99Ns": 805100,
+          "samples": 1860
+        }
+      },
+      "controller": {
+        "errors": 0,
+        "fallbackRecords": 0,
+        "fallbackScans": 0,
+        "fullScans": 1,
+        "idleRounds": 133,
+        "idleSleepMs": 16589.497,
+        "idleSleeps": 133,
+        "jobTerminalWakeCount": 0,
+        "jobTerminalWakeP50Us": 0,
+        "jobTerminalWakeP95Us": 0,
+        "jobTerminalWakeP99Us": 0,
+        "jobTerminalWakeSamples": [],
+        "lastTickAtMs": 1798618206574,
+        "lastTickDurationMs": 0.017,
+        "maxTickDurationMs": 0.297,
+        "queueCapacity": 1024,
+        "queueDepth": 0,
+        "queueFull": false,
+        "queueOverflow": 0,
+        "running": true,
+        "scanErrors": 0,
+        "scanFailed": false,
+        "scanUs": 219,
+        "sleeps": 134,
+        "targetedBatches": 0,
+        "targetedRecords": 0,
+        "ticks": 134,
+        "timeouts": 133,
+        "timerEarly": 0,
+        "timerFires": 0,
+        "timerLateMaxUs": 0,
+        "timerLateP50Us": 0,
+        "timerLateP95Us": 0,
+        "timerLateP99Us": 0,
+        "timerLateUs": 0,
+        "timerSamples": [],
+        "wakeAllRequests": 0,
+        "wakeIdsCoalescedByFull": 0,
+        "wakeIdsDeduped": 0,
+        "wakeIdsDropped": 0,
+        "wakeIdsOffered": 0,
+        "wakeIdsQueued": 0,
+        "wakeJobRequests": 0,
+        "wakeRecordRequests": 0,
+        "wakeSignals": 0,
+        "wakeSignalsCoalesced": 0,
+        "wakeups": 0
+      }
+    }
+  },
+  "faults": {
+    "scenario": "worker_restart_takeover",
+    "initial": {
+      "generation": 1,
+      "runId": "475e58363bf8dc888f11d0d7bea97629",
+      "assignment": {
+        "session": "537c54c16fbd0eda4f6667f6c233873c",
+        "stage": "Running",
+        "unit": 0,
+        "worker": "worker-a"
+      }
+    },
+    "recovered": {
+      "generation": 2,
+      "runId": "475e58363bf8dc888f11d0d7bea97629",
+      "assignment": {
+        "session": "fb08c924bcda326ad3adc8bdd9ea432f",
+        "stage": "Running",
+        "unit": 0,
+        "worker": "worker-a"
+      }
+    },
+    "oldWorkerStartsBeforeKill": 622,
+    "checks": {
+      "job_recovered_on_new_generation": true,
+      "new_session": true,
+      "no_duplicate_start_after_takeover": true
+    },
+    "ok": true
+  },
+  "ok": true
+}

@@ -1,4 +1,7 @@
-use super::{COORDINATOR, Process, WORKER, exchange, peer, start_cluster, wait_health};
+use super::{
+    COORDINATOR, Process, WORKER, exchange, peer, receive_frame, register, register_duplex,
+    send_frame, start_cluster, wait_health,
+};
 mod exchange_tests;
 use serde_json::{Value, json};
 use std::fs;
@@ -51,16 +54,17 @@ fn plugin_control_rejects_v5_through_v7_before_dispatch() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("cluster");
     let coordinator = start_cluster(&dir, true);
-    for version in 5..=7 {
+    for version in 1..=9 {
         let mut connection = peer(coordinator.address.as_ref().unwrap(), &dir, &dir);
-        let mut register = super::register("worker-a", version);
-        register["resources"] = json!({
+        let mut legacy = register("worker-a", version);
+        legacy["resources"] = json!({
             "slots":1, "cpuMillis":1000, "memoryMiB":1024, "capabilities":["plugin"],
             "plugins":[{"id":"org.test.source","version":"1.0.0","digest":"a".repeat(64)}]
         });
         assert_eq!(
-            exchange(&mut connection, register),
-            json!({"type":"rejected","reason":"incompatible_version"})
+            exchange(&mut connection, legacy),
+            json!({"type":"rejected","reason":"incompatible_version"}),
+            "legacy version {version} must be rejected before dispatch"
         );
     }
     coordinator.stop("shutdown");
@@ -187,13 +191,45 @@ fn restart_preserves_identity_and_fences_old_assignments() {
 }
 
 fn registration() -> Value {
-    json!({"type":"register","node_id":"worker-a","min_version":3,"max_version":3,
+    json!({"type":"register","node_id":"worker-a","min_version":10,"max_version":10,
         "instance":"fixture","resources":{"slots":2,"capabilities":["probe"],"pool":"default",
         "labels":{},"cpuMillis":2000,"memoryMiB":2048}})
 }
 
+fn result_message(registered: &Value, seq: u64, instruction_id: &Value, receipts: Value) -> Value {
+    json!({
+        "type": "result",
+        "session": registered["session"],
+        "conn": registered["conn"],
+        "seq": seq,
+        "instruction_id": instruction_id,
+        "receipts": receipts
+    })
+}
+
+fn next_dispatch(stream: &mut super::Peer, registered: &Value, heartbeat: &mut u64) -> Value {
+    *heartbeat += 1;
+    send_frame(
+        stream,
+        &json!({
+            "type": "heartbeat",
+            "session": registered["session"],
+            "conn": registered["conn"],
+            "seq": *heartbeat
+        }),
+    );
+    loop {
+        let message = receive_frame(stream);
+        match message["type"].as_str() {
+            Some("dispatch") => return message,
+            Some("heartbeat_ack") | Some("result_ack") => continue,
+            _ => panic!("unexpected frame while waiting for dispatch: {message}"),
+        }
+    }
+}
+
 #[test]
-fn resource_protocol_cannot_fall_back_to_heartbeat_only() {
+fn legacy_versions_cannot_fall_back_to_heartbeat_or_polling() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("cluster");
     let c = start_cluster(&dir, false);
@@ -204,7 +240,7 @@ fn resource_protocol_cannot_fall_back_to_heartbeat_only() {
     );
     c.stop("shutdown");
 
-    let dir = tmp.path().join("v2");
+    let dir = tmp.path().join("duplex");
     let mut c = start_cluster(&dir, true);
     let address = c.address.clone().unwrap();
     let mut bad = registration();
@@ -213,24 +249,30 @@ fn resource_protocol_cannot_fall_back_to_heartbeat_only() {
         exchange(&mut peer(&address, &dir, &dir), bad)["reason"],
         "invalid_message"
     );
-    let mut v2 = registration();
-    let mut exchange_v3 = registration();
-    exchange_v3["resources"]["capabilities"] = json!(["exchange"]);
-    exchange_v3["resources"]["exchangePeers"] = json!(["worker-b"]);
+    for version in 1..=9 {
+        assert_eq!(
+            exchange(
+                &mut peer(&address, &dir, &dir),
+                register("worker-a", version)
+            )["reason"],
+            "incompatible_version",
+            "legacy heartbeat/poll version {version}"
+        );
+        let mut with_resources = registration();
+        with_resources["min_version"] = json!(version);
+        with_resources["max_version"] = json!(version);
+        assert_eq!(
+            exchange(&mut peer(&address, &dir, &dir), with_resources)["reason"],
+            "incompatible_version",
+            "legacy resource version {version}"
+        );
+    }
+    // v10 without resources is a valid heartbeat-only Worker, but it never
+    // becomes a scheduling candidate and cannot receive orders.
+    let mut silent = peer(&address, &dir, &dir);
     assert_eq!(
-        exchange(&mut peer(&address, &dir, &dir), exchange_v3)["reason"],
-        "incompatible_version"
-    );
-    v2["min_version"] = json!(2);
-    v2["max_version"] = json!(2);
-    assert_eq!(
-        exchange(&mut peer(&address, &dir, &dir), v2)["reason"],
-        "incompatible_version"
-    );
-    let mut legacy = peer(&address, &dir, &dir);
-    assert_eq!(
-        exchange(&mut legacy, super::register("worker-a", 1))["version"],
-        1
+        exchange(&mut silent, register_duplex("worker-a"))["version"],
+        10
     );
     assert_eq!(c.send("submit orders")["reason"], "no_available_worker");
     c.stop("shutdown");
@@ -243,57 +285,76 @@ fn partial_rejection_replans_only_the_rejected_unit() {
     let mut c = start_cluster(&dir, true);
     let mut a = peer(c.address.as_ref().unwrap(), &dir, &dir);
     let registered = exchange(&mut a, registration());
-    assert_eq!(registered["version"], 3);
+    assert_eq!(registered["version"], 10);
+    let mut heartbeat = 0;
     let mut b = worker(&dir, "b");
     wait_health(&mut c, |v| v["workers"]["worker-b"].is_object());
     let job = c.send("submit orders 2 probe algorithm=pack");
-    let mut seq = 0;
-    let mut poll = |results: Value| {
-        seq += 1;
-        let reply = exchange(
-            &mut a,
-            json!({"type":"poll","session":registered["session"],"seq":seq,"results":results}),
-        );
-        assert_eq!(reply["type"], "batch");
-        assert_eq!(reply["seq"], seq);
-        reply["orders"].clone()
-    };
-    let orders = poll(json!([]));
+    let dispatch = next_dispatch(&mut a, &registered, &mut heartbeat);
+    let orders = dispatch["instruction"]["orders"].clone();
     assert_eq!(orders.as_array().unwrap().len(), 2);
     let one = &orders[0]["allocation"];
     let two = &orders[1]["allocation"];
     assert_eq!(one["unit"], 0);
     assert_eq!(two["unit"], 1);
     let receipt = |id: &Value, outcome: &str| json!({"allocation":id,"outcome":outcome});
-    assert_eq!(
-        poll(json!([receipt(one, "reserved"), receipt(two, "rejected")])),
-        json!([])
+    send_frame(
+        &mut a,
+        &result_message(
+            &registered,
+            1,
+            &dispatch["instruction"]["instructionId"],
+            json!([receipt(one, "reserved"), receipt(two, "rejected")]),
+        ),
     );
-    let partial = c.send("status orders");
-    assert_eq!(partial["assignments"][0]["worker"], "worker-a");
-    assert_eq!(partial["assignments"][1]["worker"], "worker-b");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let partial = loop {
+        let event = c.send("status orders");
+        if !event["rejected"].as_array().is_some_and(Vec::is_empty) {
+            break event;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "partial rejection not observed: {event}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(partial["generation"], job["generation"]);
     assert_eq!(partial["rejected"], json!([[1, "worker-a"]]));
-    let deadline = Instant::now() + Duration::from_secs(4);
-    loop {
-        let commands = poll(json!([]));
-        if commands != json!([]) {
-            assert_eq!(commands, json!([{"action":"start","allocation":one}]));
-            break;
-        }
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(40));
-    }
-    assert_eq!(poll(json!([receipt(one, "running")])), json!([]));
+    let start = next_dispatch(&mut a, &registered, &mut heartbeat);
+    assert_eq!(
+        start["instruction"]["orders"],
+        json!([{"action":"start","allocation":one}])
+    );
+    send_frame(
+        &mut a,
+        &result_message(
+            &registered,
+            2,
+            &start["instruction"]["instructionId"],
+            json!([receipt(one, "running")]),
+        ),
+    );
     let running = wait_state(&mut c, "orders", "Running");
     assert_eq!(running["run_id"], job["run_id"]);
+    assert_eq!(running["assignments"][0]["worker"], "worker-a");
+    assert_eq!(running["assignments"][1]["worker"], "worker-b");
     assert_eq!(execution(&mut b)["starts"], 1);
     c.send("cancel orders");
+    let cancel = next_dispatch(&mut a, &registered, &mut heartbeat);
     assert_eq!(
-        poll(json!([])),
+        cancel["instruction"]["orders"],
         json!([{"action":"cancel","allocation":one}])
     );
-    assert_eq!(poll(json!([receipt(one, "released")])), json!([]));
+    send_frame(
+        &mut a,
+        &result_message(
+            &registered,
+            3,
+            &cancel["instruction"]["instructionId"],
+            json!([receipt(one, "released")]),
+        ),
+    );
     wait_state(&mut c, "orders", "Cancelled");
     b.stop("shutdown");
     c.stop("shutdown");
@@ -305,12 +366,24 @@ fn missing_receipt_closes_the_session_and_cancellation_survives_restart() {
     let dir = tmp.path().join("cluster");
     let mut c = start_cluster(&dir, true);
     let mut a = peer(c.address.as_ref().unwrap(), &dir, &dir);
-    let session = exchange(&mut a, registration())["session"].clone();
+    let registered = exchange(&mut a, registration());
+    let mut heartbeat = 0;
     c.send("submit interrupted 2");
-    let poll = |n| json!({"type":"poll","seq":n,"session":session,"results":[]});
-    let batch = exchange(&mut a, poll(1));
-    assert_eq!(batch["orders"].as_array().unwrap().len(), 2);
-    let reject = exchange(&mut a, poll(2));
+    let batch = next_dispatch(&mut a, &registered, &mut heartbeat);
+    assert_eq!(batch["instruction"]["orders"].as_array().unwrap().len(), 2);
+    // A result that does not correspond to the pushed instruction closes the
+    // session without applying anything, so no slot is released twice and no
+    // stale receipt can advance the job.
+    send_frame(
+        &mut a,
+        &result_message(&registered, 1, &json!("bogus-instruction"), json!([])),
+    );
+    let reject = loop {
+        let message = receive_frame(&mut a);
+        if message["type"] == "rejected" {
+            break message;
+        }
+    };
     assert_eq!(
         reject,
         json!({"type":"rejected","reason":"invalid_message"})

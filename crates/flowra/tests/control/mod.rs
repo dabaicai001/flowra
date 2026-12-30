@@ -24,6 +24,7 @@ mod plugin;
 mod resources;
 mod scheduling;
 mod studio;
+mod t20;
 
 fn cluster(dir: &Path) -> Process {
     start_cluster(dir, false)
@@ -188,10 +189,14 @@ fn one_severed_link_gets_a_new_session_without_disturbing_its_peer() {
     wait_health(&mut server, |v| v["workers"]["worker-a"].is_null());
     wait_health(&mut a, |v| v["registered"] == false);
     let _replacement = relay(&listener, &address);
+    let b_seq = first["workers"]["worker-b"]["seq"].as_u64().unwrap();
     let next = wait_health(&mut server, |v| {
         v["workers"]["worker-a"]["seq"]
             .as_u64()
             .is_some_and(|n| n > 0)
+            && v["workers"]["worker-b"]["seq"]
+                .as_u64()
+                .is_some_and(|n| n > b_seq)
     });
     assert_ne!(
         first["workers"]["worker-a"]["session"],
@@ -200,10 +205,6 @@ fn one_severed_link_gets_a_new_session_without_disturbing_its_peer() {
     assert_eq!(
         first["workers"]["worker-b"]["session"],
         next["workers"]["worker-b"]["session"]
-    );
-    assert!(
-        next["workers"]["worker-b"]["seq"].as_u64().unwrap()
-            > first["workers"]["worker-b"]["seq"].as_u64().unwrap()
     );
     a.stop("shutdown");
     b.stop("shutdown");
@@ -234,24 +235,36 @@ fn peer(address: &str, trust: &Path, identity: &Path) -> Peer {
     StreamOwned::new(connection, socket)
 }
 
-fn exchange(stream: &mut Peer, msg: Value) -> Value {
+pub(super) fn send_frame(stream: &mut Peer, msg: &Value) {
     let bytes = serde_json::to_vec(&msg).unwrap();
     stream
         .write_all(&(bytes.len() as u32).to_be_bytes())
         .unwrap();
     stream.write_all(&bytes).unwrap();
     stream.flush().unwrap();
+}
+
+pub(super) fn receive_frame(stream: &mut Peer) -> Value {
     let mut header = [0; 4];
     stream.read_exact(&mut header).unwrap();
     let size = u32::from_be_bytes(header) as usize;
-    assert!(size <= 4096);
+    assert!(size <= 128 * 1024);
     let mut payload = vec![0; size];
     stream.read_exact(&mut payload).unwrap();
     serde_json::from_slice(&payload).unwrap()
 }
 
+pub(super) fn exchange(stream: &mut Peer, msg: Value) -> Value {
+    send_frame(stream, &msg);
+    receive_frame(stream)
+}
+
 fn register(id: &str, version: u16) -> Value {
     json!({"type":"register","node_id":id,"instance":"test","min_version":version,"max_version":version})
+}
+
+pub(super) fn register_duplex(id: &str) -> Value {
+    register(id, 10)
 }
 
 #[test]
@@ -307,32 +320,38 @@ fn rejects_wrong_identity_version_stale_and_repeated_heartbeats() {
     assert!(untrusted.read_exact(&mut [0; 4]).is_err());
     wait_health(&mut server, |v| v["last_control_error"] == "tls_rejected");
     let connect = || peer(&address, &dir, &dir);
-    for (msg, reason) in [
-        (register("worker-b", 1), "identity_mismatch"),
-        (register("worker-a", 2), "incompatible_version"),
-    ] {
+    for version in 1..=9 {
         assert_eq!(
-            exchange(&mut connect(), msg),
-            json!({"type":"rejected","reason":reason})
+            exchange(&mut connect(), register("worker-a", version)),
+            json!({"type":"rejected","reason":"incompatible_version"}),
+            "legacy polling version {version} must be rejected explicitly"
         );
         assert_eq!(server.send("health")["workers"], json!({}));
     }
-    let mut a = connect();
-    let ok = exchange(&mut a, register("worker-a", 1));
-    assert_eq!(ok["version"], 1);
     assert_eq!(
-        exchange(&mut connect(), register("worker-a", 1))["reason"],
+        exchange(&mut connect(), register("worker-b", 10)),
+        json!({"type":"rejected","reason":"identity_mismatch"})
+    );
+    assert_eq!(server.send("health")["workers"], json!({}));
+    let mut a = connect();
+    let ok = exchange(&mut a, register_duplex("worker-a"));
+    assert_eq!(ok["version"], 10);
+    assert_eq!(ok["resumed"], false);
+    assert_eq!(ok["heartbeat_ms"], 500);
+    assert_eq!(ok["server_seq"], 0);
+    assert_eq!(
+        exchange(&mut connect(), register_duplex("worker-a"))["reason"],
         "already_online"
     );
-    let heartbeat = json!({"type":"heartbeat","session":ok["session"],"seq":1});
-    assert_eq!(exchange(&mut a, heartbeat.clone())["type"], "ack");
+    let heartbeat = json!({"type":"heartbeat","session":ok["session"],"conn":ok["conn"],"seq":1});
+    assert_eq!(exchange(&mut a, heartbeat.clone())["type"], "heartbeat_ack");
     assert_eq!(
         exchange(&mut a, heartbeat.clone())["reason"],
         "invalid_heartbeat"
     );
     wait_health(&mut server, |v| v["workers"] == json!({}));
     let mut replacement = connect();
-    let current = exchange(&mut replacement, register("worker-a", 1));
+    let current = exchange(&mut replacement, register_duplex("worker-a"));
     assert_ne!(ok["session"], current["session"]);
     assert_eq!(
         exchange(&mut replacement, heartbeat)["reason"],
@@ -364,7 +383,7 @@ fn malformed_and_idle_peers_do_not_prevent_healthy_renewals() {
     }
     let mut idle = peer(&address, &dir, &dir);
     assert_eq!(
-        exchange(&mut idle, register("worker-a", 1))["lease_ms"],
+        exchange(&mut idle, register_duplex("worker-a"))["lease_ms"],
         3000
     );
     idle.write_all(&[0, 0]).unwrap();

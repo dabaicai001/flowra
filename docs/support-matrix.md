@@ -54,7 +54,7 @@
 | 能力 | 状态 | 证据 | 限制与未验证项 |
 | --- | --- | --- | --- |
 | 控制面 mTLS 与节点身份 | 已实现·有证据 | [p03](p03.md) §2、§验收场景；[p03.json](evidence/p12c/p03.json)（44 项） | 控制面强制 mTLS；校验 CA 链、节点 SAN/角色、允许列表、过期、吊销；每次新握手重载本机证书、对端 trust 与 `pki.json`；撤销表为文件分发序列号集合，**无签名 CRL/OCSP 在线服务**；既有长连接不会在线中途重加密，需新连接/显式重连 |
-| 0.2 控制协议版本 | 已实现·有证据 | [p06b](p06b.md)（v7）；[p06d](p06d.md)、[p06e](p06e.md)（`PLUGIN_PROTOCOL=8`）；`5a1e1eb` 源码 | 0.2 冻结候选为插件协议 **v8**；v7/v8 等不兼容版本握手返回 `incompatible_version`，不得混用；F15–F20 工作树新增的 v9 直传计数协商**不属 0.2** |
+| 0.2 控制协议版本 | 已实现·有证据 | [T20-A](v02/records/T20-A.md)（控制协议 **v10** 全双工；[workers](workers.md)）；[p06d](p06d.md)、[p06e](p06e.md)（`PLUGIN_PROTOCOL=8`）；`5a1e1eb` 源码 | 0.2 冻结候选 `5a1e1eb` 为插件协议 **v8**；T20-A 工作树控制连接统一为 **v10**（与插件订单协议 v8 解耦），v1–v9 轮询 Worker 一律 `incompatible_version`，不降级、无长轮询；v10 内只有当前实现版本，跨协议切换见 T36/T37；F14–F20 历史的 v9 直传计数协商已被 v10 心跳取代且不属 0.2 冻结候选 |
 | 插件签名策略（`.sig`/`.trust`、Ed25519） | 已实现·有证据 | [p12c](p12c.md) §R14、§同版复验；[faults.json](evidence/p12c/faults.json)（运行中撤销 4.262 秒、待确认保留、差异 0） | 生产强制 `control.native_policy` 指向已签名 `flowra.native.v1` 文档；发布方离线 Ed25519 签名，Worker 只读 64 字节信任文件（32 字节公钥 + 32 字节策略 SHA-256）；策略 ≤64 KiB，目录不可被 Worker/插件写入；信任锚不得来自插件包；`dependencyLockSha256` 与依赖清单/构建的对应关系由发布审查核实；签名覆盖整份文档，换签影响全部在途授权；运行中每 500 ms 复查，不保证最坏停机时间 |
 | 签名策略失败语义 | 已实现·有证据 | `crates/flowra/src/plugin/native.rs`；[p01](p01.md) §验证输入 | 无授权/策略无效/摘要或权限不符 `native_not_authorized`；运行中撤权/变更 `native_authorization_revoked`；生产缺 `disk` 授权 `disk_quota_required`；非 Linux 或 `bytesPerSecond=0` `isolation_unavailable`；历史 Python 包 `legacy_python_disabled` |
 | 原生插件宿主与常驻复用 | 已实现·有证据 | [p01](p01.md)；[p04](p04.md)；[p05](p05.md) | 受信原生进程以 `native-v1` 帧通信（单帧 ≤4 MiB、响应 ≤8 KiB），同一分配内复用连接/缓冲区；不支持跨作业共享授权；无脚本/WASM 权限混用；生产路径只用 Rust，Python 仅历史原型 |
