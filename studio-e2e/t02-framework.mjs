@@ -346,6 +346,29 @@ try {
   await page.getByTestId("drafts-search").fill("");
   await page.waitForFunction(() => document.querySelector('[data-testid="drafts-total"]')?.textContent.includes("18 个草稿"));
 
+  /* ---------- Drafts return restores query, page and scroll ---------- */
+  await page.setViewportSize({ width: 1440, height: 520 });
+  await page.locator('[data-nav="drafts"]').click();
+  await page.getByTestId("drafts-body").waitFor({ state: "visible" });
+  await page.getByTestId("pager-next").click();
+  await page.waitForFunction(() => location.hash.includes("page=2"));
+  await page.waitForFunction(() => document.querySelector('[data-testid="pager-info"]')?.textContent.includes("第 2 / 2 页"));
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await page.waitForTimeout(220);
+  const draftsScroll = await page.evaluate(() => window.scrollY);
+  const draftFirstId = await page.locator('[data-testid^="draft-card-"]:visible').first().getAttribute("data-testid");
+  await page.locator('[data-testid^="draft-card-"]:visible a').first().click();
+  await page.getByTestId("save-draft").waitFor({ state: "visible" });
+  await page.goBack();
+  await page.getByTestId("drafts-body").waitFor({ state: "visible" });
+  await page.waitForTimeout(300);
+  const draftsRestored = await page.evaluate(() => ({ hash: location.hash, y: window.scrollY }));
+  const draftsRestoredFirst = await page.locator('[data-testid^="draft-card-"]:visible').first().getAttribute("data-testid");
+  ok("drafts.back-restores-page-scroll", draftsRestored.hash.includes("page=2")
+    && draftsRestoredFirst === draftFirstId && draftsRestored.y >= Math.min(draftsScroll * 0.6, 40),
+    JSON.stringify({ draftsScroll, draftsRestored, draftFirstId, draftsRestoredFirst }));
+  await page.setViewportSize({ width: 1440, height: 960 });
+
   /* ---------- Sync list filter, pagination, scroll, back, detail refresh ---------- */
   await page.locator('[data-nav="syncs"]').click();
   await page.getByTestId("sync-list").waitFor({ state: "visible" });
@@ -397,7 +420,10 @@ try {
   await page.waitForTimeout(300);
   const backScroll = await page.evaluate(() => window.scrollY);
   ok("syncs.detail-back-restores-scroll", backScroll >= Math.min(savedScroll * 0.6, 40), JSON.stringify({ savedScroll, backScroll }));
-  ok("syncs.detail-back-preserves-context", true, `${firstVisibleId} back to page 2`);
+  const restoredFirstId = await page.locator(".sync-card:not([hidden]) a").first().getAttribute("data-testid");
+  ok("syncs.detail-back-preserves-context", restoredFirstId === firstVisibleId
+    && page.url().includes("status=draft") && page.url().includes("page=2") && (await visibleSyncRows()) === 5,
+    `${firstVisibleId} -> ${restoredFirstId}`);
   await page.setViewportSize({ width: 1440, height: 960 });
 
   /* ---------- Queue and nodes ---------- */
@@ -405,9 +431,18 @@ try {
   await page.locator("#view h1").getByText("调度队列").waitFor();
   await page.waitForFunction(() => !document.querySelector("#view").innerText.includes("正在读取队列"));
   await assertSqlHidden("queue");
+  await page.goto("/#/queue?page=2&cursor=0");
+  await page.locator("#view h1").getByText("调度队列").waitFor();
+  await page.waitForFunction(() => !document.querySelector("#view").innerText.includes("正在读取队列"));
   await page.reload();
   await page.locator("#view h1").getByText("调度队列").waitFor();
-  ok("deep-link.queue-refresh", true);
+  const queueState = await page.evaluate(() => ({
+    hash: location.hash,
+    heading: document.querySelector("#view h1")?.textContent,
+    body: document.querySelector("#view")?.innerText || "",
+  }));
+  ok("deep-link.queue-refresh", queueState.hash === "#/queue?page=2&cursor=0"
+    && queueState.heading === "调度队列" && !queueState.body.includes("正在读取队列"), JSON.stringify(queueState));
   await page.locator('[data-nav="nodes"]').click();
   await page.getByTestId("nodes-grid").waitFor({ state: "visible" });
   await page.getByTestId("node-card-worker-a").waitFor();
@@ -473,6 +508,11 @@ try {
   await page.keyboard.press("Escape");
   await accessDialog.waitFor({ state: "detached" });
   ok("dialog.access-focus-return", await page.evaluate(() => document.activeElement?.dataset?.testid === "session-access"));
+  await page.getByTestId("session-access").click();
+  await accessDialog.waitFor({ state: "visible" });
+  await accessDialog.getByRole("button", { name: "关闭" }).click();
+  await accessDialog.waitFor({ state: "detached" });
+  ok("dialog.access-close-return", await page.evaluate(() => document.activeElement?.dataset?.testid === "session-access"));
 
   /* ---------- Danger dialog: escape returns focus, confirm deletes ---------- */
   await page.locator('[data-nav="drafts"]').click();
@@ -504,6 +544,18 @@ try {
   ok("keyboard.skip-link-focus", await page.evaluate(() => document.activeElement?.id === "skip-main"));
   await page.keyboard.press("Enter");
   ok("keyboard.skip-link-target", await page.evaluate(() => document.activeElement?.id === "view"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByTestId("nodes-grid").waitFor({ state: "visible" });
+  await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+  let reachedSyncs = false;
+  for (let i = 0; i < 12; i += 1) {
+    await page.keyboard.press("Tab");
+    if (await page.evaluate(() => document.activeElement?.dataset?.nav === "syncs")) { reachedSyncs = true; break; }
+  }
+  ok("keyboard.nav-focus", reachedSyncs);
+  await page.keyboard.press("Enter");
+  await page.getByTestId("sync-list").waitFor({ state: "visible" });
+  ok("keyboard.nav-enter", page.url().endsWith("#/syncs"));
 
   /* ---------- Responsive and dark theme ---------- */
   await page.locator('[data-nav="syncs"]').click();
