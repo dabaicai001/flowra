@@ -1,3 +1,4 @@
+mod directory;
 mod dispatch;
 pub(crate) mod exchange;
 mod server;
@@ -8,6 +9,8 @@ mod worker;
 use crate::Role;
 use crate::dispatch::{PLUGIN, Resources, Scheduler};
 use crate::plugin::PluginStore;
+use directory::NodeDirectory;
+pub(crate) use directory::{MAX_NODE_SAMPLES, NodeRecord};
 use dispatch::Dispatch;
 pub(crate) use dispatch::TerminalHook;
 use serde::{Deserialize, Serialize};
@@ -27,10 +30,21 @@ const HANDSHAKE: Duration = Duration::from_secs(3);
 const SAMPLE_CAP: usize = 8192;
 type Result<T> = std::result::Result<T, &'static str>;
 
+pub(crate) fn wire_version() -> u16 {
+    wire::VERSION
+}
+
 pub(crate) fn unix_ns() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
 }
 
@@ -228,6 +242,15 @@ pub(crate) struct Settings {
     native_policy: Option<PathBuf>,
     #[serde(default, deserialize_with = "crate::config::explicit_value")]
     transfer: Option<PathBuf>,
+    /// Worker-side host CPU/memory/disk/network sampling for the T04 Worker
+    /// detail page. Defaults to on; `false` is an explicit, visible absence
+    /// (the page shows "暂无数据"), never an invented zero.
+    #[serde(default = "default_host_metrics")]
+    host_metrics: bool,
+}
+
+fn default_host_metrics() -> bool {
+    true
 }
 
 impl Settings {
@@ -307,6 +330,7 @@ struct Online {
 
 struct State {
     online: BTreeMap<String, Online>,
+    directory: NodeDirectory,
     last_error: Option<&'static str>,
     metrics: Arc<ControlMetrics>,
 }
@@ -315,6 +339,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             online: BTreeMap::new(),
+            directory: NodeDirectory::default(),
             last_error: None,
             metrics: Arc::new(ControlMetrics::default()),
         }
@@ -358,6 +383,9 @@ impl Lease {
         resources: Option<Resources>,
         execution: Option<Value>,
     ) -> Option<Self> {
+        let resources_value = resources
+            .as_ref()
+            .and_then(|value| serde_json::to_value(value).ok());
         let mut old_stop = None;
         {
             let mut status = state.lock().unwrap();
@@ -371,6 +399,18 @@ impl Lease {
                 }
                 old_stop = Some(old.stop.clone());
             }
+            status.directory.register(
+                &id,
+                &instance,
+                &session,
+                &conn,
+                resources_value,
+                execution.as_ref(),
+                0,
+                0,
+                LEASE.as_millis() as u64,
+                unix_ms(),
+            );
             status.online.insert(
                 id.clone(),
                 Online {
@@ -413,6 +453,9 @@ impl Lease {
         expires: Instant,
         resources: Option<Resources>,
     ) -> Option<(Self, Option<wire::Instruction>, u64)> {
+        let resources_value = resources
+            .as_ref()
+            .and_then(|value| serde_json::to_value(value).ok());
         let old_stop;
         let (pending, server_seq, original_session) = {
             let mut status = state.lock().unwrap();
@@ -429,11 +472,20 @@ impl Lease {
             }
             entry.wake = Arc::new(Notify::new());
             entry.stop = Arc::new(Notify::new());
-            (
-                entry.pending.clone(),
-                entry.server_seq,
-                entry.session.clone(),
-            )
+            let pending = entry.pending.clone();
+            let server_seq = entry.server_seq;
+            let original_session = entry.session.clone();
+            status.directory.resume(
+                &id,
+                &instance,
+                &session,
+                &conn,
+                resources_value,
+                None,
+                LEASE.as_millis() as u64,
+                unix_ms(),
+            );
+            (pending, server_seq, original_session)
         };
         if let Some(stop) = old_stop {
             stop.notify_one();
@@ -495,6 +547,53 @@ impl Lease {
     fn current(&self) -> bool {
         self.with_online(|_| ()).is_some()
     }
+
+    fn observe_protocol(&self, min: u16, max: u16) {
+        let mut status = self.state.lock().unwrap();
+        status.directory.observe_protocol(&self.id, min, max);
+    }
+
+    /// Mirror a validated heartbeat into the bounded node directory after the
+    /// lease itself has been renewed. A stale/expired lease is ignored.
+    fn record_heartbeat(&self, seq: u64, execution: Option<&Value>) {
+        let mut status = self.state.lock().unwrap();
+        let now = Instant::now();
+        let live = status.online.get(&self.id).is_some_and(|entry| {
+            entry.session == self.session && entry.conn == self.conn && entry.expires > now
+        });
+        if !live {
+            return;
+        }
+        status.directory.heartbeat(
+            &self.id,
+            &self.session,
+            &self.conn,
+            seq,
+            execution,
+            LEASE.as_millis() as u64,
+            unix_ms(),
+        );
+    }
+
+    /// Mirror an accepted Result frame (lease touch + latest execution).
+    fn record_activity(&self, execution: Option<&Value>) {
+        let mut status = self.state.lock().unwrap();
+        let now = Instant::now();
+        let live = status.online.get(&self.id).is_some_and(|entry| {
+            entry.session == self.session && entry.conn == self.conn && entry.expires > now
+        });
+        if !live {
+            return;
+        }
+        status.directory.activity(
+            &self.id,
+            &self.session,
+            &self.conn,
+            execution,
+            LEASE.as_millis() as u64,
+            unix_ms(),
+        );
+    }
 }
 
 impl Drop for Lease {
@@ -507,6 +606,41 @@ impl Drop for Lease {
         {
             state.online.remove(&self.id);
         }
+        state
+            .directory
+            .disconnect(&self.id, &self.session, &self.conn, unix_ms());
+    }
+}
+
+/// Read-only projection of one Worker for the node detail/list APIs.
+pub(crate) struct NodeView {
+    pub record: NodeRecord,
+    pub online: bool,
+    pub lease_remaining_ms: Option<u64>,
+    pub online_for_ms: Option<u64>,
+}
+
+fn node_view_of(
+    record: &NodeRecord,
+    online: &BTreeMap<String, Online>,
+    now: Instant,
+    now_ms: u64,
+) -> NodeView {
+    let entry = online.get(&record.id).filter(|entry| {
+        entry.session == record.session && entry.conn == record.conn && entry.expires > now
+    });
+    let live = record.online && entry.is_some();
+    NodeView {
+        record: record.clone(),
+        online: live,
+        lease_remaining_ms: entry.map(|entry| {
+            entry
+                .expires
+                .saturating_duration_since(now)
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64
+        }),
+        online_for_ms: live.then(|| now_ms.saturating_sub(record.online_since_at_ms)),
     }
 }
 
@@ -737,6 +871,7 @@ impl Control {
                     exchange,
                     transfer: transfer.clone(),
                     reload: reload.clone().ok_or("missing worker reload flag")?,
+                    host_metrics: settings.host_metrics,
                 }));
             }
         }
@@ -783,6 +918,28 @@ impl Control {
             .online
             .values()
             .any(|s| s.expires > now)
+    }
+
+    /// Bounded directory view for the cluster/Worker detail APIs. Sorted by
+    /// stable node id. Includes Workers that have gone offline recently.
+    pub(crate) fn node_views(&self, now_ms: u64) -> Vec<NodeView> {
+        let state = self.state.lock().unwrap();
+        let now = Instant::now();
+        state
+            .directory
+            .records()
+            .values()
+            .map(|record| node_view_of(record, &state.online, now, now_ms))
+            .collect()
+    }
+
+    pub(crate) fn node_view(&self, id: &str, now_ms: u64) -> Option<NodeView> {
+        let state = self.state.lock().unwrap();
+        let now = Instant::now();
+        state
+            .directory
+            .get(id)
+            .map(|record| node_view_of(record, &state.online, now, now_ms))
     }
 
     /// Ask a Worker session to reconnect and re-read the plugin catalog.

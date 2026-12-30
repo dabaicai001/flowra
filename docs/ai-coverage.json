@@ -23,7 +23,7 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04"
   ],
   "readables": [
     {
@@ -712,6 +712,77 @@
         "resources.memoryMiB"
       ],
       "test": "studio::preview_runs_on_matching_worker_and_waits_for_recovery"
+    },
+    {
+      "id": "node.worker-detail",
+      "tasks": [
+        "T04"
+      ],
+      "surface": "flowra resources get node <id>; GET /api/v1/nodes/{id}; Studio #/node?id=…",
+      "resourceType": "node",
+      "fields": [
+        "id",
+        "role",
+        "online",
+        "status",
+        "workerVersion",
+        "protocolVersion",
+        "firstSeenAtMs",
+        "onlineSinceAtMs",
+        "lastSeenAtMs",
+        "lastHeartbeatAtMs",
+        "lastOfflineAtMs",
+        "leaseExpiresAtMs",
+        "leaseRemainingMs",
+        "onlineForMs",
+        "capacity",
+        "samples",
+        "plugins",
+        "tasks",
+        "events",
+        "config",
+        "maintenance",
+        "links"
+      ],
+      "test": "studio-e2e/t04-worker.mjs, control::api::worker_detail_reports_identity_leases_samples_and_redacted_config"
+    },
+    {
+      "id": "node.tasks",
+      "tasks": [
+        "T04"
+      ],
+      "surface": "flowra resources list job --filter worker=<id> --filter scope=current|history|all; GET /api/v1/jobs?worker=…&scope=…; Studio Worker 任务分区",
+      "resourceType": "job",
+      "fields": [
+        "job_id",
+        "run_id",
+        "state",
+        "assignments",
+        "previous",
+        "plugin",
+        "sync_id",
+        "enqueuedAtMs",
+        "waitedMs"
+      ],
+      "test": "studio-e2e/t04-worker.mjs, control::api::worker_detail_reports_identity_leases_samples_and_redacted_config"
+    },
+    {
+      "id": "node.events",
+      "tasks": [
+        "T04"
+      ],
+      "surface": "flowra events list --filter resourceType=node --filter resourceId=<id>; GET /api/v1/nodes/{id}/events; Studio 日志/事件分区（仅管理员可见 audit）",
+      "resourceType": "event",
+      "fields": [
+        "seq",
+        "timestampMs",
+        "identity",
+        "operation",
+        "outcome",
+        "resourceType",
+        "resourceId"
+      ],
+      "test": "studio-e2e/t04-worker.mjs, control::api::worker_detail_reports_identity_leases_samples_and_redacted_config"
     },
     {
       "id": "jobs.queue",
@@ -1999,6 +2070,16 @@
       "mutating": true,
       "confirmation": true,
       "test": "scripts/test_p03_multihost.sh"
+    },
+    {
+      "id": "t04.worker.read",
+      "tasks": [
+        "T04"
+      ],
+      "surface": "flowra resources get/list node; resources list job --filter worker/scope; events list --filter resourceType/resourceId; Studio #/nodes → #/node?id=…（viewer 只读节点，任务/审计按既有权限拒绝）",
+      "mutating": false,
+      "confirmation": false,
+      "test": "studio-e2e/t04-worker.mjs, control::api::worker_detail_reports_identity_leases_samples_and_redacted_config"
     }
   ]
 }

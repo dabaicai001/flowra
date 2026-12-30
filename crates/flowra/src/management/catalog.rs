@@ -35,15 +35,15 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
     ResourceSpec {
         kind: "node",
         title: "节点与租约",
-        description: "在线 Worker 的注册、租约、资源及执行快照。Worker 上只列出自身注册状态。",
-        filters: &[],
+        description: "在线 Worker 的注册、租约、资源及执行快照；resources.get 返回 T04 Worker 详情（身份、在线/心跳/租约、容量、宿主采样、插件注册与引用、任务摘要、事件、脱敏配置与只读维护占位）。列表默认只含在线 Worker，--filter includeOffline=true 追加最近离线的有界目录记录。Worker 上只列出自身注册状态。",
+        filters: &["includeOffline"],
         schema: node_schema,
     },
     ResourceSpec {
         kind: "job",
         title: "调度作业",
-        description: "Coordinator 持久保存的作业、等待原因、分配、插件固定摘要与最终结果。",
-        filters: &[],
+        description: "Coordinator 持久保存的作业、等待原因、分配、插件固定摘要与最终结果。--filter worker=<id> 按 Worker 查询（--filter scope=current|history|all，默认 all；history 仅含已结束作业）；游标为作业存储偏移，或 --filter page=N 使用页码分页，每次扫描有界。",
+        filters: &["worker", "scope", "page"],
         schema: job_schema,
     },
     ResourceSpec {
@@ -64,7 +64,13 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
         kind: "event",
         title: "审计事件",
         description: "按递增序号记录所有管理 API 调用、身份、目标、结果与错误码。",
-        filters: &["identity", "operation", "outcome"],
+        filters: &[
+            "identity",
+            "operation",
+            "outcome",
+            "resourceType",
+            "resourceId",
+        ],
         schema: event_schema,
     },
     ResourceSpec {
@@ -755,12 +761,37 @@ fn node_schema() -> Value {
         "type":"object","additionalProperties":false,
         "required":["id","instance","session","seq","resources","execution"],
         "properties":{
-            "id":{"type":"string","description":"在线 Worker 的稳定 node_id。"},
+            "id":{"type":"string","description":"Worker 的稳定 node_id。"},
             "instance":{"type":"string"},
             "session":{"type":"string"},
             "seq":{"type":"integer","description":"最近确认的心跳序号。"},
             "resources":{"type":["object","null"],"additionalProperties":true,"description":"池、capabilities、exchangePeers、plugins、labels、slots、cpuMillis、memoryMiB。"},
-            "execution":{"type":["object","null"],"additionalProperties":true,"description":"协商 v9 的 Coordinator 节点快照含 transfer 的 inFlightBytes、peakInFlightBytes、remoteBytes、backpressure、failures。旧版可为空。Worker 本地另有 starts、pluginRuns、tasks、capacity、reserved、free。"}
+            "execution":{"type":["object","null"],"additionalProperties":true,"description":"最近一次上报的执行快照：starts、pluginRuns、tasks、capacity、reserved、free；v10 Worker 还会附带 agent（版本/协议/平台）与每 2 秒采样的 host 样本（缺失字段为 null）。离线节点保留最后一次上报值。"},
+            "online":{"type":"boolean","description":"Coordinator 当前是否存在有效租约。"},
+            "status":{"type":"string","enum":["online","offline"],"description":"列表/详情在线状态。"},
+            "firstSeenAtMs":{"type":"integer","description":"本次 Coordinator 进程首次观察到该 Worker 的墙钟时间；目录有界，重启后重新计数。"},
+            "onlineSinceAtMs":{"type":"integer","description":"当前连续在线区间的开始时间。"},
+            "lastSeenAtMs":{"type":"integer","description":"最后一次注册、心跳或结果帧的墙钟时间；离线后即为最后更新时间。"},
+            "lastHeartbeatAtMs":{"type":"integer"},
+            "lastOfflineAtMs":{"type":["integer","null"],"description":"最近一次连接结束/租约失效的时间；在线时为 null。"},
+            "leaseExpiresAtMs":{"type":"integer","description":"按最近心跳/结果估算的租约到期墙钟时间；调度仍使用单调租约。"},
+            "leaseRemainingMs":{"type":["integer","null"],"description":"在线时剩余租约毫秒；离线为 null。"},
+            "onlineForMs":{"type":["integer","null"],"description":"当前连续在线毫秒；离线为 null。"},
+            "leaseMs":{"type":"integer","description":"租约长度（毫秒）。"},
+            "protocolMin":{"type":"integer"},"protocolMax":{"type":"integer"},
+            "workerVersion":{"type":["string","null"],"description":"Worker 自报的实现版本；旧 Worker 或未上报时为 null。"},
+            "hostMetrics":{"type":["boolean","null"],"description":"Worker 是否启用宿主采样；null 表示未上报。"},
+            "sessionCount":{"type":"integer"},"resumeCount":{"type":"integer"},"disconnectCount":{"type":"integer"},
+            "role":{"type":"string","description":"详情中的节点角色（worker）。"},
+            "protocolVersion":{"type":"integer","description":"协商的控制协议版本。"},
+            "capacity":{"type":"object","description":"调度预留账本：capacity（容量）、used（已占）、free（余量），来源为 execution 或注册容量；与宿主 OS 实测区分。"},
+            "samples":{"type":"object","description":"有界宿主采样环：items[]、count、latestAtMs、intervalMs、retention、available；缺采样时 items 为空且 available=false，reason 说明 sampling_disabled/no_samples_yet/not_reported。"},
+            "plugins":{"type":"object","description":"registered[] 为注册目录（可调度资格，非已加载）；runtime.available=false（T12 未交付）；usage.referencedByActiveTasks 为当前活动作业引用（受作业读取权限限制）。"},
+            "tasks":{"type":"object","description":"当前分配摘要（available/currentCount/current 至多 8 条）；历史作业通过 resources.list job --filter worker=… --filter scope=history 分页；viewer 等受限身份 available=false。"},
+            "events":{"type":"object","description":"lifecycle[] 为有界节点生命周期事件；audit 为最近审计事件（仅管理员可用）；受限身份 available=false 且不返回 audit。"},
+            "config":{"type":"object","description":"脱敏后的注册/会话元数据（池、标签、能力、资源、协议、心跳、平台），omitted 列明未收集的密钥/令牌/连接串/私钥/本地配置。"},
+            "maintenance":{"type":"object","description":"T04 只读维护占位：readOnly=true、available=false，不提供排空/恢复写操作（T08 交付）；含禁用动作与活动分配数。"},
+            "links":{"type":"object","description":"任务/插件深链边界：T05/T12 未交付时的占位说明。"}
         }
     })
 }
@@ -810,6 +841,7 @@ fn job_schema() -> Value {
             "blocked":{"type":"object","description":"缺口诊断。"},
             "plugin":{"type":"object","description":"固定插件的 id、version、digest。"},
             "operation":{"type":"string"},
+            "sync_id":{"type":["string","null"],"description":"托管同步任务 ID；预览、探测与独立插件作业为 null 或省略。"},
             "result":{"type":"object","description":"插件作业成功结果。"},
             "error":{"type":"object","description":"插件作业失败的稳定错误。"}
         }

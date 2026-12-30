@@ -6,6 +6,7 @@ mod console;
 mod control;
 pub mod deploy;
 mod dispatch;
+mod host;
 mod leadership;
 mod management;
 pub mod output;

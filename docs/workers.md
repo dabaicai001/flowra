@@ -16,6 +16,17 @@ Worker 注册最多 256 个插件版本的身份摘要。配置 `control.plugin_
 - **派单唤醒**：提交/取消/回执/插件完成/租约变化会唤醒相关连接立即取单；空闲时没有业务轮询帧。维护 tick 仅兜底超时/重排，不代替事件推送。
 - **可观测**：`process.health` 的 `control` 字段给出 `businessPolls`（v10 恒 0）、心跳/派发/结果计数与 `dispatch`（发出→应用）、`report`（应用→收到结果）、`transport` 的微秒/纳秒环形分位；`process.observe` 同时输出控制器唤醒/定时指标。延迟样本为同主机墙钟纳秒，跨主机测量需按 T32 校准时钟。
 
+## Worker 详情目录与宿主采样（T04）
+
+T04 不修改 v10 控制帧结构、租约栅栏、调度约束或插件订单；Worker 在既有心跳/结果携带的 `execution` JSON 中附加可选 `agent` 与 `host` 字段，旧字段（`starts`、`pluginRuns`、`tasks`、`capacity`、`reserved`、`free`、`transfer`）保持兼容：
+
+- **`agent`**：`name`、`version`（Worker 二进制版本）、`protocol`、`role`、`hostMetrics` 以及不含主机名/用户名的平台标签（`os`、`osVersion`、`kernelVersion`）。Coordinator 仅做有界解析，未知/超长文本丢弃。
+- **`host`**：Worker 启用 `control.host_metrics`（默认 `true`；显式 `false` 时不采样）时，每 2 秒采样一次并随心跳上报，字段固定为 `sampledAtMs`、`cpuPercent`、`memoryUsedBytes`/`memoryTotalBytes`、`diskUsedBytes`/`diskTotalBytes`、`networkRxBytesTotal`/`networkTxBytesTotal`、`networkRxBytesPerSec`/`networkTxBytesPerSec`。数据来自 Worker 宿主 OS（`sysinfo`；Windows/Linux），网络包含全部可见接口（含环回），磁盘为可见分区合计；这是宿主实测量，不是 cgroup/Job Object 配额或调度预留账本。缺失指标为 `null`，Worker 不会用 0 或调度账本补齐；采样不可用/关闭时页面显示“暂无数据”。
+- **Coordinator 有界目录**：在内存中保留最近见过的 Worker 身份（实例、会话、协议范围、版本）、首次观察/在线起点/最后心跳/最后结果/离线时间、租约尾期估计、最后一次注册资源与执行快照、最近 120 个宿主样本、最近 32 条生命周期事件（注册/恢复/断开），总记录上限 128；超限优先淘汰最久未见的离线记录。该目录只用于列表与详情投影，不参与调度、租约或栅栏判定；在线状态仍以控制面实时租约为准，离线节点保留最后上报状态与最后更新时间。目录不持久化，Coordinator 重启或淘汰后旧记录不可查询（返回可恢复的 `resource_not_found`）。
+- **查询接口与权限**：`resources.get node <id>`（Coordinator）返回详情；`resources.list node` 默认只列在线 Worker（保持既有契约），`--filter includeOffline=true` 追加离线目录记录；`resources.list job --filter worker=<id> --filter scope=current|history|all --filter page=N` 或 `--cursor` 返回某 Worker 的活动分配与已结束历史（`history` 排除活动作业，页码分页每次扫描最多 4096 条持久记录，游标为存储偏移）；`events.list` 新增 `resourceType`/`resourceId` 过滤，用于管理员读取以该节点为目标的审计事件。读取仍遵循既有角色：viewer/designer/operator 可读节点；任务需要作业读取权；审计事件仅管理员；`restricted()` Viewer 只能读节点/安全/算法/进程，详情中的任务、审计与活动插件引用降级为 `available=false` 且不返回内容。所有新增接口只读，没有隐藏的维护写操作。
+- **脱敏与维护边界**：详情配置只投影注册/会话元数据，明确列出来源与不返回项（密钥、令牌、连接串、私钥、本地配置文件、管理令牌）；Coordinator 不读取 Worker 本地配置，也不在任何输出中回显秘密。维护区在 T04 是显式只读占位（`maintenance.available=false`、动作禁用），排空/恢复调度由 T08 交付并须遵守管理员权限、审计与硬约束；当前不注册 `nodes.drain`/`nodes.resume` 等操作。
+- **边界与未验证**：样本是单机宿主读数，未与 cgroup v2/Job Object 或独立物理机时钟校准；跨主机时间与网络叠加需在 T32/T39 复测。目录为非持久观测数据，混合版本 Worker 的 `agent` 缺失时版本显示“未上报”，跨版本协商归 T36/T37。注册目录仍只表示“可调度资格”，运行时加载/实例化清单由 T12 实现，当前页面明确标为“暂无数据”。真实浏览器回归与桌面实拍见 [T04 记录](v02/records/T04.md)。
+
 <details>
 <summary>按版本查阅实现变化与兼容性说明</summary>
 

@@ -784,9 +784,55 @@ fn serve_api(
         ("GET", ["api", "v1", "nodes"]) => call_with(
             &client,
             "resources.list",
-            json!({"resourceType":"node","cursor":query_string("cursor")}),
+            json!({
+                "resourceType":"node",
+                "cursor":query_string("cursor"),
+                "limit":query_string("limit").and_then(|v| v.parse::<u32>().ok()),
+                "filter": {
+                    "includeOffline": if matches!(query_string("includeOffline").as_deref(), Some("1" | "true")) { "true" } else { "false" },
+                },
+            }),
             &rid,
         ),
+        ("GET", ["api", "v1", "nodes", id]) => call_with(
+            &client,
+            "resources.get",
+            json!({"resourceType":"node","id": id}),
+            &rid,
+        ),
+        ("GET", ["api", "v1", "nodes", id, "events"]) => call_with(
+            &client,
+            "events.list",
+            json!({
+                "cursor":query_string("cursor"),
+                "limit":query_string("limit").and_then(|v| v.parse::<u32>().ok()),
+                "filter":{"resourceType":"node","resourceId": id},
+            }),
+            &rid,
+        ),
+        ("GET", ["api", "v1", "jobs"]) => {
+            let mut filter = serde_json::Map::new();
+            if let Some(worker) = query_string("worker") {
+                filter.insert("worker".into(), json!(worker));
+            }
+            if let Some(scope) = query_string("scope") {
+                filter.insert("scope".into(), json!(scope));
+            }
+            if let Some(page) = query_string("page") {
+                filter.insert("page".into(), json!(page));
+            }
+            call_with(
+                &client,
+                "resources.list",
+                json!({
+                    "resourceType":"job",
+                    "cursor":query_string("cursor"),
+                    "limit":query_string("limit").and_then(|v| v.parse::<u32>().ok()),
+                    "filter": filter,
+                }),
+                &rid,
+            )
+        }
         ("GET", ["api", "v1", "scheduling", "queue"]) => call_with(
             &client,
             "invoke",

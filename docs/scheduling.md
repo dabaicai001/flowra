@@ -106,3 +106,9 @@ Coordinator 校验节点可分配量、已占用量、未决预留和租户配�
 - **定期兜底**：启动时全量恢复一次；存在在途托管作业时按 `syncTickMs` 只重读这些记录的持久状态，防止终态唤醒丢失；空闲时只保留控制器心跳（推进 `ticks`/`lastTickAtMs`，不读存储、不全表扫描）；队列溢出、非定向/全量 API 唤醒触发一次全量扫描。`tick_all/tick_ids` 先在内存中处理成员再处理组父，避免跨轮悬挂。
 - **增量精确定时**：`sync_schedule` 从持久字段推导最早可执行时间：有 `active_job_id` 时等待终态提示加兜底；有 `pending` 批次、暂停/排空或检查点待确认时立即到期（先于增量间隔）；否则使用 `nextPollAtMs`，且绝不早于 `pollIntervalMs`；暂停/失败/完成/退役无定时。控制器用单调时钟等待最早 deadline、兜底周期与唤醒信号的最小值。Windows 上 `recv_timeout` 的约 15 ms 粒度通过“粗等待 + 最后 25 ms 高分辨率分片”消除，定时不早触发且 P99 迟到可实测（见 [T20-A 记录](records/T20-A.md)）。`pollIntervalMs` 仍为 50–60000 ms，`syncTickMs` 仍为 20–5000 ms（兜底/检查节奏）。
 - **指标与测试**：`process.health` 的 `controller` 与 `process.observe` 的 `flowra_controller_*` 暴露定向批次数、兜底次数、全量扫描次数、空闲轮次/睡眠、定时器触发/早触发/迟到分位、终态入队到控制器处理完成分位以及有界队列容量/深度/溢出；这些仅用于验收与排障，不改变调度公平性或数据语义。
+
+## 8. Worker 详情只读任务视图（T04）
+
+- **当前分配与历史**：`resources.list job --filter worker=<id> --filter scope=current` 直接读取调度器活动作业，返回该 Worker 当前绑定的分配（不改变队列顺序或预留）；`scope=history` 读取持久作业存储中已结束且 `assignments`/`previous` 曾绑定该 Worker 的作业，按入队顺序分页；`scope=all` 含活动作业并叠加实时状态。历史按 `--filter page=N`（每页上限 200，页码 1–1000）或 `--cursor` 游标分页；页码模式每次请求最多扫描 4096 条持久记录并返回 `scanned`/`scanLimited`，游标模式每次最多 4096 条，保证单次请求有界，极大本地作业存储下不承诺一次返回完整深页。`resources.get node <id>` 只内嵌至多 8 条当前分配摘要与总数；完整历史通过作业列表分页读取。
+- **权限与边界**：任务列表沿用 `job` 资源读取权限（Designer/Operator/Admin；受限 Viewer 不可读），节点详情中的 `tasks.available=false` 时不返回任何作业 ID。历史“已结束”仅指 Cancelled/Completed/Failed 且不在活动集；恢复中或 Cancelling 的作业仍在当前分配视图。该视图不提供取消、重排、迁移或排空操作，不改变任何调度状态。
+- **维护占位**：排空与恢复调度仍属于 T08；T04 的 `maintenance` 字段固定 `readOnly=true`、`available=false`，动作全部禁用，`capabilities` 不出现维护写操作。T08 接入时须按管理员权限、审计、严格指定节点与租约/输出待确认约束实现，不得绕过调度硬约束或静默迁移。

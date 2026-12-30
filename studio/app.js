@@ -7,7 +7,7 @@ const bannerEl = document.getElementById("banner");
 const toastEl = document.getElementById("toast");
 // The frontend SQL plan entry is deferred for this candidate; keep the implementation for later.
 const SQL_ENTRY_ENABLED = false;
-const KNOWN_VIEWS = ["builder", "drafts", "queue", "nodes", "syncs", "sync"];
+const KNOWN_VIEWS = ["builder", "drafts", "queue", "nodes", "node", "syncs", "sync"];
 
 const state = {
   boot: null,
@@ -23,6 +23,26 @@ const state = {
   nodes: [],
   nodesError: null,
   nodesLoading: false,
+  nodesIncludeOffline: false,
+  nodeId: null,
+  node: null,
+  nodeError: null,
+  nodeLoading: false,
+  nodeSkeletonVisible: false,
+  nodeSkeletonTimer: null,
+  nodeLoadToken: 0,
+  nodePollTimer: null,
+  nodePollError: null,
+  nodeTasks: null,
+  nodeTasksLoading: false,
+  nodeTasksError: null,
+  nodeEvents: null,
+  nodeEventsLoading: false,
+  nodeEventsError: null,
+  nodeTasksToken: 0,
+  nodeEventsToken: 0,
+  nodeRenderedSignature: null,
+  nodeFocusNotice: null,
   route: parseRoute(),
   samples: new Map(),
   validations: new Map(),
@@ -245,7 +265,16 @@ const api = {
   studio: () => apiRequest("GET", "/api/v1/studio"),
   plugins: (cursor = null) => apiRequest("GET", `/api/v1/plugins?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   plugin: (id, version) => apiRequest("GET", `/api/v1/plugins/${encodeURIComponent(`${id}@${version}`)}`),
-  nodes: cursor => apiRequest("GET", "/api/v1/nodes" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : "")),
+  nodes: (cursor, includeOffline = false) => {
+    const params = new URLSearchParams();
+    if (cursor) params.set("cursor", cursor);
+    if (includeOffline) params.set("includeOffline", "1");
+    const query = params.toString();
+    return apiRequest("GET", "/api/v1/nodes" + (query ? "?" + query : ""));
+  },
+  node: (id) => apiRequest("GET", `/api/v1/nodes/${encodeURIComponent(id)}`),
+  nodeTasks: (id, scope, page = 1, limit = 8) => apiRequest("GET", `/api/v1/jobs?worker=${encodeURIComponent(id)}&scope=${encodeURIComponent(scope)}&limit=${limit}&page=${page}`),
+  nodeEvents: (id, cursor = null, limit = 10) => apiRequest("GET", `/api/v1/nodes/${encodeURIComponent(id)}/events?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   job: (id) => apiRequest("GET", `/api/v1/jobs/${encodeURIComponent(id)}`),
   drafts: () => apiRequest("GET", "/api/v1/drafts?limit=200"),
   draft: (id) => apiRequest("GET", `/api/v1/drafts/${encodeURIComponent(id)}`),
@@ -273,14 +302,24 @@ function parseRoute() {
   const stepNumber = stepText && /^[1-5]$/.test(stepText) ? Number(stepText) : null;
   const pageText = params.get("page");
   const pageNumber = pageText && /^[1-9][0-9]{0,5}$/.test(pageText) ? Number(pageText) : 1;
+  const workerId = params.get("id");
+  const tabText = params.get("tab");
+  const tab = ["overview", "resources", "plugins", "tasks", "events", "config", "maintenance"].includes(tabText) ? tabText : "overview";
+  const backText = params.get("back");
+  const back = backText && backText.startsWith("#/nodes") ? backText : null;
+  const atText = params.get("at");
+  const atMs = atText && /^[0-9]{1,16}$/.test(atText) ? Number(atText) : null;
   return { view, rawPath: path, draftId: params.get("draft"), nodeId: params.get("node"),
     syncId: params.get("syncId"), newGroup: params.get("newGroup") === "1", step: stepNumber,
     status: params.get("status") || null, q: params.get("q") || "", page: pageNumber,
-    cursor: params.get("cursor") || null };
+    cursor: params.get("cursor") || null, workerId, tab, back,
+    plugin: params.get("plugin") || null, jobId: params.get("job") || null, atMs,
+    includeOffline: params.get("includeOffline") === "1" };
 }
 
 function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = null, newGroup = false,
-  status = null, q = "", page = 1, cursor = null } = {}) {
+  status = null, q = "", page = 1, cursor = null, workerId = null, tab = null, back = null,
+  plugin = null, jobId = null, atMs = null, includeOffline = false } = {}) {
   const params = new URLSearchParams();
   if (draftId) params.set("draft", draftId);
   if (nodeId) params.set("node", nodeId);
@@ -291,6 +330,13 @@ function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = 
   if (q) params.set("q", q);
   if (Number(page) > 1) params.set("page", String(page));
   if (cursor !== null && cursor !== undefined && String(cursor) !== "" && String(cursor) !== "0") params.set("cursor", String(cursor));
+  if (workerId) params.set("id", workerId);
+  if (tab && tab !== "overview") params.set("tab", tab);
+  if (back) params.set("back", back);
+  if (plugin) params.set("plugin", plugin);
+  if (jobId) params.set("job", jobId);
+  if (atMs) params.set("at", String(atMs));
+  if (includeOffline) params.set("includeOffline", "1");
   const query = params.toString();
   return `#/${view}${query ? `?${query}` : ""}`;
 }
@@ -532,6 +578,7 @@ function restoreScrollFor(hash) {
 
 function resetUserState() {
   stopSyncPolling();
+  stopNodePoll();
   state.boot = null;
   state.bootError = null;
   state.drafts = [];
@@ -539,6 +586,19 @@ function resetUserState() {
   state.selectedNodeId = null;
   state.nodes = [];
   state.nodesError = null;
+  state.nodeId = null;
+  state.node = null;
+  state.nodeError = null;
+  state.nodeLoading = false;
+  state.nodeSkeletonVisible = false;
+  state.nodeLoadToken++;
+  if (state.nodeSkeletonTimer) { clearTimeout(state.nodeSkeletonTimer); state.nodeSkeletonTimer = null; }
+  state.nodePollError = null;
+  state.nodeTasks = null;
+  state.nodeTasksError = null;
+  state.nodeEvents = null;
+  state.nodeEventsError = null;
+  state.nodeRenderedSignature = null;
   state.plugins = [];
   state.pluginDetails = new Map();
   state.catalogRevision = null;
@@ -1529,18 +1589,19 @@ function updateSession() {
 }
 
 function updateNav() {
-  const navSections = { builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", nodes: "集群" };
+  const navSections = { builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", nodes: "集群", node: "集群" };
   let found = false;
   document.querySelectorAll("[data-nav]").forEach((link) => {
     const active = link.dataset.nav === state.route.view
-      || (link.dataset.nav === "syncs" && state.route.view === "sync");
+      || (link.dataset.nav === "syncs" && state.route.view === "sync")
+      || (link.dataset.nav === "nodes" && state.route.view === "node");
     if (link.dataset.nav === "builder") link.href = routeHash("builder", { draftId: state.draft?.id, nodeId: state.selectedNodeId });
     link.classList.toggle("active", active);
     if (active) {
       found = true;
       link.setAttribute("aria-current", "page");
       document.getElementById("nav-section").textContent = navSections[link.dataset.nav] || "工作流";
-      document.getElementById("nav-page").textContent = link.textContent.trim();
+      document.getElementById("nav-page").textContent = state.route.view === "node" ? "Worker 详情" : link.textContent.trim();
     }
     else link.removeAttribute("aria-current");
   });
@@ -1578,7 +1639,7 @@ async function retryBoot() {
 let bootPromise = null;
 function viewAllowed(view) {
   if (!KNOWN_VIEWS.includes(view)) return true;
-  const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",queue:"job",nodes:"node"}[view];
+  const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",queue:"job",nodes:"node",node:"node"}[view];
   return !state.boot?.readable || state.boot.readable.includes(resource);
 }
 
@@ -1607,6 +1668,7 @@ function seedRouteState(route) {
   } else if (route.view === "nodes") {
     state.nodesQuery = route.q || "";
     state.nodesStatus = ["all", "online"].includes(route.status) ? route.status : "all";
+    state.nodesIncludeOffline = route.includeOffline === true;
   } else if (route.view === "queue") {
     const page = route.page || 1;
     const cursor = route.cursor && /^[0-9]+$/.test(route.cursor) ? Number(route.cursor) : 0;
@@ -1644,6 +1706,7 @@ async function onRoute() {
   if (!state.boot) return;
   if (state.expired) return;
   stopSyncPolling();
+  stopNodePoll();
   const targetHash = location.hash || "#/";
   const nextRoute = parseRoute();
   const previousHash = state.currentHash || targetHash;
@@ -1745,6 +1808,12 @@ async function onRoute() {
     } else if (state.route.view === "nodes") {
       await refreshNodes();
       render();
+    } else if (state.route.view === "node") {
+      if (!state.node || state.nodeId !== state.route.workerId) render();
+      await loadNodeRoute(generation);
+      if (generation !== routeGeneration || state.expired) return;
+      render();
+      scheduleNodePoll();
     } else if (state.route.view === "syncs") {
       if (!state.syncsLoaded) {
         await loadSyncsInitial(generation);
@@ -1793,7 +1862,7 @@ async function refreshNodes() {
     const items = new Map();
     let cursor;
     do {
-      const {result} = await api.nodes(cursor);
+      const {result} = await api.nodes(cursor, state.nodesIncludeOffline);
       for (const item of result.items) items.set(item.id,item);
       if (result.hasMore && !(Number(result.nextCursor)>Number(cursor || 0))) throw new ApiError({code:"invalid_cursor"});
       cursor = result.hasMore ? result.nextCursor : null;
@@ -1821,6 +1890,7 @@ function render() {
   else if (state.route.view === "drafts") renderDrafts();
   else if (state.route.view === "queue") renderQueue();
   else if (state.route.view === "nodes") renderNodes();
+  else if (state.route.view === "node") renderNodeDetail();
   else if (state.route.view === "syncs") renderSyncs();
   else renderSyncDetail();
   if (!canWrite()) {
@@ -1841,7 +1911,7 @@ function renderNotFound() {
 }
 
 function renderDenied() {
-  const labels = { builder: "工作流", drafts: "草稿", sync: "同步任务详情", syncs: "同步任务", queue: "调度队列", nodes: "集群节点" };
+  const labels = { builder: "工作流", drafts: "草稿", sync: "同步任务详情", syncs: "同步任务", queue: "调度队列", nodes: "集群节点", node: "Worker 详情" };
   const landing = viewAllowed("builder") ? "builder" : viewAllowed("syncs") ? "syncs" : viewAllowed("drafts") ? "drafts" : "nodes";
   viewEl.appendChild(h("section", { class: "card card-pad stack notfound-card", "data-testid": "permission-denied", role: "alert" },
     h("div", { class: "row" }, icon("warning", 22), h("h1", { text: "无权访问该页面" })),
@@ -3597,10 +3667,10 @@ function renderDrafts() {
 
 const NODE_PAGE_SIZE = 12;
 function nodesListUrl() {
-  return routeHash("nodes", { status: state.nodesStatus !== "all" ? state.nodesStatus : null, q: state.nodesQuery, page: state.route.view === "nodes" ? state.route.page : 1 });
+  return routeHash("nodes", { status: state.nodesStatus !== "all" ? state.nodesStatus : null, q: state.nodesQuery, page: state.route.view === "nodes" ? state.route.page : 1, includeOffline: state.nodesIncludeOffline });
 }
 function nodesSessionToUrl(page = 1) {
-  const target = routeHash("nodes", { status: state.nodesStatus !== "all" ? state.nodesStatus : null, q: state.nodesQuery, page });
+  const target = routeHash("nodes", { status: state.nodesStatus !== "all" ? state.nodesStatus : null, q: state.nodesQuery, page, includeOffline: state.nodesIncludeOffline });
   if (location.hash !== target) replaceHash(target);
   state.currentHash = location.hash || "#/";
   state.route = parseRoute();
@@ -3647,19 +3717,34 @@ function renderNodesBody(container) {
     return;
   }
   const grid = h("div", { class: "nodes-grid", "data-testid": "nodes-grid" });
+  const listHash = (location.hash || "#/nodes").startsWith("#/nodes") ? (location.hash || "#/nodes") : nodesListUrl();
   for (const node of slice) {
     const resources = node.resources || {};
     const plugins = resources.plugins || [];
     const labels = resources.labels || {};
     const capabilities = resources.capabilities || [];
+    const online = nodeIsOnline(node);
+    const detailHref = routeHash("node", { workerId: node.id, back: listHash });
+    const openDetail = () => { location.hash = detailHref; };
+    const statusBadge = online
+      ? h("span", { class: "badge ok", "data-testid": `node-status-${node.id}` }, icon("check", 14), h("span", { text: "在线" }))
+      : h("span", { class: "badge muted", "data-testid": `node-status-${node.id}` }, icon("warning", 14), h("span", { text: "离线" }));
+    const lastUpdateText = node.lastSeenAtMs
+      ? `最后更新 ${formatTime(node.lastSeenAtMs)}`
+      : (online ? "最后更新 —" : "最后更新时间未知");
     const metrics = h("div", { class: "metric-row" },
       h("span", { class: "metric" }, "槽位 ", h("strong", { text: String(resources.slots ?? "—") })),
       h("span", { class: "metric" }, "CPU ", h("strong", { text: `${resources.cpuMillis ?? "—"}m` })),
       h("span", { class: "metric" }, "内存 ", h("strong", { text: `${resources.memoryMiB ?? "—"} MiB` })));
-    grid.appendChild(h("article", { class: "card node-card", "data-testid": `node-card-${node.id}` },
+    grid.appendChild(h("article", {
+      class: "card node-card clickable", "data-testid": `node-card-${node.id}`,
+      onClick: (event) => { if (!event.target.closest("a, button, details, summary, input, select")) openDetail(); },
+    },
       h("div", { class: "node-head" },
-        h("div", { class: "node-identity" }, h("span", { class: "node-avatar", "aria-hidden": "true" }, icon("dns", 20)), h("h3", { class: "mono", text: node.id })),
-        h("span", { class: "badge ok" }, icon("check", 14), h("span", { text: "在线" }))),
+        h("div", { class: "node-identity" }, h("span", { class: "node-avatar", "aria-hidden": "true" }, icon("dns", 20)),
+          h("h3", { class: "mono" }, h("a", { class: "node-title-link", href: detailHref, "data-testid": `node-link-${node.id}`, text: node.id }))),
+        statusBadge),
+      h("div", { class: `node-last-update small ${online ? "muted" : "node-offline-text"}`, "data-testid": `node-last-update-${node.id}`, text: lastUpdateText }),
       metrics,
       node.execution?.transfer && transferDiagnostics(node),
       h("dl", { class: "kv" },
@@ -3671,7 +3756,10 @@ function renderNodesBody(container) {
           text: "已注册插件 " + plugins.length + " / " + (state.boot.limits.maxWorkerPlugins ?? 16) }),
         h("div", { class: "chip-list" }, ...(plugins.length ? plugins.map((plugin) => h("span", { class: "badge info mono", title: `摘要 ${plugin.digest}`, text: `${plugin.id}@${plugin.version}` })) : [h("span", { class: "muted", text: "尚未注册插件" })]))),
       h("details", {}, disclosureSummary({ text: "会话详情" }),
-        h("div", { class: "mono", text: `${node.session} · seq ${node.seq}` }))
+        h("div", { class: "mono", text: `${node.session} · seq ${node.seq}` })),
+      h("div", { class: "node-card-cta row between" },
+        h("span", { class: "muted small", text: "打开独立 Worker 详情" }),
+        h("a", { class: "btn small", href: detailHref, "data-testid": `node-open-${node.id}`, "aria-label": `打开 Worker ${node.id} 详情` }, "查看详情", icon("arrow-right", 14)))
     ));
   }
   parts.push(h("div", { class: "list-toolbar" }, h("span", { class: "muted small", text: `共 ${filtered.length} 个 Worker` })));
@@ -3720,7 +3808,16 @@ function renderNodes() {
             state.nodesQuery = event.target.value;
             nodesSessionToUrl(1);
             renderNodesBody(body);
-          } }))));
+          } })),
+      h("label", { class: "inline-check", title: "包含最近断开且仍在本 Coordinator 有界目录中的 Worker" },
+        h("input", { type: "checkbox", checked: state.nodesIncludeOffline, "data-testid": "nodes-include-offline",
+          onChange: async (event) => {
+            state.nodesIncludeOffline = event.target.checked;
+            nodesSessionToUrl(1);
+            await refreshNodes();
+            render();
+          } }),
+        h("span", { text: "包含离线" }))));
   }
   const body = h("div", { class: "stack", "data-testid": "nodes-body" });
   viewEl.appendChild(body);
@@ -3741,6 +3838,1214 @@ function transferDiagnostics(node) {
       h("div", { text: `在途 ${sample.inFlightBytes} B · 峰值 ${sample.peakInFlightBytes} B · 已发送 ${sample.remoteBytes} B · 失败 ${sample.failures} 次` }),
       h("span", { text: delta === null ? "下次刷新将比较本会话的背压增量。" : node.id + " 较上次刷新新增 " + delta + " 次背压。" }),
       busy && h("span", { text: "检查接收端读取速度及网络。" })));
+}
+
+/* --------------------------- Worker detail (T04) --------------------------- */
+
+const NODE_TABS = [
+  { id: "overview", label: "概览", icon: "gauge" },
+  { id: "resources", label: "资源", icon: "activity" },
+  { id: "plugins", label: "插件", icon: "plug" },
+  { id: "tasks", label: "任务", icon: "list" },
+  { id: "events", label: "日志与事件", icon: "file-text" },
+  { id: "config", label: "配置", icon: "shield" },
+  { id: "maintenance", label: "维护", icon: "wrench" },
+];
+const NODE_TAB_IDS = NODE_TABS.map((tab) => tab.id);
+const NODE_TASK_PAGE_SIZE = 6;
+const NODE_EVENT_PAGE_SIZE = 10;
+const NODE_POLL_MS = 5000;
+const NODE_JOB_STATES = {
+  Pending: ["等待调度", "muted"], Reserving: ["预留中", "info"], Starting: ["启动中", "info"],
+  Running: ["运行中", "accent"], Recovering: ["恢复中", "warn"], Cancelling: ["取消中", "warn"],
+  Cancelled: ["已取消", "muted"], Completed: ["已完成", "ok"], Failed: ["失败", "danger"],
+};
+
+function svgEl(tag, attrs = {}, ...children) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    el.setAttribute(key, value === true ? "" : String(value));
+  }
+  const append = (child) => {
+    if (child === null || child === undefined || child === false) return;
+    if (Array.isArray(child)) child.forEach(append);
+    else if (child instanceof Node) el.appendChild(child);
+    else el.appendChild(document.createTextNode(String(child)));
+  };
+  children.forEach(append);
+  return el;
+}
+
+function formatBytes(value, digits = 1) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return "暂无数据";
+  let bytes = Number(value);
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let index = 0;
+  while (Math.abs(bytes) >= 1024 && index < units.length - 1) { bytes /= 1024; index += 1; }
+  return `${index === 0 ? Math.round(bytes) : bytes.toFixed(digits)} ${units[index]}`;
+}
+function formatRate(value) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return "暂无数据";
+  return `${formatBytes(value, 1)}/s`;
+}
+function formatPercent(value) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return "暂无数据";
+  return `${Number(value).toFixed(1)}%`;
+}
+function formatElapsedMs(ms) {
+  if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return "暂无数据";
+  const total = Math.max(0, Math.floor(Number(ms) / 1000));
+  if (total < 60) return `${total} 秒`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes} 分 ${total % 60} 秒`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时 ${minutes % 60} 分`;
+  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
+}
+function formatRelative(ms) {
+  if (!ms) return "暂无数据";
+  const delta = Math.max(0, Date.now() - Number(ms));
+  if (delta < 2000) return "刚刚";
+  if (delta < 60000) return `${Math.floor(delta / 1000)} 秒前`;
+  if (delta < 3600000) return `${Math.floor(delta / 60000)} 分钟前`;
+  if (delta < 86400000) return `${Math.floor(delta / 3600000)} 小时前`;
+  return `${Math.floor(delta / 86400000)} 天前`;
+}
+function nodeIsOnlineDetail(detail) { return Boolean(detail) && detail.online !== false && detail.status !== "offline"; }
+function nodeBackHref() {
+  return state.route.back && state.route.back.startsWith("#/nodes") ? state.route.back : routeHash("nodes");
+}
+function nodeTabHref(tab, extras = {}) {
+  const route = state.route;
+  const isTasks = tab === "tasks";
+  const keepAt = tab === "resources" || tab === "events";
+  return routeHash("node", {
+    workerId: state.nodeId || route.workerId,
+    tab,
+    back: nodeBackHref(),
+    plugin: tab === "plugins" ? (extras.plugin !== undefined ? extras.plugin : route.plugin) : null,
+    jobId: isTasks ? (extras.jobId !== undefined ? extras.jobId : route.jobId) : null,
+    atMs: keepAt ? (extras.atMs !== undefined ? extras.atMs : route.atMs) : null,
+    page: isTasks ? (extras.page ?? (route.tab === "tasks" ? route.page : 1)) : 1,
+  });
+}
+
+function stopNodePoll() {
+  if (state.nodePollTimer) { clearTimeout(state.nodePollTimer); state.nodePollTimer = null; }
+}
+
+function scheduleNodePoll() {
+  stopNodePoll();
+  if (state.route.view !== "node" || !state.nodeId || state.expired) return;
+  state.nodePollTimer = setTimeout(async () => {
+    state.nodePollTimer = null;
+    await pollNodeLive();
+    if (state.route.view === "node" && state.nodeId && !state.expired) scheduleNodePoll();
+  }, NODE_POLL_MS);
+}
+
+async function loadNodeRoute(generation, { force = false } = {}) {
+  const id = state.route.workerId;
+  if (!id) {
+    state.nodeError = null;
+    state.node = null;
+    state.nodeLoading = false;
+    state.nodeSkeletonVisible = false;
+    return;
+  }
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(id)) {
+    state.nodeId = id;
+    state.node = null;
+    state.nodeError = new ApiError({ code: "invalid_worker_id", kind: "invalid", message: "Worker ID 格式无效；应为 1–64 位字母、数字、点、下划线或连字符。" });
+    return;
+  }
+  const sameNode = !force && state.nodeId === id && state.node;
+  if (!sameNode) {
+    state.nodeId = id;
+    state.node = null;
+    state.nodeError = null;
+    state.nodeTasks = null;
+    state.nodeTasksError = null;
+    state.nodeEvents = null;
+    state.nodeEventsError = null;
+    state.nodeFocusNotice = null;
+    state.nodeRenderedSignature = null;
+  }
+  state.nodeLoading = true;
+  const token = ++state.nodeLoadToken;
+  if (!sameNode) {
+    if (state.nodeSkeletonTimer) clearTimeout(state.nodeSkeletonTimer);
+    state.nodeSkeletonVisible = false;
+    state.nodeSkeletonTimer = setTimeout(() => {
+      state.nodeSkeletonTimer = null;
+      if (token === state.nodeLoadToken && state.nodeLoading && !state.node && state.route.view === "node" && state.route.workerId === id) {
+        state.nodeSkeletonVisible = true;
+        render();
+      }
+    }, SKELETON_DELAY_MS);
+    try {
+      const { result } = await api.node(id);
+      if (token !== state.nodeLoadToken || generation !== routeGeneration || state.route.view !== "node") return;
+      state.node = result.resource;
+      state.nodeError = null;
+      state.nodePollError = null;
+    } catch (error) {
+      if (state.expired) return;
+      if (token !== state.nodeLoadToken || generation !== routeGeneration || state.route.view !== "node") return;
+      state.nodeError = error;
+      state.node = null;
+    } finally {
+      if (token === state.nodeLoadToken) {
+        state.nodeLoading = false;
+        state.nodeSkeletonVisible = false;
+        if (state.nodeSkeletonTimer) { clearTimeout(state.nodeSkeletonTimer); state.nodeSkeletonTimer = null; }
+      }
+    }
+  } else {
+    state.nodeLoading = false;
+  }
+  if (!state.node) return;
+  const tab = state.route.tab || "overview";
+  if (tab === "tasks" && state.node.tasks?.available) {
+    await loadNodeTasks(id, state.route.page || 1, { generation });
+  } else if (tab === "events" && state.node.events?.available) {
+    if (!state.nodeEvents || state.nodeEvents.workerId !== id || !state.nodeEvents.loaded) {
+      await loadNodeEvents(id, { generation, force: true });
+    }
+  }
+}
+
+async function loadNodeTasks(id, page, { generation = routeGeneration, silent = false } = {}) {
+  if (state.route.view !== "node" || state.route.workerId !== id) return;
+  const token = ++state.nodeTasksToken;
+  state.nodeTasksLoading = true;
+  state.nodeTasksError = null;
+  if (!state.nodeTasks || state.nodeTasks.workerId !== id) {
+    state.nodeTasks = { workerId: id, page, current: null, history: null, currentError: null, historyError: null };
+  }
+  state.nodeTasks.page = page;
+  try {
+    const [currentResult, historyResult] = await Promise.allSettled([
+      api.nodeTasks(id, "current", 1, 50),
+      api.nodeTasks(id, "history", page, NODE_TASK_PAGE_SIZE),
+    ]);
+    if (token !== state.nodeTasksToken || generation !== routeGeneration || state.route.view !== "node" || state.route.workerId !== id) return;
+    const tasks = state.nodeTasks && state.nodeTasks.workerId === id
+      ? state.nodeTasks
+      : { workerId: id, page, current: null, history: null, currentError: null, historyError: null };
+    tasks.page = page;
+    if (currentResult.status === "fulfilled") { tasks.current = currentResult.value.result; tasks.currentError = null; }
+    else { tasks.currentError = currentResult.reason; }
+    if (historyResult.status === "fulfilled") { tasks.history = historyResult.value.result; tasks.historyError = null; }
+    else { tasks.historyError = historyResult.reason; }
+    state.nodeTasks = tasks;
+    if (currentResult.status === "rejected") state.nodeTasksError = currentResult.reason;
+    else if (historyResult.status === "rejected") state.nodeTasksError = historyResult.reason;
+  } finally {
+    if (token === state.nodeTasksToken) {
+      state.nodeTasksLoading = false;
+      if (silent && state.nodeTasks) state.nodeTasks.page = page;
+    }
+  }
+}
+
+async function loadNodeEvents(id, { generation = routeGeneration, append = false, force = false } = {}) {
+  if (state.route.view !== "node" || state.route.workerId !== id) return;
+  if (!state.node?.events?.available) return;
+  let events = state.nodeEvents && state.nodeEvents.workerId === id ? state.nodeEvents : null;
+  if (!events) {
+    events = { workerId: id, items: [], nextCursor: null, hasMore: false, loaded: false, loading: false, error: null };
+    state.nodeEvents = events;
+  }
+  if (events.loading) return;
+  if (append && !events.nextCursor) return;
+  if (!append && events.loaded && !force) return;
+  const token = ++state.nodeEventsToken;
+  events.loading = true;
+  events.error = null;
+  state.nodeEventsLoading = true;
+  try {
+    const { result } = await api.nodeEvents(id, append ? events.nextCursor : null, NODE_EVENT_PAGE_SIZE);
+    if (token !== state.nodeEventsToken || generation !== routeGeneration || state.route.view !== "node" || state.route.workerId !== id) return;
+    const current = state.nodeEvents && state.nodeEvents.workerId === id ? state.nodeEvents : events;
+    current.items = append ? [...current.items, ...(result.items || [])] : [...(result.items || [])];
+    current.nextCursor = result.nextCursor ?? null;
+    current.hasMore = Boolean(result.hasMore);
+    current.loaded = true;
+    current.error = null;
+    state.nodeEvents = current;
+  } catch (error) {
+    if (token !== state.nodeEventsToken || state.route.view !== "node") return;
+    const current = state.nodeEvents && state.nodeEvents.workerId === id ? state.nodeEvents : events;
+    current.error = error;
+    state.nodeEventsError = error;
+    state.nodeEvents = current;
+  } finally {
+    if (token === state.nodeEventsToken) {
+      events.loading = false;
+      state.nodeEventsLoading = false;
+    }
+  }
+}
+
+async function pollNodeLive() {
+  if (state.route.view !== "node" || !state.nodeId || state.expired || !state.boot) return;
+  const id = state.nodeId;
+  const generation = routeGeneration;
+  try {
+    const { result } = await api.node(id);
+    if (generation !== routeGeneration || state.route.view !== "node" || state.nodeId !== id) return;
+    state.node = result.resource;
+    state.nodeError = null;
+    state.nodePollError = null;
+    if (state.route.tab === "tasks" && state.node.tasks?.available) {
+      await loadNodeTasks(id, state.route.page || 1, { generation, silent: true });
+      if (generation !== routeGeneration || state.route.view !== "node" || state.nodeId !== id) return;
+    }
+    updateNodeLive();
+  } catch (error) {
+    if (state.expired || generation !== routeGeneration || state.route.view !== "node" || state.nodeId !== id) return;
+    state.nodePollError = error;
+    updateNodeLive();
+  }
+}
+
+async function refreshNodeNow() {
+  const id = state.route.workerId;
+  if (!id) return;
+  const generation = routeGeneration;
+  state.nodePollError = null;
+  try {
+    const { result } = await api.node(id);
+    if (generation !== routeGeneration || state.route.view !== "node" || state.route.workerId !== id) return;
+    state.node = result.resource;
+    state.nodeError = null;
+    if (state.route.tab === "tasks" && state.node.tasks?.available) {
+      await loadNodeTasks(id, state.route.page || 1, { generation, silent: true });
+    } else if (state.route.tab === "events" && state.node.events?.available) {
+      await loadNodeEvents(id, { generation, force: true });
+    }
+    render();
+  } catch (error) {
+    if (state.expired) return;
+    state.nodePollError = error;
+    updateNodeLive();
+  }
+}
+
+function nodePanel(title, iconName, children, options = {}) {
+  return h("section", {
+    class: `card card-pad node-panel${options.className ? ` ${options.className}` : ""}`,
+    ...(options.testId ? { "data-testid": options.testId } : {}),
+  },
+    h("div", { class: "node-panel-head" },
+      h("h2", {}, icon(iconName, 16), h("span", { text: title })),
+      options.aside || null),
+    ...children);
+}
+
+function nodeKv(rows) {
+  const children = [];
+  for (const [label, value] of rows) {
+    const content = value instanceof Node
+      ? value
+      : h("span", { text: value === null || value === undefined || value === "" ? "暂无数据" : String(value) });
+    children.push(h("dt", { text: label }), h("dd", {}, content));
+  }
+  return h("dl", { class: "kv node-kv" }, ...children);
+}
+
+function nodeStat(label, value, testId) {
+  return h("div", { class: "node-stat" },
+    h("span", { class: "node-stat-label", text: label }),
+    h("strong", { "data-testid": testId, text: value }));
+}
+
+function nodeStatusBadge(detail, attrs = {}) {
+  const online = nodeIsOnlineDetail(detail);
+  return h("span", { class: `badge ${online ? "ok" : "muted"}`, "data-testid": "node-status", ...attrs },
+    icon(online ? "check" : "warning", 14),
+    h("span", { "data-testid": "node-status-text", text: online ? "在线" : "离线" }));
+}
+
+function nodeEmpty(iconName, title, description, testId, actions = []) {
+  return h("div", { class: "card empty-state node-empty", "data-testid": testId },
+    h("div", { class: "empty-icon", "aria-hidden": "true" }, icon(iconName, 22)),
+    h("h2", { text: title }),
+    h("p", { text: description }),
+    actions.length ? h("div", { class: "actions" }, ...actions) : null);
+}
+
+function renderNodeHeader(detail) {
+  const online = nodeIsOnlineDetail(detail);
+  const lastUpdate = detail.lastSeenAtMs
+    ? `${formatTime(detail.lastSeenAtMs)}（${formatRelative(detail.lastSeenAtMs)}）`
+    : "暂无数据";
+  const lease = online
+    ? `剩余 ${detail.leaseRemainingMs ?? "—"} ms · 到期 ${formatTime(detail.leaseExpiresAtMs)}`
+    : `已失效 · 最后到期 ${formatTime(detail.leaseExpiresAtMs)}`;
+  const onlineFor = online
+    ? `${formatElapsedMs(detail.onlineForMs)} · 首次 ${formatTime(detail.firstSeenAtMs)}`
+    : `已离线 · 首次 ${formatTime(detail.firstSeenAtMs)}`;
+  return h("div", { class: "stack node-detail-head" },
+    h("div", { class: "detail-head" },
+      h("div", {},
+        h("div", { class: "node-title-row" },
+          h("span", { class: "node-avatar node-avatar-lg", "aria-hidden": "true" }, icon("dns", 22)),
+          h("h1", { class: "mono", "data-testid": "node-title", text: detail.id }),
+          nodeStatusBadge(detail)),
+        h("p", { class: "page-subtitle", "data-testid": "node-subtitle", text: `Worker 详情 · ${online ? "在线" : "离线"} · 控制协议 v${detail.protocolVersion ?? "—"} · 运行版本 ${detail.workerVersion || "未上报"} · 实例 ${shortId(detail.instance, 12)}` })),
+      h("div", { class: "head-actions" },
+        h("button", { class: "btn", type: "button", "data-testid": "node-refresh", onClick: async () => { await refreshNodeNow(); } }, icon("refresh"), "刷新"))),
+    h("div", { class: "node-stat-strip", "data-testid": "node-stat-strip" },
+      nodeStat("最后更新", lastUpdate, "node-last-update"),
+      nodeStat("最后心跳", detail.lastHeartbeatAtMs ? `${formatTime(detail.lastHeartbeatAtMs)} · seq ${detail.seq ?? "—"}` : "暂无数据", "node-heartbeat"),
+      nodeStat("租约", lease, "node-lease"),
+      nodeStat("在线时长 / 首次注册", onlineFor, "node-online-for")),
+    h("div", { "data-testid": "node-poll-error", hidden: !state.nodePollError }));
+}
+
+function renderNodeTabs() {
+  const current = state.route.tab || "overview";
+  return h("nav", { class: "node-tabs", role: "tablist", "aria-label": "Worker 详情分区" },
+    ...NODE_TABS.map((tab) => h("a", {
+      class: `node-tab${tab.id === current ? " active" : ""}`,
+      href: nodeTabHref(tab.id),
+      role: "tab",
+      "aria-selected": String(tab.id === current),
+      "aria-current": tab.id === current ? "page" : null,
+      "data-testid": `node-tab-${tab.id}`,
+    }, icon(tab.icon, 15), h("span", { text: tab.label }))));
+}
+
+function renderNodeSkeleton() {
+  const cardSkeleton = () => h("div", { class: "card card-pad node-skeleton-card", "aria-hidden": "true" },
+    h("div", { class: "skeleton-block sk-w-40 skeleton-line" }),
+    h("div", { class: "skeleton-block sk-w-80 skeleton-line" }),
+    h("div", { class: "skeleton-block sk-w-70 skeleton-line" }),
+    h("div", { class: "skeleton-block sk-w-55 skeleton-line" }));
+  return h("div", { class: "stack node-detail", "data-testid": "node-detail-skeleton", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载 Worker 详情" }),
+    h("div", { class: "node-skeleton-head", "aria-hidden": "true" },
+      h("div", { class: "skeleton-block sk-w-20 skeleton-line" }),
+      h("div", { class: "skeleton-row row" },
+        h("div", { class: "skeleton-block skeleton-icon", "aria-hidden": "true" }),
+        h("div", { class: "skeleton-stack" },
+          h("div", { class: "skeleton-block sk-w-25 skeleton-line" }),
+          h("div", { class: "skeleton-block sk-w-45 skeleton-line-sm" }))),
+      h("div", { class: "node-skeleton-stats" },
+        h("div", { class: "skeleton-block", "aria-hidden": "true" }),
+        h("div", { class: "skeleton-block", "aria-hidden": "true" }),
+        h("div", { class: "skeleton-block", "aria-hidden": "true" }),
+        h("div", { class: "skeleton-block", "aria-hidden": "true" }))),
+    h("div", { class: "node-skeleton-tabs row", "aria-hidden": "true" },
+      ...NODE_TABS.map(() => h("div", { class: "skeleton-block skeleton-page-btn", "aria-hidden": "true" }))),
+    h("div", { class: "node-overview-grid node-skeleton-grid", "aria-hidden": "true" },
+      cardSkeleton(), cardSkeleton(), cardSkeleton(), cardSkeleton()));
+}
+
+function renderNodeMissingId() {
+  return nodeEmpty("dns", "未指定 Worker", "Worker 详情链接需要包含 id（例如 #/node?id=worker-a）。请从集群节点列表打开一个 Worker。", "node-missing-id", [
+    h("a", { class: "btn primary", href: routeHash("nodes"), "data-testid": "node-missing-back", text: "返回集群节点" }),
+  ]);
+}
+
+function renderNodeError() {
+  const error = state.nodeError;
+  const notFound = error?.code === "resource_not_found";
+  return h("div", { class: "stack" },
+    backLink(nodeBackHref(), "node-back", "返回集群节点"),
+    errorNotice(error || { code: "resource_not_found" }, {
+      title: notFound ? "Worker 不存在或已从目录移除" : "读取 Worker 详情失败",
+      testId: "node-error",
+      object: `Worker ${state.route.workerId || "—"}`,
+      impact: notFound
+        ? "该 ID 不在 Coordinator 当前有界目录中（Coordinator 重启或目录淘汰后旧记录不再保留）；不会影响正在运行的作业。"
+        : "未显示 Worker 详情；已保留列表中的既有数据，不会修改调度状态。",
+      next: notFound
+        ? "返回集群节点列表核对 Worker ID，或确认 Worker 仍连接到当前 Coordinator。"
+        : "确认 Coordinator 可访问后点击“重试”；若仍失败，查看错误码与详情。",
+      retry: async () => {
+        state.nodeError = null;
+        await loadNodeRoute(routeGeneration, { force: true });
+        if (state.route.view === "node") render();
+      },
+    }),
+    h("div", { class: "row" },
+      h("a", { class: "btn", href: nodeBackHref(), "data-testid": "node-error-back", text: "返回集群节点" }),
+      h("a", { class: "btn ghost", href: routeHash("nodes", { includeOffline: true }), text: "查看包含离线的节点列表" })));
+}
+
+function nodeSampleReason(reason) {
+  return {
+    sampling_disabled: "该 Worker 已关闭宿主资源采样（control.host_metrics=false）；页面不会用调度预留账本或 0 代替。",
+    no_samples_yet: "Worker 已启用宿主采样，但尚未收到完整样本（每 2 秒采样一次）；请稍后刷新。",
+    not_reported: "尚未收到该 Worker 的宿主资源采样；旧版 Worker 或未启用采样时会一直显示暂无数据。",
+  }[reason] || "尚未收到宿主资源采样；缺失值保持为空，不补零。";
+}
+
+function renderNodeOverview(detail) {
+  const parts = [];
+  const online = nodeIsOnlineDetail(detail);
+  if (!online) {
+    parts.push(notice("warn", "Worker 离线", `最后更新 ${detail.lastSeenAtMs ? formatTime(detail.lastSeenAtMs) : "暂无数据"}；${detail.leaseExpiresAtMs ? `租约最后到期 ${formatTime(detail.leaseExpiresAtMs)}。` : ""}当前显示最后一次上报的快照，调度不会向离线节点派发新任务。`, { testId: "node-offline-notice" }));
+  }
+  const capacity = detail.capacity || {};
+  const cap = capacity.capacity || {};
+  const used = capacity.used || {};
+  const free = capacity.free || {};
+  const show = (object, key, suffix = "") => (object && object[key] !== null && object[key] !== undefined ? `${object[key]}${suffix}` : "暂无数据");
+  const plugins = detail.plugins || {};
+  const samples = detail.samples || {};
+  const latest = (samples.items || []).slice(-1)[0] || null;
+  const tasks = detail.tasks || {};
+  const identity = nodePanel("身份与连接", "server", [
+    nodeKv([
+      ["节点 ID", h("span", { class: "mono", text: detail.id })],
+      ["角色", "Worker"],
+      ["实例 ID", h("span", { class: "mono", text: detail.instance || "暂无数据" })],
+      ["会话 ID", h("span", { class: "mono", text: detail.session || "暂无数据" })],
+      ["运行版本", detail.workerVersion || "未上报"],
+      ["控制协议", `v${detail.protocolVersion ?? "—"}（范围 ${detail.protocolMin || "—"}–${detail.protocolMax || "—"}）`],
+      ["首次注册 / 观察", detail.firstSeenAtMs ? formatTime(detail.firstSeenAtMs) : "暂无数据"],
+      ["本次在线开始", detail.onlineSinceAtMs ? formatTime(detail.onlineSinceAtMs) : "暂无数据"],
+      ["心跳序号", detail.seq ?? "—"],
+      ["会话 / 恢复 / 断开", `${detail.sessionCount ?? 0} / ${detail.resumeCount ?? 0} / ${detail.disconnectCount ?? 0}`],
+    ]),
+  ], { testId: "node-identity-panel" });
+  const capacityPanel = nodePanel("调度容量与预留", "server", [
+    nodeKv([
+      ["槽位", `${show(cap, "slots")} 容量 · ${show(used, "slots")} 已占 · ${show(free, "slots")} 余量`],
+      ["CPU", `${show(cap, "cpuMillis")} m 容量 · ${show(used, "cpuMillis")} m 已占 · ${show(free, "cpuMillis")} m 余量`],
+      ["内存", `${show(cap, "memoryMiB")} MiB 容量 · ${show(used, "memoryMiB")} MiB 已占 · ${show(free, "memoryMiB")} MiB 余量`],
+    ]),
+    h("p", { class: "small muted node-panel-note", text: capacity.note || "来自 Worker 执行快照的调度预留账本；不是宿主 OS 实测。" }),
+    h("div", { class: "row" }, h("a", { class: "btn small", href: nodeTabHref("resources"), "data-testid": "overview-open-resources" }, "查看资源趋势", icon("arrow-right", 14))),
+  ], { testId: "node-capacity-panel" });
+  const pluginPanel = nodePanel("插件：注册目录与运行时", "plug", [
+    nodeKv([
+      ["注册目录（可调度）", `${plugins.registeredCount ?? 0} / ${plugins.limit ?? "—"}`],
+      ["运行时已加载清单", "暂无数据（T12 未交付）"],
+      ["活动作业引用", plugins.usage?.available ? `${(plugins.usage.referencedByActiveTasks || []).length} 个插件版本` : "暂无数据（无权限或不可用）"],
+    ]),
+    h("p", { class: "small muted node-panel-note", text: "注册目录是目录固定版本的调度资格，不等于运行时已加载；实际加载/实例化清单由 T12 交付。" }),
+    h("div", { class: "row" }, h("a", { class: "btn small", href: nodeTabHref("plugins"), "data-testid": "overview-open-plugins" }, "查看插件", icon("arrow-right", 14))),
+  ], { testId: "node-plugins-summary" });
+  const taskPanel = nodePanel("当前分配", "list", [
+    nodeKv([
+      ["当前分配", tasks.available ? `${tasks.currentCount ?? 0} 个` : "暂无数据（当前身份无权限）"],
+      ["历史作业", tasks.available ? "按页查看（入队顺序）" : "暂无数据（当前身份无权限）"],
+    ]),
+    tasks.available
+      ? h("div", { class: "row" }, h("a", { class: "btn small", href: nodeTabHref("tasks"), "data-testid": "overview-open-tasks" }, "查看任务与历史", icon("arrow-right", 14)))
+      : h("p", { class: "small muted node-panel-note", text: tasks.note || "当前身份无权限读取任务分配与历史。" }),
+  ], { testId: "node-tasks-summary" });
+  const samplePanel = nodePanel("宿主资源最新采样", "activity", [
+    latest
+      ? nodeKv([
+        ["采样时间", latest.sampledAtMs ? formatTime(latest.sampledAtMs) : "暂无数据"],
+        ["CPU / 内存", `${formatPercent(latest.cpuPercent)} · ${formatPercent(latest.memoryTotalBytes ? (latest.memoryUsedBytes / latest.memoryTotalBytes) * 100 : null)}`],
+        ["磁盘 / 网络", `${formatPercent(latest.diskTotalBytes ? (latest.diskUsedBytes / latest.diskTotalBytes) * 100 : null)} · 接收 ${formatRate(latest.networkRxBytesPerSec)} / 发送 ${formatRate(latest.networkTxBytesPerSec)}`],
+      ])
+      : nodeKv([["采样", "暂无数据"], ["原因", nodeSampleReason(samples.reason)]]),
+    h("p", { class: "small muted node-panel-note", text: `每 ${(samples.intervalMs || 2000) / 1000} 秒采样，保留最近 ${samples.retention ?? "—"} 个样本（当前 ${samples.count ?? 0} 个）。` }),
+    h("div", { class: "row" }, h("a", { class: "btn small", href: nodeTabHref("resources"), "data-testid": "overview-open-samples" }, "查看全部采样", icon("arrow-right", 14))),
+  ], { testId: "node-samples-summary" });
+  parts.push(h("div", { class: "node-overview-grid" }, identity, capacityPanel, pluginPanel, taskPanel, samplePanel));
+  return parts;
+}
+
+function sparkline(samples, series, label) {
+  const width = 280;
+  const height = 64;
+  const pad = 6;
+  const values = [];
+  for (const def of series) for (const sample of samples) {
+    const value = def.value(sample);
+    if (Number.isFinite(value)) values.push(value);
+  }
+  if (!values.length) return null;
+  const min = 0;
+  const max = Math.max(...values, 1);
+  const xAt = (index) => (samples.length <= 1 ? width / 2 : pad + (index * (width - 2 * pad)) / (samples.length - 1));
+  const yAt = (value) => height - pad - ((value - min) / (max - min || 1)) * (height - 2 * pad);
+  const children = [svgEl("title", {}, label)];
+  for (const def of series) {
+    const valid = [];
+    for (let index = 0; index < samples.length; index += 1) {
+      const value = def.value(samples[index]);
+      if (Number.isFinite(value)) valid.push({ x: xAt(index), y: yAt(value) });
+    }
+    if (valid.length >= 2) {
+      children.push(svgEl("polyline", {
+        class: `trend-line ${def.className}`,
+        points: valid.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" "),
+        fill: "none",
+      }));
+    } else if (valid.length === 1) {
+      children.push(svgEl("circle", { class: `trend-dot ${def.className}`, cx: valid[0].x.toFixed(1), cy: valid[0].y.toFixed(1), r: 2.5 }));
+    }
+  }
+  children.push(svgEl("line", { class: "trend-axis", x1: pad, y1: height - pad, x2: width - pad, y2: height - pad }));
+  return svgEl("svg", { class: "trend-svg", viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": label }, ...children);
+}
+
+function nodeTrendCard({ id, title, iconName, value, detail, samples, series, label, hasData }) {
+  const chart = hasData ? sparkline(samples, series, label) : null;
+  return h("section", { class: "card card-pad node-trend-card", "data-testid": `node-trend-${id}` },
+    h("div", { class: "node-trend-head" },
+      h("h3", {}, icon(iconName, 16), h("span", { text: title })),
+      h("strong", { "data-testid": `node-trend-${id}-value`, text: value })),
+    h("div", { class: "trend-chart", "data-testid": `node-trend-${id}-chart` },
+      chart || h("div", { class: "trend-empty", text: hasData ? "样本不足 2 个，暂不绘制趋势线；显示最新值。" : "暂无数据" })),
+    h("div", { class: "small muted", text: detail }));
+}
+
+function renderNodeResources(detail) {
+  const parts = [];
+  const samplesInfo = detail.samples || {};
+  const samples = samplesInfo.items || [];
+  const capacity = detail.capacity || {};
+  const cap = capacity.capacity || {};
+  const used = capacity.used || {};
+  const free = capacity.free || {};
+  const show = (object, key, suffix = "") => (object && object[key] !== null && object[key] !== undefined ? `${object[key]}${suffix}` : "暂无数据");
+  parts.push(nodePanel("调度容量与预留（账本）", "server", [
+    h("div", { class: "node-capacity-grid", "data-testid": "node-capacity-grid" },
+      h("div", { class: "node-capacity-cell" }, h("span", { class: "muted small", text: "槽位" }), h("strong", { text: show(cap, "slots") }), h("span", { class: "small muted", text: `已占 ${show(used, "slots")} · 余量 ${show(free, "slots")}` })),
+      h("div", { class: "node-capacity-cell" }, h("span", { class: "muted small", text: "CPU" }), h("strong", { text: `${show(cap, "cpuMillis")} m` }), h("span", { class: "small muted", text: `已占 ${show(used, "cpuMillis")} m · 余量 ${show(free, "cpuMillis")} m` })),
+      h("div", { class: "node-capacity-cell" }, h("span", { class: "muted small", text: "内存" }), h("strong", { text: `${show(cap, "memoryMiB")} MiB` }), h("span", { class: "small muted", text: `已占 ${show(used, "memoryMiB")} MiB · 余量 ${show(free, "memoryMiB")} MiB` }))),
+    h("p", { class: "small muted node-panel-note", text: capacity.note || "容量、已占与余量来自 Worker 最近一次执行快照（调度预留账本），不是宿主 OS 实测。" }),
+  ], { testId: "node-capacity-panel-detail" }));
+
+  if (!samplesInfo.available || !samples.length) {
+    parts.push(h("section", { class: "card card-pad node-samples-empty", "data-testid": "node-samples-empty" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("activity", 22)),
+      h("h2", { text: "暂无数据" }),
+      h("p", { class: "muted", text: `宿主 CPU、内存、磁盘与网络趋势暂无数据。${nodeSampleReason(samplesInfo.reason)}` }),
+      h("p", { class: "small muted", text: `采样间隔 ${(samplesInfo.intervalMs || 2000) / 1000} 秒，最多保留 ${samplesInfo.retention ?? "—"} 个样本；缺失值不会被补零。` })));
+    return parts;
+  }
+
+  const latestValue = (pick) => {
+    for (let index = samples.length - 1; index >= 0; index -= 1) {
+      const value = pick(samples[index]);
+      if (Number.isFinite(value)) return { value, sample: samples[index] };
+    }
+    return null;
+  };
+  const memoryPercent = (sample) => (sample.memoryTotalBytes > 0 ? (sample.memoryUsedBytes / sample.memoryTotalBytes) * 100 : null);
+  const diskPercent = (sample) => (sample.diskTotalBytes > 0 ? (sample.diskUsedBytes / sample.diskTotalBytes) * 100 : null);
+  const cpu = latestValue((sample) => sample.cpuPercent);
+  const memory = latestValue(memoryPercent);
+  const disk = latestValue(diskPercent);
+  const latest = samples[samples.length - 1];
+  const rx = latestValue((sample) => sample.networkRxBytesPerSec);
+  const tx = latestValue((sample) => sample.networkTxBytesPerSec);
+  const range = `${formatTime(samples[0].sampledAtMs)} – ${formatTime(latest.sampledAtMs)} · ${samples.length} 个样本`;
+  parts.push(h("div", { class: "node-trend-grid", "data-testid": "node-trend-grid" },
+    nodeTrendCard({
+      id: "cpu", title: "CPU 使用率", iconName: "cpu",
+      value: formatPercent(cpu?.value), samples,
+      detail: cpu ? `最新采样 ${formatTime(cpu.sample.sampledAtMs)}` : "该指标未上报",
+      series: [{ value: (sample) => sample.cpuPercent, className: "trend-primary" }],
+      label: `CPU 使用率趋势，最新 ${formatPercent(cpu?.value)}`,
+      hasData: Boolean(cpu),
+    }),
+    nodeTrendCard({
+      id: "memory", title: "内存使用率", iconName: "memory-stick",
+      value: formatPercent(memory?.value), samples,
+      detail: memory ? `${formatBytes(memory.sample.memoryUsedBytes)} / ${formatBytes(memory.sample.memoryTotalBytes)}` : "该指标未上报",
+      series: [{ value: memoryPercent, className: "trend-primary" }],
+      label: `内存使用率趋势，最新 ${formatPercent(memory?.value)}`,
+      hasData: Boolean(memory),
+    }),
+    nodeTrendCard({
+      id: "disk", title: "磁盘使用率", iconName: "hard-drive",
+      value: formatPercent(disk?.value), samples,
+      detail: disk ? `${formatBytes(disk.sample.diskUsedBytes)} / ${formatBytes(disk.sample.diskTotalBytes)}` : "该指标未上报",
+      series: [{ value: diskPercent, className: "trend-primary" }],
+      label: `磁盘使用率趋势，最新 ${formatPercent(disk?.value)}`,
+      hasData: Boolean(disk),
+    }),
+    nodeTrendCard({
+      id: "network", title: "网络吞吐", iconName: "network",
+      value: rx || tx ? `接收 ${formatRate(rx?.value)} · 发送 ${formatRate(tx?.value)}` : "暂无数据",
+      samples,
+      detail: "全部可见接口（含环回）；速率按相邻采样差值计算",
+      series: [
+        { value: (sample) => sample.networkRxBytesPerSec, className: "trend-primary" },
+        { value: (sample) => sample.networkTxBytesPerSec, className: "trend-secondary" },
+      ],
+      label: `网络吞吐趋势，最新接收 ${formatRate(rx?.value)}、发送 ${formatRate(tx?.value)}`,
+      hasData: Boolean(rx || tx || samples.some((sample) => Number.isFinite(sample.networkRxBytesPerSec) || Number.isFinite(sample.networkTxBytesPerSec))),
+    })));
+  parts.push(h("div", { class: "row between node-sample-range" },
+    h("span", { class: "small muted", "data-testid": "node-samples-range", text: `采样区间 ${range} · 每 ${(samplesInfo.intervalMs || 2000) / 1000} 秒 · 保留最近 ${samplesInfo.retention} 个` }),
+    h("span", { class: "small muted", text: "宿主 OS 实测，非调度预留账本" })));
+
+  const ordered = [...samples].reverse();
+  const focusedSample = state.route.atMs
+    ? ordered.reduce((best, sample) => (Math.abs(sample.sampledAtMs - state.route.atMs) < Math.abs(best.sampledAtMs - state.route.atMs) ? sample : best), ordered[0])
+    : null;
+  if (state.route.atMs && focusedSample) {
+    parts.push(notice("info", "已按时间定位采样", `目标时间 ${formatTime(state.route.atMs)}；最近采样为 ${formatTime(focusedSample.sampledAtMs)}（相差 ${Math.abs(focusedSample.sampledAtMs - state.route.atMs)} ms）。`, {
+      testId: "node-sample-focus",
+      action: h("a", { class: "btn small", href: nodeTabHref("resources", { atMs: null }), text: "清除时间定位" }),
+    }));
+  }
+  const rows = ordered.map((sample) => h("tr", {
+    class: focusedSample && sample.sampledAtMs === focusedSample.sampledAtMs ? "focused-row" : "",
+    ...(focusedSample && sample.sampledAtMs === focusedSample.sampledAtMs ? { "data-testid": "node-focused-sample" } : {}),
+  },
+    h("td", {}, h("a", { class: "mono", href: nodeTabHref("events", { atMs: sample.sampledAtMs }), "data-testid": `sample-time-${sample.sampledAtMs}`, text: formatTime(sample.sampledAtMs) })),
+    h("td", { text: formatPercent(sample.cpuPercent) }),
+    h("td", { text: sample.memoryTotalBytes ? `${formatBytes(sample.memoryUsedBytes)} / ${formatBytes(sample.memoryTotalBytes)}` : "暂无数据" }),
+    h("td", { text: sample.diskTotalBytes ? `${formatBytes(sample.diskUsedBytes)} / ${formatBytes(sample.diskTotalBytes)}` : "暂无数据" }),
+    h("td", { text: `接收 ${formatRate(sample.networkRxBytesPerSec)} · 发送 ${formatRate(sample.networkTxBytesPerSec)}` })));
+  parts.push(h("details", { class: "card card-pad node-sample-details", open: Boolean(state.route.atMs) },
+    disclosureSummary({ text: `查看采样明细（${samples.length} 条）` }),
+    h("div", { class: "table-wrap" },
+      h("table", { class: "data-table", "data-testid": "node-sample-table" },
+        h("thead", {}, h("tr", {}, ...["采样时间", "CPU", "内存", "磁盘", "网络"].map((label) => h("th", { text: label })))),
+        h("tbody", {}, ...rows)))));
+  return parts;
+}
+
+function shortId(value, length = 8) {
+  if (!value) return "暂无数据";
+  const text = String(value);
+  return text.length <= length ? text : `${text.slice(0, length)}…`;
+}
+
+function nodePluginKey(plugin) {
+  return plugin ? `${plugin.id}@${plugin.version}` : "";
+}
+
+function showPendingLink(kind, key) {
+  state.nodeFocusNotice = { kind, key };
+  updateNodeLive();
+}
+
+function renderNodePlugins(detail) {
+  const plugins = detail.plugins || {};
+  const registered = plugins.registered || [];
+  const usage = plugins.usage || {};
+  const focus = state.route.plugin;
+  const found = focus ? registered.find((plugin) => nodePluginKey(plugin) === focus) : null;
+  const parts = [
+    notice("info", "注册目录 ≠ 运行时已加载", "注册目录是 Worker 上报的目录固定版本（可调度资格，含摘要）。运行时实际加载的模块或受控进程清单由 T12 交付；当前不采集运行时加载清单，也不会把注册清单当作已加载清单。", { testId: "plugin-registry-vs-runtime" }),
+  ];
+  if (focus && found) {
+    parts.push(notice("ok", "已定位插件版本", `注册目录中已定位 ${focus}（摘要 ${found.digest}）。该定位深链在 T12 交付插件中心后可继续跳转；当前高亮本页条目。`, {
+      testId: "node-plugin-focus",
+      action: h("a", { class: "btn small", href: nodeTabHref("plugins", { plugin: null }), text: "清除定位" }),
+    }));
+  } else if (focus) {
+    parts.push(notice("warn", "未在注册目录找到该插件版本", `插件 ${focus} 可能已卸载、未启用，或该 Worker 尚未注册此版本。已保留插件分区，可清除定位后查看当前注册目录。`, {
+      testId: "node-plugin-missing",
+      action: h("a", { class: "btn small", href: nodeTabHref("plugins", { plugin: null }), text: "查看全部注册插件" }),
+    }));
+  }
+  if (state.nodeFocusNotice?.kind === "plugin") {
+    parts.push(notice("info", "插件中心深链（T12 预留）", `插件中心与按任务加载/卸载由 T10–T12 交付；独立插件详情页尚未启用（预留深链形如 #/plugins?id=${encodeURIComponent(state.nodeFocusNotice.key)}）。当前已在本页定位到 ${state.nodeFocusNotice.key} 的注册条目；注册目录不代表运行时已加载。`, { testId: "plugin-reserved-notice" }));
+  }
+  const referenceMap = new Map();
+  if (usage.available) {
+    for (const item of usage.referencedByActiveTasks || []) {
+      if (item?.id && item?.version) referenceMap.set(`${item.id}@${item.version}`, item);
+    }
+  }
+  const rows = registered.map((plugin, index) => {
+    const key = nodePluginKey(plugin);
+    const focused = focus === key;
+    const references = referenceMap.get(key);
+    return h("div", { class: `node-plugin-row${focused ? " focused" : ""}`, "data-testid": `node-plugin-${key}`, "data-plugin-index": String(index) },
+      h("div", { class: "node-plugin-main" },
+        h("span", { class: "node-avatar", "aria-hidden": "true" }, icon("plug", 18)),
+        h("div", { class: "node-plugin-copy" },
+          h("strong", { class: "mono", text: key }),
+          h("span", { class: "badge accent", text: "注册目录" }),
+          h("div", { class: "small muted mono", text: `摘要 ${plugin.digest}` }),
+          references
+            ? h("div", { class: "small" }, "活动作业引用：", ...(references.jobIds || []).map((jobId) => h("a", { class: "mono", href: jobFocusHref(jobId), text: jobId })))
+            : h("div", { class: "small muted", text: usage.available ? "当前没有活动作业引用" : "活动作业引用不可用（无权限或未启用调度）" }))),
+      h("div", { class: "row node-plugin-actions" },
+        h("a", { class: "btn small", href: nodeTabHref("plugins", { plugin: key }), "data-testid": `node-plugin-focus-${key}`, "aria-current": focused ? "true" : null }, focused ? "已定位" : "定位"),
+        h("button", { class: "btn small", type: "button", onClick: () => showPendingLink("plugin", key), "data-testid": `node-plugin-center-${key}` }, "插件中心详情（T12 预留）")));
+  });
+  parts.push(nodePanel(`注册目录（可调度，${registered.length} / ${plugins.limit ?? "—"}）`, "plug", [
+    h("p", { class: "small muted", text: plugins.source || "来自 Worker 注册目录快照；注册目录表示固定版本可被调度，不代表已加载。" }),
+    rows.length ? h("div", { class: "stack node-plugin-list", "data-testid": "node-plugin-list" }, ...rows)
+      : nodeEmpty("plug", "尚未注册插件", "该 Worker 未上报任何目录固定版本；可运行的插件需先在 Worker 侧启用并重新注册（T10–T13 交付插件中心管理）。", "node-plugins-empty"),
+  ], { testId: "node-registered-plugins" }));
+  parts.push(nodePanel("运行时加载与实例化（T12 未交付）", "plug", [
+    h("div", { class: "notice info", "data-testid": "node-runtime-plugins-empty" },
+      icon("info", 18),
+      h("div", { class: "grow" },
+        h("strong", { text: "运行时加载清单：暂无数据" }),
+        h("div", { class: "small", text: plugins.runtime?.note || "T12 之前不采集已加载模块或进程；不会把注册目录写成已加载清单。" }))),
+  ], { testId: "node-runtime-plugins" }));
+  let usageBody;
+  if (usage.available) {
+    const referenced = usage.referencedByActiveTasks || [];
+    usageBody = referenced.length
+      ? h("div", { class: "stack", "data-testid": "node-plugin-references" },
+          ...referenced.map((item) => {
+            const key = `${item.id}@${item.version}`;
+            const jobLinks = (item.jobIds || []).map((jobId) => h("a", {
+              class: "mono", href: jobFocusHref(jobId), "data-testid": `plugin-job-${jobId}`, text: jobId,
+            }));
+            return h("div", { class: "node-plugin-row" },
+              h("div", { class: "node-plugin-main" },
+                icon("plug", 16),
+                h("div", { class: "node-plugin-copy" },
+                  h("a", { class: "mono", href: nodeTabHref("plugins", { plugin: key }), text: key }),
+                  h("div", { class: "small muted", text: `摘要 ${item.digest || "—"}` }),
+                  h("div", { class: "small" }, "引用作业：", ...jobLinks))));
+          }))
+      : nodeEmpty("plug", "当前没有活动作业引用插件", "活动作业（当前分配）未引用插件，或作业尚未进入运行阶段。", "node-plugin-refs-empty");
+  } else {
+    usageBody = notice("warn", "活动作业引用不可用", usage.note || "当前身份或调度状态无法读取活动作业引用；仅展示注册目录。", { testId: "node-plugin-usage-restricted" });
+  }
+  parts.push(nodePanel("实际使用（活动作业引用）", "list", [
+    h("p", { class: "small muted", text: usage.source || "当前活动作业引用的插件；引用不等于插件代码已被加载。" }),
+    usageBody,
+  ], { testId: "node-plugin-usage" }));
+  return parts;
+}
+
+function jobFocusHref(jobId) {
+  return routeHash("node", {
+    workerId: state.nodeId,
+    tab: "tasks",
+    back: nodeBackHref(),
+    page: state.route.tab === "tasks" ? state.route.page : 1,
+    jobId,
+  });
+}
+
+function nodeJobStateBadge(stateName) {
+  const [label, tone] = NODE_JOB_STATES[stateName] || [stateName || "未知", "muted"];
+  return h("span", { class: `badge ${tone}`, text: label });
+}
+
+function findNodeTaskJob(jobId) {
+  const tasks = state.nodeTasks && state.nodeTasks.workerId === state.nodeId ? state.nodeTasks : null;
+  if (!tasks) return null;
+  for (const source of [tasks.current, tasks.history]) {
+    for (const job of source?.items || []) {
+      if (job.job_id === jobId) return job;
+    }
+  }
+  return null;
+}
+
+function renderNodeTaskRow(job) {
+  const focused = state.route.jobId === job.job_id;
+  const assignments = (job.assignments || []).filter((item) => item.worker === state.nodeId);
+  const previous = (job.previous || []).filter((item) => item.worker === state.nodeId);
+  const shown = assignments.length ? assignments : previous;
+  const stageLabel = { Requested: "已请求", Reserved: "已预留", Running: "运行中" };
+  const assignmentText = shown.length
+    ? shown.map((item) => `单元 ${item.unit} · ${stageLabel[item.stage] || item.stage || "—"} · 会话 ${shortId(item.session, 8)}${item.fallback ? ` · 备用 ${item.fallback}` : ""}`).join("；")
+    : "本节点无分配绑定";
+  return h("article", { class: `card card-pad node-task-row${focused ? " focused" : ""}`, "data-testid": `node-task-${job.job_id}`, ...(focused ? { "data-focused": "true" } : {}) },
+    h("div", { class: "node-task-head" },
+      h("div", { class: "row" },
+        h("a", { class: "mono node-task-id", href: jobFocusHref(job.job_id), "data-testid": `job-link-${job.job_id}`, text: job.job_id }),
+        nodeJobStateBadge(job.state)),
+      h("div", { class: "row" },
+        h("span", { class: "badge muted", text: job.capability || "—" }),
+        h("span", { class: "small muted", text: `${job.units ?? 1} 单元` }))),
+    nodeKv([
+      ["资源 / 优先级", `每单元 ${job.perUnit?.slots ?? "—"} 槽 · ${job.perUnit?.cpuMillis ?? "—"} m · ${job.perUnit?.memoryMiB ?? "—"} MiB · 优先级 ${job.priority || "—"}`],
+      ["本节点分配", assignmentText],
+      ["入队时间", h("a", { class: "mono", href: nodeTabHref("events", { atMs: job.enqueuedAtMs }), "data-testid": `job-enqueued-${job.job_id}`, text: formatTime(job.enqueuedAtMs) })],
+      ["插件版本", job.plugin
+        ? h("a", { class: "mono", href: nodeTabHref("plugins", { plugin: nodePluginKey(job.plugin) }), "data-testid": `job-plugin-${job.job_id}`, text: nodePluginKey(job.plugin) })
+        : "无插件（探测/交换作业）"],
+      ["关联同步任务", job.sync_id
+        ? h("a", { class: "mono", href: `#/sync?id=${encodeURIComponent(job.sync_id)}`, "data-testid": `job-sync-${job.job_id}`, text: job.sync_id })
+        : "无"],
+    ]));
+}
+
+function renderNodeTasksTab(detail) {
+  const tasks = detail.tasks || {};
+  if (!tasks.available) {
+    return [nodePanel("当前分配与历史作业", "list", [
+      notice("warn", "当前身份无权限读取任务信息", `${tasks.note || "当前身份无权读取作业分配与历史。"} 仍可查看该 Worker 的概览、资源与插件注册目录；不会泄露作业 ID、插件引用或历史。`, { testId: "node-tasks-restricted" }),
+    ], { testId: "node-tasks-panel" })];
+  }
+  const page = state.route.page || 1;
+  const tasksState = state.nodeTasks && state.nodeTasks.workerId === state.nodeId ? state.nodeTasks : null;
+  const parts = [];
+  if (state.route.jobId) {
+    const job = findNodeTaskJob(state.route.jobId);
+    if (job) {
+      parts.push(notice("info", "已定位作业", `作业 ${job.job_id}（${(NODE_JOB_STATES[job.state] || [job.state])[0]}）位于当前页；独立作业/同步任务详情页由 T05 交付，可先查看本页摘要、关联插件版本，或前往调度队列。`, {
+        testId: "job-focus-notice",
+        action: h("a", { class: "btn small", href: nodeTabHref("tasks", { jobId: null, page }), text: "清除作业定位" }),
+      }));
+    } else if (tasksState?.current && tasksState?.history) {
+      parts.push(notice("warn", "当前页未找到该作业", `作业 ${state.route.jobId} 不在本页的当前分配或历史页中。独立作业详情页由 T05 交付；当前可翻页查找或打开调度队列核对全量等待作业。`, {
+        testId: "job-missing-notice",
+        action: h("a", { class: "btn small", href: nodeTabHref("tasks", { jobId: null, page }), text: "清除作业定位" }),
+      }));
+    }
+  }
+  if (state.nodeFocusNotice?.kind === "task") {
+    parts.push(notice("info", "作业详情深链（T05 预留）", `独立作业/同步任务详情与跨 Worker 追溯由 T05 交付；当前已在本页定位到 ${state.nodeFocusNotice.key}。同步成员可跳转现有同步任务页，其他作业可查看本页摘要与调度队列。`, { testId: "task-reserved-notice" }));
+  }
+  let currentBody;
+  if (!tasksState?.current && !tasksState?.currentError) {
+    currentBody = h("p", { class: "muted", text: "正在加载当前分配…" });
+  } else if (tasksState?.currentError) {
+    currentBody = errorNotice(tasksState.currentError, {
+      title: "读取当前分配失败", testId: "node-current-error",
+      object: "当前分配", impact: "无法显示实时分配；历史作业和数据未被修改。", next: "确认 Coordinator 可访问后重试。",
+      retry: async () => { await loadNodeTasks(state.nodeId, page, { generation: routeGeneration }); updateNodeLive(); },
+    });
+  } else if (!(tasksState?.current?.items || []).length) {
+    currentBody = nodeEmpty("list", "当前没有活动分配", "调度器当前没有把活动作业分配到这个 Worker；出现新分配后刷新可见。", "node-current-empty");
+  } else {
+    currentBody = h("div", { class: "stack node-task-list", "data-testid": "node-current-list" }, ...tasksState.current.items.map(renderNodeTaskRow));
+  }
+  parts.push(nodePanel("当前分配", "list", [
+    h("p", { class: "small muted", text: tasksState?.current ? `共 ${tasksState.current.total ?? tasksState.current.items.length} 个活动分配${tasksState.current.hasMore ? "（显示前 50 个）" : ""}；来自调度器活动作业。` : "来自调度器活动作业。" }),
+    currentBody,
+  ], { testId: "node-current-panel" }));
+
+  const history = tasksState?.history;
+  let historyBody;
+  if (!history && !tasksState?.historyError) {
+    historyBody = h("p", { class: "muted", text: "正在加载历史作业…" });
+  } else if (tasksState?.historyError) {
+    historyBody = errorNotice(tasksState.historyError, {
+      title: "读取历史作业失败", testId: "node-history-error",
+      object: "历史作业", impact: "无法显示已结束作业；调度状态不受影响。", next: "确认 Coordinator 可访问后重试。",
+      retry: async () => { await loadNodeTasks(state.nodeId, page, { generation: routeGeneration }); updateNodeLive(); },
+    });
+  } else if (!(history?.items || []).length) {
+    historyBody = nodeEmpty("list", page > 1 ? "这一页没有历史作业" : "暂无历史作业", page > 1 ? "该页没有已结束作业，可返回上一页。" : "此 Worker 尚无已结束（完成、失败或取消）的作业；当前分配在上方显示。", "node-history-empty");
+  } else {
+    historyBody = h("div", { class: "stack node-task-list", "data-testid": "node-history-list" }, ...history.items.map(renderNodeTaskRow));
+  }
+  const prev = page > 1
+    ? h("a", { class: "btn small", href: nodeTabHref("tasks", { page: page - 1, jobId: null }), "data-testid": "node-history-prev" }, icon("arrow-left", 14), "上一页")
+    : h("button", { class: "btn small", type: "button", disabled: true, "data-testid": "node-history-prev", text: "上一页" });
+  const next = history?.hasMore
+    ? h("a", { class: "btn small", href: nodeTabHref("tasks", { page: page + 1, jobId: null }), "data-testid": "node-history-next" }, "下一页", icon("arrow-right", 14))
+    : h("button", { class: "btn small", type: "button", disabled: true, "data-testid": "node-history-next", text: "下一页" });
+  parts.push(nodePanel("历史作业", "list", [
+    h("p", { class: "small muted", text: `按入队顺序分页，每页 ${NODE_TASK_PAGE_SIZE} 条；只包含已结束作业，扫描与页大小均有界。${history ? ` 第 ${page} 页。` : ""}` }),
+    historyBody,
+    h("div", { class: "node-task-pager row between", "data-testid": "node-history-pager" },
+      h("span", { class: "small muted", "data-testid": "node-history-page", text: `第 ${page} 页` }),
+      h("div", { class: "row" }, prev, next)),
+  ], { testId: "node-history-panel" }));
+  parts.push(notice("info", "任务深链边界", "独立作业与同步任务详情、跨 Worker 追溯由 T05 交付；当前同步成员可跳转现有同步任务页，其他作业在本页定位并显示摘要，插件版本跳转到本页插件分区。", { testId: "node-task-boundary" }));
+  return parts;
+}
+
+function renderNodeEventsTab(detail) {
+  const events = detail.events || {};
+  const lifecycle = [...(events.lifecycle || [])].reverse();
+  const audit = state.nodeEvents && state.nodeEvents.workerId === state.nodeId ? state.nodeEvents : null;
+  const parts = [];
+  const allTimes = [
+    ...lifecycle.map((item) => ({ atMs: item.atMs, kind: "lifecycle", ref: item })),
+    ...((audit?.items || []).map((item) => ({ atMs: item.timestampMs, kind: "audit", ref: item }))),
+  ].filter((item) => Number.isFinite(item.atMs));
+  let nearest = null;
+  if (state.route.atMs && allTimes.length) {
+    nearest = allTimes.reduce((best, item) => (Math.abs(item.atMs - state.route.atMs) < Math.abs(best.atMs - state.route.atMs) ? item : best), allTimes[0]);
+    parts.push(notice("info", "已按时间定位事件", `目标时间 ${formatTime(state.route.atMs)}；最近的可见事件时间为 ${formatTime(nearest.atMs)}（相差 ${Math.abs(nearest.atMs - state.route.atMs)} ms）。审计事件仅加载当前分页时，可能不是全量最近事件。`, {
+      testId: "node-event-focus",
+      action: h("a", { class: "btn small", href: nodeTabHref("events", { atMs: null }), text: "清除时间定位" }),
+    }));
+  }
+  const kindLabel = { registered: "注册", resumed: "恢复连接", disconnected: "断开" };
+  const lifecycleRows = lifecycle.map((event) => {
+    const focused = nearest?.kind === "lifecycle" && nearest.ref.atMs === event.atMs && nearest.ref.kind === event.kind;
+    return h("tr", { class: focused ? "focused-row" : "", ...(focused ? { "data-testid": "node-focused-event" } : {}) },
+      h("td", {}, h("a", { class: "mono", href: nodeTabHref("resources", { atMs: event.atMs }), "data-testid": `lifecycle-time-${event.atMs}`, text: formatTime(event.atMs) })),
+      h("td", {}, h("span", { class: "badge muted", text: kindLabel[event.kind] || event.kind || "事件" })),
+      h("td", { class: "mono", text: shortId(event.session, 12) }),
+      h("td", { text: event.detail || "—" }));
+  });
+  parts.push(nodePanel("节点生命周期（本 Coordinator 进程内有界记录）", "file-text", [
+    lifecycleRows.length
+      ? h("div", { class: "table-wrap" }, h("table", { class: "data-table", "data-testid": "node-lifecycle-table" },
+        h("thead", {}, h("tr", {}, ...["时间", "事件", "会话", "说明"].map((label) => h("th", { text: label })))),
+        h("tbody", {}, ...lifecycleRows)))
+      : nodeEmpty("file-text", "暂无生命周期事件", "Worker 注册、恢复或断开后这里会出现记录。", "node-lifecycle-empty"),
+  ], { testId: "node-lifecycle-panel" }));
+  if (!events.available) {
+    parts.push(nodePanel("审计事件", "shield", [
+      notice("warn", "当前身份无权限读取审计事件", `${events.note || "审计事件仅管理员可读。"} 仍可查看节点生命周期事件；不会泄露操作者、请求号或目标信息。`, { testId: "node-events-restricted" }),
+    ], { testId: "node-audit-panel" }));
+    return parts;
+  }
+  let auditBody;
+  if (!audit || !audit.loaded) {
+    auditBody = h("p", { class: "muted", text: "正在加载审计事件…" });
+  } else if (audit.error) {
+    auditBody = errorNotice(audit.error, {
+      title: "读取审计事件失败", testId: "node-audit-error",
+      object: `Worker ${state.nodeId} 的审计事件`, impact: "无法显示审计记录；节点状态不受影响。", next: "确认权限与 Coordinator 可访问后重试。",
+      retry: async () => { await loadNodeEvents(state.nodeId, { force: true }); updateNodeLive(); },
+    });
+  } else if (!audit.items.length) {
+    auditBody = nodeEmpty("shield", "暂无审计事件", "尚无以此 Worker 为目标的审计事件（例如查看节点详情后刷新即可出现）。", "node-audit-empty");
+  } else {
+    const outcomeTone = (outcome) => (["ok", "replayed"].includes(outcome) ? "ok" : outcome === "dry_run" ? "info" : "danger");
+    const rows = audit.items.map((event) => {
+      const focused = nearest?.kind === "audit" && nearest.ref.seq === event.seq;
+      return h("tr", { class: focused ? "focused-row" : "", ...(focused ? { "data-testid": "node-focused-event" } : {}) },
+        h("td", { class: "mono", text: `#${event.seq}` }),
+        h("td", {}, h("a", { class: "mono", href: nodeTabHref("resources", { atMs: event.timestampMs }), text: formatTime(event.timestampMs) })),
+        h("td", { text: event.identity || "—" }),
+        h("td", { class: "mono", text: event.operation || "—" }),
+        h("td", {}, h("span", { class: `badge ${outcomeTone(event.outcome)}`, text: event.outcome || "—" })),
+        h("td", { class: "mono", text: `${event.resourceType || "—"}/${event.resourceId || "—"}` }),
+        h("td", { class: "mono", text: event.requestId || "—" }),
+        h("td", { text: event.detail || "—" }));
+    });
+    auditBody = h("div", { class: "stack" },
+      h("div", { class: "table-wrap" }, h("table", { class: "data-table", "data-testid": "node-audit-table" },
+        h("thead", {}, h("tr", {}, ...["序号", "时间", "身份", "操作", "结果", "目标", "请求号", "详情"].map((label) => h("th", { text: label })))),
+        h("tbody", {}, ...rows))),
+      h("div", { class: "row between" },
+        h("span", { class: "small muted", text: `已加载 ${audit.items.length} 条；游标分页，每页 ${NODE_EVENT_PAGE_SIZE} 条。` }),
+        audit.hasMore
+          ? h("button", { class: "btn small", type: "button", disabled: audit.loading, "data-testid": "node-events-more", onClick: async () => { await loadNodeEvents(state.nodeId, { append: true }); updateNodeLive(); } }, audit.loading ? "加载中…" : "加载更多")
+          : null));
+  }
+  parts.push(nodePanel("审计事件（以此 Worker 为目标）", "shield", [
+    h("p", { class: "small muted", text: "审计事件以该 Worker 为目标，按游标分页，每页 10 条；仅管理员可读。" }),
+    auditBody,
+  ], { testId: "node-audit-panel" }));
+  return parts;
+}
+
+function renderNodeConfigTab(detail) {
+  const config = detail.config || {};
+  const listText = (value) => {
+    if (value === null || value === undefined) return "暂无数据";
+    if (Array.isArray(value)) return value.length ? value.join("、") : "暂无数据";
+    if (typeof value === "object") return Object.keys(value).length ? Object.entries(value).map(([key, item]) => `${key}:${item}`).join("、") : "暂无数据";
+    return String(value);
+  };
+  const boolText = (value) => (value === true ? "启用" : value === false ? "关闭" : "未上报");
+  return [
+    notice("info", "脱敏配置（只读）", config.note || "只展示注册与会话元数据；不返回密钥、令牌、连接串、私钥或本地配置文件内容。", { testId: "node-config-redacted" }),
+    nodePanel("注册与会话元数据", "shield", [
+      h("p", { class: "small muted", text: config.source || "来自 Worker 注册与心跳上报的调度元数据；Coordinator 不保存 Worker 本地配置文件。" }),
+      nodeKv([
+        ["节点 ID / 实例", h("span", { class: "mono", text: `${config.nodeId || "—"} / ${config.instance || "—"}` })],
+        ["会话 ID", h("span", { class: "mono", text: config.session || "暂无数据" })],
+        ["资源池", listText(config.pool)],
+        ["标签", listText(config.labels)],
+        ["能力", listText(config.capabilities)],
+        ["交换对端", listText(config.exchangePeers)],
+        ["注册容量", `槽位 ${listText(config.slots)} · CPU ${listText(config.cpuMillis)} m · 内存 ${listText(config.memoryMiB)} MiB`],
+        ["控制协议", `协商 v${config.protocol?.negotiated ?? "—"} · 范围 ${config.protocol?.min || "—"}–${config.protocol?.max || "—"}`],
+        ["心跳 / 租约", `每 ${config.heartbeat?.intervalMs ?? "—"} ms 心跳 · 租约 ${config.heartbeat?.leaseMs ?? "—"} ms`],
+        ["宿主资源采样", boolText(config.hostMetrics)],
+        ["平台", [config.platform?.os, config.platform?.osVersion, config.platform?.kernelVersion].filter(Boolean).join(" · ") || "暂无数据"],
+      ]),
+    ], { testId: "node-config-panel" }),
+    nodePanel("明确不收集与不返回", "shield", [
+      h("p", { class: "small muted", text: "以下类别不进入 Coordinator 的节点记录，也不由本接口返回；页面不读取 Worker 本地文件。" }),
+      h("div", { class: "chip-list", "data-testid": "node-config-omitted" }, ...(config.omitted || ["secrets", "tokens", "connectionStrings", "privateKeys"]).map((item) => h("span", { class: "badge muted mono", text: item }))),
+      h("p", { class: "small muted", text: "Worker 本地配置、证书、管理令牌与连接凭证由该 Worker 管理员在部署侧维护；修改入口不在 Worker 详情页。" }),
+    ], { testId: "node-config-omitted-panel" }),
+  ];
+}
+
+function renderNodeMaintenanceTab(detail) {
+  const maintenance = detail.maintenance || {};
+  const actions = maintenance.actions || [];
+  const activeAllocations = maintenance.activeAllocations;
+  return [
+    notice("warn", "维护操作为只读占位（T08 未交付）", maintenance.note || "排空与恢复调度由 T08 交付；当前维护区为只读占位，不会修改调度、分配、租约或作业。", { testId: "node-maintenance-placeholder" }),
+    nodePanel("维护动作", "wrench", [
+      h("p", { class: "small muted", text: "以下动作由 T08 交付；当前全部禁用，页面不会发送任何维护写请求。" }),
+      h("div", { class: "stack node-maint-actions" }, ...(actions.length ? actions : [{ id: "drain", label: "排空（停止接收新任务）", enabled: false, reason: "T08 未交付。" }, { id: "resume", label: "恢复调度", enabled: false, reason: "T08 未交付。" }]).map((action) => h("div", { class: "node-maint-action" },
+        h("div", { class: "row" },
+          h("button", { class: "btn", type: "button", disabled: true, "data-testid": `maintenance-${action.id}`, "aria-describedby": `maintenance-reason-${action.id}` }, icon("wrench", 14), action.label),
+          h("span", { class: "badge muted", text: "未启用" })),
+        h("p", { id: `maintenance-reason-${action.id}`, class: "small muted", text: action.reason || "T08 未交付；当前没有可调用的维护写接口。" })))),
+      nodeKv([
+        ["当前活动分配", activeAllocations === null || activeAllocations === undefined ? "暂无数据（当前身份不可读取或调度不可用）" : `${activeAllocations} 个`],
+        ["维护写接口", "无（T08 交付；当前不注册任何排空/恢复操作）"],
+        ["权限与审计", "T08 实现时须校验管理员权限并写入审计；本页不绕过任何服务端约束"],
+      ]),
+    ], { testId: "node-maintenance-panel" }),
+    notice("info", "调度硬约束不受本页影响", "本页不会修改调度、分配、租约或作业；严格指定节点的作业、租约栅栏与输出待确认保护仍由服务端执行。", { testId: "node-maintenance-constraints" }),
+  ];
+}
+
+function buildNodeTabBody() {
+  const detail = state.node;
+  const tab = state.route.tab || "overview";
+  let parts;
+  if (tab === "resources") parts = renderNodeResources(detail);
+  else if (tab === "plugins") parts = renderNodePlugins(detail);
+  else if (tab === "tasks") parts = renderNodeTasksTab(detail);
+  else if (tab === "events") parts = renderNodeEventsTab(detail);
+  else if (tab === "config") parts = renderNodeConfigTab(detail);
+  else if (tab === "maintenance") parts = renderNodeMaintenanceTab(detail);
+  else parts = renderNodeOverview(detail);
+  const label = NODE_TABS.find((item) => item.id === tab)?.label || "概览";
+  return h("div", { class: "node-tab-body stack", id: "node-tab-body", "data-testid": "node-tab-body", role: "tabpanel", "aria-label": `${label}分区` }, ...parts);
+}
+
+function nodeTaskSignature() {
+  const tasks = state.nodeTasks && state.nodeTasks.workerId === state.nodeId ? state.nodeTasks : null;
+  if (!tasks) return null;
+  const sig = (job) => [job.job_id, job.state, job.run_id, job.capability, job.units, job.plugin?.id, job.plugin?.version, job.sync_id, (job.assignments || []).map((item) => [item.worker, item.session, item.unit, item.stage, item.fallback])];
+  return {
+    page: tasks.page,
+    current: (tasks.current?.items || []).map(sig),
+    currentError: tasks.currentError?.code || null,
+    currentTotal: tasks.current?.total,
+    currentHasMore: tasks.current?.hasMore,
+    history: (tasks.history?.items || []).map(sig),
+    historyError: tasks.historyError?.code || null,
+    historyHasMore: tasks.history?.hasMore,
+    loading: state.nodeTasksLoading,
+  };
+}
+
+function nodeEventsSignature() {
+  const events = state.nodeEvents && state.nodeEvents.workerId === state.nodeId ? state.nodeEvents : null;
+  if (!events) return null;
+  return {
+    loaded: events.loaded,
+    items: (events.items || []).map((event) => [event.seq, event.timestampMs, event.identity, event.operation, event.outcome]),
+    nextCursor: events.nextCursor,
+    hasMore: events.hasMore,
+    error: events.error?.code || null,
+    loading: events.loading,
+  };
+}
+
+function nodeBodySignature() {
+  const detail = state.node;
+  if (!detail) return "";
+  const tab = state.route.tab || "overview";
+  return JSON.stringify({
+    tab,
+    page: state.route.page,
+    plugin: state.route.plugin,
+    jobId: state.route.jobId,
+    atMs: state.route.atMs,
+    focusNotice: state.nodeFocusNotice,
+    online: detail.online,
+    status: detail.status,
+    capacity: detail.capacity,
+    plugins: detail.plugins,
+    sampleSig: { count: detail.samples?.count, latest: detail.samples?.latestAtMs, last: (detail.samples?.items || []).slice(-1)[0] || null },
+    taskSummary: { available: detail.tasks?.available, currentCount: detail.tasks?.currentCount, reason: detail.tasks?.reason, current: (detail.tasks?.current || []).map((job) => [job.job_id, job.state]) },
+    lifecycle: (detail.events?.lifecycle || []).map((event) => [event.atMs, event.kind, event.session]),
+    config: detail.config,
+    maintenance: detail.maintenance,
+    links: detail.links,
+    tasks: nodeTaskSignature(),
+    events: nodeEventsSignature(),
+  });
+}
+
+function setNodeText(testId, text) {
+  const element = viewEl.querySelector(`[data-testid="${testId}"]`);
+  if (element && element.textContent !== text) element.textContent = text;
+}
+
+function updateNodeHeaderDom() {
+  const detail = state.node;
+  if (!detail) return;
+  const online = nodeIsOnlineDetail(detail);
+  const badge = viewEl.querySelector('[data-testid="node-status"]');
+  if (badge && badge.dataset.online !== String(online)) {
+    badge.dataset.online = String(online);
+    badge.className = `badge ${online ? "ok" : "muted"}`;
+    badge.replaceChildren(icon(online ? "check" : "warning", 14), h("span", { "data-testid": "node-status-text", text: online ? "在线" : "离线" }));
+  }
+  setNodeText("node-subtitle", `Worker 详情 · ${online ? "在线" : "离线"} · 控制协议 v${detail.protocolVersion ?? "—"} · 运行版本 ${detail.workerVersion || "未上报"} · 实例 ${shortId(detail.instance, 12)}`);
+  setNodeText("node-last-update", detail.lastSeenAtMs ? `${formatTime(detail.lastSeenAtMs)}（${formatRelative(detail.lastSeenAtMs)}）` : "暂无数据");
+  setNodeText("node-heartbeat", detail.lastHeartbeatAtMs ? `${formatTime(detail.lastHeartbeatAtMs)} · seq ${detail.seq ?? "—"}` : "暂无数据");
+  setNodeText("node-lease", online
+    ? `剩余 ${detail.leaseRemainingMs ?? "—"} ms · 到期 ${formatTime(detail.leaseExpiresAtMs)}`
+    : `已失效 · 最后到期 ${formatTime(detail.leaseExpiresAtMs)}`);
+  setNodeText("node-online-for", online
+    ? `${formatElapsedMs(detail.onlineForMs)} · 首次 ${formatTime(detail.firstSeenAtMs)}`
+    : `已离线 · 首次 ${formatTime(detail.firstSeenAtMs)}`);
+}
+
+function updateNodePollError() {
+  const slot = viewEl.querySelector('[data-testid="node-poll-error"]');
+  if (!slot) return;
+  if (!state.nodePollError) {
+    slot.hidden = true;
+    slot.replaceChildren();
+    return;
+  }
+  slot.hidden = false;
+  slot.replaceChildren(errorNotice(state.nodePollError, {
+    title: "自动刷新暂时失败",
+    testId: "node-poll-error-notice",
+    object: `Worker ${state.nodeId || "—"}`,
+    impact: "页面保留上一次成功读取的数据；节点状态可能不是最新。",
+    next: "确认 Coordinator 与网络可用后点击“重试”，或使用页面“刷新”按钮。",
+    retry: async () => { state.nodePollError = null; await refreshNodeNow(); },
+  }));
+}
+
+function replaceNodeTabBody() {
+  if (state.route.view !== "node" || !state.node) return;
+  const current = viewEl.querySelector('[data-testid="node-tab-body"]');
+  const focused = current && document.activeElement && current.contains(document.activeElement) ? document.activeElement : null;
+  const focusId = focused?.dataset?.testid || focused?.closest("[data-testid]")?.dataset?.testid || null;
+  const fresh = buildNodeTabBody();
+  if (current) current.replaceWith(fresh);
+  else viewEl.appendChild(fresh);
+  state.nodeRenderedSignature = nodeBodySignature();
+  if (focusId) fresh.querySelector(`[data-testid="${focusId}"]`)?.focus({ preventScroll: true });
+}
+
+function updateNodeLive() {
+  if (state.route.view !== "node" || !state.node) return;
+  updateNodeHeaderDom();
+  updateNodePollError();
+  const signature = nodeBodySignature();
+  if (signature !== state.nodeRenderedSignature) replaceNodeTabBody();
+}
+
+function renderNodeDetail() {
+  if (!state.route.workerId && !state.node) {
+    viewEl.appendChild(h("div", { class: "stack" }, h("div", { class: "row" }, backLink(nodeBackHref(), "node-back", "返回集群节点")), renderNodeMissingId()));
+    return;
+  }
+  if (state.nodeError && !state.node) {
+    viewEl.appendChild(renderNodeError());
+    return;
+  }
+  if (!state.node || state.nodeId !== state.route.workerId) {
+    viewEl.appendChild(h("div", { class: "stack" },
+      h("div", { class: "row" }, backLink(nodeBackHref(), "node-back", "返回集群节点")),
+      state.nodeSkeletonVisible ? renderNodeSkeleton() : h("div", { class: "card card-pad muted", "data-testid": "node-loading", text: "正在读取 Worker 详情…" })));
+    return;
+  }
+  viewEl.appendChild(h("div", { class: "row node-back-row" }, backLink(nodeBackHref(), "node-back", "返回集群节点")));
+  viewEl.appendChild(renderNodeHeader(state.node));
+  viewEl.appendChild(renderNodeTabs());
+  viewEl.appendChild(buildNodeTabBody());
+  state.nodeRenderedSignature = nodeBodySignature();
+  updateNodePollError();
 }
 
 /* ------------------------------- Sync ------------------------------- */

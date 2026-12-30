@@ -1133,6 +1133,212 @@ impl Scheduler {
             .collect())
     }
 
+    /// Bounded task view for one Worker.
+    ///
+    /// `current` pages the live active allocations (usually tiny). `history`
+    /// scans persisted jobs in insertion order and skips jobs that are still
+    /// active; `all` includes both and overlays live state. The cursor for
+    /// persisted scopes is the next store offset, and each request scans at
+    /// most `NODE_SCAN_CAP` stored rows so a large local job store cannot turn
+    /// one API call into an unbounded read.
+    pub fn node_jobs(
+        &self,
+        worker: &str,
+        scope: &str,
+        cursor: usize,
+        limit: usize,
+        now_ms: u64,
+    ) -> Result<Value, &'static str> {
+        const PAGE: usize = 64;
+        const NODE_SCAN_CAP: usize = 4_096;
+        match scope {
+            "current" => {
+                let all: Vec<Value> = self
+                    .active
+                    .iter()
+                    .filter(|job| {
+                        job.assignments
+                            .iter()
+                            .any(|binding| binding.worker == worker)
+                    })
+                    .map(|job| job.event(now_ms))
+                    .collect();
+                let total = all.len();
+                let items: Vec<Value> = all.into_iter().skip(cursor).take(limit).collect();
+                let consumed = cursor.saturating_add(items.len());
+                let has_more = consumed < total;
+                Ok(json!({
+                    "items": items,
+                    "nextCursor": has_more.then(|| consumed.to_string()),
+                    "hasMore": has_more,
+                    "total": total,
+                    "scope": "current",
+                    "worker": worker,
+                    "snapshotAtMs": now_ms,
+                }))
+            }
+            "history" | "all" => {
+                let history_only = scope == "history";
+                let mut items = Vec::new();
+                let mut offset = cursor;
+                let mut scanned = 0usize;
+                let mut exhausted = false;
+                let mut next_cursor = None;
+                'scan: while items.len() < limit && scanned < NODE_SCAN_CAP && !exhausted {
+                    let page = self.store.list(PAGE, offset)?;
+                    let count = page.len();
+                    if count == 0 {
+                        break;
+                    }
+                    for (index, stored) in page.iter().enumerate() {
+                        scanned += 1;
+                        let active = self.active.iter().find(|job| job.job_id == stored.job_id);
+                        if history_only && active.is_some() {
+                            continue;
+                        }
+                        let source = active.unwrap_or(stored);
+                        let matches = source
+                            .assignments
+                            .iter()
+                            .chain(source.previous.iter())
+                            .any(|binding| binding.worker == worker);
+                        if !matches {
+                            continue;
+                        }
+                        items.push(source.event(now_ms));
+                        if items.len() == limit {
+                            if index + 1 < count || count == PAGE {
+                                next_cursor = Some((offset + index + 1).to_string());
+                            }
+                            break 'scan;
+                        }
+                    }
+                    offset += count;
+                    if count < PAGE {
+                        exhausted = true;
+                    }
+                }
+                if items.len() < limit && !exhausted && next_cursor.is_none() {
+                    next_cursor = Some(offset.to_string());
+                }
+                Ok(json!({
+                    "items": items,
+                    "nextCursor": next_cursor,
+                    "hasMore": next_cursor.is_some(),
+                    "scope": scope,
+                    "worker": worker,
+                    "snapshotAtMs": now_ms,
+                    "scanned": scanned,
+                }))
+            }
+            _ => Err("invalid_scope"),
+        }
+    }
+
+    /// Page-number view for the Worker detail task history. Each request scans
+    /// at most `NODE_SCAN_CAP` stored rows from the beginning; the bounded scan
+    /// is reported as `scanLimited` when a page cannot be proven complete.
+    pub fn node_jobs_page(
+        &self,
+        worker: &str,
+        scope: &str,
+        page: usize,
+        limit: usize,
+        now_ms: u64,
+    ) -> Result<Value, &'static str> {
+        const PAGE: usize = 64;
+        const NODE_SCAN_CAP: usize = 4_096;
+        if page == 0 || limit == 0 {
+            return Err("invalid_page");
+        }
+        let skip = (page - 1).saturating_mul(limit);
+        match scope {
+            "current" => {
+                let all: Vec<Value> = self
+                    .active
+                    .iter()
+                    .filter(|job| {
+                        job.assignments
+                            .iter()
+                            .any(|binding| binding.worker == worker)
+                    })
+                    .map(|job| job.event(now_ms))
+                    .collect();
+                let total = all.len();
+                let items: Vec<Value> = all.into_iter().skip(skip).take(limit).collect();
+                let has_more = skip.saturating_add(items.len()) < total;
+                Ok(json!({
+                    "items": items,
+                    "page": page,
+                    "pageSize": limit,
+                    "hasMore": has_more,
+                    "total": total,
+                    "scope": "current",
+                    "worker": worker,
+                    "snapshotAtMs": now_ms,
+                    "scanLimited": false,
+                }))
+            }
+            "history" | "all" => {
+                let history_only = scope == "history";
+                let wanted = skip.saturating_add(limit).saturating_add(1);
+                let mut matches = Vec::new();
+                let mut scanned = 0usize;
+                let mut offset = 0usize;
+                let mut exhausted = false;
+                while matches.len() < wanted && scanned < NODE_SCAN_CAP {
+                    let rows = self.store.list(PAGE, offset)?;
+                    if rows.is_empty() {
+                        exhausted = true;
+                        break;
+                    }
+                    let count = rows.len();
+                    for stored in rows {
+                        scanned += 1;
+                        let active = self.active.iter().find(|job| job.job_id == stored.job_id);
+                        if history_only && active.is_some() {
+                            if scanned >= NODE_SCAN_CAP {
+                                break;
+                            }
+                            continue;
+                        }
+                        let source = active.unwrap_or(&stored);
+                        if source
+                            .assignments
+                            .iter()
+                            .chain(source.previous.iter())
+                            .any(|binding| binding.worker == worker)
+                        {
+                            matches.push(source.event(now_ms));
+                        }
+                        if matches.len() >= wanted || scanned >= NODE_SCAN_CAP {
+                            break;
+                        }
+                    }
+                    offset += count;
+                    if count < PAGE {
+                        exhausted = true;
+                    }
+                }
+                let scan_limited = !exhausted && matches.len() < wanted;
+                let has_more = matches.len() > skip.saturating_add(limit);
+                let items: Vec<Value> = matches.into_iter().skip(skip).take(limit).collect();
+                Ok(json!({
+                    "items": items,
+                    "page": page,
+                    "pageSize": limit,
+                    "hasMore": has_more,
+                    "scope": scope,
+                    "worker": worker,
+                    "snapshotAtMs": now_ms,
+                    "scanned": scanned,
+                    "scanLimited": scan_limited,
+                }))
+            }
+            _ => Err("invalid_scope"),
+        }
+    }
+
     pub fn find_run(&self, run_id: &str, now_ms: u64) -> Result<Option<Value>, &'static str> {
         if let Some(job) = self.active.iter().find(|job| job.run_id == run_id) {
             return Ok(Some(job.event(now_ms)));

@@ -6,6 +6,8 @@
 
 [T03](v02/records/T03.md) 固化全站展示字典与兼容别名（词表见 [T03 展示字典](v02/design/glossary.md)），机器 ID、`plugin.toml` 清单、版本/摘要、API 字段与协议不变。CLI `flowra --help` 增补英文 Terminology：`sync`（单表或多表同步组）、`output pending`（输出待确认，只按原决议重试同一批，未确认前禁止校准/停止/移入回收站）、`pause`（不再拉新批，但在途批次仍先完成目标提交）、`drain / stop`（无在途批次且无输出待确认时的排空并停止，不提交新批次，保留目标数据、去重账本、栅栏、检查点与审计）、共享暂存（跨主机持久暂存，不是可丢缓存）与目标账本（记录已应用批次/键用于去重，按保留策略清理）、Kafka 三条链路：写入 Kafka（数据库变更 → Kafka 主题，`org.flowra.kafka.sink`）、读取 Kafka 变更（Kafka 分区 → 共享批次，`org.flowra.kafka.source`）、Kafka mirror（Kafka 专用镜像表：Kafka Flowra JSON v1 → 按主键写入只保留最新值的专用表，不是任意表复制或完整审计日志，`org.flowra.kafka.mirror`）。`capabilities describe`/资源说明同步“排空并停止”“移入回收站”“输出待确认”“共享暂存/目标账本”语义；错误响应继续保留原始 `error.code`（Studio 显示对象/影响/下一步并可复制原错误码），JSON 中的说明与插件文本始终按不可信数据处理。
 
+[T04](v02/records/T04.md) 为集群列表进入独立 Worker 页面补齐只读查询：`flowra resources get node <id>` 返回身份、在线/心跳/租约、首次观察与在线时长、调度容量（容量/已占/余量）、有界宿主采样（CPU/内存/磁盘/网络，缺失保持 `null`）、注册目录与活动作业引用的区别、任务摘要、生命周期与管理员审计事件、脱敏配置和只读维护占位；`resources list node` 默认仍只列在线 Worker，`--filter includeOffline=true` 追加最近离线目录；`resources list job --filter worker=<id> --filter scope=current|history|all` 支持 `--filter page=N` 或 `--cursor` 分页（有界扫描）；`events list --filter resourceType=node --filter resourceId=<id>` 返回以节点为目标的审计事件。权限沿用既有角色：viewer/designer/operator 可读节点，任务需作业读取权，审计仅管理员，受限 Viewer 仅节点/安全/算法/进程；无新增写操作（排空/恢复归 T08）。页面与 CLI 共用同一接口，覆盖映射见 [ai-coverage.json](ai-coverage.json) 的 `node.worker-detail`、`node.tasks`、`node.events` 与 `t04.worker.read`；真实浏览器回归见 [t04-worker.mjs](../studio-e2e/t04-worker.mjs) 与 [T04 记录](v02/records/T04.md)。
+
 [文档中心](README.md) · [发现与调用](#发现调用和验证) · [覆盖清单](ai-coverage.json) · [排期](development-plan.md) · [架构](architecture.md) · [插件契约](plugins.md) · [Studio](studio.md)
 
 <details>

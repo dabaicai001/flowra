@@ -196,6 +196,38 @@ impl Runtime {
             .is_some_and(|control| control.dispatch.is_some())
     }
 
+    /// Paginated current/history jobs assigned to one Worker. The scheduler
+    /// owns the authoritative active overlay and the bounded history scan.
+    pub fn node_jobs(
+        &self,
+        worker: &str,
+        scope: &str,
+        cursor: usize,
+        limit: usize,
+    ) -> Result<Value, &'static str> {
+        let dispatch = self
+            .control
+            .as_ref()
+            .and_then(|control| control.dispatch.as_ref())
+            .ok_or("dispatch_unavailable")?;
+        dispatch.node_jobs(worker, scope, cursor, limit)
+    }
+
+    pub fn node_jobs_page(
+        &self,
+        worker: &str,
+        scope: &str,
+        page: usize,
+        limit: usize,
+    ) -> Result<Value, &'static str> {
+        let dispatch = self
+            .control
+            .as_ref()
+            .and_then(|control| control.dispatch.as_ref())
+            .ok_or("dispatch_unavailable")?;
+        dispatch.node_jobs_page(worker, scope, page, limit)
+    }
+
     pub fn has_plugins(&self) -> bool {
         self.control
             .as_ref()

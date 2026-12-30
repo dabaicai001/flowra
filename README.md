@@ -82,6 +82,8 @@ flowra --config /etc/flowra/coord-a/node.json --identity alice resources list no
 
 按[登录与插件配置](docs/ui02.md)启动 Studio。生产入口校验浏览器证书，可叠加密码或企业 OIDC。进入 **创建工作流**，从数据源、转换、行动和写入目标中选择已安装的插件。Worker 只在收到任务时读取指定版本的产物。部署工具只生成配置，基础设施、密钥和发布审批仍由运维方管理。
 
+在 Studio 的“集群节点”列表可打开独立 Worker 详情：查看身份、心跳与租约、调度容量、宿主 CPU/内存/磁盘/网络采样趋势（缺失时显示“暂无数据”）、注册插件与运行时边界、当前分配与历史作业、节点生命周期与审计事件、脱敏配置和只读维护占位。Worker 详情只读；插件实际加载/卸载由后续 T12 交付，排空/恢复与调度维护由 T08 交付，当前不提供维护写操作。详见 [Studio 设计](docs/studio.md) 与 [T04 记录](docs/v02/records/T04.md)。
+
 ## 流处理开发进展
 
 下图展示 Studio 对订单改价和删除的有界预览。流式画布、Kafka、Doris、PostgreSQL CDC 与常驻流任务已纳入[流式新候选](docs/streaming-candidate.md)（准备中）。按用户决定，前端 SQL 计划入口本轮隐藏（`SQL_ENTRY_ENABLED=false`），SQL 滑动/会话窗口不实现；F19 后端与历史验证保留，但不作为本轮前端交付。这些能力仍按各记录保留常驻执行、真实连接器全链故障恢复与生产验收缺口，见[联合记录](docs/f14-f20.md)。持续执行和故障接管见 [Worker 实测](docs/stream-worker.md)。

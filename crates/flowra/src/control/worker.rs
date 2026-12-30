@@ -5,7 +5,9 @@ use super::wire::{
 };
 use super::{HANDSHAKE, LEASE, Lease, Result, Shared, before, unix_ns};
 use crate::dispatch::{Allocation, Executor, Receipt, Resources};
+use crate::host::HostSampler;
 use crate::plugin::PluginStore;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +30,7 @@ pub(super) struct WorkerConnection {
     pub exchange: Option<Arc<Network>>,
     pub transfer: Option<Arc<flowra_store::transfer::Metrics>>,
     pub reload: Arc<AtomicBool>,
+    pub host_metrics: bool,
 }
 
 /// State that survives a transport reconnect of the same Worker process. The
@@ -35,6 +38,8 @@ pub(super) struct WorkerConnection {
 /// matching lease (resume); otherwise everything is reset under a new session.
 struct WorkerState {
     executor: Option<Executor>,
+    host: Option<HostSampler>,
+    agent: Value,
     session: Option<String>,
     heartbeat_seq: u64,
     result_seq: u64,
@@ -44,6 +49,17 @@ struct WorkerState {
 }
 
 impl WorkerState {
+    fn execution(&mut self) -> Option<Value> {
+        let mut value = self.executor.as_ref().map(Executor::health)?;
+        value["agent"] = self.agent.clone();
+        if let Some(host) = self.host.as_mut()
+            && let Some(sample) = host.sample()
+        {
+            value["host"] = sample;
+        }
+        Some(value)
+    }
+
     fn reset(
         &mut self,
         resources: Option<&Resources>,
@@ -94,11 +110,27 @@ pub(super) async fn connect(setup: WorkerConnection) {
         exchange,
         transfer,
         reload,
+        host_metrics,
     } = setup;
+    let host = host_metrics.then(HostSampler::new).flatten();
+    let mut agent = json!({
+        "name": "flowra",
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocol": VERSION,
+        "role": "worker",
+        "hostMetrics": host_metrics,
+    });
+    if let Some(info) = crate::host::system_info().as_object() {
+        for (key, value) in info {
+            agent[key] = value.clone();
+        }
+    }
     let mut worker = WorkerState {
         executor: resources
             .as_ref()
             .map(|resources| Executor::new(resources.clone(), exchange.clone(), plugins.clone())),
+        host,
+        agent,
         session: None,
         heartbeat_seq: 0,
         result_seq: 0,
@@ -315,7 +347,7 @@ async fn session(
         server_seq
     };
     let mut expires = sent + LEASE;
-    let local_execution = worker.executor.as_ref().map(Executor::health);
+    let local_execution = worker.execution();
     let lease = Lease::register(
         control.clone(),
         id.into(),
@@ -497,14 +529,14 @@ async fn session(
                     }
                     worker.heartbeat_seq = worker.heartbeat_seq.saturating_add(1);
                     let seq = worker.heartbeat_seq;
-                    let execution = worker.executor.as_ref().map(Executor::health);
+                    let execution = worker.execution();
                     let transfer_sample = transfer.map(|metrics| metrics.sample());
                     sent = Instant::now();
                     expires = sent + LEASE;
                     if lease.renew(seq, expires).is_err() {
                         return Err("expired");
                     }
-                    let local_execution = worker.executor.as_ref().map(Executor::health);
+                    let local_execution = execution.clone();
                     lease.with_online(|online| {
                         online.seq = seq;
                         online.execution = local_execution;
@@ -595,7 +627,7 @@ async fn handle_dispatch(
         // the Executor again, so a plugin can never be started twice.
         worker.last_server_seq = worker.last_server_seq.max(instruction.seq);
         worker.result_seq = worker.result_seq.saturating_add(1);
-        let execution = worker.executor.as_ref().map(Executor::health);
+        let execution = worker.execution();
         return send_out(
             out_tx,
             Message::Result {
@@ -624,7 +656,7 @@ async fn handle_dispatch(
     worker.cache_result(instruction.instruction_id.clone(), receipts.clone());
     let applied_at_ns = Some(unix_ns());
     worker.result_seq = worker.result_seq.saturating_add(1);
-    let execution = worker.executor.as_ref().map(Executor::health);
+    let execution = worker.execution();
     lease.with_online(|online| {
         online.execution = execution.clone();
     });
@@ -669,6 +701,8 @@ mod tests {
                 let executor = Executor::new(resources.clone(), None, None);
                 let mut worker = WorkerState {
                     executor: Some(executor),
+                    host: None,
+                    agent: json!({"name": "flowra", "version": env!("CARGO_PKG_VERSION")}),
                     session: Some("session".into()),
                     heartbeat_seq: 0,
                     result_seq: 0,

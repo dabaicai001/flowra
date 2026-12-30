@@ -190,6 +190,7 @@ async fn handle(
     let (worker_seq, result_seq) = lease
         .with_online(|online| (online.seq, online.result_seq))
         .unwrap_or((0, 0));
+    lease.observe_protocol(min_version, max_version);
     before(
         deadline,
         wire::write(
@@ -326,19 +327,20 @@ async fn run_session(
                             }
                             expires = next;
                             metrics.heartbeat();
+                            let mut value = execution.unwrap_or_else(|| serde_json::json!({}));
+                            if let Some(sample) = transfer {
+                                value["transfer"] = serde_json::json!(sample);
+                            }
                             let updated = lease.with_online(|online| {
                                 online.seq = seq;
-                                let mut value = execution.unwrap_or_else(|| serde_json::json!({}));
-                                if let Some(sample) = transfer {
-                                    value["transfer"] = serde_json::json!(sample);
-                                }
                                 if !value.as_object().is_some_and(|object| object.is_empty()) {
-                                    online.execution = Some(value);
+                                    online.execution = Some(value.clone());
                                 }
                             });
                             if updated.is_none() {
                                 return Err("expired");
                             }
+                            lease.record_heartbeat(seq, Some(&value));
                             if queue_control(
                                 &control_tx,
                                 Message::HeartbeatAck {
@@ -412,6 +414,7 @@ async fn run_session(
                                 if updated.is_none() {
                                     return Err("expired");
                                 }
+                                lease.record_activity(execution.as_ref());
                                 // Acknowledge the result before doing the
                                 // scheduler round trip so a slow store does not
                                 // delay the Worker's cache eviction.

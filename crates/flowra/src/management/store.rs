@@ -736,12 +736,28 @@ impl Store {
         Ok(items.into_iter().next())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)]
     pub fn list_events(
         &self,
         after_seq: u64,
         identity: Option<&str>,
         operation: Option<&str>,
         outcome: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<Value>, bool), &'static str> {
+        self.list_events_filtered(after_seq, identity, operation, outcome, None, None, limit)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_events_filtered(
+        &self,
+        after_seq: u64,
+        identity: Option<&str>,
+        operation: Option<&str>,
+        outcome: Option<&str>,
+        resource_type: Option<&str>,
+        resource_id: Option<&str>,
         limit: usize,
     ) -> Result<(Vec<Value>, bool), &'static str> {
         if let Backend::Shared(shared) = &self.backend {
@@ -765,6 +781,8 @@ impl Store {
                     if identity.is_none_or(|v| value["identity"] == v)
                         && operation.is_none_or(|v| value["operation"] == v)
                         && outcome.is_none_or(|v| value["outcome"] == v)
+                        && resource_type.is_none_or(|v| value["resource_type"] == v)
+                        && resource_id.is_none_or(|v| value["resource_id"] == v)
                     {
                         if items.len() == limit {
                             return Ok((items, true));
@@ -788,7 +806,9 @@ impl Store {
                    AND (?2 IS NULL OR identity=?2)
                    AND (?3 IS NULL OR operation=?3)
                    AND (?4 IS NULL OR outcome=?4)
-                 ORDER BY seq ASC LIMIT ?5",
+                   AND (?5 IS NULL OR resource_type=?5)
+                   AND (?6 IS NULL OR resource_id=?6)
+                 ORDER BY seq ASC LIMIT ?7",
             )
             .map_err(|_| "cannot read events")?;
         let rows = statement
@@ -798,6 +818,8 @@ impl Store {
                     identity,
                     operation,
                     outcome,
+                    resource_type,
+                    resource_id,
                     (limit + 1) as i64
                 ],
                 event_row,

@@ -177,6 +177,32 @@ impl Dispatch {
         })
     }
 
+    pub fn node_jobs(
+        &self,
+        worker: &str,
+        scope: &str,
+        cursor: usize,
+        limit: usize,
+    ) -> Result<Value> {
+        self.run(|scheduler, nodes| {
+            scheduler.tick(nodes, None)?;
+            scheduler.node_jobs(worker, scope, cursor, limit, now_ms())
+        })
+    }
+
+    pub fn node_jobs_page(
+        &self,
+        worker: &str,
+        scope: &str,
+        page: usize,
+        limit: usize,
+    ) -> Result<Value> {
+        self.run(|scheduler, nodes| {
+            scheduler.tick(nodes, None)?;
+            scheduler.node_jobs_page(worker, scope, page, limit, now_ms())
+        })
+    }
+
     pub fn validate_submit(&self, request: &Submit) -> Result<Value> {
         // A rejected read (invalid spec or job conflict) is not a failed
         // commit. Never disable dispatch or advance the ledger for a trial.

@@ -10,6 +10,7 @@ use super::store::{
 use super::sync as sync_tasks;
 use crate::Role;
 use crate::console::{Command, Submit};
+use crate::control::{MAX_NODE_SAMPLES, NodeView};
 use crate::dispatch::{
     AlgorithmRef, DEFAULT_POOL, PLUGIN, Placement, Priority, Scheduling, UnitResources,
 };
@@ -1643,6 +1644,7 @@ fn security_resource(runtime: &Runtime) -> Value {
 
 fn node_items(runtime: &Runtime) -> Vec<Value> {
     let health = runtime.health_snapshot();
+    let now = unix_ms();
     let mut items = Vec::new();
     match runtime.role {
         Role::Coordinator => {
@@ -1652,6 +1654,15 @@ fn node_items(runtime: &Runtime) -> Vec<Value> {
                     item.insert("id".into(), json!(id));
                     item.entry("resources").or_insert(Value::Null);
                     item.entry("execution").or_insert(Value::Null);
+                    item.insert("online".into(), json!(true));
+                    item.insert("status".into(), json!("online"));
+                    if let Some(view) = runtime
+                        .control
+                        .as_ref()
+                        .and_then(|control| control.node_view(id, now))
+                    {
+                        append_node_view_fields(&mut item, &view);
+                    }
                     items.push(Value::Object(item));
                 }
             }
@@ -1670,6 +1681,375 @@ fn node_items(runtime: &Runtime) -> Vec<Value> {
     }
     items.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     items
+}
+
+/// Project the bounded directory fields shared by online and offline items.
+fn append_node_view_fields(item: &mut Map<String, Value>, view: &NodeView) {
+    let record = &view.record;
+    item.insert("online".into(), json!(view.online));
+    item.insert(
+        "status".into(),
+        json!(if view.online { "online" } else { "offline" }),
+    );
+    item.insert("firstSeenAtMs".into(), json!(record.first_seen_at_ms));
+    item.insert("onlineSinceAtMs".into(), json!(record.online_since_at_ms));
+    item.insert("lastSeenAtMs".into(), json!(record.last_seen_at_ms));
+    item.insert(
+        "lastHeartbeatAtMs".into(),
+        json!(record.last_heartbeat_at_ms),
+    );
+    item.insert("lastOfflineAtMs".into(), json!(record.last_offline_at_ms));
+    item.insert("leaseExpiresAtMs".into(), json!(record.lease_expires_at_ms));
+    item.insert("leaseRemainingMs".into(), json!(view.lease_remaining_ms));
+    item.insert("onlineForMs".into(), json!(view.online_for_ms));
+    item.insert("leaseMs".into(), json!(record.lease_ms));
+    item.insert("protocolMin".into(), json!(record.protocol_min));
+    item.insert("protocolMax".into(), json!(record.protocol_max));
+    item.insert("workerVersion".into(), json!(record.worker_version));
+    item.insert("hostMetrics".into(), json!(record.host_metrics));
+    item.insert("sessionCount".into(), json!(record.session_count));
+    item.insert("resumeCount".into(), json!(record.resume_count));
+    item.insert("disconnectCount".into(), json!(record.disconnect_count));
+}
+
+fn node_item_from_view(view: &NodeView) -> Value {
+    let record = &view.record;
+    let mut item = Map::new();
+    item.insert("id".into(), json!(record.id));
+    item.insert("instance".into(), json!(record.instance));
+    item.insert("session".into(), json!(record.session));
+    item.insert("seq".into(), json!(record.seq));
+    item.insert("resources".into(), json!(record.resources));
+    item.insert("execution".into(), json!(record.execution));
+    append_node_view_fields(&mut item, view);
+    Value::Object(item)
+}
+
+fn node_capacity(record: &crate::control::NodeRecord) -> Value {
+    let execution = record.execution.as_ref();
+    let from_execution = execution.is_some();
+    let registered = record.resources.as_ref();
+    let capacity = execution
+        .and_then(|value| value.get("capacity"))
+        .cloned()
+        .or_else(|| {
+            registered.map(|resources| {
+                json!({
+                    "slots": resources.get("slots"),
+                    "cpuMillis": resources.get("cpuMillis"),
+                    "memoryMiB": resources.get("memoryMiB"),
+                })
+            })
+        })
+        .unwrap_or(Value::Null);
+    json!({
+        "capacity": capacity,
+        "used": execution.and_then(|value| value.get("reserved")),
+        "free": execution.and_then(|value| value.get("free")),
+        "source": if from_execution { "execution" } else { "registration" },
+        "note": if from_execution {
+            "容量与已占/余量来自 Worker 最近一次执行快照（调度预留账本），不是宿主 OS 实测；宿主实测见 samples。"
+        } else {
+            "尚未收到执行快照：只展示注册容量，已占与余量暂无数据。"
+        },
+    })
+}
+
+fn node_plugins(
+    record: &crate::control::NodeRecord,
+    tasks: &Value,
+    current_jobs: Option<&Value>,
+) -> Value {
+    let registered: Vec<Value> = record
+        .resources
+        .as_ref()
+        .and_then(|resources| resources.get("plugins"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let current: Vec<Value> = current_jobs
+        .and_then(|value| value.get("items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut referenced: BTreeMap<String, (Value, Vec<String>)> = BTreeMap::new();
+    for job in &current {
+        let Some(plugin) = job.get("plugin") else {
+            continue;
+        };
+        let Some(key) = plugin
+            .get("id")
+            .and_then(Value::as_str)
+            .zip(plugin.get("version").and_then(Value::as_str))
+            .map(|(id, version)| format!("{id}@{version}"))
+        else {
+            continue;
+        };
+        let entry = referenced
+            .entry(key)
+            .or_insert_with(|| (plugin.clone(), Vec::new()));
+        if let Some(job_id) = job.get("job_id").and_then(Value::as_str) {
+            entry.1.push(job_id.to_owned());
+        }
+    }
+    let usage_items: Vec<Value> = referenced
+        .into_values()
+        .map(|(plugin, job_ids)| {
+            let mut item = plugin;
+            if let Some(object) = item.as_object_mut() {
+                object.insert("jobIds".into(), json!(job_ids));
+            }
+            item
+        })
+        .collect();
+    let usage = if tasks.get("available") == Some(&json!(true)) {
+        json!({
+            "available": true,
+            "source": "当前活动作业引用的插件（来自调度器活动分配）",
+            "referencedByActiveTasks": usage_items,
+            "note": "作业引用不等于运行时已加载；实际加载/实例化清单由 T12 交付。",
+        })
+    } else {
+        json!({
+            "available": false,
+            "reason": tasks.get("reason").cloned().unwrap_or(Value::Null),
+            "note": "当前身份或调度状态无法读取活动作业引用；仅展示注册目录。",
+        })
+    };
+    json!({
+        "registered": registered,
+        "registeredCount": registered.len(),
+        "limit": crate::dispatch::MAX_WORKER_PLUGINS,
+        "source": "Worker 注册目录快照（resources.plugins）",
+        "runtime": {
+            "available": false,
+            "reason": "not_collected",
+            "note": "运行时已加载/实例化的插件模块或进程清单不属于 T04，由 T12 交付；注册目录不是已加载清单。",
+        },
+        "usage": usage,
+    })
+}
+
+fn node_samples(record: &crate::control::NodeRecord) -> Value {
+    let samples: Vec<Value> = record.samples.iter().cloned().collect();
+    let latest = samples
+        .last()
+        .and_then(|sample| sample.get("sampledAtMs"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let reason = if !samples.is_empty() {
+        Value::Null
+    } else if record.host_metrics == Some(false) {
+        json!("sampling_disabled")
+    } else if record.host_metrics == Some(true) {
+        json!("no_samples_yet")
+    } else {
+        json!("not_reported")
+    };
+    json!({
+        "intervalMs": crate::host::SAMPLE_INTERVAL_MS,
+        "retention": MAX_NODE_SAMPLES,
+        "items": samples,
+        "count": samples.len(),
+        "latestAtMs": latest,
+        "available": !samples.is_empty(),
+        "reason": reason,
+        "note": "Worker 每 2 秒采样一次宿主 CPU、内存、磁盘与网络并在心跳中上报；缺失值保持 null，不补零。",
+    })
+}
+
+fn node_config(record: &crate::control::NodeRecord) -> Value {
+    let resources = record.resources.as_ref();
+    let field = |key: &str| {
+        resources
+            .and_then(|value| value.get(key))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let agent = record
+        .execution
+        .as_ref()
+        .and_then(|value| value.get("agent"));
+    json!({
+        "redacted": true,
+        "source": "Worker 注册与心跳上报的调度元数据；不读取 Worker 本地配置文件",
+        "nodeId": record.id,
+        "instance": record.instance,
+        "session": record.session,
+        "pool": field("pool"),
+        "labels": field("labels"),
+        "capabilities": field("capabilities"),
+        "exchangePeers": field("exchangePeers"),
+        "slots": field("slots"),
+        "cpuMillis": field("cpuMillis"),
+        "memoryMiB": field("memoryMiB"),
+        "protocol": {
+            "negotiated": crate::control::wire_version(),
+            "min": record.protocol_min,
+            "max": record.protocol_max,
+        },
+        "heartbeat": {
+            "intervalMs": 500,
+            "leaseMs": record.lease_ms,
+        },
+        "hostMetrics": record.host_metrics,
+        "platform": {
+            "os": agent.and_then(|value| value.get("os")).cloned().unwrap_or(Value::Null),
+            "osVersion": agent.and_then(|value| value.get("osVersion")).cloned().unwrap_or(Value::Null),
+            "kernelVersion": agent.and_then(|value| value.get("kernelVersion")).cloned().unwrap_or(Value::Null),
+        },
+        "omitted": ["secrets", "tokens", "connectionStrings", "privateKeys", "localConfigFile", "managementTokens"],
+        "note": "只读展示注册与会话元数据；密钥、令牌、连接串、私钥与本地配置文件内容不进入 Coordinator 存储，也不由该接口返回。",
+    })
+}
+
+fn node_detail(
+    runtime: &Runtime,
+    store: &mut Store,
+    caller: &Caller,
+    id: &str,
+) -> Result<Value, ApiError> {
+    let Some(control) = runtime.control.as_ref() else {
+        return Err(ApiError::failed("resource_not_found"));
+    };
+    let now = unix_ms();
+    let Some(view) = control.node_view(id, now) else {
+        return Err(ApiError::failed("resource_not_found"));
+    };
+    let record = &view.record;
+    let can_read_jobs = caller.readable("job");
+    let can_read_events =
+        !caller.restricted() && !matches!(caller.role, CallerRole::Designer | CallerRole::Operator);
+    let current_jobs = if can_read_jobs && runtime.has_dispatch() {
+        match runtime.node_jobs(id, "current", 0, 200) {
+            Ok(value) => Some(value),
+            Err(reason) => {
+                let _ = reason;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let tasks = if !can_read_jobs {
+        json!({
+            "available": false,
+            "reason": "permission_denied",
+            "note": "当前身份无权限读取当前分配与历史作业。",
+        })
+    } else if !runtime.has_dispatch() {
+        json!({
+            "available": false,
+            "reason": "dispatch_unavailable",
+            "note": "Coordinator 未启用调度作业存储，无法展示当前分配与历史。",
+        })
+    } else {
+        match &current_jobs {
+            Some(value) => json!({
+                "available": true,
+                "currentCount": value["total"],
+                "current": value["items"].as_array().map_or_else(Vec::new, |items| {
+                    items.iter().take(8).cloned().collect()
+                }),
+                "historyAvailable": true,
+                "historyQuery": format!("worker={id}&scope=history"),
+                "note": "当前分配来自调度器活动作业；历史作业见 resources.list job --filter worker=… --filter scope=history（分页有界）。",
+            }),
+            None => json!({
+                "available": false,
+                "reason": "dispatch_error",
+                "note": "调度器当前无法读取活动作业；请稍后重试。",
+            }),
+        }
+    };
+    let audit = if can_read_events {
+        store
+            .list_events_filtered(0, None, None, None, Some("node"), Some(id), 8)
+            .ok()
+            .map(|(items, _)| items)
+    } else {
+        None
+    };
+    let lifecycle: Vec<Value> = record.lifecycle.iter().cloned().collect();
+    let active_allocations = current_jobs
+        .as_ref()
+        .and_then(|value| value.get("total"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut detail = node_item_from_view(&view);
+    if let Some(object) = detail.as_object_mut() {
+        object.insert("role".into(), json!("worker"));
+        object.insert(
+            "protocolVersion".into(),
+            json!(if record.protocol_max == 0 {
+                crate::control::wire_version()
+            } else {
+                record.protocol_max
+            }),
+        );
+        object.insert("capacity".into(), node_capacity(record));
+        object.insert("samples".into(), node_samples(record));
+        object.insert(
+            "plugins".into(),
+            node_plugins(record, &tasks, current_jobs.as_ref()),
+        );
+        object.insert("tasks".into(), tasks);
+        object.insert(
+            "events".into(),
+            json!({
+                "available": can_read_events,
+                "reason": if can_read_events { Value::Null } else { json!("permission_denied") },
+                "note": if can_read_events {
+                    "audit 为最近 8 条以该 Worker 为目标的审计事件；完整分页见 /api/v1/nodes/{id}/events。"
+                } else {
+                    "当前身份无权限读取审计事件；仅展示节点生命周期事件。"
+                },
+                "lifecycle": lifecycle,
+                "audit": audit,
+            }),
+        );
+        object.insert("config".into(), node_config(record));
+        object.insert(
+            "maintenance".into(),
+            json!({
+                "readOnly": true,
+                "available": false,
+                "reason": "not_implemented_in_t04",
+                "note": "排空与恢复调度由 T08 交付；当前维护区为只读占位，不会修改调度、分配、租约或作业。",
+                "actions": [
+                    {
+                        "id": "drain",
+                        "label": "排空（停止接收新任务）",
+                        "enabled": false,
+                        "reason": "T08 未交付；当前没有可调用的维护写接口。",
+                    },
+                    {
+                        "id": "resume",
+                        "label": "恢复调度",
+                        "enabled": false,
+                        "reason": "T08 未交付；当前没有可调用的维护写接口。",
+                    },
+                ],
+                "activeAllocations": active_allocations,
+            }),
+        );
+        object.insert(
+            "links".into(),
+            json!({
+                "task": {
+                    "available": false,
+                    "owner": "T05",
+                    "note": "独立作业/同步任务详情与跨 Worker 追溯由 T05 交付；同步成员可跳转现有同步任务页。",
+                },
+                "plugin": {
+                    "available": false,
+                    "owner": "T12",
+                    "note": "插件中心与按任务加载/卸载由 T10–T12 交付；当前插件版本深链定位到本页插件分区。",
+                },
+            }),
+        );
+    }
+    Ok(detail)
 }
 
 fn plugin_detail(record: &PluginRecord) -> Value {
@@ -1845,6 +2225,17 @@ fn handle_resources_list(
             ))
         }
         "node" => {
+            let include_offline = match params.filter.get("includeOffline").map(String::as_str) {
+                None | Some("false") | Some("0") => false,
+                Some("true") | Some("1") => true,
+                Some(_) => {
+                    let error = ApiError::invalid("invalid_filter").path("/filter/includeOffline");
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
             let offset = match parse_offset(params.cursor.as_deref()) {
                 Ok(offset) => offset,
                 Err(error) => {
@@ -1854,7 +2245,23 @@ fn handle_resources_list(
                     );
                 }
             };
-            let (items, next) = page_items(node_items(runtime), offset, limit);
+            let mut items = node_items(runtime);
+            if include_offline
+                && runtime.role == Role::Coordinator
+                && let Some(control) = runtime.control.as_ref()
+            {
+                let now = unix_ms();
+                for view in control.node_views(now) {
+                    let present = items
+                        .iter()
+                        .any(|item| item["id"].as_str() == Some(view.record.id.as_str()));
+                    if !view.online || !present {
+                        items.push(node_item_from_view(&view));
+                    }
+                }
+                items.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+            }
+            let (items, next) = page_items(items, offset, limit);
             Ok((
                 "items".into(),
                 json!({"items": items, "nextCursor": next, "hasMore": next.is_some()}),
@@ -2058,6 +2465,69 @@ fn handle_resources_list(
         "job" => {
             if runtime.role != Role::Coordinator {
                 Err(ApiError::failed("resource_not_found"))
+            } else if let Some(worker) = params.filter.get("worker").map(String::as_str) {
+                if !crate::config::valid_id(worker) {
+                    let error = ApiError::invalid("invalid_worker").path("/filter/worker");
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+                let scope = params
+                    .filter
+                    .get("scope")
+                    .map(String::as_str)
+                    .unwrap_or("all");
+                if !matches!(scope, "current" | "history" | "all") {
+                    let error = ApiError::invalid("invalid_scope").path("/filter/scope");
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+                if !runtime.has_dispatch() {
+                    let error = ApiError::unavailable("dispatch_unavailable");
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+                if let Some(page_text) = params.filter.get("page") {
+                    let page = match page_text.parse::<usize>() {
+                        Ok(page) if (1..=1_000).contains(&page) => page,
+                        _ => {
+                            let error = ApiError::invalid("invalid_page").path("/filter/page");
+                            return simple_outcome(
+                                error_response(request_id, &error, None),
+                                audit("error", Some(error.code.clone())),
+                            );
+                        }
+                    };
+                    match runtime.node_jobs_page(worker, scope, page, limit) {
+                        Ok(value) => Ok(("items".into(), value)),
+                        Err(reason) => Err(job_failure(reason)),
+                    }
+                } else {
+                    let offset = match parse_offset(params.cursor.as_deref()) {
+                        Ok(offset) => offset,
+                        Err(error) => {
+                            return simple_outcome(
+                                error_response(request_id, &error, None),
+                                audit("error", Some(error.code.clone())),
+                            );
+                        }
+                    };
+                    match runtime.node_jobs(worker, scope, offset, limit) {
+                        Ok(value) => Ok(("items".into(), value)),
+                        Err(reason) => Err(job_failure(reason)),
+                    }
+                }
+            } else if params.filter.contains_key("scope") || params.filter.contains_key("page") {
+                let error = ApiError::invalid("invalid_filter").path("/filter/scope");
+                return simple_outcome(
+                    error_response(request_id, &error, None),
+                    audit("error", Some(error.code.clone())),
+                );
             } else if !runtime.has_dispatch() {
                 let offset = match parse_offset(params.cursor.as_deref()) {
                     Ok(offset) => offset,
@@ -2145,11 +2615,13 @@ fn handle_resources_list(
                     );
                 }
             };
-            match store.list_events(
+            match store.list_events_filtered(
                 after,
                 params.filter.get("identity").map(String::as_str),
                 params.filter.get("operation").map(String::as_str),
                 params.filter.get("outcome").map(String::as_str),
+                params.filter.get("resourceType").map(String::as_str),
+                params.filter.get("resourceId").map(String::as_str),
                 limit,
             ) {
                 Ok((items, has_more)) => {
@@ -2218,7 +2690,7 @@ struct GetParams {
 fn handle_resources_get(
     runtime: &Runtime,
     store: &mut Store,
-    _caller: &Caller,
+    caller: &Caller,
     request_id: &str,
     params: &Value,
 ) -> SimpleOutcome {
@@ -2264,10 +2736,16 @@ fn handle_resources_get(
                     Err(ApiError::failed("resource_not_found"))
                 }
             }
-            "node" => node_items(runtime)
-                .into_iter()
-                .find(|item| item["id"].as_str() == Some(params.id.as_str()))
-                .ok_or_else(|| ApiError::failed("resource_not_found")),
+            "node" => {
+                if runtime.role == Role::Worker {
+                    node_items(runtime)
+                        .into_iter()
+                        .find(|item| item["id"].as_str() == Some(params.id.as_str()))
+                        .ok_or_else(|| ApiError::failed("resource_not_found"))
+                } else {
+                    node_detail(runtime, store, caller, &params.id)
+                }
+            }
             "job" => {
                 if runtime.role != Role::Coordinator {
                     Err(ApiError::failed("resource_not_found"))
@@ -2447,7 +2925,15 @@ fn handle_events_list(
         }
     };
     for key in params.filter.keys() {
-        if !["identity", "operation", "outcome"].contains(&key.as_str()) {
+        if ![
+            "identity",
+            "operation",
+            "outcome",
+            "resourceType",
+            "resourceId",
+        ]
+        .contains(&key.as_str())
+        {
             let error = ApiError::invalid("unknown_filter").path(format!("/filter/{key}"));
             return simple_outcome(
                 error_response(request_id, &error, None),
@@ -2465,11 +2951,13 @@ fn handle_events_list(
             );
         }
     };
-    match store.list_events(
+    match store.list_events_filtered(
         after,
         params.filter.get("identity").map(String::as_str),
         params.filter.get("operation").map(String::as_str),
         params.filter.get("outcome").map(String::as_str),
+        params.filter.get("resourceType").map(String::as_str),
+        params.filter.get("resourceId").map(String::as_str),
         limit,
     ) {
         Ok((items, has_more)) => {
