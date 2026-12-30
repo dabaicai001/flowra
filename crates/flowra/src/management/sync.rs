@@ -91,6 +91,22 @@ struct Endpoint {
     config: Value,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionBinding {
+    id: String,
+    revision: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SyncConnections {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<ConnectionBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<ConnectionBinding>,
+}
+
 fn empty_object() -> Value {
     Value::Object(serde_json::Map::new())
 }
@@ -452,6 +468,8 @@ struct SyncRecord {
     worker_id: Option<String>,
     source: Option<Endpoint>,
     target: Option<Endpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connections: Option<SyncConnections>,
     table: Option<String>,
     mapping: MappingState,
     scheduling: Scheduling,
@@ -499,6 +517,7 @@ impl SyncRecord {
             worker_id: None,
             source: None,
             target: None,
+            connections: None,
             table: None,
             mapping: MappingState::default(),
             scheduling: Scheduling::default(),
@@ -661,6 +680,7 @@ fn connection_key(record: &SyncRecord) -> String {
         "mode": record.mode,
         "source": nullable_endpoint(&record.source),
         "target": nullable_endpoint(&record.target),
+        "connections": record.connections,
     });
     let mut text = String::new();
     canonical_json(&value, &mut text);
@@ -2007,6 +2027,8 @@ struct SaveInput {
     #[serde(default)]
     target: Option<EndpointInput>,
     #[serde(default)]
+    connections: Option<ConnectionRefsInput>,
+    #[serde(default)]
     table: Option<String>,
     /// Multi-table group: independent per-table child syncs with separate
     /// checkpoints/ledgers, dynamically placed by the scheduler.
@@ -2024,6 +2046,141 @@ struct SaveInput {
     scheduling: Option<Scheduling>,
     #[serde(default)]
     poll_interval_ms: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConnectionRefsInput {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+}
+
+fn merge_connection_config(base: &Value, overlay: &Value) -> Value {
+    let mut merged = base.as_object().cloned().unwrap_or_default();
+    if let Some(extra) = overlay.as_object() {
+        for (key, value) in extra {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(merged)
+}
+
+fn bind_connection(
+    store: &Store,
+    record: &mut SyncRecord,
+    side: &str,
+    id: &str,
+) -> Result<ConnectionBinding, ApiError> {
+    let path = format!("/connections/{side}");
+    if !crate::config::valid_id(id) || id.len() > 32 {
+        return Err(invalid("invalid_connection_id", &path));
+    }
+    let connection_side = if side == "source" { "source" } else { "sink" };
+    let (plugin, config, revision) =
+        super::connections::resolve_for_sync(store, id, connection_side).map_err(|mut error| {
+            error.path = Some(path.clone());
+            error
+        })?;
+    let plugin_id = plugin["id"]
+        .as_str()
+        .ok_or_else(|| invalid("connection_corrupt", &path))?;
+    let plugin_version = plugin["version"]
+        .as_str()
+        .ok_or_else(|| invalid("connection_corrupt", &path))?;
+    let has_endpoint = if side == "source" {
+        record.source.is_some()
+    } else {
+        record.target.is_some()
+    };
+    if has_endpoint {
+        let endpoint = if side == "source" {
+            record.source.as_mut().expect("source endpoint exists")
+        } else {
+            record.target.as_mut().expect("target endpoint exists")
+        };
+        if endpoint.plugin.id != plugin_id || endpoint.plugin.version != plugin_version {
+            return Err(invalid("connection_plugin_mismatch", &format!("/{side}/plugin"))
+                .message(format!(
+                    "显式端点插件与连接 {id} 的插件 {}@{plugin_version} 不一致；请选择匹配的插件或连接。",
+                    plugin_id
+                )));
+        }
+        endpoint.config = merge_connection_config(&config, &endpoint.config);
+    } else {
+        let endpoint = Endpoint {
+            plugin: SyncPluginRef {
+                id: plugin_id.to_owned(),
+                version: plugin_version.to_owned(),
+                digest: None,
+            },
+            config,
+        };
+        if side == "source" {
+            record.source = Some(endpoint);
+        } else {
+            record.target = Some(endpoint);
+        }
+    }
+    Ok(ConnectionBinding {
+        id: id.to_owned(),
+        revision,
+    })
+}
+
+/// Merge optional connection references into a sync draft. When the caller
+/// sends a `connections` object it replaces both bindings (missing sides are
+/// cleared); when omitted, existing bindings survive only while their plugin
+/// still matches the endpoint plugin. Connections pin the non-sensitive
+/// configuration and revision at save time; secrets never enter this record.
+fn apply_connections(
+    store: &Store,
+    record: &mut SyncRecord,
+    requested: Option<ConnectionRefsInput>,
+) -> Result<(), ApiError> {
+    let Some(requested) = requested else {
+        if let Some(existing) = record.connections.clone() {
+            let mut kept = SyncConnections::default();
+            if let Some(binding) = existing.source
+                && let Some(endpoint) = &record.source
+                && let Ok((plugin, _, _)) =
+                    super::connections::resolve_for_sync(store, &binding.id, "source")
+                && plugin["id"].as_str() == Some(endpoint.plugin.id.as_str())
+                && plugin["version"].as_str() == Some(endpoint.plugin.version.as_str())
+            {
+                kept.source = Some(binding);
+            }
+            if let Some(binding) = existing.target
+                && let Some(endpoint) = &record.target
+                && let Ok((plugin, _, _)) =
+                    super::connections::resolve_for_sync(store, &binding.id, "sink")
+                && plugin["id"].as_str() == Some(endpoint.plugin.id.as_str())
+                && plugin["version"].as_str() == Some(endpoint.plugin.version.as_str())
+            {
+                kept.target = Some(binding);
+            }
+            record.connections = if kept.source.is_none() && kept.target.is_none() {
+                None
+            } else {
+                Some(kept)
+            };
+        }
+        return Ok(());
+    };
+    let mut next = SyncConnections::default();
+    if let Some(id) = requested.source {
+        next.source = Some(bind_connection(store, record, "source", &id)?);
+    }
+    if let Some(id) = requested.target {
+        next.target = Some(bind_connection(store, record, "target", &id)?);
+    }
+    record.connections = if next.source.is_none() && next.target.is_none() {
+        None
+    } else {
+        Some(next)
+    };
+    Ok(())
 }
 
 fn endpoint_from_input(input: EndpointInput, path: &str) -> Result<Endpoint, ApiError> {
@@ -2280,6 +2437,7 @@ fn save_group(
     if let Some(target) = params.target {
         record.target = Some(endpoint_from_input(target, "/target")?);
     }
+    apply_connections(store, &mut record, params.connections)?;
     if record.source.is_none() {
         return Err(required_field("/source"));
     }
@@ -2350,6 +2508,7 @@ fn save_group(
             child.name = format!("{} · {table}", record.name);
             child.source = record.source.clone();
             child.target = record.target.clone();
+            child.connections = record.connections.clone();
             child.table = Some(table.clone());
             child.mode = record.mode;
             child.scheduling = record.scheduling.clone();
@@ -2496,6 +2655,7 @@ pub(crate) fn save(
     if let Some(target) = params.target {
         record.target = Some(endpoint_from_input(target, "/target")?);
     }
+    apply_connections(store, &mut record, params.connections)?;
     if let Some(table) = params.table {
         record.table = if table.is_empty() {
             None

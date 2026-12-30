@@ -1,0 +1,687 @@
+{
+  "ok": true,
+  "flow": "T06 connections lifecycle, first-use onboarding, controlled credential refs, real Worker probes, rotation, references, permissions and desktop evidence",
+  "scope": "isolated local 1 Coordinator + 2 Workers + test-only T05 native source/sink + local pgserver/S3 + Chromium; local evidence only, not production readiness",
+  "environment": {
+    "browser": "148.0.7778.96",
+    "node": "v24.22.0",
+    "viewports": [
+      "1440x960",
+      "1280x800",
+      "1366x768",
+      "1920x1080"
+    ],
+    "mode": "light/dark",
+    "services": {
+      "kind": "local pgserver + moto ThreadedMotoServer",
+      "pgPort": 59356,
+      "s3Port": 59357,
+      "bucket": "flowra-t05"
+    },
+    "base": "http://127.0.0.1:<临时回环端口>"
+  },
+  "assertions": {
+    "ui.empty-no-workers-executable-recovery": "{\"text\":\"还没有数据连接\\n\\n先把可复用的连接配置保存下来，再在真实 Worker 上测试；保存后可以直接创建首个同步任务并复用该连接。\\n\\n创建首个连接\\n填写名称、方向、插件与非敏感配置；密码/令牌放进受控密钥引用。\\n在真实 Worker 上测试\\n提交只读插件探针，记录真实 Worker 与完成时间；可先测试再保存。\\n保存并创建首个任务\\n进入同步向导预选该连接；任务固定保存时的连接修订，不改写密钥。\\n当前没有合格 Worker\\n没有在线 Worker 注册并获授权运行连接器插件。请先到集群节点确认 Worker 在线，并检查插件安装/授权；仍可先创建连接，但测试需要合格 Worker。\\n检查集群节点\\n创建首个连接\",\"noWorkers\":true,\"nodesLink\":\"#/nodes\",\"onboarding\":3,\"createHref\":\"#/connection?new=1\",\"createDisabled\":\"false\"}",
+    "ui.empty-ready-worker-recovery": "已有 1 台 Worker 可运行连接插件：worker-a",
+    "ui.form-distinguishes-connection-config-and-task-params": "{\"rows\":\"4\",\"prefix\":\"row\",\"taskHidden\":false,\"tableNote\":\"任务参数不存入连接：表名、增量游标/位点、表映射、临时目录、调度与优先级、映射确认（如 table、cdc、follow_seconds、state_dir） 在同步任务中设置。\"}",
+    "ui.source-vault-test-real-worker-and-time": "{\"credential\":{\"mode\":\"vault\",\"ref\":\"connection.conn-428e664e\",\"rotatedAtMs\":1798635739806,\"version\":1},\"lastTest\":{\"durationMs\":231,\"jobId\":\"cp-conn-428e664e-1\",\"operation\":\"discover\",\"plugin\":{\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"result\":{\"columns\":[{\"name\":\"id\",\"nullable\":false,\"primary\":true,\"type\":\"integer\"},{\"name\":\"name\",\"nullable\":false,\"primary\":false,\"type\":\"string\"}],\"preflight\":{\"checksum\":\"CRC32\",\"format\":\"ROW\",\"retentionSeconds\":86400,\"rowImage\":\"FULL\",\"rowMetadata\":\"FULL\",\"version\":\"8.0.0-fixture\"},\"schemaCount\":2},\"startedAtMs\":1798635739866,\"state\":\"ok\",\"summary\":\"连接成功：读取到 2 个字段\",\"testedAtMs\":1798635740097,\"workerId\":\"worker-a\"}}",
+    "ui.source-save-no-secret-echo": "secret must not be echoed in DOM or refilled",
+    "backend.vault-stores-secret-ciphertext-outside-record": "vault entry decrypts to the secret while SQLite/vault JSON contain no plaintext",
+    "ui.reopen-keeps-nonsensitive-fields-and-hides-secret": "{\"name\":\"T06 订单源（受控密钥）\",\"plugin\":\"org.flowra.test.t05-source@0.1.0\",\"rows\":\"4\",\"secret\":\"\",\"vaultExisting\":true,\"worker\":\"worker-a\",\"time\":\"2026/12/30 21:02:20（刚刚）\",\"credentialMode\":true}",
+    "ui.sink-worker-alias-test-real-worker": "{\"credential\":{\"mode\":\"worker-alias\",\"ref\":\"orders.t06.write\",\"version\":0},\"lastTest\":{\"durationMs\":231,\"jobId\":\"cp-conn-f513e858-1\",\"operation\":\"test\",\"plugin\":{\"id\":\"org.flowra.test.t05-sink\",\"version\":\"0.1.0\"},\"result\":{\"sink\":{\"columnCount\":2,\"connected\":true,\"output\":{\"level\":\"at_least_once\"},\"tableExists\":true}},\"startedAtMs\":1798635741208,\"state\":\"ok\",\"summary\":\"写入目标连接成功：目标表存在\",\"testedAtMs\":1798635741439,\"workerId\":\"worker-a\"}}",
+    "ui.test-failure-structured-focus-and-input-retained": "{\"errorCode\":\"tls_certificate_rejected\",\"object\":\"连接 conn-ce6ddb71 的真实 Worker 测试（worker-a）\",\"impact\":\"测试作业在真实 Worker 上失败；未建立受信任连接，未读取或写入业务数据。\",\"next\":\"核对服务器证书有效期、CA 信任链与服务器名（SNI）配置，修正后保存并重新测试。\",\"activeTestId\":\"connection-config-fail_test\",\"invalid\":\"true\",\"name\":\"T06 证书失败（隔离夹具）\",\"failTest\":\"tls_certificate_rejected\",\"worker\":\"worker-a\"}",
+    "ui.test-failure-fix-retest-succeeds": "{\"lastTest\":{\"durationMs\":230,\"jobId\":\"cp-conn-ce6ddb71-2\",\"operation\":\"discover\",\"plugin\":{\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"result\":{\"columns\":[{\"name\":\"id\",\"nullable\":false,\"primary\":true,\"type\":\"integer\"},{\"name\":\"name\",\"nullable\":false,\"primary\":false,\"type\":\"string\"}],\"preflight\":{\"checksum\":\"CRC32\",\"format\":\"ROW\",\"retentionSeconds\":86400,\"rowImage\":\"FULL\",\"rowMetadata\":\"FULL\",\"version\":\"8.0.0-fixture\"},\"schemaCount\":2},\"startedAtMs\":1798635742816,\"state\":\"ok\",\"summary\":\"连接成功：读取到 2 个字段\",\"testedAtMs\":1798635743046,\"workerId\":\"worker-a\"},\"fail_test\":\"\"}",
+    "ui.sensitive-value-rejected-focus-and-not-saved": "{\"sensitiveState\":{\"code\":\"sensitive_value_rejected\",\"activeTestId\":\"connection-config-prefix\",\"invalid\":\"true\",\"value\":\"postgres://user:pw@db.internal/app\",\"text\":\"sensitive_value_rejected · 连接配置值看起来包含凭证或连接串；请移除明文凭证并改用受控密钥引用。 · 对象：连接配置字段 prefix；影响：检测到连接串或疑似凭证值，已拒绝保存；没有写入任何存储。；下一步：从配置值中移除账号口令/令牌/私钥，改为非敏感地址与参数，并用受控密钥引用保存凭证。\"},\"storedPrefix\":\"row\"}",
+    "ui.concurrent-edit-conflict-preserves-input-and-server": "{\"conflictState\":{\"code\":\"connection_revision_conflict\",\"activeTestId\":\"connection-reload\",\"name\":\"T06 订单源（页面旧修订）\",\"reload\":true},\"stored\":{\"name\":\"T06 订单源（另一会话已更新）\",\"revision\":2,\"rows\":6}}",
+    "ui.concurrent-conflict-reload-adopts-latest": true,
+    "ui.rotate-dialog-keyboard-and-focus-return": "{\"dialogFocus\":true,\"focusReturn\":\"connection-rotate\"}",
+    "ui.rotate-conflict-preserves-old-secret-and-revision": "{\"rotateFailure\":{\"code\":\"connection_revision_conflict\",\"text\":\"连接操作未完成\\nconnection_revision_conflict\\n复制错误码\\n连接已被其他操作修改，请重新读取后再轮换。\\n/expectedRevision\\n对象\\n数据连接 conn-428e664e\\n影响\\n操作被服务端拒绝或未完成；连接配置、密钥引用与引用任务保持原状（详见错误码）。\\n下一步\\n点击“重新加载最新连接”核对最新修订与字段后，再基于最新内容重试；需要保留的修改请先复制。\\n错误详情（可复制编码）\"},\"revision\":3,\"credential\":{\"mode\":\"vault\",\"ref\":\"connection.conn-428e664e\",\"rotatedAtMs\":1798635739806,\"version\":1}}",
+    "ui.rotate-confirm-shows-effect-without-secrets": "确认轮换密钥\n连接\nT06 订单源（另一会话已更新） · conn-428e664e\n修订\nr3 → r4\n密钥版本\nv1 → v2\n引用\nconnection.conn-428e664e\n影响\n替换管理加密密钥库中的密钥条目并递增连接修订；旧密钥立即失效，连接上的最近测试结果需重新测试。密钥值不会出现在预览、响应、审计或日志中。\n\n确认令牌一次性、绑定当前连接修订与输入；若期间连接被修改，轮换会被拒绝并保留旧密钥。\n\n取消\n确认轮换",
+    "ui.rotate-success-version-no-echo-and-old-invalid": "{\"revision\":4,\"credential\":{\"mode\":\"vault\",\"ref\":\"connection.conn-428e664e\",\"rotatedAtMs\":1798635746649,\"version\":2}}",
+    "ui.create-task-preselects-source-connection-and-proof": "{\"sourceConn\":\"conn-428e664e\",\"sourcePlugin\":\"org.flowra.test.t05-source@0.1.0\",\"sourceProof\":\"连接已在真实 Worker worker-a 测试通过（2026/12/30 21:02:20）。\",\"targetConn\":\"\"}",
+    "ui.create-task-target-connection-prefills-and-shows-proof": "连接已在真实 Worker worker-a 测试通过（2026/12/30 21:02:21）。",
+    "backend.sync-save-pins-both-connection-revisions": "{\"connections\":{\"source\":{\"id\":\"conn-428e664e\",\"revision\":4},\"target\":{\"id\":\"conn-f513e858\",\"revision\":1}},\"source\":{\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"checks\":[\"ok\",\"ok\"]}",
+    "ui.connection-detail-lists-real-task-reference-and-workers": "{\"refsState\":{\"count\":\"1 处引用\",\"link\":false,\"rows\":1,\"text\":\"任务\\t角色\\t状态\\t表\\t工作节点\\t固定修订\\t最后作业\\nT06 首个同步任务\\nsync-0420ee2b\\n\\t来源\\t草稿\\t—\\tworker-a\\tr4 · 最新\\tsc-sync-0420ee2b-3-s\",\"related\":[\"worker-a · 测试 · 1 任务 · 合格\"]},\"refRowText\":\"T06 首个同步任务\\nsync-0420ee2b\\n\\t来源\\t草稿\\t—\\tworker-a\\tr4 · 最新\\tsc-sync-0420ee2b-3-s\"}",
+    "ui.sync-detail-shows-connection-refs-and-back-to-connection": "{\"mode\":\"已固定连接引用\",\"source\":\"T06 订单源（受控密钥）\",\"target\":\"T06 订单目标（Worker 别名）\",\"sourceHref\":\"#/connection?id=conn-428e664e&back=%23%2Fsync%3FsyncId%3Dsync-0420ee2b%26back%3D%2523%252Fconnection%253Fid%253Dconn-428e664e\",\"targetHref\":\"#/connection?id=conn-f513e858&back=%23%2Fsync%3FsyncId%3Dsync-0420ee2b%26back%3D%2523%252Fconnection%253Fid%253Dconn-428e664e\"}",
+    "ui.task-to-connection-back-preserves-context": true,
+    "ui.connection-to-worker-and-back-context": "{\"label\":\"返回数据连接\",\"href\":\"#/connection?id=conn-428e664e\",\"title\":\"worker-a\"}",
+    "ui.connection-to-job-and-back-context": "返回数据连接",
+    "ui.delete-in-use-blocked-with-references": "{\"deleteBlocked\":{\"code\":\"connection_in_use\",\"text\":\"连接操作未完成\\nconnection_in_use\\n复制错误码\\n该连接仍被 1 处任务引用，不能删除；请先调整或删除引用任务。\\n/id\\n对象\\n数据连接 conn-428e664e\\n影响\\n操作被服务端拒绝或未完成；连接配置、密钥引用与引用任务保持原状（详见错误码）。\\n下一步\\n先调整或删除引用该连接的任务，再重新删除。\\n错误详情（可复制编码）\"},\"referenceCount\":1}",
+    "ui.no-eligible-worker-empty-state-without-fabrication": "{\"eligible\":[]}",
+    "ui.test-with-no-eligible-worker-returns-structured-error-and-no-test": "{\"noWorkerState\":{\"code\":\"no_eligible_worker\",\"text\":\"无法完成连接测试\\nno_eligible_worker\\n复制错误码\\n当前没有在线 Worker 注册并获授权运行插件 org.flowra.test.t06-orphan@0.1.0。请在集群节点确认 Worker 在线，并为其安装/授权该插件后重试。\\n/workerId\\n对象\\n连接 conn-6ec3bda9 的测试请求\\n影响\\n测试请求未完成；没有产生新的成功测试记录，已有连接配置保持不变。\\n下一步\\n到集群节点确认 Worker 在线并获授权运行该插件后重试。\\n错误详情（可复制编码）\"}}",
+    "ui.delete-unreferenced-connection-succeeds": "{\"ids\":[\"conn-428e664e\",\"conn-ce6ddb71\",\"conn-f513e858\"],\"orphanId\":\"conn-6ec3bda9\",\"afterDeleteGet\":{\"apiVersion\":\"v1\",\"error\":{\"code\":\"resource_not_found\",\"kind\":\"failed\",\"retryable\":false},\"ok\":false,\"requestId\":\"req-dd94894ec451dadd3b987f85\"}}",
+    "ui.list-skeleton-geometry-aria-and-delay": "{\"busy\":\"true\",\"ariaHidden\":\"true\",\"rows\":4,\"rowHeight\":104,\"srOnly\":\"正在加载数据连接\",\"animation\":\"skeleton-pulse\"}",
+    "ui.list-skeleton-card-geometry-matches-loaded": "{\"skeleton\":104,\"loaded\":108.1875}",
+    "ui.detail-skeleton-aria-geometry-and-loaded-state": "{\"detailSkeleton\":{\"busy\":\"true\",\"cards\":4,\"animation\":\"skeleton-pulse\"},\"detailLoaded\":{\"cards\":6,\"skeletonGone\":true,\"worker\":\"worker-a\"}}",
+    "ui.reduced-motion-disables-skeleton-animation": "{\"animation\":\"none\",\"transition\":\"0s\"}",
+    "ui.list-offline-error-has-retry": "{\"code\":\"studio_unreachable\",\"text\":\"读取数据连接失败\\nstudio_unreachable\\n复制错误码\\n无法连接 Studio 服务，请确认 flowra-studio 仍在运行。\\n对象\\n数据连接列表\\n影响\\n连接列表未更新，未修改任何连接或任务。\\n下一步\\n确认 Coordinator 与当前会话可用后重试。\\n错误详情（可复制编码）\\n重试\"}",
+    "ui.list-load-failure-explicit": "injected_failure",
+    "ui.desktop-matrix-1280-1366-1440-1920-light-dark": "[{\"width\":1280,\"mode\":\"light\",\"overflow\":0,\"layout\":1015.6875,\"side\":386.25,\"title\":\"T06 订单源（另一会话已更新）\",\"test\":true,\"refs\":true},{\"width\":1280,\"mode\":\"dark\",\"overflow\":0,\"layout\":1015.6875,\"side\":386.25,\"title\":\"T06 订单源（另一会话已更新）\",\"test\":true,\"refs\":true},{\"width\":1366,\"mode\":\"light\",\"overflow\":0,\"layout\":1097.90625,\"side\":418,\"title\":\"T06 订单源（另一会话已更新）\",\"test\":true,\"refs\":true},{\"width\":1366,\"mode\":\"dark\",\"overflow\":0,\"layout\":1097.90625,\"side\":418,\"title\":\"T06 订单源（另一会话已更新）\",\"test\":true,\"refs\":true},{\"width\":1440,\"mode\":\"light\",\"overflow\":0,\"layout\":1168.65625,\"side\":445.34375,\"title\":\"T06 订单源（另一会话已更新）\",\"test\":true,\"refs\":true},{\"width\":1440,\"mode\":\"dark\",\"overflow\":0,\"layout\":1168.65625,\"side\":445.34375,\"title\":\"T06 订单源（另一会话已更新）\",\"test\":true,\"refs\":true},{\"width\":1920,\"mode\":\"light\",\"overflow\":0,\"layout\":1640,\"side\":627.46875,\"title\":\"T06 订单源（另一会话已更新）\",\"test\":true,\"refs\":true},{\"width\":1920,\"mode\":\"dark\",\"overflow\":0,\"layout\":1640,\"side\":627.46875,\"title\":\"T06 订单源（另一会话已更新）\",\"test\":true,\"refs\":true}]",
+    "ui.connection-icons-local-svg-no-letter-avatars": "{\"count\":19,\"images\":0,\"avatars\":[]}",
+    "ui.collapsed-sidebar-1440-no-overflow": "{\"collapsed\":true,\"overflow\":0,\"view\":true}",
+    "operator.can-test-not-admin-actions": "{\"operatorList\":{\"newDisabled\":\"false\",\"readonly\":false},\"operatorDetail\":{\"testDisabled\":false,\"saveDisabled\":true,\"rotateDisabled\":true,\"deleteDisabled\":true,\"adminNote\":\"轮换密钥与删除连接仅管理员可执行；当前身份保留只读/保存测试权限，服务端同样校验。\"}}",
+    "operator.rotate-denied-server-side": "{\"code\":\"permission_denied\",\"kind\":\"access_denied\",\"retryable\":false}",
+    "operator.create-and-test-connection-through-studio": "{\"createdBy\":\"operator\",\"lastTest\":{\"durationMs\":229,\"jobId\":\"cp-conn-646c45f5-1\",\"operation\":\"discover\",\"plugin\":{\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"result\":{\"columns\":[{\"name\":\"id\",\"nullable\":false,\"primary\":true,\"type\":\"integer\"},{\"name\":\"name\",\"nullable\":false,\"primary\":false,\"type\":\"string\"}],\"preflight\":{\"checksum\":\"CRC32\",\"format\":\"ROW\",\"retentionSeconds\":86400,\"rowImage\":\"FULL\",\"rowMetadata\":\"FULL\",\"version\":\"8.0.0-fixture\"},\"schemaCount\":2},\"startedAtMs\":1798635759278,\"state\":\"ok\",\"summary\":\"连接成功：读取到 2 个字段\",\"testedAtMs\":1798635759507,\"workerId\":\"worker-a\"}}",
+    "designer.read-only-connections-and-server-denies-write": "{\"designerList\":{\"readonly\":true,\"newDisabled\":\"true\",\"cards\":4},\"designerDetail\":{\"readonly\":true,\"testDisabled\":true,\"rotateDisabled\":true,\"deleteDisabled\":true,\"nameDisabled\":true},\"designerWrite\":{\"status\":403,\"code\":\"permission_denied\"}}",
+    "viewer.cannot-enumerate-or-read-connections-in-page-or-api": "{\"denied\":true,\"list\":403,\"detail\":403}",
+    "ai-cli.same-role-denials": "{\"viewerGet\":\"permission_denied\",\"viewerList\":\"permission_denied\",\"designerTest\":\"permission_denied\"}",
+    "admin.delete-operator-connection-and-keep-in-use": "[\"conn-428e664e\",\"conn-ce6ddb71\",\"conn-f513e858\"]",
+    "security.no-plaintext-secret-in-cluster-files": "[]",
+    "security.no-plaintext-secret-in-api-audit-operations-or-sync": "{\"events\":[\"connections.save\",\"connections.test\",\"connections.save\",\"connections.test\",\"connections.save\",\"connections.test\",\"connections.save\",\"connections.test\",\"connections.save\",\"connections.save\",\"connections.save\",\"connections.save\",\"connections.save\",\"connections.rotate\",\"connections.rotate\",\"connections.rotate\",\"connections.test\",\"connections.delete\",\"connections.save\",\"connections.test\",\"connections.delete\",\"connections.delete\",\"connections.rotate\",\"connections.save\",\"connections.test\",\"connections.save\",\"connections.test\",\"connections.delete\",\"connections.delete\"]}",
+    "ui.no-page-errors-or-serious-console-errors": "{\"pageErrors\":[],\"seriousConsole\":[],\"expected\":11}"
+  },
+  "screenshots": [
+    "docs/v02/design/screenshots/t06/01-connections-empty-no-workers-light-1440.png",
+    "docs/v02/design/screenshots/t06/04-connection-new-light-1440.png",
+    "docs/v02/design/screenshots/t06/05-connection-test-passed-light-1440.png",
+    "docs/v02/design/screenshots/t06/06-connection-test-failed-focused-light-1440.png",
+    "docs/v02/design/screenshots/t06/07-connection-references-task-light-1440.png",
+    "docs/v02/design/screenshots/t06/02-connections-skeleton-light-1440.png",
+    "docs/v02/design/screenshots/t06/03-connections-list-loaded-light-1440.png",
+    "docs/v02/design/screenshots/t06/08-connection-detail-dark-1920.png"
+  ],
+  "extraScreenshots": [
+    "target/t06-evidence/screens/rotate-confirm-dark-1440.png",
+    "target/t06-evidence/screens/detail-skeleton-1440.png",
+    "target/t06-evidence/screens/detail-loaded-1440.png",
+    "target/t06-evidence/screens/detail-light-1280.png",
+    "target/t06-evidence/screens/detail-dark-1280.png",
+    "target/t06-evidence/screens/detail-light-1366.png",
+    "target/t06-evidence/screens/detail-dark-1366.png",
+    "target/t06-evidence/screens/detail-dark-1440.png",
+    "target/t06-evidence/screens/detail-collapsed-1440.png"
+  ],
+  "pageErrors": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+  ],
+  "notes": [
+    "worker-b registered without a native plugin policy and is therefore not eligible; no eligible Worker id is fabricated.",
+    "Sensitive config rejection is verified in the browser against the real management API; secret values themselves go only through vault/worker-alias.",
+    "Expected console errors are limited to injected 401/403/404/409/500 and aborted requests; pageErrors must stay zero.",
+    "Test fixture plugins are not production connectors; no real database/MQ is connected by the fixture. Vault, roles, sync checkpoints and Worker execution use the real local cluster path."
+  ],
+  "failures": [],
+  "servicesStderr": "127.0.0.1 - - [30/Dec/2026 21:02:12] \"PUT /flowra-t05 HTTP/1.1\" 200 -\r\n127.0.0.1 - - [30/Dec/2026 21:02:13] \"PUT /flowra-t05/flowra/objects/v1/plugin-package/01128ccb47b4617eae8975578ce03230a4438e6b4d7655a5ce021c9e2ae8178f HTTP/1.1\" 200 -\r\n127.0.0.1 - - [30/Dec/2026 21:02:13] \"PUT /flowra-t05/flowra/objects/v1/plugin-package/c823054724a1941d996e0f7ee80c0da9dcc06190dd68a0252407d01fc26b6288 HTTP/1.1\" 200 -\r\n127.0.0.1 - - [30/Dec/2026 21:02:13] \"PUT /flowra-t05/flowra/objects/v1/plugin-package/01128ccb47b4617eae8975578ce03230a4438e6b4d7655a5ce021c9e2ae8178f HTTP/1.1\" 412 -\r\n127.0.0.1 - - [30/Dec/2026 21:02:13] \"GET /flowra-t05/flowra/objects/v1/plugin-package/01128ccb47b4617eae8975578ce03230a4438e6b4d7655a5ce021c9e2ae8178f HTTP/1.1\" 200 -\r\n",
+  "connectionRequests": [
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections",
+      "body": {
+        "name": "T06 订单源（受控密钥）",
+        "side": "source",
+        "plugin": {
+          "id": "org.flowra.test.t05-source",
+          "version": "0.1.0"
+        },
+        "config": {
+          "rows": 4,
+          "prefix": "row",
+          "behavior": "normal",
+          "fail_tables": "",
+          "fail_test": ""
+        },
+        "credential": {
+          "mode": "vault",
+          "secret": "<redacted>"
+        },
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/test",
+      "body": {
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections",
+      "body": {
+        "name": "T06 订单目标（Worker 别名）",
+        "side": "sink",
+        "plugin": {
+          "id": "org.flowra.test.t05-sink",
+          "version": "0.1.0"
+        },
+        "config": {
+          "schema_policy": "block",
+          "default_table": "",
+          "fail_syncs": "",
+          "fail_test": "",
+          "rows": 4
+        },
+        "credential": {
+          "mode": "worker-alias",
+          "alias": "orders.t06.write"
+        },
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-f513e858/test",
+      "body": {
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections",
+      "body": {
+        "name": "T06 证书失败（隔离夹具）",
+        "side": "source",
+        "plugin": {
+          "id": "org.flowra.test.t05-source",
+          "version": "0.1.0"
+        },
+        "config": {
+          "rows": 4,
+          "prefix": "row",
+          "behavior": "normal",
+          "fail_tables": "",
+          "fail_test": "tls_certificate_rejected"
+        },
+        "credential": {
+          "mode": "none"
+        },
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-ce6ddb71/test",
+      "body": {
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "PUT",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-ce6ddb71",
+      "body": {
+        "name": "T06 证书失败（隔离夹具）",
+        "side": "source",
+        "plugin": {
+          "id": "org.flowra.test.t05-source",
+          "version": "0.1.0"
+        },
+        "config": {
+          "behavior": "normal",
+          "fail_tables": "",
+          "fail_test": "",
+          "prefix": "row",
+          "rows": 4
+        },
+        "credential": {
+          "mode": "none"
+        },
+        "requestId": "<request-id>",
+        "id": "conn-ce6ddb71",
+        "expectedRevision": 1
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-ce6ddb71/test",
+      "body": {
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "PUT",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-ce6ddb71",
+      "body": {
+        "name": "T06 证书失败（隔离夹具）",
+        "side": "source",
+        "plugin": {
+          "id": "org.flowra.test.t05-source",
+          "version": "0.1.0"
+        },
+        "config": {
+          "behavior": "normal",
+          "fail_tables": "",
+          "fail_test": "",
+          "prefix": "postgres://user:pw@db.internal/app",
+          "rows": 4
+        },
+        "credential": {
+          "mode": "none"
+        },
+        "requestId": "<request-id>",
+        "id": "conn-ce6ddb71",
+        "expectedRevision": 2
+      }
+    },
+    {
+      "method": "PUT",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-ce6ddb71",
+      "body": {
+        "name": "T06 证书失败（隔离夹具）",
+        "side": "source",
+        "plugin": {
+          "id": "org.flowra.test.t05-source",
+          "version": "0.1.0"
+        },
+        "config": {
+          "behavior": "normal",
+          "fail_tables": "",
+          "fail_test": "",
+          "prefix": "row",
+          "rows": 4
+        },
+        "credential": {
+          "mode": "none"
+        },
+        "requestId": "<request-id>",
+        "id": "conn-ce6ddb71",
+        "expectedRevision": 2
+      }
+    },
+    {
+      "method": "PUT",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e",
+      "body": {
+        "name": "T06 订单源（页面旧修订）",
+        "side": "source",
+        "plugin": {
+          "id": "org.flowra.test.t05-source",
+          "version": "0.1.0"
+        },
+        "config": {
+          "behavior": "normal",
+          "fail_tables": "",
+          "fail_test": "",
+          "prefix": "row",
+          "rows": 4
+        },
+        "credential": {
+          "mode": "vault"
+        },
+        "requestId": "<request-id>",
+        "id": "conn-428e664e",
+        "expectedRevision": 1
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/rotate",
+      "body": {
+        "expectedRevision": 2,
+        "secret": "<redacted>",
+        "dryRun": true
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/rotate",
+      "body": {
+        "expectedRevision": 3,
+        "secret": "<redacted>",
+        "dryRun": true
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/rotate",
+      "body": {
+        "expectedRevision": 3,
+        "secret": "<redacted>",
+        "confirm": "<redacted>",
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/test",
+      "body": {
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/delete",
+      "body": {
+        "expectedRevision": 4,
+        "dryRun": true
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections",
+      "body": {
+        "name": "T06 无合格 Worker（未授权插件）",
+        "side": "source",
+        "plugin": {
+          "id": "org.flowra.test.t06-orphan",
+          "version": "0.1.0"
+        },
+        "config": {
+          "rows": 4,
+          "prefix": "row",
+          "behavior": "normal",
+          "fail_tables": "",
+          "fail_test": ""
+        },
+        "credential": {
+          "mode": "none"
+        },
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-6ec3bda9/test",
+      "body": {
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-6ec3bda9/delete",
+      "body": {
+        "expectedRevision": 1,
+        "dryRun": true
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-6ec3bda9/delete",
+      "body": {
+        "expectedRevision": 1,
+        "confirm": "<redacted>",
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59372/api/v1/connections",
+      "body": {
+        "name": "T06 运维员创建（无可复用密钥）",
+        "side": "source",
+        "plugin": {
+          "id": "org.flowra.test.t05-source",
+          "version": "0.1.0"
+        },
+        "config": {
+          "rows": 4,
+          "prefix": "row",
+          "behavior": "normal",
+          "fail_tables": "",
+          "fail_test": ""
+        },
+        "credential": {
+          "mode": "none"
+        },
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59372/api/v1/connections/conn-646c45f5/test",
+      "body": {
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59371/api/v1/connections",
+      "body": {
+        "name": "designer-denied",
+        "side": "source",
+        "plugin": {
+          "id": "org.flowra.test.t05-source",
+          "version": "0.1.0"
+        },
+        "config": {},
+        "requestId": "<request-id>"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-646c45f5/delete",
+      "body": {
+        "expectedRevision": 1,
+        "dryRun": true
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-646c45f5/delete",
+      "body": {
+        "expectedRevision": 1,
+        "confirm": "<redacted>",
+        "requestId": "<request-id>"
+      }
+    }
+  ],
+  "actionResponses": [
+    {
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/rotate",
+      "status": 409,
+      "body": {
+        "apiVersion": "v1",
+        "error": {
+          "code": "connection_revision_conflict",
+          "kind": "conflict",
+          "message": "连接已被其他操作修改，请重新读取后再轮换。",
+          "path": "/expectedRevision",
+          "retryable": false
+        },
+        "executionId": "op_765b11b4980a9a6b5d58b24ffdf5f260",
+        "ok": false,
+        "requestId": "req-40fd0c91bcc1616a676d6b68"
+      }
+    },
+    {
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/rotate",
+      "status": 200,
+      "body": {
+        "apiVersion": "v1",
+        "executionId": "op_927d3f9d2d162591504c148732878738",
+        "ok": true,
+        "requestId": "req-03d63ea9d1d1c04ce2d71cce",
+        "result": {
+          "confirmation": {
+            "expiresAtMs": 1798635806289,
+            "token": "<redacted>"
+          },
+          "dryRun": true,
+          "preview": {
+            "credential": {
+              "currentVersion": 1,
+              "mode": "vault",
+              "nextVersion": 2,
+              "ref": "connection.conn-428e664e"
+            },
+            "effect": "替换管理加密密钥库中的密钥条目并递增连接修订；旧密钥立即失效，连接上的最近测试结果需重新测试。密钥值不会出现在预览、响应、审计或日志中。",
+            "id": "conn-428e664e",
+            "name": "T06 订单源（另一会话已更新）",
+            "nextRevision": 4,
+            "revision": 3,
+            "side": "source"
+          }
+        }
+      }
+    },
+    {
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/rotate",
+      "status": 200,
+      "body": {
+        "apiVersion": "v1",
+        "executionId": "op_4d50655f1aae2e9de498041214f0f682",
+        "ok": true,
+        "requestId": "connrotate-859debde67feb0be",
+        "result": {
+          "actions": {
+            "delete": true,
+            "rotate": true,
+            "save": true,
+            "test": true
+          },
+          "category": "测试夹具",
+          "config": {
+            "behavior": "normal",
+            "fail_test": "",
+            "prefix": "row",
+            "rows": 6
+          },
+          "createdAtMs": 1798635739806,
+          "createdBy": "admin",
+          "credential": {
+            "mode": "vault",
+            "ref": "connection.conn-428e664e",
+            "rotatedAtMs": 1798635746649,
+            "version": 2
+          },
+          "eligibleWorkers": [
+            {
+              "id": "worker-a",
+              "lastSeenAtMs": 1798635746288,
+              "session": "2be6ac04b7e44801f62e73e0b9deba87"
+            }
+          ],
+          "id": "conn-428e664e",
+          "name": "T06 订单源（另一会话已更新）",
+          "plugin": {
+            "id": "org.flowra.test.t05-source",
+            "version": "0.1.0"
+          },
+          "referenceCount": 0,
+          "references": [],
+          "referencesTruncated": false,
+          "relatedWorkers": [
+            {
+              "eligible": true,
+              "id": "worker-a",
+              "lastTest": false,
+              "online": true,
+              "taskCount": 0
+            }
+          ],
+          "revision": 4,
+          "side": "source",
+          "testGeneration": 1,
+          "updatedAtMs": 1798635746649,
+          "updatedBy": "admin",
+          "vaultConfigured": true
+        }
+      }
+    },
+    {
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-428e664e/delete",
+      "status": 409,
+      "body": {
+        "apiVersion": "v1",
+        "error": {
+          "code": "connection_in_use",
+          "kind": "conflict",
+          "message": "该连接仍被 1 处任务引用，不能删除；请先调整或删除引用任务。",
+          "path": "/id",
+          "retryable": false
+        },
+        "executionId": "op_feff6f01967fa61f6b5e400c6e9a6701",
+        "ok": false,
+        "requestId": "req-83c10befa905c5cc615eae76"
+      }
+    },
+    {
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-6ec3bda9/delete",
+      "status": 200,
+      "body": {
+        "apiVersion": "v1",
+        "executionId": "op_5e731b058b64ba0322e30d8d8f7fdc5a",
+        "ok": true,
+        "requestId": "req-8087848ce2e7b3e8f86d844b",
+        "result": {
+          "confirmation": {
+            "expiresAtMs": 1798635809985,
+            "token": "<redacted>"
+          },
+          "dryRun": true,
+          "preview": {
+            "credentialMode": "none",
+            "effect": "删除连接记录；如为 vault 模式还会移除管理加密密钥库中的对应密钥条目。已固定引用该连接配置的历史任务仍保留其配置副本。",
+            "id": "conn-6ec3bda9",
+            "inUse": false,
+            "name": "T06 无合格 Worker（未授权插件）",
+            "references": [],
+            "reversible": false,
+            "revision": 1,
+            "side": "source"
+          }
+        }
+      }
+    },
+    {
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-6ec3bda9/delete",
+      "status": 200,
+      "body": {
+        "apiVersion": "v1",
+        "executionId": "op_688f2f8eee7c0a627a7918f5c0bbfdb0",
+        "ok": true,
+        "requestId": "conndelete-e39c6eef44fe3736",
+        "result": {
+          "credentialRemoved": false,
+          "deleted": true,
+          "id": "conn-6ec3bda9",
+          "references": []
+        }
+      }
+    },
+    {
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-646c45f5/delete",
+      "status": 200,
+      "body": {
+        "apiVersion": "v1",
+        "executionId": "op_57a5076d7ffbe0a17385de9b29656675",
+        "ok": true,
+        "requestId": "req-f9968bf58afdc5b4183b149e",
+        "result": {
+          "confirmation": {
+            "expiresAtMs": 1798635820787,
+            "token": "<redacted>"
+          },
+          "dryRun": true,
+          "preview": {
+            "credentialMode": "none",
+            "effect": "删除连接记录；如为 vault 模式还会移除管理加密密钥库中的对应密钥条目。已固定引用该连接配置的历史任务仍保留其配置副本。",
+            "id": "conn-646c45f5",
+            "inUse": false,
+            "name": "T06 运维员创建（无可复用密钥）",
+            "references": [],
+            "reversible": false,
+            "revision": 1,
+            "side": "source"
+          }
+        }
+      }
+    },
+    {
+      "url": "http://127.0.0.1:59369/api/v1/connections/conn-646c45f5/delete",
+      "status": 200,
+      "body": {
+        "apiVersion": "v1",
+        "executionId": "op_3bc9a47fe15953a8d58f81f62d7d2724",
+        "ok": true,
+        "requestId": "conndelete-a839ffc614a219cb",
+        "result": {
+          "credentialRemoved": false,
+          "deleted": true,
+          "id": "conn-646c45f5",
+          "references": []
+        }
+      }
+    }
+  ]
+}

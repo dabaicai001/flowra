@@ -25,6 +25,7 @@ mod resources;
 mod scheduling;
 mod studio;
 mod t04;
+mod t06;
 mod t20;
 
 fn cluster(dir: &Path) -> Process {

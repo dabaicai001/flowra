@@ -129,19 +129,28 @@ impl NativePlugin for Source {
 
     fn handle(&mut self, request: NativeRequest) -> Result<Value, PluginError> {
         match request.operation.as_str() {
-            "discover" => Ok(json!({
-                "schema": schema(),
-                "table": text(&request.config, "table", ""),
-                "preflight": {
-                    "version": "8.0.0-fixture",
-                    "format": "ROW",
-                    "rowImage": "FULL",
-                    "rowMetadata": "FULL",
-                    "checksum": "CRC32",
-                    "retentionSeconds": 86400,
-                    "low": {"file": "fixture-bin.000001", "offset": 4}
+            "discover" => {
+                if text(&request.config, "fail_test", "") == "tls_certificate_rejected" {
+                    return Err(PluginError::detail(
+                        "tls_certificate_rejected",
+                        Some("/config/fail_test".to_owned()),
+                        "证书校验失败（隔离测试夹具）；请核对 CA、服务器名与证书有效期。",
+                    ));
                 }
-            })),
+                Ok(json!({
+                    "schema": schema(),
+                    "table": text(&request.config, "table", ""),
+                    "preflight": {
+                        "version": "8.0.0-fixture",
+                        "format": "ROW",
+                        "rowImage": "FULL",
+                        "rowMetadata": "FULL",
+                        "checksum": "CRC32",
+                        "retentionSeconds": 86400,
+                        "low": {"file": "fixture-bin.000001", "offset": 4}
+                    }
+                }))
+            }
             "snapshot" => snapshot(&request.config, &request.input),
             _ => Err(PluginError::new("unsupported_operation")),
         }

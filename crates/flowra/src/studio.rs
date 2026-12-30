@@ -641,7 +641,8 @@ fn status_for(value: &Value) -> u16 {
                 | "run_not_found"
                 | "operation_not_found"
                 | "draft_not_found"
-                | "sync_not_found",
+                | "sync_not_found"
+                | "connection_not_found",
             ) => 404,
             _ => 500,
         },
@@ -810,6 +811,130 @@ fn serve_api(
             }),
             &rid,
         ),
+        ("GET", ["api", "v1", "connections"]) => {
+            let mut filter = serde_json::Map::new();
+            for key in ["side", "q"] {
+                if let Some(value) = query_string(key) {
+                    filter.insert(key.into(), json!(value));
+                }
+            }
+            call_with(
+                &client,
+                "resources.list",
+                json!({
+                    "resourceType":"connection",
+                    "cursor":query_string("cursor"),
+                    "limit":query_string("limit").and_then(|v| v.parse::<u32>().ok()),
+                    "filter": filter,
+                }),
+                &rid,
+            )
+        }
+        ("POST", ["api", "v1", "connections"]) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            input_response(
+                &client,
+                "connections.save",
+                request_id.as_deref(),
+                Value::Object(body),
+                &rid,
+            )
+        }
+        ("GET", ["api", "v1", "connections", id]) => call_with(
+            &client,
+            "resources.get",
+            json!({"resourceType":"connection","id": id}),
+            &rid,
+        ),
+        ("PUT", ["api", "v1", "connections", id]) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            body.insert("id".into(), json!(id));
+            input_response(
+                &client,
+                "connections.save",
+                request_id.as_deref(),
+                Value::Object(body),
+                &rid,
+            )
+        }
+        ("POST", ["api", "v1", "connections", id, "test"]) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            let mut input = json!({"id": id});
+            if let Some(worker) = body.get("workerId").and_then(Value::as_str) {
+                input["workerId"] = json!(worker);
+            }
+            input_response(
+                &client,
+                "connections.test",
+                request_id.as_deref(),
+                input,
+                &rid,
+            )
+        }
+        (
+            "POST",
+            [
+                "api",
+                "v1",
+                "connections",
+                id,
+                action @ ("rotate" | "delete"),
+            ],
+        ) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            let dry_run = body
+                .remove("dryRun")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            let confirm = body
+                .remove("confirm")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            let idempotency = if dry_run {
+                None
+            } else {
+                Some(request_id.unwrap_or_else(|| random_id("studio")))
+            };
+            let mut input = json!({"id": id, "expectedRevision": body.get("expectedRevision")});
+            if *action == "rotate" {
+                input["secret"] = body.get("secret").cloned().unwrap_or(Value::Null);
+            }
+            let mut params = invoke_params(
+                &format!("connections.{action}"),
+                idempotency.as_deref(),
+                input,
+            );
+            if dry_run {
+                params["dryRun"] = json!(true);
+            }
+            if let Some(token) = confirm {
+                params["confirm"] = json!(token);
+            }
+            call_with(&client, "invoke", params, &rid)
+        }
         ("GET", ["api", "v1", "jobs"]) => {
             let mut filter = serde_json::Map::new();
             for key in [

@@ -35,7 +35,7 @@ Studio 前端（UI-01，2026-12-25）按用户确认的第一种方案改用 **L
 
 ### T02 导航、路由与组件基线（2026-12-30）
 
-- 导航按**工作流**（创建工作流、草稿）、**运行任务**（同步任务、调度队列）、**集群**（集群节点）组织，**个人**入口独立放在侧栏底部；未实现的数据连接、插件中心、系统管理入口不发布（分别由 T06、T10–T13、T14–T18 承接）。无权限路由显示说明页而非静默回退，未知路由显示不存在页。实现记录见 [T02 实现](v02/design/t02-implementation.md)。
+- 导航按**工作流**（创建工作流、草稿）、**运行任务**（同步任务、调度队列）、**数据**（数据连接）、**集群**（集群节点）组织，**个人**入口独立放在侧栏底部；T06 起发布“数据连接”；插件中心、系统管理入口仍不发布（由 T10–T13、T14–T18 承接）。无权限路由显示说明页而非静默回退，未知路由显示不存在页。实现记录见 [T02 实现](v02/design/t02-implementation.md) 与 [T06 记录](v02/records/T06.md)。
 - **账号弹出菜单（2026-12-30 桌面优先返工）**：侧栏底部只保留一行紧凑账号按钮（28px 用户轮廓 SVG 头像 `#i-user`、可截断用户名、末端 SVG 展开指示 `#i-chevron-down`）；不渲染可见“个人”分组标题，`<section class="personal" aria-label="个人">` 保留可访问名称；角色只在弹出菜单身份摘要显示，不在底栏堆徽标。菜单身份摘要仅保留头像、角色与**单行省略**的用户名（完整名称通过 `title`、`aria-label` 与“我的权限”弹窗可达）；Coordinator 节点与目录修订号不再堆在弹层，移到“我的权限”详情弹窗的“Coordinator 节点 … / 目录修订 …”诊断区（`data-testid="access-meta"`）。点击账号/Enter/Space/方向键打开 `role="menu"` 弹出层：桌面 `position: fixed` 贴侧栏内（`left: 8px`、宽度 `min(192px, 侧栏宽 − 16px)`）并默认向上弹出；折叠侧栏打开菜单时侧栏平滑展开至 `208px`、关闭后恢复 `64px`，菜单始终位于侧栏列内、不覆盖主内容，≤760px 在顶部右侧向下弹出并按视口边界钳制（移动专项已延期，兼容代码保留）。支持点击外部、再次点击触发按钮、Esc（焦点回账号按钮）、Tab（关闭且不困住焦点）、方向键/Home/End；菜单项为“我的权限”（先关菜单再打开原权限弹窗，弹窗关闭/取消后焦点回到账号按钮）与“退出登录”（只在 `loginEnabled` 的可退出场景出现）。打开/关闭动效 120/150ms 可中断；会话失效/登出时卸载菜单与全局监听；轮询重绘只原地更新账号按钮标题，不关闭菜单或丢焦点。
 - **图标规范（2026-12-30 用户视觉偏好，适用于 T03 及后续 UI 工单）**：尽量不用文字图标。承担图标功能的视觉元素统一复用页面内置 Lucide 风格本地 SVG symbol 与 `icon(name, size)`（`aria-hidden="true"`、`focusable="false"`、`stroke="currentColor"`、描边 1.8、尺寸与基线一致）；禁止用字符、emoji、字体图标、字母缩写、首字母头像或文字贴片充当图形。账号入口与菜单使用 `#i-user` 用户轮廓；返回同步任务与返回群组使用 `#i-arrow-left`；`details` 展开指示统一使用 `#i-chevron-down` SVG 并去除原生三角与手写 CSS 边框箭头，展开时旋转 180°；意图方向徽标使用 `#i-arrow-right`；添加操作复用 `icon("add")`，引导文案使用自然操作名（如选“添加节点”）而非“点 +”。保留有意义的按钮/菜单文字、用户名、状态、业务术语与正常标点，不机械修改技术 ID、历史数据或机器接口。图标按钮必须有可访问名称、键盘焦点与适当提示；装饰 SVG 避免重复朗读，方向徽标以 `aria-label` 提供完整流向说明。
 - **桌面动效系统（2026-12-30）**：统一令牌 `--motion-fast: 120ms`、`--motion-base: 160ms`、`--motion-slow: 200ms`、`--ease: cubic-bezier(.2, 0, .2, 1)`。侧栏宽度与 `#app` 左边距 200ms 可中断过渡；账号菜单透明度/轻微位移/缩放 120ms，关闭延迟 150ms 后隐藏；原生 `<dialog>` 打开 160ms 淡入上移，关闭用 120ms 退场后恢复焦点；按钮、导航、筛选、卡片悬停、节点选中和展开 `details` 内容使用 120–160ms 过渡。移除 `#view > *` 全页重复入场，轮询只原地更新文本/徽标，不重播整页动画、不关闭菜单或抢焦点；`prefers-reduced-motion: reduce` 下关闭全部动画、过渡、平滑滚动和 JS 退场延时，骨架静止不脉动。实测时序见 `docs/v02/design/screenshots/t02/motion-report.json`。
@@ -74,6 +74,16 @@ Studio 前端（UI-01，2026-12-25）按用户确认的第一种方案改用 **L
 - **操作前提、确认与幂等**：暂停、恢复/按原决议重试、排空并停止与取消当前子作业均列出前提、影响、所需权限与确认方式。暂停只在运行中可用；恢复/重试只在已暂停或失败且有持久检查点时可执行；失败且无检查点明确指向“诊断并校准”；排空并停止只在任务（或同步组全部成员）已暂停/完成/失败、无在途批次、无待确认输出且启用共享存储时可用，先由服务端 dry-run 返回冻结范围与一次性令牌，再进行二次确认；组任务按父范围原子处理。提交期间按钮禁用并带请求号；重复点击在确认/提交阶段被同一状态守卫拦截。提交结果未知（网络中断/5xx）时不自动重发，页面先重新读取作业与同步状态；核对完成后才允许新的操作意图，旧请求的重放由服务端幂等键处理。旧代次/旧尝试只读，所有写操作明确拒绝并指向当前尝试或同步任务。
 - **权限与边界**：Viewer 可读作业与运行记录但不能执行写操作（API 403）；Designer 可读调度作业，但同步/检查点/表级信息被隐藏（`syncAvailable=false`）且操作审计被拒绝；管理员与未受限只读身份可读操作记录。T05 不新增插件加载清单（T12）、不接管检查点写入/恢复（T23 范围）；旧版进程插件没有共享检查点时展示“未启用”，不伪造待确认输出。共享审计的 `resourceType`/`resourceId` 过滤在共享存储后端使用事件 JSON 的 camelCase 字段，与本地后端语义一致。
 - **设计与验证**：使用既有语义令牌、明暗模式、6–8px 圆角与本地 Lucide SVG（新增 `#i-clock`、`#i-pin`、`#i-workflow`），无字符图标/emoji/字母头像；作业详情轮询仅在数据签名变化时重绘并恢复焦点/滚动，不重播整页动画。骨架首载 140ms 阈值、`aria-busy`、装饰隐藏；`prefers-reduced-motion` 下骨架动画为 `none`。桌面实测 1280/1366/1440/1920 明暗与折叠侧栏无溢出；移动端专项按 2026-12-30 决定延期。`node studio-e2e/t05-detail.mjs` 在真实隔离 1 Coordinator + 2 Worker 共享存储集群上，以测试专用 Rust 原生源/目标夹具跑双表同步（orders 首次目标 apply 失败形成待确认输出，invoices 首次源读取失败）、未知结果重试、暂停/恢复、排空停止、旧尝试只读、Worker↔任务↔同步互跳、筛选/分页/固定深链、Viewer/Designer 权限、骨架/暗色/矩阵与无 pageErrors；结果与 8 张桌面实拍见 [T05 记录](v02/records/T05.md)。
+
+### T06 数据连接与首次使用（2026-12-30）
+
+- **入口与深链**：侧栏“数据 → 数据连接”进入 `#/connections`；列表行、空状态“创建首个连接”和详情进入 `#/connection?id=<conn-id>`，新建为 `#/connection?new=1`，`back` 保存来源页。同步向导步骤 1 提供“复用数据连接（来源/写入目标）”下拉：选择后回填插件、非敏感配置与连接引用；连接详情“用此连接创建首个任务”进入 `#/sync?new=1&sourceConn=<id>`（sink 为 `targetConn`），后端先以该连接创建同步草稿。`#/sync?syncId=…` 的草稿/详情均显示“数据连接”引用卡，可下钻连接并在连接页返回；连接详情的任务、作业、Worker 引用链接携带 `back`，`#/node`、`#/job`、`#/sync` 的返回控件识别 `#/connection` 上下文。
+- **可复用连接 / 受控密钥 / 任务参数**：连接记录只保存名称、方向（`source`/`sink`）、插件 `id@version`、连接器类别、非敏感配置与受控凭证引用元数据；同步任务保存 `connections.{source,target}` 引用并固定保存时的连接修订，同时把连接的非敏感配置合并到端点（显式端点配置逐键覆盖），不把密钥写入任务、作业、检查点或审计。页面与文档统一说明：表名、增量游标/位点、表映射、临时目录、调度与映射确认属于**任务参数**，不在连接里填写（表单隐藏 `table/cdc/follow_seconds/table_map/state_dir` 等任务字段）。
+- **受控凭证引用（真实能力与边界）**：`vault` 模式把密钥写入 Coordinator 既有 AES-256-GCM 管理加密密钥库（`management.vault` + `management.vaultKeyFile`，条目 `connection.<id>`）；未配置密钥库时拒绝该模式并给出恢复说明。`worker-alias` 模式只保存 Worker 私有别名，Coordinator 不接收/不保存密钥值；实际连接器凭证仍由 Worker 受控文件/配置持有（仓库既有生产连接器边界）。`none` 不保存密钥。轮换只对 `vault` 开放且仅管理员：先 dry-run 预览（不回显旧/新密钥）取得一次性令牌，确认后原子替换密钥库条目、递增连接修订并清除旧测试结果；失败或修订冲突保留旧密钥与旧记录。连接配置递归拒绝密码/令牌/密钥/连接串等敏感字段或值（`sensitive_field_rejected`/`sensitive_value_rejected`），错误聚焦字段且不回显输入。T06 不宣称 Worker 端插件会自动读取管理密钥库条目；需要真实凭证的连接器按既有 Worker 私有别名/受控文件路径接入，T26/T27 等连接器任务继续沿用该边界。
+- **真实测试与“在哪个 Worker”**：`connections.test` 只在真实在线且已注册并获授权运行该连接插件的 Worker 上提交只读插件探针（source=`discover`、sink=`test`），先持久化 pending 与所选 Worker/时间，再按真实作业结果写回 `lastTest`（状态、Worker、开始/完成时间、耗时、有界结果摘要或结构化错误），页面轮询补齐终态。没有合格 Worker 时返回 `no_eligible_worker` / `worker_not_eligible`，页面给出集群节点与插件授权恢复路径，不伪造 Worker 或时间；测试覆盖证书校验失败（`tls_certificate_rejected`）时聚焦 `config.fail_test`（隔离夹具字段）并保留非敏感输入。测试结果只保存白名单摘要（schema 数量/字段/表名/preflight 或 sink.connected/tableExists/columnCount/output），不保存插件返回的任意字段。
+- **权限、并发与删除**：`connection` 资源对 admin/designer/operator 可读，Viewer 与受限 Viewer 不可列出/读取（列表、直链、API、AI CLI 均 403，不泄露名称/ID）；`connections.save`/`test` 允许 admin/operator，`connections.rotate`/`delete` 仅 admin，页面按钮禁用仅是展示，服务端同源拒绝。更新/轮换/删除要求 `expectedRevision`；过期修订返回 `connection_revision_conflict`，保留页面非敏感输入并提供“重新加载最新连接”。删除前检查全部同步记录（含多表成员与已退役记录）的连接引用；在用返回 `connection_in_use` 并列出引用，删除空闲连接同时清理 vault 条目。
+- **空状态与首次使用**：无连接时给出 3 步引导（创建首个连接→真实 Worker 测试→创建首个任务）；没有合格 Worker 时单独显示警告、检查集群节点链接与“仍可先创建连接”说明；无权限（Viewer）显示页面无权说明，只读身份（Designer）显示只读提示与禁用写操作。错误统一使用 `errorNotice` 的对象/影响/下一步、原始错误码与复制按钮；连接/测试/轮换/删除错误均解释密钥不回显边界。
+- **设计与验证**：使用既有语义令牌、明暗、6–8px 圆角与本地 Lucide SVG（新增 `#i-link`、`#i-key`）；列表/详情首载 140ms 阈值骨架（`aria-busy`、装饰 `aria-hidden`、`.sr-only`、`prefers-reduced-motion` 下 `animation: none`/`transition: 0s`），加载后保留内容并恢复输入焦点；连接详情采用桌面双栏布局（1280/1366/1440/1920 明暗与折叠侧栏无横向溢出），窄屏降为单栏；无字符图标/字母头像。`node studio-e2e/t06-connections.mjs` 在隔离 1 Coordinator + 2 Worker（worker-a 授权 T05 原生测试源/目标；worker-b 未授权插件）、真实 pgserver/S3 共享存储与真实管理密钥库上覆盖：无 Worker 空状态→真实 Worker 测试→保存→重开不回填密钥→证书失败聚焦与修复→敏感字段拒绝→并发冲突与重新加载→轮换失败保留旧值→轮换成功（vault 导出口令核对）→创建首个任务并固定连接修订→连接/任务/Worker/作业互跳返回→删除在用连接被拦截→无合格 Worker 不伪造→删除空闲连接→权限矩阵与 CLI 拒绝→加载中/加载后同视角骨架→离线/500 重试→明暗宽度矩阵；结果与 8 张桌面实拍见 [T06 记录](v02/records/T06.md)。
 
 ### 颜色、主题与对比度
 
@@ -222,6 +232,9 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 | `GET /api/v1/syncs`、`POST /api/v1/syncs`、`GET /api/v1/syncs/{id}` | 列出/保存同步草稿/读取完整同步任务 | 经 `resources.list/get sync` 与 `syncs.save`；`POST` 可传 `requestId`、缺省生成随机 `syncId`，不执行插件 |
 | `POST /api/v1/syncs/{id}/test`、`start`、`pause`、`resume`、`diagnose` | 触发只读连接/表检查、启动、暂停、恢复、刷新诊断 | 经 `syncs.test/start/pause/resume/diagnose`；浏览器只传 `requestId`，权限、幂等、确认与审计沿用管理 API |
 | `POST /api/v1/syncs/{id}/calibrate` | 校准确认流程：`{"dryRun":true}` 取得范围与令牌；`{"requestId":"…","confirm":"<token>"}` 执行 | 经 `syncs.calibrate`；非 dryRun 请求体不带 `confirm` 不会跳过确认；到期/错误/已消费令牌由管理 API 拒绝 |
+| `GET /api/v1/connections`、`POST /api/v1/connections`、`GET/PUT /api/v1/connections/{id}` | 列出/新建/读取/保存数据连接（非敏感配置与受控凭证引用） | 经 `resources.list/get connection` 与 `connections.save`；`PUT` 必须带 `expectedRevision`，冲突返回 `connection_revision_conflict`；密钥值只写不回显 |
+| `POST /api/v1/connections/{id}/test` | 在合格的真实 Worker 上测试连接 | 经 `connections.test`；保存 pending 后按真实作业结果写 `lastTest`；无合格 Worker 返回 `no_eligible_worker`，不伪造节点/时间 |
+| `POST /api/v1/connections/{id}/rotate`、`/delete` | 轮换 vault 密钥 / 删除连接（仅管理员） | 先 `{"dryRun":true}` 取得预览与一次性令牌，再 `{"requestId":"…","confirm":"<token>"}`；旧/新密钥不回显；在用连接删除被 `connection_in_use` 拒绝 |
 | `GET /api/v1/studio` | 读取 Coordinator、身份、角色、默认策略、算法与优先级 | Coordinator 离线时返回 `service_unavailable`，静态页面仍可打开并显示重试入口 |
 
 **本地开发与传输边界**。仅显式 `--development` 使用回环明文和进程身份。非开发模式要求非回环监听、`--tls-cert`、`--tls-key`、`--tls-ca` 和 `--browser-identities`，浏览器使用个人证书。代理按请求重读[身份绑定](p12c.md)，按 `management.tls` 校验协调端。未绑定或已撤权时拒绝访问。浏览器不保存管理令牌。运维只读身份无法查看作业数据。严格 CSP 与不信任文本只作文本节点渲染，是所有动态内容的默认处理规则。
@@ -232,7 +245,6 @@ F06a 在节点配置下方提供草稿共享的运行设置，每次数据预览
 
 | 请求 | 用途 | 约束 |
 | --- | --- | --- |
-| `POST /api/v1/connections/test` | 测试连接 | 使用凭证引用、限制目标和超时 |
 | `POST /api/v1/jobs/{id}/runs` | 启动发布版本 | 幂等请求键绑定任务与版本 |
 | `GET /api/v1/runs/{id}/events` | 订阅进度和运行事件 | 断线重连后可重新获取状态快照 |
 

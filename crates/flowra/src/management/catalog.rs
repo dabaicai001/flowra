@@ -138,6 +138,13 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
         filters: &[],
         schema: security_schema,
     },
+    ResourceSpec {
+        kind: "connection",
+        title: "数据连接",
+        description: "可复用数据连接：名称、方向（source/sink）、固定插件引用、连接器类别、非敏感配置与受控凭证引用（vault/worker-alias/none）。密钥值只存在于管理加密密钥库或 Worker 私有存储，不返回、不入连接记录、同步任务、审计或日志。详情包含真实 Worker 探针测试结果（lastTest.workerId/testedAtMs/状态）、被哪些同步任务引用、相关 Worker 与合格 Worker；列表支持 side/q 过滤。",
+        filters: &["side", "q"],
+        schema: connection_schema,
+    },
 ];
 
 pub(crate) const OPERATIONS: &[OperationSpec] = &[
@@ -543,6 +550,46 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         dry_run: false,
         input: empty_object,
         output: security_schema,
+    },
+    OperationSpec {
+        id: "connections.save",
+        title: "保存数据连接",
+        description: "创建或按 expectedRevision 更新数据连接：名称、方向、插件引用、非敏感配置与受控凭证引用。配置中的密码/令牌/密钥字段与疑似凭证明文会被拒绝；vault 模式把密钥写入既有管理加密密钥库（未配置密钥库时拒绝），worker-alias 只保存 Worker 私有别名，none 不带密钥。测试结果在配置或密钥变化后失效；不提交任务。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: connection_save_schema,
+        output: connection_schema,
+    },
+    OperationSpec {
+        id: "connections.test",
+        title: "测试数据连接",
+        description: "在合格的真实在线 Worker 上提交只读插件探针（source=discover，sink=test）：先持久化 pending 与所选 Worker，再按真实作业结果写入 lastTest（workerId/testedAtMs/状态/有界结果/错误码）。没有合格 Worker 时返回 no_eligible_worker，不伪造 Worker 或时间；插件失败保留结构化错误。结果可能先返回 pending，随后通过 resources.get connection 读取终态。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: connection_test_schema,
+        output: connection_schema,
+    },
+    OperationSpec {
+        id: "connections.rotate",
+        title: "轮换数据连接密钥",
+        description: "仅管理员。对 vault 受控密钥引用执行轮换：先 --dry-run 预览受影响连接与版本（不回显旧/新密钥）并取得一次性确认令牌；成功时原子替换密钥库条目并递增连接修订、清除旧测试结果，失败或修订冲突保持旧密钥与旧记录。worker-alias/none 模式拒绝。",
+        mutating: true,
+        confirmation_required: true,
+        dry_run: true,
+        input: connection_rotate_schema,
+        output: connection_schema,
+    },
+    OperationSpec {
+        id: "connections.delete",
+        title: "删除数据连接",
+        description: "仅管理员且需 dry-run 预览确认。删除前检查全部同步任务（含群组成员与已退役记录）的连接引用；仍被引用时拒绝 connection_in_use 并保持连接与任务。成功删除连接记录并移除 vault 密钥条目，已保存任务固定的配置副本与历史数据不受影响。",
+        mutating: true,
+        confirmation_required: true,
+        dry_run: true,
+        input: connection_delete_input_schema,
+        output: connection_delete_output_schema,
     },
 ];
 
@@ -1301,6 +1348,15 @@ fn sync_save_schema() -> Value {
             "workerId":{"type":"string","description":"单表同步固定承载源与目标可信进程插件的 Worker；多表任务省略并由调度按 placement 选择。"},
             "source":sync_endpoint_schema(),
             "target":sync_endpoint_schema(),
+            "connections":{
+                "type":"object",
+                "additionalProperties":false,
+                "properties":{
+                    "source":{"type":["string","null"],"maxLength":32,"description":"可选：来源连接 ID；保存时固定连接的非敏感配置与修订，密钥仍由受控引用持有。"},
+                    "target":{"type":["string","null"],"maxLength":32,"description":"可选：写入目标连接 ID。"}
+                },
+                "description":"引用已保存的数据连接。提供时省略的端点由连接插件与非敏感配置填充，显式端点配置逐键覆盖连接配置；旧任务固定保存时修订，不回显密钥。"
+            },
             "table":{"type":"string","description":"单表名（ASCII 标识符）；空串清空选择。"},
             "rangeShards":{"type":"integer","minimum":1,"maximum":16,"default":1,"description":"多表任务每张表的快照主键范围并发数。"},
             "autoIncludeTables":{"type":"boolean","default":false,"description":"仅整库持续同步。自动纳入结构匹配、无账本的空目标表。"},
@@ -1333,6 +1389,14 @@ fn sync_schema() -> Value {
             "workerId":{"type":["string","null"]},
             "source":{"type":["object","null"],"description":"源插件固定引用与配置（不含密码）。"},
             "target":{"type":["object","null"],"description":"目标插件固定引用与配置（不含密码）。"},
+            "connections":{
+                "type":["object","null"],
+                "description":"固定引用的数据连接及保存时修订；连接后续更新不静默改写已保存任务，引用查询会标记 stale。",
+                "properties":{
+                    "source":{"type":["object","null"]},
+                    "target":{"type":["object","null"]}
+                }
+            },
             "table":{"type":["string","null"]},
             "groupTables":{"type":["array","null"],"items":{"type":"string"}},
             "groupParent":{"type":["string","null"]},
@@ -1464,6 +1528,152 @@ fn sync_diagnostic_schema() -> Value {
             "live",
             "lastValid",
             "recentHistory",
+        ],
+    )
+}
+
+fn connection_plugin_schema() -> Value {
+    json!({
+        "type":"object",
+        "additionalProperties":false,
+        "properties":{
+            "id":{"type":"string","minLength":1,"maxLength":96},
+            "version":{"type":"string","minLength":1,"maxLength":32}
+        },
+        "required":["id","version"]
+    })
+}
+
+fn connection_credential_input_schema() -> Value {
+    json!({
+        "type":"object",
+        "additionalProperties":false,
+        "properties":{
+            "mode":{"type":"string","enum":["none","vault","worker-alias"],"description":"受控凭证引用模式：vault=管理加密密钥库条目；worker-alias=Worker 私有别名（Coordinator 不保存密钥）；none=无凭证。"},
+            "alias":{"type":"string","maxLength":64,"description":"worker-alias 模式的 Worker 私有别名（非密钥值）。"},
+            "secret":{"type":"string","maxLength":65536,"description":"vault 模式要写入管理加密密钥库的密钥值；只写不回显，不进入连接记录、任务、审计或日志。"}
+        },
+        "required":["mode"]
+    })
+}
+
+fn connection_save_schema() -> Value {
+    object(
+        json!({
+            "id":{"type":"string","maxLength":32,"description":"可选：新建时指定稳定连接 ID；省略由服务端生成 conn-xxxxxxxx。"},
+            "name":{"type":"string","maxLength":80,"description":"连接名称；同一 Coordinator 内不重名。"},
+            "side":{"type":"string","enum":["source","sink"],"description":"连接方向；保存后不可更改。"},
+            "plugin":connection_plugin_schema(),
+            "config":{"type":"object","description":"非敏感配置（主机、端口、库名、TLS 校验开关等）。密码/令牌/密钥/连接串字段会被拒绝；敏感值必须走 credential 受控引用。"},
+            "credential":connection_credential_input_schema(),
+            "expectedRevision":{"type":"integer","minimum":0,"description":"更新必须等于当前 revision；新建省略或传 0。"}
+        }),
+        &[],
+    )
+}
+
+fn connection_test_schema() -> Value {
+    object(
+        json!({
+            "id":{"type":"string","minLength":1,"maxLength":32,"description":"连接 ID。"},
+            "workerId":{"type":"string","description":"可选：指定合格在线 Worker；省略时从合格 Worker 中选首个。未注册/未授权该插件的 Worker 被拒绝。"}
+        }),
+        &["id"],
+    )
+}
+
+fn connection_rotate_schema() -> Value {
+    object(
+        json!({
+            "id":{"type":"string","minLength":1,"maxLength":32},
+            "expectedRevision":{"type":"integer","minimum":1,"description":"必须等于当前连接 revision。"},
+            "secret":{"type":"string","maxLength":65536,"description":"新密钥值；只写不回显，失败时保留旧密钥。"}
+        }),
+        &["id", "expectedRevision", "secret"],
+    )
+}
+
+fn connection_delete_input_schema() -> Value {
+    object(
+        json!({
+            "id":{"type":"string","minLength":1,"maxLength":32},
+            "expectedRevision":{"type":"integer","minimum":1,"description":"必须等于当前连接 revision。"}
+        }),
+        &["id", "expectedRevision"],
+    )
+}
+
+fn connection_delete_output_schema() -> Value {
+    object(
+        json!({
+            "id":{"type":"string"},
+            "deleted":{"type":"boolean"},
+            "credentialRemoved":{"type":"boolean","description":"是否移除了 vault 密钥条目。"},
+            "references":{"type":"array","items":{"type":"object"},"description":"删除前核对的引用；删除成功时为空。"}
+        }),
+        &["id", "deleted"],
+    )
+}
+
+fn connection_schema() -> Value {
+    object(
+        json!({
+            "id":{"type":"string"},
+            "name":{"type":"string"},
+            "side":{"type":"string","enum":["source","sink"]},
+            "plugin":connection_plugin_schema(),
+            "category":{"type":"string","description":"保存时读取的连接器类别（展示用，不参与路由）。"},
+            "config":{"type":"object","description":"非敏感配置；不含任何密钥或凭证明文。"},
+            "credential":{
+                "type":"object",
+                "description":"受控凭证引用元数据；从不包含密钥值。",
+                "properties":{
+                    "mode":{"type":"string","enum":["none","vault","worker-alias"]},
+                    "ref":{"type":"string","description":"vault 条目名（connection.<id>）或 Worker 私有别名；不是密钥值。"},
+                    "version":{"type":"integer","minimum":0},
+                    "rotatedAtMs":{"type":["integer","null"]}
+                }
+            },
+            "revision":{"type":"integer","minimum":1,"description":"乐观并发修订；更新/轮换/删除必须携带最新值。"},
+            "createdAtMs":{"type":"integer"},
+            "updatedAtMs":{"type":"integer"},
+            "createdBy":{"type":"string"},
+            "updatedBy":{"type":"string"},
+            "lastTest":{
+                "type":["object","null"],
+                "description":"最近一次真实 Worker 探针结果；pending 时通过读取详情补齐终态；失败含 code/path/message。",
+                "properties":{
+                    "state":{"type":"string","enum":["pending","ok","error"]},
+                    "jobId":{"type":"string"},
+                    "workerId":{"type":["string","null"]},
+                    "startedAtMs":{"type":"integer"},
+                    "testedAtMs":{"type":["integer","null"]},
+                    "durationMs":{"type":["integer","null"]},
+                    "operation":{"type":"string","enum":["discover","test"]},
+                    "plugin":connection_plugin_schema(),
+                    "summary":{"type":["string","null"]},
+                    "result":{"type":["object","null"],"description":"有界结果摘要：schemaCount/columns/tables/preflight 或 sink.connected/tableExists/columnCount/output；不含密钥。"},
+                    "error":{"type":["object","null"],"properties":{"code":{"type":"string"},"path":{"type":["string","null"]},"message":{"type":["string","null"]}}}
+                }
+            },
+            "testGeneration":{"type":"integer","minimum":0},
+            "vaultConfigured":{"type":"boolean","description":"Coordinator 是否配置了管理加密密钥库；false 时 vault 模式不可用。"},
+            "actions":{"type":"object","description":"当前 caller 可执行动作（仅展示，服务端仍独立校验）。","properties":{"save":{"type":"boolean"},"test":{"type":"boolean"},"rotate":{"type":"boolean"},"delete":{"type":"boolean"}}},
+            "referenceCount":{"type":"integer","minimum":0},
+            "references":{"type":"array","items":{"type":"object"},"description":"引用该连接的同步任务条目：syncId/name/status/role/plugin/table/group/workerId/connectionRevision/currentRevision/stale/lastJobId/updatedAtMs。"},
+            "referencesTruncated":{"type":"boolean"},
+            "eligibleWorkers":{"type":"array","items":{"type":"object"},"description":"当前在线且注册并获授权运行该连接插件的 Worker（来自 T04 节点目录）；为空时测试被拒绝且不伪造结果。"},
+            "relatedWorkers":{"type":"array","items":{"type":"object"},"description":"相关 Worker 汇总：id/eligible/lastTest/taskCount。"}
+        }),
+        &[
+            "id",
+            "name",
+            "side",
+            "plugin",
+            "credential",
+            "revision",
+            "vaultConfigured",
+            "referenceCount",
         ],
     )
 }

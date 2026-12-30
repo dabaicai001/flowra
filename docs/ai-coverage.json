@@ -23,7 +23,7 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06"
   ],
   "readables": [
     {
@@ -1464,6 +1464,39 @@
         "secrets"
       ],
       "test": "scripts/test_p03_multihost.sh"
+    },
+    {
+      "id": "connection.record",
+      "tasks": ["T06"],
+      "surface": "flowra resources list/get connection; GET /api/v1/connections, GET /api/v1/connections/{id}; Studio #/connections 与 #/connection?id=…（viewer 不列出/不读取连接；designer 只读；operator 可保存/测试；admin 全部）",
+      "resourceType": "connection",
+      "fields": ["id","name","side","plugin","category","config","credential","credential.mode","credential.ref","credential.version","revision","lastTest","lastTest.state","lastTest.workerId","lastTest.testedAtMs","lastTest.operation","lastTest.result","lastTest.error","vaultConfigured","actions","referenceCount","eligibleWorkers","relatedWorkers"],
+      "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
+    },
+    {
+      "id": "connection.references",
+      "tasks": ["T06"],
+      "surface": "flowra resources get connection <id>; Studio 连接详情“被哪些任务引用”与相关 Worker",
+      "resourceType": "connection",
+      "fields": ["references","referencesTruncated","referenceCount","relatedWorkers","eligibleWorkers"],
+      "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
+    },
+    {
+      "id": "sync.connections",
+      "tasks": ["T06"],
+      "surface": "flowra invoke syncs.save（connections.source/target）; flowra resources get sync; Studio 同步向导步骤 1 连接选择与同步详情连接引用",
+      "resourceType": "sync",
+      "fields": ["connections","source","target","workerId","revision"],
+      "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
+    },
+    {
+      "id": "connection.test-result",
+      "tasks": ["T06"],
+      "surface": "flowra invoke connections.test; flowra resources get connection; Studio 连接详情真实 Worker 测试结果",
+      "resourceType": "connection",
+      "operation": "connections.test",
+      "fields": ["lastTest","lastTest.workerId","lastTest.testedAtMs","lastTest.state","lastTest.result","lastTest.error","eligibleWorkers"],
+      "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
     }
   ],
   "actions": [
@@ -2111,6 +2144,46 @@
       "mutating": false,
       "confirmation": false,
       "test": "studio-e2e/t04-worker.mjs, control::api::worker_detail_reports_identity_leases_samples_and_redacted_config"
+    },
+    {
+      "id": "connections.save",
+      "tasks": ["T06"],
+      "surface": "flowra invoke connections.save; POST/PUT /api/v1/connections; Studio 新建/编辑连接（受控密钥引用、乐观并发）",
+      "operation": "connections.save",
+      "resourceType": "connection",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
+    },
+    {
+      "id": "connections.test",
+      "tasks": ["T06"],
+      "surface": "flowra invoke connections.test; POST /api/v1/connections/{id}/test; Studio 测试连接（真实 Worker 探针）",
+      "operation": "connections.test",
+      "resourceType": "connection",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
+    },
+    {
+      "id": "connections.rotate",
+      "tasks": ["T06"],
+      "surface": "flowra invoke connections.rotate --dry-run/--confirm; POST /api/v1/connections/{id}/rotate; Studio 轮换 vault 密钥（仅 admin，不回显旧/新密钥）",
+      "operation": "connections.rotate",
+      "resourceType": "connection",
+      "mutating": true,
+      "confirmation": true,
+      "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
+    },
+    {
+      "id": "connections.delete",
+      "tasks": ["T06"],
+      "surface": "flowra invoke connections.delete --dry-run/--confirm; POST /api/v1/connections/{id}/delete; Studio 删除空闲连接（仅 admin，在用拦截）",
+      "operation": "connections.delete",
+      "resourceType": "connection",
+      "mutating": true,
+      "confirmation": true,
+      "test": "studio-e2e/t06-connections.mjs, control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions"
     }
   ]
 }

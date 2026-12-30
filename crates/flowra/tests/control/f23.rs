@@ -739,7 +739,15 @@ fn f23_tls_roles_denials_studio_and_cli_are_denied_and_audited() {
             "restricted viewer catalog misses {expected}"
         );
     }
-    for forbidden in ["plugin", "draft", "sync", "job", "event", "operation"] {
+    for forbidden in [
+        "plugin",
+        "draft",
+        "sync",
+        "job",
+        "event",
+        "operation",
+        "connection",
+    ] {
         assert!(
             !viewer_types.contains(&forbidden),
             "restricted viewer catalog exposes {forbidden}"
@@ -764,6 +772,10 @@ fn f23_tls_roles_denials_studio_and_cli_are_denied_and_audited() {
         "syncs.diagnose",
         "jobs.validate",
         "plans.validate",
+        "connections.save",
+        "connections.test",
+        "connections.rotate",
+        "connections.delete",
     ] {
         assert_eq!(
             operation(denied)["available"],
@@ -1518,7 +1530,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
     // Matrix source of truth: CallerRole::permits_write / Caller::readable /
     // unavailable_reason in management/{settings,server}.rs. Keep this list in
     // catalog order so a missing or new operation fails the count assertion.
-    let all_operations: [&str; 37] = [
+    let all_operations: [&str; 41] = [
         "process.observe",
         "process.health",
         "jobs.queue",
@@ -1556,6 +1568,10 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "syncs.calibrate",
         "syncs.diagnose",
         "security.status",
+        "connections.save",
+        "connections.test",
+        "connections.rotate",
+        "connections.delete",
     ];
     let designer_readable = [
         "node",
@@ -1565,6 +1581,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "operator",
         "plan",
         "job",
+        "connection",
     ];
     let designer_available = [
         "drafts.delete",
@@ -1584,13 +1601,22 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "plans.validate",
         "runs.status",
     ];
-    let operator_readable = ["node", "algorithm", "plugin", "sync", "job", "process"];
+    let operator_readable = [
+        "node",
+        "algorithm",
+        "plugin",
+        "sync",
+        "job",
+        "process",
+        "connection",
+    ];
     let operator_available = [
         "jobs.validate",
         "process.health",
         "process.observe",
         "syncs.diagnose",
         "syncs.save",
+        "connections.save",
     ];
     let operator_dispatch = [
         "jobs.cancel",
@@ -1601,6 +1627,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "syncs.start",
         "syncs.stop",
         "syncs.test",
+        "connections.test",
     ];
     let operator_access = [
         "jobs.cancel",
@@ -1616,6 +1643,8 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "syncs.start",
         "syncs.stop",
         "syncs.test",
+        "connections.save",
+        "connections.test",
     ];
 
     let cli = |identity: &str, args: &[&str], input: Option<&Value>| -> (i32, Value) {
@@ -1733,6 +1762,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "operator",
         "plan",
         "job",
+        "connection",
     ] {
         let (value, _) = management_call(
             &dir,
@@ -1952,6 +1982,19 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         ("process.health", json!({})),
         ("security.status", json!({})),
         ("plans.publish", json!({})),
+        (
+            "connections.save",
+            json!({"name": "x", "side": "source", "plugin": {"id": "x", "version": "0.1.0"}}),
+        ),
+        ("connections.test", json!({"id": "f23-missing"})),
+        (
+            "connections.rotate",
+            json!({"id": "f23-missing", "expectedRevision": 1, "secret": "x"}),
+        ),
+        (
+            "connections.delete",
+            json!({"id": "f23-missing", "expectedRevision": 1}),
+        ),
     ] {
         let (code, value) = cli(
             "designer",
@@ -2043,7 +2086,15 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         &operator_dispatch,
     );
 
-    for resource in ["node", "algorithm", "plugin", "sync", "job", "process"] {
+    for resource in [
+        "node",
+        "algorithm",
+        "plugin",
+        "sync",
+        "job",
+        "process",
+        "connection",
+    ] {
         let (value, _) = management_call(
             &dir,
             operator_token,
@@ -2186,6 +2237,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         ("syncs.resume", json!({"syncId": "f23-roles-operator-sync"})),
         ("syncs.stop", json!({"syncId": "f23-roles-operator-sync"})),
         ("jobs.cancel", json!({"runId": "f23-roles-missing-run"})),
+        ("connections.test", json!({"id": "f23-missing"})),
     ] {
         let (code, value) = cli(
             "operator",
@@ -2229,6 +2281,14 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         ("process.reload", json!({})),
         ("process.shutdown", json!({})),
         ("security.status", json!({})),
+        (
+            "connections.rotate",
+            json!({"id": "f23-missing", "expectedRevision": 1, "secret": "x"}),
+        ),
+        (
+            "connections.delete",
+            json!({"id": "f23-missing", "expectedRevision": 1}),
+        ),
     ] {
         let (code, value) = cli(
             "operator",

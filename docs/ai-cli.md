@@ -10,6 +10,19 @@
 
 [T05](v02/records/T05.md) 为作业/同步任务详情补齐统一只读追溯：`flowra resources get job <jobId|runId>`、`flowra runs status --run-id` 与 `GET /api/v1/jobs/{id}` 在原作业事件上附加 `trace`（`flowra.job-trace@1`），包含关联同步/同步组、尝试代次、计划与实际节点（拓扑）、每表进度、延迟分项（缺失保持 `null`，时钟异常单独标记）、检查点与待确认输出、失败与恢复路径、尝试列表、时间线、写类操作审计与操作前提/影响；旧代次/旧尝试只读且写操作被拒。`resources list job` 新增服务端 `--filter status|sync|group|worker|from|to|q` 与 `--filter page=N`，按入队时间倒序、最多扫描 4096 条并报告 `scanLimited`；`GET /api/v1/jobs?…` 与 Studio `#/job` 使用同一过滤/分页。`syncs.pause/resume/stop` 与 `jobs.cancel` 在页面上显示前提、影响并确认；结果未知先 GET 核对当前状态，不自动重发，旧尝试只读。权限沿用既有门禁：Designer 读作业但不返回同步/检查点/审计，Viewer 只读、写操作 403；共享存储后端的 `resourceType`/`resourceId` 审计过滤与本地后端一致。覆盖映射见 `job.trace`、`job.runs-list` 及 `ai-coverage.json` 的 T05 动作项；真实浏览器回归为 [t05-detail.mjs](../studio-e2e/t05-detail.mjs)，证据见 [T05 记录](v02/records/T05.md)。
 
+[T06](v02/records/T06.md) 新增可复用数据连接与受控凭证引用：`flowra resources list connection --filter side=source|sink --filter q=…`、`flowra resources get connection <id>`，以及 `connections.save`、`connections.test`、`connections.rotate`、`connections.delete` 四个操作；对应 `GET/POST /api/v1/connections`、`GET/PUT /api/v1/connections/{id}`、`POST /api/v1/connections/{id}/test|rotate|delete`（先 `--dry-run` 再 `--confirm`）与 Studio `#/connections`、`#/connection?id=…`。连接记录只含名称、方向、插件 `id@version`、连接器类别、非敏感配置与受控凭证引用元数据：`vault` 把密钥写入既有 `management.vault` AES-256-GCM 密钥库（未配置密钥库则拒绝），`worker-alias` 只保存 Worker 私有别名，`none` 不带密钥；连接配置中的密码/令牌/密钥/连接串字段或值被拒绝（`sensitive_field_rejected`/`sensitive_value_rejected`）。`connections.test` 只在真实的在线合格 Worker 上提交只读探针（source=`discover`、sink=`test`），`lastTest` 记录真实 `workerId`/`testedAtMs`/耗时/有界结果或结构化错误；没有合格 Worker 返回 `no_eligible_worker`，不伪造节点或时间。更新/轮换/删除要求 `expectedRevision`；`connections.rotate` 与 `connections.delete` 需要 dry-run 确认令牌并仅管理员可调用；删除在用连接返回 `connection_in_use`，空闲连接删除同时移除 vault 条目。`syncs.save` 新增可选 `connections.{source,target}`：引用连接并固定保存时修订，非敏感连接配置合并入端点（显式端点配置覆盖），任务与同步详情可查连接引用；密钥不进入任务、审计、日志或 API 返回。权限：`connection` 对 admin/designer/operator 可读、Viewer 与受限 Viewer 不可枚举或直链读取（403），admin/operator 可保存与测试，仅 admin 可轮换/删除；AI CLI 与页面、管理 API 使用同一服务端门禁。覆盖映射见 `connection.record`、`connection.references`、`sync.connections`、`connection.test-result` 及 `ai-coverage.json` 的 T06 动作项；真实浏览器回归为 [t06-connections.mjs](../studio-e2e/t06-connections.mjs)，Rust 集成覆盖见 `control::t06::connections_lifecycle_real_probe_secret_boundaries_and_permissions`，证据与边界见 [T06 记录](v02/records/T06.md)。示例：
+
+```sh
+flowra resources list connection --json
+flowra resources get connection conn-1a2b3c4d --json
+flowra invoke connections.save --request-id conn-save-1 --json <<< '{"name":"orders-source","side":"source","plugin":{"id":"org.flowra.example.native-source","version":"0.1.0"},"config":{"rows":4},"credential":{"mode":"vault","secret":"<从 stdin 读取，不回显>"}}'
+flowra invoke connections.test --request-id conn-test-1 --json <<< '{"id":"conn-1a2b3c4d"}'
+flowra invoke connections.rotate --dry-run --json <<< '{"id":"conn-1a2b3c4d","expectedRevision":1,"secret":"<新密钥>"}'
+flowra invoke connections.rotate --request-id conn-rotate-1 --confirm '<token>' --json <<< '{"id":"conn-1a2b3c4d","expectedRevision":1,"secret":"<新密钥>"}'
+flowra invoke connections.delete --dry-run --json <<< '{"id":"conn-1a2b3c4d","expectedRevision":2}'
+flowra invoke syncs.save --request-id sync-conn-1 --json <<< '{"syncId":"orders","name":"订单同步","workerId":"worker-a","connections":{"source":"conn-1a2b3c4d"}}'
+```
+
 [文档中心](README.md) · [发现与调用](#发现调用和验证) · [覆盖清单](ai-coverage.json) · [排期](development-plan.md) · [架构](architecture.md) · [插件契约](plugins.md) · [Studio](studio.md)
 
 <details>
@@ -23,7 +36,7 @@
 
 [P11b](p12b.md) 启用共享审计策略时，`process.observe` 的 Prometheus 输出增加 `flowra_audit_` 指标。归档沿用 `events list` 和事件详情原权限与游标。预留失败阻止操作，容量用尽返回 `audit_capacity_exhausted`，查目标准入前先核对事件和原请求结果。
 
-[P11](p11.md) 新增 viewer 可用的 `flowra invoke process.observe`。输入 `{"syncIds":["orders.t0"]}`，节点采集可传 `{}`。输出 `live`、`ready`、`nodeId`、`sampledAtMs`、`prometheus` 和 `traces`。按 `nodeId`、`syncId`、`revision`、`runId`、`jobId` 和 `checkpointId` 回查，不缓存确认令牌。采样写审计，不留操作结果副本。同步详情 `progress.lag` 增加源时间、确认耗时、位点差和时钟异常。当前清单覆盖 15 类资源、37 个操作、73 个可读项与 53 条动作映射。
+[P11](p11.md) 新增 viewer 可用的 `flowra invoke process.observe`。输入 `{"syncIds":["orders.t0"]}`，节点采集可传 `{}`。输出 `live`、`ready`、`nodeId`、`sampledAtMs`、`prometheus` 和 `traces`。按 `nodeId`、`syncId`、`revision`、`runId`、`jobId` 和 `checkpointId` 回查，不缓存确认令牌。采样写审计，不留操作结果副本。同步详情 `progress.lag` 增加源时间、确认耗时、位点差和时钟异常。T06 后清单覆盖 16 类资源、41 个操作、83 个可读项与 58 条动作映射。
 
 [P10](p10.md) 通过 `resources get sync ID` 读取 `lifecycle`、`members[].lifecycle`、`retirement`、`scopeDigest`。`resources get snapshot DIGEST` 返回共享快照引用计数和 `capacity`。排空后向 `syncs.stop`、`syncs.delete` 或 `syncs.takeover` 传 `syncId` 与最新 `scopeDigest`，先 `--dry-run` 核对 `affected`，再以同一输入 `--confirm TOKEN`。响应丢失时按原请求 ID 重试，修订冲突须重新预览。接管保留原写者身份，另行调用 `syncs.resume` 恢复。见[自动化核对](../scripts/test_p10_cluster.py)。
 

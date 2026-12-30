@@ -111,17 +111,26 @@ impl NativePlugin for Sink {
 
     fn handle(&mut self, request: NativeRequest) -> Result<Value, PluginError> {
         match request.operation.as_str() {
-            "test" => Ok(json!({
-                "sink": {
-                    "connected": true,
-                    "tableExists": true,
-                    "columns": [
-                        {"name": "id", "type": "integer", "native": "bigint", "nullable": false, "primary": true},
-                        {"name": "name", "type": "string", "native": "varchar(64)", "nullable": false, "primary": false}
-                    ],
-                    "output": output()
+            "test" => {
+                if text(&request.config, "fail_test", "") == "tls_certificate_rejected" {
+                    return Err(PluginError::detail(
+                        "tls_certificate_rejected",
+                        Some("/config/fail_test".to_owned()),
+                        "证书校验失败（隔离测试夹具）；请核对 CA、服务器名与证书有效期。",
+                    ));
                 }
-            })),
+                Ok(json!({
+                    "sink": {
+                        "connected": true,
+                        "tableExists": true,
+                        "columns": [
+                            {"name": "id", "type": "integer", "native": "bigint", "nullable": false, "primary": true},
+                            {"name": "name", "type": "string", "native": "varchar(64)", "nullable": false, "primary": false}
+                        ],
+                        "output": output()
+                    }
+                }))
+            }
             "inspect" => Ok(json!({"sink": {"schemaStatus": "match", "output": output()}})),
             "apply" => apply(&request.config, &request.input),
             "rebase" => Err(PluginError::new("fixture_rebase_not_supported")),

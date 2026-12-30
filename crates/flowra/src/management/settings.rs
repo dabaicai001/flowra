@@ -54,6 +54,8 @@ impl CallerRole {
                     | "syncs.resume"
                     | "syncs.stop"
                     | "jobs.cancel"
+                    | "connections.save"
+                    | "connections.test"
             ),
         }
     }
@@ -305,7 +307,7 @@ impl Settings {
             .ok_or_else(|| "vault key file is not configured".into())
     }
 
-    fn open_vault(&self, base: &Path) -> Result<SecretVault, String> {
+    pub(crate) fn open_vault(&self, base: &Path) -> Result<SecretVault, String> {
         let vault_path = self
             .vault
             .as_ref()
@@ -313,6 +315,10 @@ impl Settings {
         let key_path = self.vault_key_path(base)?;
         let key = load_key_file(&key_path).map_err(|error| error.to_string())?;
         SecretVault::open(&base.join(vault_path), &key).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn vault_configured(&self) -> bool {
+        self.vault.is_some()
     }
 
     /// Load current token values (used by CLI clients). Secrets never appear

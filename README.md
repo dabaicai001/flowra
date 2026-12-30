@@ -84,6 +84,8 @@ flowra --config /etc/flowra/coord-a/node.json --identity alice resources list no
 
 在 Studio 的“集群节点”列表可打开独立 Worker 详情：查看身份、心跳与租约、调度容量、宿主 CPU/内存/磁盘/网络采样趋势（缺失时显示“暂无数据”）、注册插件与运行时边界、当前分配与历史作业、节点生命周期与审计事件、脱敏配置和只读维护占位。Worker 详情只读；插件实际加载/卸载由后续 T12 交付，排空/恢复与调度维护由 T08 交付，当前不提供维护写操作。详见 [Studio 设计](docs/studio.md) 与 [T04 记录](docs/v02/records/T04.md)。
 
+侧栏“数据 → 数据连接”提供可复用连接管理：保存名称、方向、插件与非敏感配置，密码/令牌/私钥只通过受控密钥引用（管理加密密钥库或 Worker 私有别名）持有；表名、映射与调度仍属于任务参数。连接在真实合格 Worker 上测试并记录节点与时间，可查看被哪些同步任务引用、按修订并发编辑、由管理员轮换密钥；在用连接禁止删除，无权限身份不能列出或直读。同步向导可复用已保存连接并创建首个任务。详见 [Studio 设计](docs/studio.md)、[AI CLI](docs/ai-cli.md) 与 [T06 记录](docs/v02/records/T06.md)。
+
 ## 流处理开发进展
 
 下图展示 Studio 对订单改价和删除的有界预览。流式画布、Kafka、Doris、PostgreSQL CDC 与常驻流任务已纳入[流式新候选](docs/streaming-candidate.md)（准备中）。按用户决定，前端 SQL 计划入口本轮隐藏（`SQL_ENTRY_ENABLED=false`），SQL 滑动/会话窗口不实现；F19 后端与历史验证保留，但不作为本轮前端交付。这些能力仍按各记录保留常驻执行、真实连接器全链故障恢复与生产验收缺口，见[联合记录](docs/f14-f20.md)。持续执行和故障接管见 [Worker 实测](docs/stream-worker.md)。

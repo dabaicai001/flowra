@@ -332,6 +332,16 @@ SOFTWARE.
       <path d="M7 11v4a2 2 0 0 0 2 2h4" />
       <rect width="8" height="8" x="13" y="13" rx="2" />
     </symbol>
+    <symbol id="i-link" viewBox="0 0 24 24">
+      <path d="M9 17H7A5 5 0 0 1 7 7h2" />
+      <path d="M15 7h2a5 5 0 1 1 0 10h-2" />
+      <line x1="8" x2="16" y1="12" y2="12" />
+    </symbol>
+    <symbol id="i-key" viewBox="0 0 24 24">
+      <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" />
+      <path d="m21 2-9.6 9.6" />
+      <circle cx="7.5" cy="15.5" r="5.5" />
+    </symbol>
   </svg>
   <div id="app">
     <button type="button" class="skip-link" id="skip-main">跳到主内容</button>
@@ -350,6 +360,8 @@ SOFTWARE.
         <span class="nav-group">运行任务</span>
         <a href="#/syncs" data-nav="syncs" title="同步任务"><svg class="icon" aria-hidden="true"><use href="#i-sync"/></svg><span>同步任务</span></a>
         <a href="#/queue" data-nav="queue" title="调度队列"><svg class="icon" aria-hidden="true"><use href="#i-queue"/></svg><span>调度队列</span></a>
+        <span class="nav-group">数据</span>
+        <a href="#/connections" data-nav="connections" title="数据连接"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span>数据连接</span></a>
         <span class="nav-group">集群</span>
         <a href="#/nodes" data-nav="nodes" title="集群节点"><svg class="icon" aria-hidden="true"><use href="#i-dns"/></svg><span>集群节点</span></a>
       </nav>

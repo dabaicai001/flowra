@@ -7,7 +7,7 @@ const bannerEl = document.getElementById("banner");
 const toastEl = document.getElementById("toast");
 // The frontend SQL plan entry is deferred for this candidate; keep the implementation for later.
 const SQL_ENTRY_ENABLED = false;
-const KNOWN_VIEWS = ["builder", "drafts", "queue", "nodes", "node", "syncs", "sync", "job"];
+const KNOWN_VIEWS = ["builder", "drafts", "queue", "nodes", "node", "syncs", "sync", "job", "connections", "connection"];
 
 const state = {
   boot: null,
@@ -114,6 +114,31 @@ const state = {
   jobsSyncsError: null,
   jobFilters: { status: "all", sync: "", worker: "", from: "", to: "", q: "" },
   pins: [],
+  connections: [],
+  connectionsLoaded: false,
+  connectionsLoading: false,
+  connectionsError: null,
+  connectionsSkeletonVisible: false,
+  connectionsSkeletonTimer: null,
+  connectionsLoadToken: 0,
+  connection: null,
+  connectionId: null,
+  connectionNew: false,
+  connectionError: null,
+  connectionLoading: false,
+  connectionSkeletonVisible: false,
+  connectionSkeletonTimer: null,
+  connectionLoadToken: 0,
+  connectionBusy: false,
+  connectionForm: null,
+  connectionDirty: false,
+  connectionFormError: null,
+  connectionTestError: null,
+  connectionActionError: null,
+  connectionNotice: null,
+  connectionFocus: null,
+  connectionPollTimer: null,
+  connectionTestWorker: "",
 };
 let accountMenu = null;
 
@@ -320,6 +345,13 @@ const api = {
   sync: (id) => apiRequest("GET", `/api/v1/syncs/${encodeURIComponent(id)}`),
   saveSync: (payload) => apiRequest("POST", "/api/v1/syncs", payload),
   syncAction: (id, action, body = {}) => apiRequest("POST", `/api/v1/syncs/${encodeURIComponent(id)}/${action}`, body),
+  connections: (query = "") => apiRequest("GET", "/api/v1/connections" + (query ? `?${query}` : "")),
+  connection: (id) => apiRequest("GET", `/api/v1/connections/${encodeURIComponent(id)}`),
+  saveConnection: (payload, update = false) => update
+    ? apiRequest("PUT", `/api/v1/connections/${encodeURIComponent(payload.id)}`, payload)
+    : apiRequest("POST", "/api/v1/connections", payload),
+  testConnection: (id, body = {}) => apiRequest("POST", `/api/v1/connections/${encodeURIComponent(id)}/test`, body),
+  connectionAction: (id, action, body = {}) => apiRequest("POST", `/api/v1/connections/${encodeURIComponent(id)}/${action}`, body),
 };
 
 function parseRoute() {
@@ -346,6 +378,8 @@ function parseRoute() {
   const toText = params.get("to");
   return { view, rawPath: path, draftId: params.get("draft"), nodeId: params.get("node"),
     syncId: params.get("syncId") || params.get("id"), newGroup: params.get("newGroup") === "1", step: stepNumber,
+    newSync: params.get("new") === "1", sourceConn: params.get("sourceConn") || null, targetConn: params.get("targetConn") || null,
+    connectionId: params.get("id") || null, newConnection: params.get("new") === "1",
     status: params.get("status") || null, q: params.get("q") || "", page: pageNumber,
     cursor: params.get("cursor") || null, workerId, tab, back,
     plugin: params.get("plugin") || null, jobId: params.get("job") || null, atMs,
@@ -361,7 +395,8 @@ function parseRoute() {
 function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = null, newGroup = false,
   status = null, q = "", page = 1, cursor = null, workerId = null, tab = null, back = null,
   plugin = null, jobId = null, atMs = null, includeOffline = false, runId = null,
-  syncFilter = null, groupFilter = null, workerFilter = null, from = null, to = null } = {}) {
+  syncFilter = null, groupFilter = null, workerFilter = null, from = null, to = null,
+  newSync = false, sourceConn = null, targetConn = null, newConnection = false } = {}) {
   const params = new URLSearchParams();
   if (draftId) params.set("draft", draftId);
   if (nodeId) params.set("node", nodeId);
@@ -385,6 +420,9 @@ function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = 
   if (workerFilter) params.set("worker", workerFilter);
   if (from) params.set("from", String(from));
   if (to) params.set("to", String(to));
+  if (newSync || newConnection) params.set("new", "1");
+  if (sourceConn) params.set("sourceConn", sourceConn);
+  if (targetConn) params.set("targetConn", targetConn);
   const query = params.toString();
   return `#/${view}${query ? `?${query}` : ""}`;
 }
@@ -963,6 +1001,111 @@ const ERROR_GUIDANCE = {
     object: "当前数据请求",
     impact: "读取未完成，页面保留已有内容并退出加载骨架。",
     next: "稍后重试；若持续失败，请复制原错误码并附上操作时间联系管理员。",
+  },
+  connection_not_found: {
+    object: "目标数据连接",
+    impact: "服务端找不到该连接，未读取或修改任何连接配置与任务。",
+    next: "返回数据连接列表核对连接 ID，或重新从列表进入该连接。",
+  },
+  connection_in_use: {
+    object: "仍被同步任务引用的数据连接",
+    impact: "删除被拦截，连接、密钥引用与引用它的任务均保持不变。",
+    next: "先到任务详情调整或删除引用该连接的任务（含多表成员与回收站任务），再重新预览删除。",
+  },
+  connection_revision_conflict: {
+    object: "数据连接的配置修订",
+    impact: "页面持有的修订已过期，本次保存/轮换/删除未覆盖服务端较新版本，旧密钥与任务保持不变。",
+    next: "点击“重新加载最新连接”核对最新修订与字段后，再基于最新内容重试；需要保留的修改请先复制。",
+  },
+  connection_name_conflict: {
+    object: "数据连接名称",
+    impact: "已有同名连接，本次未保存，避免任务引用时无法区分。",
+    next: "修改连接名称，使其在当前工作区唯一后重新保存。",
+  },
+  connection_side_immutable: {
+    object: "数据连接方向",
+    impact: "连接方向保存后不可更改，本次未保存。",
+    next: "保留原方向，或返回列表新建一个所需方向的连接。",
+  },
+  connection_plugin_mismatch: {
+    object: "任务端点插件与所选连接",
+    impact: "显式端点插件与连接的插件不一致，同步配置未保存。",
+    next: "让端点插件与连接保持同一 id@version，或取消连接引用后按任务单独填写配置。",
+  },
+  connection_side_mismatch: {
+    object: "连接方向与任务端点",
+    impact: "来源任务只能引用 source 连接，写入目标只能引用 sink 连接；同步配置未保存。",
+    next: "在任务端点选择方向匹配的连接，或新建对应方向的连接。",
+  },
+  sensitive_field_rejected: {
+    object: "连接配置中的敏感字段",
+    impact: "连接配置只允许非敏感字段；密码/令牌/密钥未写入连接、任务、数据库、审计或日志。",
+    next: "删除该字段，改用“受控密钥引用”中的管理加密密钥库或 Worker 私有别名保存凭证，再重新保存。",
+  },
+  sensitive_value_rejected: {
+    object: "连接配置值中的明文凭证",
+    impact: "检测到连接串或疑似凭证值，已拒绝保存；没有写入任何存储。",
+    next: "从配置值中移除账号口令/令牌/私钥，改为非敏感地址与参数，并用受控密钥引用保存凭证。",
+  },
+  credential_not_rotatable: {
+    object: "连接的凭证引用模式",
+    impact: "只有 vault 受控密钥引用可在此轮换；当前连接未被修改。",
+    next: "Worker 私有别名由该 Worker 管理员在受控文件中轮换；none 模式无需轮换。",
+  },
+  worker_alias_secret_forbidden: {
+    object: "Worker 私有别名模式的密钥字段",
+    impact: "Coordinator 不接收也不保存 Worker 私有别名的密钥值，本次未保存。",
+    next: "只填写 Worker 上已配置的别名名称；实际密钥由 Worker 管理员在受控文件中维护。",
+  },
+  invalid_credential_mode: {
+    object: "受控凭证引用模式",
+    impact: "凭证模式不是 none、vault 或 worker-alias，本次未保存。",
+    next: "选择页面提供的三种受控引用模式之一后重试。",
+  },
+  invalid_alias: {
+    object: "Worker 私有别名",
+    impact: "别名不是 1–64 个 ASCII 标识符字符，本次未保存。",
+    next: "填写 Worker 上受控配置中的别名（字母、数字、._-）后重试。",
+  },
+  vault_unavailable: {
+    object: "管理加密密钥库",
+    impact: "Coordinator 未配置或无法打开管理密钥库，vault 模式未写入；连接记录与旧密钥保持不变。",
+    next: "由管理员配置 management.vault 与密钥文件（0600）后重启 Coordinator；或改用 Worker 私有别名引用。",
+  },
+  vault_secret_missing: {
+    object: "连接引用的密钥库条目",
+    impact: "密钥库中找不到该连接的密钥，未执行轮换或保存，连接记录保持不变。",
+    next: "在连接编辑页重新输入密钥并保存（写入 vault），或确认密钥库文件与主密钥未被替换。",
+  },
+  no_eligible_worker: {
+    object: "可执行该连接插件探针的在线 Worker",
+    impact: "当前没有在线且注册并获授权该插件的 Worker，未提交测试、未生成 Worker/时间结果。",
+    next: "到集群节点确认 Worker 在线，并在 Worker 上安装、启用、授权该插件后重试；仍不可用时先创建连接稍后再测试。",
+  },
+  worker_not_eligible: {
+    object: "所选测试 Worker",
+    impact: "该 Worker 不在线或未注册/未获授权运行该连接插件，未提交测试。",
+    next: "在测试 Worker 下拉框选择列出的合格 Worker，或到集群节点确认节点在线与插件授权。",
+  },
+  plugin_side_mismatch: {
+    object: "连接方向与插件类型",
+    impact: "所选插件不是该方向的连接器，连接未保存或测试被拒绝。",
+    next: "source 连接选择来源插件，sink 连接选择写入目标插件后重试。",
+  },
+  probe_submit_failed: {
+    object: "连接测试探针作业",
+    impact: "探针未成功进入调度队列，本次没有 Worker 执行结果。",
+    next: "核对调度队列与 Worker 状态后稍等重试；已保存的连接配置不受影响。",
+  },
+  tls_certificate_rejected: {
+    object: "连接测试使用的服务器证书与 TLS 配置",
+    impact: "证书校验失败，未建立受信任连接、未读取或写入业务数据。",
+    next: "核对服务器证书有效期、CA 信任链与服务器名（SNI）配置，修正后保存并重新测试。",
+  },
+  test_failed: {
+    object: "连接测试插件调用",
+    impact: "连接测试作业失败，未产生成功的 Worker 测试结果。",
+    next: "按错误码与路径核对连接配置、网络与凭据引用，修正后重新测试。",
   },
   unknown_column: {
     object: "节点配置引用的列",
@@ -1665,12 +1808,14 @@ function updateSession() {
 }
 
 function updateNav() {
-  const navSections = { builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", job: "运行任务", nodes: "集群", node: "集群" };
+  const navSections = { builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", job: "运行任务", nodes: "集群", node: "集群",
+    connections: "数据", connection: "数据" };
   let found = false;
   document.querySelectorAll("[data-nav]").forEach((link) => {
     const active = link.dataset.nav === state.route.view
       || (link.dataset.nav === "syncs" && ["sync", "job"].includes(state.route.view))
-      || (link.dataset.nav === "nodes" && state.route.view === "node");
+      || (link.dataset.nav === "nodes" && state.route.view === "node")
+      || (link.dataset.nav === "connections" && state.route.view === "connection");
     if (link.dataset.nav === "builder") link.href = routeHash("builder", { draftId: state.draft?.id, nodeId: state.selectedNodeId });
     link.classList.toggle("active", active);
     if (active) {
@@ -1681,6 +1826,8 @@ function updateNav() {
         ? "Worker 详情"
         : state.route.view === "job"
           ? (state.route.jobId || state.route.runId ? "作业详情" : "运行记录")
+          : state.route.view === "connection"
+            ? (state.route.newConnection && !state.connectionId ? "新建数据连接" : "连接详情")
           : link.textContent.trim();
     }
     else link.removeAttribute("aria-current");
@@ -1719,12 +1866,13 @@ async function retryBoot() {
 let bootPromise = null;
 function viewAllowed(view) {
   if (!KNOWN_VIEWS.includes(view)) return true;
-  const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",job:"job",queue:"job",nodes:"node",node:"node"}[view];
+  const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",job:"job",queue:"job",nodes:"node",node:"node",
+    connections:"connection",connection:"connection"}[view];
   return !state.boot?.readable || state.boot.readable.includes(resource);
 }
 
 function hasUnsavedChanges() {
-  return state.dirty || state.syncFormDirty;
+  return state.dirty || state.syncFormDirty || state.connectionDirty;
 }
 
 function hasUnsavedForRoute(previous, next) {
@@ -1733,6 +1881,9 @@ function hasUnsavedForRoute(previous, next) {
   }
   if (state.syncFormDirty && previous.view === "sync" && previous.syncId) {
     return !(next.view === "sync" && next.syncId === previous.syncId);
+  }
+  if (state.connectionDirty && previous.view === "connection") {
+    return !(next.view === "connection" && next.connectionId === previous.connectionId && previous.newConnection === false);
   }
   return false;
 }
@@ -1764,6 +1915,8 @@ function seedRouteState(route) {
       q: route.q || "",
     };
     state.jobsPage = route.page || 1;
+  } else if (route.view === "connection") {
+    state.connectionNew = Boolean(route.newConnection || !route.connectionId);
   }
 }
 
@@ -1799,6 +1952,7 @@ async function onRoute() {
   stopSyncPolling();
   stopNodePoll();
   stopJobPolling();
+  stopConnectionPoll();
   const targetHash = location.hash || "#/";
   const nextRoute = parseRoute();
   const previousHash = state.currentHash || targetHash;
@@ -1918,6 +2072,22 @@ async function onRoute() {
         if (generation !== routeGeneration || state.expired) return;
         render();
       }
+    } else if (state.route.view === "connections") {
+      const pending = loadConnectionsRoute(generation);
+      render();
+      await pending;
+      if (generation !== routeGeneration || state.expired) return;
+      render();
+    } else if (state.route.view === "connection") {
+      const pending = loadConnectionRoute(generation);
+      render();
+      await pending;
+      if (generation !== routeGeneration || state.expired) return;
+      render();
+      scheduleConnectionPoll();
+    } else if (state.route.view === "sync" && state.route.newSync && !state.route.syncId) {
+      await createSyncTaskFromRoute();
+      return;
     } else if (state.route.view === "syncs") {
       if (!state.syncsLoaded) {
         await loadSyncsInitial(generation);
@@ -1986,6 +2156,8 @@ async function refreshNodes() {
 
 function render() {
   if (state.expired) return;
+  const connectionFocusBefore = state.route.view === "connection" ? (document.activeElement?.dataset?.testid || null) : null;
+  const explicitConnectionFocus = state.route.view === "connection" && Boolean(state.connectionFocus);
   updateNav();
   updateSession();
   renderBanner();
@@ -1997,11 +2169,18 @@ function render() {
   if (state.route.view === "builder") renderBuilder();
   else if (state.route.view === "drafts") renderDrafts();
   else if (state.route.view === "queue") renderQueue();
+  else if (state.route.view === "connections") renderConnections();
+  else if (state.route.view === "connection") renderConnection();
   else if (state.route.view === "nodes") renderNodes();
   else if (state.route.view === "node") renderNodeDetail();
   else if (state.route.view === "job") renderJob();
   else if (state.route.view === "syncs") renderSyncs();
   else renderSyncDetail();
+  if (state.route.view === "connection" && connectionFocusBefore && !explicitConnectionFocus
+    && (!document.activeElement || document.activeElement === document.body || !viewEl.contains(document.activeElement))) {
+    const target = viewEl.querySelector(`[data-testid="${CSS.escape(connectionFocusBefore)}"]`);
+    if (target && typeof target.focus === "function" && !target.disabled) target.focus({ preventScroll: true });
+  }
   if (!canWrite()) {
     viewEl.querySelectorAll("#save-draft, #btn-preview, [data-testid=remove-node], [data-testid=new-draft], .draft-name-input, [data-testid=version-select], [data-testid=plugin-form] :is(input,select)").forEach((control) => {
       control.disabled = true;
@@ -2020,7 +2199,8 @@ function renderNotFound() {
 }
 
 function renderDenied() {
-  const labels = { builder: "工作流", drafts: "草稿", sync: "同步任务详情", syncs: "同步任务", job: "作业与运行详情", queue: "调度队列", nodes: "集群节点", node: "Worker 详情" };
+  const labels = { builder: "工作流", drafts: "草稿", sync: "同步任务详情", syncs: "同步任务", job: "作业与运行详情", queue: "调度队列", nodes: "集群节点", node: "Worker 详情",
+    connections: "数据连接", connection: "数据连接详情" };
   const landing = viewAllowed("builder") ? "builder" : viewAllowed("syncs") ? "syncs" : viewAllowed("drafts") ? "drafts" : "nodes";
   viewEl.appendChild(h("section", { class: "card card-pad stack notfound-card", "data-testid": "permission-denied", role: "alert" },
     h("div", { class: "row" }, icon("warning", 22), h("h1", { text: "无权访问该页面" })),
@@ -4023,10 +4203,15 @@ function formatRelative(ms) {
 }
 function nodeIsOnlineDetail(detail) { return Boolean(detail) && detail.online !== false && detail.status !== "offline"; }
 function nodeBackHref() {
-  return state.route.back && (state.route.back.startsWith("#/nodes") || state.route.back.startsWith("#/job")) ? state.route.back : routeHash("nodes");
+  const back = state.route.back || "";
+  return back && ["#/nodes", "#/job", "#/connection", "#/sync"].some((prefix) => back.startsWith(prefix)) ? back : routeHash("nodes");
 }
 function nodeBackLabel() {
-  return state.route.back && state.route.back.startsWith("#/job") ? "返回作业详情" : "返回集群节点";
+  const back = state.route.back || "";
+  if (back.startsWith("#/job")) return "返回作业详情";
+  if (back.startsWith("#/connection")) return "返回数据连接";
+  if (back.startsWith("#/sync")) return "返回同步任务";
+  return "返回集群节点";
 }
 function nodeTabHref(tab, extras = {}) {
   const route = state.route;
@@ -5590,6 +5775,7 @@ function jobBackInfo(job) {
     if (back.startsWith("#/sync")) return { href: back, label: "返回同步任务" };
     if (back.startsWith("#/node")) return { href: back, label: "返回 Worker" };
     if (back.startsWith("#/job")) return { href: back, label: "返回运行记录" };
+    if (back.startsWith("#/connection")) return { href: back, label: "返回数据连接" };
     return { href: back, label: "返回上一页" };
   }
   const syncId = job?.trace?.syncId || job?.trace?.sync?.id;
@@ -6565,6 +6751,1252 @@ function renderJobDetail(job) {
 
 /* ------------------------------- Sync ------------------------------- */
 
+/* --------------------------- Data connections --------------------------- */
+const CONNECTION_SIDE_LABELS = { source: "数据源（读取）", sink: "写入目标" };
+const CONNECTION_CREDENTIAL_LABELS = {
+  none: "无凭证", vault: "管理加密密钥库", "worker-alias": "Worker 私有别名",
+};
+const CONNECTION_HIDDEN_FIELDS = {
+  source: new Set(["table", "cdc", "follow_seconds", "state_dir"]),
+  sink: new Set(["table_map", "state_dir"]),
+};
+const CONNECTION_TASK_PARAMETER_FIELDS = ["表名", "增量游标/位点", "表映射", "临时目录", "调度与优先级", "映射确认"];
+
+function canSaveConnection() { return permitted("connections.save"); }
+function canTestConnection() { return permitted("connections.test"); }
+function canRotateConnection() { return permitted("connections.rotate"); }
+function canDeleteConnection() { return permitted("connections.delete"); }
+function canCreateSyncTask() { return permitted("syncs.save"); }
+function connectionRequestId(prefix) { return `${prefix}-${randomHex(8)}`; }
+function connectionSideLabel(side) { return CONNECTION_SIDE_LABELS[side] || side || "—"; }
+function connectionCredentialLabel(mode) { return CONNECTION_CREDENTIAL_LABELS[mode] || mode || "—"; }
+function connectionPluginKey(plugin) { return plugin && plugin.id ? `${plugin.id}@${plugin.version}` : ""; }
+function connectionUnwrap(response) { return response?.result?.resource || response?.result || null; }
+
+function markConnectionDirty() {
+  state.connectionDirty = true;
+  const save = viewEl.querySelector('[data-testid="connection-save"]');
+  if (save) save.disabled = state.connectionBusy || !canSaveConnection();
+  const hint = viewEl.querySelector('[data-testid="connection-save-hint"]');
+  if (hint) hint.textContent = "有未保存更改；保存后再测试。";
+  const test = viewEl.querySelector('[data-testid="connection-test"]');
+  if (test) test.disabled = true;
+}
+
+function connectionPluginCandidates(side) {
+  const wanted = side === "sink" ? "sink" : "source";
+  return (state.plugins || [])
+    .filter((plugin) => plugin.enabled && plugin.type === wanted)
+    .slice()
+    .sort((left, right) => pluginDisplayNameByKey(pluginRefKey(left)).localeCompare(pluginDisplayNameByKey(pluginRefKey(right)), "zh-CN")
+      || pluginRefKey(left).localeCompare(pluginRefKey(right)));
+}
+
+function connectionConfigFields(side, detail) {
+  const hidden = CONNECTION_HIDDEN_FIELDS[side] || new Set();
+  return (detail?.form?.fields || []).filter((field) => field.component !== "secret-ref" && !hidden.has(field.key));
+}
+
+function connectionDefaultConfig(side, detail) {
+  const config = {};
+  for (const field of connectionConfigFields(side, detail)) {
+    if (field.default !== undefined && field.default !== null) config[field.key] = field.default;
+    else if (field.component === "number") config[field.key] = 0;
+    else config[field.key] = "";
+  }
+  return config;
+}
+
+function connectionFormFromRecord(record) {
+  if (!record) {
+    return {
+      id: null, revision: 0, name: "", side: "source", pluginKey: "", config: {},
+      credentialMode: "none", alias: "", secret: "", existingCredential: { mode: "none" },
+      previousConfig: null,
+    };
+  }
+  return {
+    id: record.id, revision: record.revision || 0, name: record.name || "", side: record.side || "source",
+    pluginKey: connectionPluginKey(record.plugin), config: structuredClone(record.config || {}),
+    credentialMode: record.credential?.mode || "none",
+    alias: record.credential?.mode === "worker-alias" ? (record.credential.ref || "") : "",
+    secret: "",
+    existingCredential: structuredClone(record.credential || { mode: "none" }),
+    previousConfig: structuredClone(record.config || {}),
+  };
+}
+
+function connectionErrorFor(path) {
+  const candidates = [state.connectionFormError, state.connectionTestError];
+  if (state.connection?.lastTest?.state === "error" && state.connection.lastTest.error) candidates.push(state.connection.lastTest.error);
+  return candidates.filter(Boolean).find((error) => error.path === path || (error.path && String(error.path).startsWith(`${path}/`))) || null;
+}
+
+function connectionConfigIssue(key) {
+  const path = `/config/${key}`;
+  const candidates = [state.connectionFormError, state.connectionTestError];
+  if (state.connection?.lastTest?.state === "error" && state.connection.lastTest.error) candidates.push(state.connection.lastTest.error);
+  return candidates.filter(Boolean).find((error) => error.path === path || (error.path && String(error.path).startsWith(`${path}/`))) || null;
+}
+
+function connectionConfigTestId(key) { return `connection-config-${key}`; }
+
+function connectionFieldIdForPath(path) {
+  if (!path) return null;
+  if (path === "/name") return "connection-name";
+  if (path === "/side") return "connection-side";
+  if (path === "/plugin" || String(path).startsWith("/plugin/")) return "connection-plugin";
+  if (path === "/credential" || path === "/credential/mode") return "connection-credential-mode";
+  if (String(path).startsWith("/credential/alias")) return "connection-credential-alias";
+  if (String(path).startsWith("/credential/secret") || path === "/secret") return "connection-credential-secret";
+  if (String(path).startsWith("/config/")) {
+    const rest = String(path).slice("/config/".length);
+    const key = rest.split("/")[0].replace(/~1/g, "/").replace(/~0/g, "~");
+    return connectionConfigTestId(key);
+  }
+  if (path === "/config") return "connection-config-section";
+  if (path === "/expectedRevision") return "connection-reload";
+  return null;
+}
+
+function connectionFieldErrorText(issue, object) {
+  if (!issue) return "";
+  const guidance = errorGuidance(issue);
+  return `${issue.code}${issue.message ? ` · ${issue.message}` : ""} · 对象：${object}；影响：${guidance.impact}；下一步：${guidance.next}`;
+}
+
+function connectionFieldError(issue, testId, object) {
+  if (!issue) return null;
+  return h("div", { class: "field-error", "data-testid": testId, role: "alert", text: connectionFieldErrorText(issue, object) });
+}
+
+function connectionWorkerSummary() {
+  const online = (state.nodes || []).filter((node) => node.online !== false && node.status !== "offline");
+  const known = new Map((state.plugins || []).map((plugin) => [pluginRefKey(plugin), plugin]));
+  return online.map((node) => {
+    const plugins = (node.resources?.plugins || []).map((plugin) => `${plugin.id}@${plugin.version}`)
+      .filter((key) => ["source", "sink"].includes(known.get(key)?.type));
+    return { id: node.id, plugins };
+  }).filter((node) => node.plugins.length);
+}
+
+function connectionViewHash(id = null, extras = {}) {
+  if (id) return routeHash("connection", { workerId: id, back: extras.back || null });
+  return routeHash("connection", { newConnection: true, back: extras.back || null });
+}
+
+function stopConnectionsSkeleton() {
+  if (state.connectionsSkeletonTimer) { clearTimeout(state.connectionsSkeletonTimer); state.connectionsSkeletonTimer = null; }
+  state.connectionsSkeletonVisible = false;
+}
+function scheduleConnectionsSkeleton() {
+  stopConnectionsSkeleton();
+  if (state.connectionsLoaded) return;
+  state.connectionsSkeletonTimer = setTimeout(() => {
+    state.connectionsSkeletonTimer = null;
+    if (state.route.view === "connections" && state.connectionsLoading && !state.connectionsLoaded) {
+      state.connectionsSkeletonVisible = true;
+      render();
+    }
+  }, SKELETON_DELAY_MS);
+}
+function stopConnectionSkeleton() {
+  if (state.connectionSkeletonTimer) { clearTimeout(state.connectionSkeletonTimer); state.connectionSkeletonTimer = null; }
+  state.connectionSkeletonVisible = false;
+}
+function scheduleConnectionSkeleton() {
+  stopConnectionSkeleton();
+  state.connectionSkeletonTimer = setTimeout(() => {
+    state.connectionSkeletonTimer = null;
+    if (state.route.view === "connection" && state.connectionLoading && !state.connection) {
+      state.connectionSkeletonVisible = true;
+      render();
+    }
+  }, SKELETON_DELAY_MS);
+}
+function stopConnectionPoll() {
+  if (state.connectionPollTimer) { clearTimeout(state.connectionPollTimer); state.connectionPollTimer = null; }
+}
+function scheduleConnectionPoll() {
+  stopConnectionPoll();
+  if (state.route.view !== "connection" || !state.connectionId || state.expired) return;
+  if (state.connection?.lastTest?.state !== "pending") return;
+  const id = state.connectionId;
+  state.connectionPollTimer = setTimeout(async () => {
+    state.connectionPollTimer = null;
+    if (state.route.view !== "connection" || state.route.connectionId !== id || state.expired) return;
+    try {
+      const response = await api.connection(id);
+      if (state.route.connectionId !== id) return;
+      const record = connectionUnwrap(response);
+      if (!record) return;
+      const wasPending = state.connection?.lastTest?.state === "pending";
+      state.connection = record;
+      if (!state.connectionDirty) {
+        state.connectionForm = connectionFormFromRecord(record);
+        state.connectionTestWorker = state.connectionTestWorker || "";
+      }
+      if (wasPending && record.lastTest?.state === "ok") {
+        state.connectionNotice = { tone: "ok", title: "连接测试通过", description: `真实 Worker ${record.lastTest.workerId || "—"} 已完成测试（${formatTime(record.lastTest.testedAtMs)}）。`, testId: "connection-test-notice" };
+        state.connectionFocus = "connection-test-result";
+      } else if (wasPending && record.lastTest?.state === "error") {
+        state.connectionFocus = connectionFieldIdForPath(record.lastTest?.error?.path);
+      }
+      render();
+    } catch (error) {
+      state.connectionTestError = error;
+      render();
+    }
+    scheduleConnectionPoll();
+  }, 650);
+}
+
+async function loadConnections({ quiet = false } = {}) {
+  const token = ++state.connectionsLoadToken;
+  if (!quiet) {
+    state.connectionsLoading = true;
+    state.connectionsError = null;
+    scheduleConnectionsSkeleton();
+  }
+  try {
+    const response = await api.connections();
+    if (token !== state.connectionsLoadToken) return;
+    state.connections = response.result.items || [];
+    state.connectionsVaultConfigured = Boolean(response.result.vaultConfigured);
+    state.connectionsLoaded = true;
+    state.connectionsError = null;
+  } catch (error) {
+    if (token !== state.connectionsLoadToken) return;
+    state.connectionsError = error;
+    if (!state.connectionsLoaded) state.connections = [];
+  } finally {
+    if (token === state.connectionsLoadToken) {
+      state.connectionsLoading = false;
+      stopConnectionsSkeleton();
+    }
+  }
+}
+
+async function loadConnectionsRoute(generation) {
+  state.connectionsError = null;
+  if (!state.connectionsLoaded) {
+    state.connectionsLoading = true;
+    scheduleConnectionsSkeleton();
+    await loadConnections();
+  } else {
+    await loadConnections({ quiet: true });
+  }
+  if (generation !== routeGeneration) return;
+}
+
+async function reloadConnections() {
+  state.connectionsLoaded = false;
+  state.connectionsError = null;
+  await Promise.all([loadConnections(), refreshNodes()]);
+  render();
+}
+
+async function initNewConnectionForm() {
+  const form = connectionFormFromRecord(null);
+  state.connectionForm = form;
+  state.connectionDirty = false;
+  state.connectionTestWorker = "";
+  const candidates = connectionPluginCandidates(form.side);
+  if (candidates.length) {
+    form.pluginKey = pluginRefKey(candidates[0]);
+    const ref = parsePluginKey(form.pluginKey);
+    let detail = null;
+    try { detail = ref ? await getPluginDetail(ref) : null; } catch { detail = null; }
+    form.config = connectionDefaultConfig(form.side, detail);
+  }
+}
+
+async function ensureConnectionPluginDetail(pluginKey) {
+  if (!pluginKey || state.pluginDetails.has(pluginKey)) return;
+  const ref = parsePluginKey(pluginKey);
+  if (!ref) return;
+  try { await getPluginDetail(ref); } catch { /* rendered as unavailable */ }
+}
+
+async function loadConnectionRoute(generation) {
+  const id = state.route.connectionId;
+  state.connectionNew = Boolean(state.route.newConnection || !id);
+  state.connectionError = null;
+  state.connectionTestError = null;
+  state.connectionActionError = null;
+  state.connectionFocus = null;
+  if (state.connectionNew) {
+    state.connectionId = null;
+    state.connection = null;
+    state.connectionLoading = false;
+    if (!state.connectionsLoaded) {
+      await loadConnections({ quiet: true });
+      if (generation !== routeGeneration) return;
+    }
+    if (!state.connectionForm || state.connectionForm.id) await initNewConnectionForm();
+    return;
+  }
+  if (state.connection && state.connection.id === id && state.connectionForm?.id === id) {
+    if (!state.connectionDirty) {
+      try {
+        const response = await api.connection(id);
+        if (state.route.connectionId !== id || generation !== routeGeneration) return;
+        const record = connectionUnwrap(response);
+        if (record) {
+          state.connection = record;
+          state.connectionForm = connectionFormFromRecord(record);
+          await ensureConnectionPluginDetail(state.connectionForm.pluginKey);
+        }
+      } catch (error) {
+        if (state.route.connectionId !== id) return;
+        state.connectionError = error;
+      }
+    }
+    return;
+  }
+  state.connectionId = id;
+  state.connection = null;
+  state.connectionForm = null;
+  state.connectionLoading = true;
+  state.connectionDirty = false;
+  state.connectionNotice = null;
+  scheduleConnectionSkeleton();
+  try {
+    const response = await api.connection(id);
+    if (state.route.connectionId !== id || generation !== routeGeneration) return;
+    const record = connectionUnwrap(response);
+    if (!record) throw new ApiError({ code: "connection_not_found", message: "连接详情为空。" });
+    state.connection = record;
+    state.connectionForm = connectionFormFromRecord(record);
+    await ensureConnectionPluginDetail(state.connectionForm.pluginKey);
+    state.connectionDirty = false;
+  } catch (error) {
+    if (state.route.connectionId !== id) return;
+    state.connectionError = error;
+    state.connection = null;
+    state.connectionForm = null;
+  } finally {
+    if (state.route.connectionId === id) {
+      state.connectionLoading = false;
+      stopConnectionSkeleton();
+    }
+  }
+}
+
+async function reloadConnectionFromServer() {
+  const id = state.route.connectionId || state.connectionId;
+  if (!id) { go("connections"); return; }
+  try {
+    const response = await api.connection(id);
+    const record = connectionUnwrap(response);
+    state.connection = record;
+    state.connectionForm = connectionFormFromRecord(record);
+    await ensureConnectionPluginDetail(state.connectionForm.pluginKey);
+    state.connectionDirty = false;
+    state.connectionFormError = null;
+    state.connectionTestError = null;
+    state.connectionActionError = null;
+    state.connectionNotice = { tone: "ok", title: "已重新加载最新连接", description: `当前修订 ${record.revision}；未保存的旧输入已被替换。`, testId: "connection-reloaded" };
+    render();
+  } catch (error) {
+    state.connectionFormError = error;
+    render();
+  }
+}
+
+function connectionPayload() {
+  const form = state.connectionForm;
+  const pluginRef = parsePluginKey(form.pluginKey);
+  const payload = {
+    name: (form.name || "").trim(),
+    side: form.side,
+    plugin: pluginRef,
+    config: structuredClone(form.config || {}),
+    credential: { mode: form.credentialMode },
+    requestId: connectionRequestId(form.id ? "connupdate" : "conncreate"),
+  };
+  if (form.id) { payload.id = form.id; payload.expectedRevision = form.revision; }
+  if (form.credentialMode === "worker-alias") payload.credential.alias = (form.alias || "").trim();
+  if (form.credentialMode === "vault" && form.secret) payload.credential.secret = form.secret;
+  return payload;
+}
+
+function connectionLocalValidation() {
+  const form = state.connectionForm;
+  if (!(form.name || "").trim()) return { code: "required_field", kind: "invalid", path: "/name", message: "请输入连接名称" };
+  if (!form.pluginKey) return { code: "required_field", kind: "invalid", path: "/plugin", message: "请选择连接使用的插件" };
+  if (form.credentialMode === "worker-alias" && !(form.alias || "").trim()) {
+    return { code: "required_field", kind: "invalid", path: "/credential/alias", message: "请输入 Worker 私有别名" };
+  }
+  if (form.credentialMode === "vault" && !form.secret && form.existingCredential?.mode !== "vault") {
+    return { code: "required_field", kind: "invalid", path: "/credential/secret", message: "请输入要写入受控密钥引用的密钥值" };
+  }
+  return null;
+}
+
+async function saveConnection({ thenTest = false } = {}) {
+  if (state.connectionBusy) return;
+  if (!canSaveConnection()) return;
+  const form = state.connectionForm;
+  if (!form) return;
+  const local = connectionLocalValidation();
+  state.connectionFormError = local;
+  state.connectionActionError = null;
+  state.connectionNotice = null;
+  if (local) {
+    state.connectionFocus = connectionFieldIdForPath(local.path);
+    render();
+    return;
+  }
+  state.connectionBusy = true;
+  state.connectionFormError = null;
+  render();
+  const payload = connectionPayload();
+  const update = Boolean(form.id);
+  try {
+    const response = await api.saveConnection(payload, update);
+    const record = connectionUnwrap(response);
+    if (!record) throw new ApiError({ code: "invalid_response", message: "保存连接未返回连接记录。" });
+    state.connection = record;
+    state.connectionId = record.id;
+    state.connectionNew = false;
+    state.connectionForm = connectionFormFromRecord(record);
+    state.connectionDirty = false;
+    state.connectionFormError = null;
+    state.connectionTestError = null;
+    state.connectionActionError = null;
+    state.connectionNotice = { tone: "ok", title: update ? "连接更改已保存" : "连接已保存", description: `修订 ${record.revision}；密钥值不会回显。`, testId: "connection-saved" };
+    if (!update) history.replaceState(history.state, "", connectionViewHash(record.id, { back: state.route.back }));
+    state.route = parseRoute();
+    state.connectionNew = false;
+    if (thenTest) {
+      state.connectionBusy = false;
+      render();
+      await runConnectionTest();
+      return;
+    }
+  } catch (error) {
+    state.connectionFormError = error;
+    state.connectionFocus = connectionFieldIdForPath(error.path) || (error.code === "connection_revision_conflict" ? "connection-reload" : null);
+  } finally {
+    state.connectionBusy = false;
+    render();
+  }
+}
+
+async function runConnectionTest({ keepBusy = false } = {}) {
+  if (!state.connectionId || state.connectionBusy) return;
+  if (!canTestConnection()) return;
+  if (state.connectionDirty) {
+    state.connectionNotice = { tone: "warn", title: "请先保存更改再测试", description: "测试会使用服务端已保存的连接配置；未保存的修改不会被发送。", testId: "connection-test-dirty" };
+    render();
+    return;
+  }
+  if (!keepBusy) state.connectionBusy = true;
+  const id = state.connectionId;
+  state.connectionTestError = null;
+  state.connectionActionError = null;
+  state.connectionNotice = null;
+  render();
+  try {
+    const response = await api.testConnection(id, {
+      workerId: state.connectionTestWorker || undefined,
+      requestId: connectionRequestId("conntest"),
+    });
+    if (state.route.connectionId !== id && !state.connectionNew) { state.connectionBusy = false; return; }
+    const record = connectionUnwrap(response);
+    if (!record) throw new ApiError({ code: "invalid_response", message: "连接测试未返回连接记录。" });
+    state.connection = record;
+    if (!state.connectionDirty) {
+      state.connectionForm = connectionFormFromRecord(record);
+    }
+    if (record.lastTest?.state === "ok") {
+      state.connectionFocus = "connection-test-result";
+    } else if (record.lastTest?.state === "error") {
+      state.connectionFocus = connectionFieldIdForPath(record.lastTest?.error?.path) || "connection-test-result";
+    }
+  } catch (error) {
+    state.connectionTestError = error;
+    state.connectionFocus = connectionFieldIdForPath(error.path) || "connection-test-result";
+  } finally {
+    state.connectionBusy = false;
+    render();
+    scheduleConnectionPoll();
+  }
+}
+
+function connectionTestStateBadge(test) {
+  if (!test) return h("span", { class: "badge muted", "data-testid": "connection-test-badge", text: "尚未测试" });
+  if (test.state === "pending") return h("span", { class: "badge info", "data-testid": "connection-test-badge" }, h("span", { class: "spin" }), "测试中…");
+  if (test.state === "ok") return h("span", { class: "badge ok", "data-testid": "connection-test-badge" }, icon("check", 13), "测试通过");
+  return h("span", { class: "badge error", "data-testid": "connection-test-badge" }, icon("warning", 13), "测试失败");
+}
+
+function connectionTestResultNode(record) {
+  const test = record?.lastTest;
+  if (!test) {
+    return notice("info", "尚未测试连接", "保存后点击“测试连接”，Studio 会在合格的真实 Worker 上运行只读插件探针；没有合格 Worker 时不会伪造节点或时间。", { testId: "connection-test-empty" });
+  }
+  if (test.state === "pending") {
+    return h("div", { class: "notice info", "data-testid": "connection-test-pending", role: "status" },
+      h("span", { class: "spin" }),
+      h("div", { class: "grow" }, h("strong", { text: "正在真实 Worker 上执行连接测试…" }),
+        h("div", { class: "small", text: `Worker ${test.workerId || "—"} · 作业 ${test.jobId || "—"} · 已提交 ${formatTime(test.startedAtMs)}` })));
+  }
+  const worker = test.workerId || "—";
+  const facts = h("dl", { class: "kv connection-test-facts" },
+    h("dt", { text: "真实 Worker" }), h("dd", {}, test.workerId
+      ? h("a", { class: "mono", href: routeHash("node", { workerId: test.workerId, back: location.hash || connectionViewHash(record.id) }), "data-testid": "connection-test-worker", text: worker })
+      : h("span", { "data-testid": "connection-test-worker", text: worker })),
+    h("dt", { text: "完成时间" }), h("dd", { "data-testid": "connection-test-time", text: test.testedAtMs ? `${formatTime(test.testedAtMs)}（${formatRelative(test.testedAtMs)}）` : "—" }),
+    h("dt", { text: "耗时" }), h("dd", { text: test.durationMs != null ? `${test.durationMs} ms` : "—" }),
+    h("dt", { text: "只读操作" }), h("dd", { class: "mono", text: test.operation === "discover" ? "discover（读取字段/目录）" : "test（只读连接检查）" }));
+  if (test.state === "ok") {
+    return h("div", { class: "connection-test-result ok", "data-testid": "connection-test-result" },
+      h("div", { class: "row" }, icon("check", 20), h("strong", { text: "连接测试通过" })),
+      h("div", { class: "small", text: test.summary || "连接测试通过；以下为真实 Worker 返回的有界结果摘要。" }),
+      facts,
+      test.result ? h("details", { class: "connection-test-details" },
+        disclosureSummary({ text: "查看测试结果摘要" }),
+        h("pre", { "data-testid": "connection-test-summary-json", text: JSON.stringify(test.result, null, 2) })) : null);
+  }
+  const rawError = test.error || {};
+  const error = new ApiError({ code: rawError.code || "test_failed", kind: "failed", path: rawError.path || null, message: rawError.message || "连接测试失败" });
+  return h("div", { class: "connection-test-result error", "data-testid": "connection-test-result" },
+    errorNotice(error, {
+      title: "连接测试失败",
+      testId: "connection-test-error",
+      object: `连接 ${record.id} 的真实 Worker 测试（${worker}）`,
+      impact: "测试作业在真实 Worker 上失败；未建立受信任连接，未读取或写入业务数据。",
+    }),
+    facts);
+}
+
+function connectionTestCard(record) {
+  const eligible = record?.eligibleWorkers || [];
+  const busy = state.connectionBusy;
+  const card = h("section", { class: "card card-pad stack connection-side-card", "data-testid": "connection-test-card" },
+    h("div", { class: "row between" }, h("h2", {}, icon("activity", 20), "真实 Worker 测试"), connectionTestStateBadge(record?.lastTest)));
+  if (state.connectionTestError) {
+    card.appendChild(errorNotice(state.connectionTestError, {
+      title: "无法完成连接测试",
+      testId: "connection-test-result",
+      object: `连接 ${record.id} 的测试请求`,
+      impact: "测试请求未完成；没有产生新的成功测试记录，已有连接配置保持不变。",
+      next: state.connectionTestError.code === "no_eligible_worker" ? "到集群节点确认 Worker 在线并获授权运行该插件后重试。" : null,
+    }));
+  } else {
+    card.appendChild(connectionTestResultNode(record));
+  }
+  if (eligible.length) {
+    const select = h("select", {
+      class: "input", id: "connection-test-worker", "data-testid": "connection-test-worker",
+      "aria-label": "选择测试 Worker", value: state.connectionTestWorker || "",
+      onChange: (event) => { state.connectionTestWorker = event.target.value; render(); },
+    }, h("option", { value: "", text: `自动选择合格 Worker（${eligible.map((worker) => worker.id).join("、")}）` }),
+    ...eligible.map((worker) => h("option", { value: worker.id, selected: state.connectionTestWorker === worker.id, text: worker.id })));
+    card.appendChild(h("div", { class: "field" },
+      h("label", { for: "connection-test-worker", text: "测试 Worker（合格 = 在线且已注册/授权该插件）" }), select));
+  } else {
+    card.appendChild(notice("warn", "暂无合格 Worker", "当前没有在线且注册并获授权运行该连接插件的 Worker。请先到集群节点确认 Worker 在线并完成插件授权；测试不会伪造节点或时间。", {
+      testId: "connection-no-eligible-workers",
+      action: h("a", { class: "btn small", href: "#/nodes", "data-testid": "connection-check-nodes" }, icon("dns", 14), "检查集群节点"),
+    }));
+  }
+  const testDisabled = busy || state.connectionDirty || !canTestConnection() || !record;
+  card.appendChild(h("div", { class: "actions-row" },
+    h("button", { class: "btn primary", type: "button", "data-testid": "connection-test", disabled: testDisabled, onClick: () => { void runConnectionTest(); } },
+      icon(busy ? "refresh" : "play", 16), busy ? "正在测试…" : "测试连接"),
+    state.connectionDirty ? h("span", { class: "small muted", "data-testid": "connection-test-dirty-hint", text: "有未保存更改：请先保存，再测试已保存的配置。" }) : null,
+    !canTestConnection() ? h("span", { class: "small muted", "data-testid": "connection-test-readonly", text: "当前身份不能提交测试作业。" }) : null));
+  return card;
+}
+
+function connectionConfigField(side, field) {
+  const form = state.connectionForm;
+  const config = form.config;
+  const raw = config[field.key] !== undefined && config[field.key] !== null
+    ? config[field.key] : (field.default !== undefined && field.default !== null ? field.default : "");
+  const issue = connectionConfigIssue(field.key);
+  const testId = connectionConfigTestId(field.key);
+  const disabled = !canSaveConnection();
+  let input;
+  if (field.component === "select") {
+    const choices = field.options || [];
+    input = h("select", {
+      class: "input", id: testId, "data-testid": testId, disabled, "aria-invalid": issue ? "true" : "false",
+      onChange: (event) => { markConnectionDirty(); config[field.key] = event.target.value; },
+    }, !choices.includes(String(raw)) ? h("option", { value: String(raw), selected: true, text: raw === "" ? "请选择…" : String(raw) }) : null,
+    ...choices.map((option) => h("option", { value: option, selected: String(raw) === option, text: option })));
+  } else if (field.component === "number") {
+    input = h("input", {
+      class: "input", type: "number", id: testId, "data-testid": testId, value: raw, disabled,
+      "aria-invalid": issue ? "true" : "false",
+      onInput: (event) => {
+        markConnectionDirty();
+        const value = event.target.value;
+        config[field.key] = value === "" ? "" : Number(value);
+      },
+    });
+  } else {
+    input = h("input", {
+      class: "input", type: "text", id: testId, "data-testid": testId, value: raw, disabled,
+      "aria-invalid": issue ? "true" : "false",
+      onInput: (event) => { markConnectionDirty(); config[field.key] = event.target.value; },
+    });
+  }
+  return h("div", { class: `field ${issue ? "invalid" : ""}` },
+    h("label", { for: testId }, field.label || field.key, field.required ? h("span", { class: "req", title: "必填", text: "*" }) : null),
+    input,
+    connectionFieldError(issue, `${testId}-error`, `连接配置字段 ${field.key}`));
+}
+
+function connectionCredentialSection(record) {
+  const form = state.connectionForm;
+  const vaultConfigured = record?.vaultConfigured ?? state.connectionsVaultConfigured ?? false;
+  const disabled = !canSaveConnection();
+  const section = h("section", { class: "connection-credential", "data-testid": "connection-credential-section" },
+    h("div", { class: "section-title" }, h("h3", {}, icon("key", 18), "受控密钥引用"), h("span", { class: "badge muted", text: connectionCredentialLabel(form.credentialMode) })));
+  section.appendChild(h("p", { class: "small muted", "data-testid": "connection-credential-note" },
+    "受控密钥引用与任务参数分离：可复用连接保存主机、端口、库名等非敏感配置；密码/令牌/私钥只写入下面三种受控引用之一，不会进入连接记录、任务、审计或日志。表名、游标、映射与调度属于任务参数，请在同步任务中设置。"));
+  const modes = [
+    ["none", "无凭证", "连接自身不需要密钥（例如仅测试只读目录或使用外部认证）；不保存任何密钥。"],
+    ["worker-alias", "Worker 私有别名", "只保存别名名称；实际密钥由 Worker 管理员放在 Worker 受控文件/配置中，Coordinator 不接触密钥值。"],
+    ["vault", "管理加密密钥库", vaultConfigured ? "密钥写入 Coordinator 的 AES-256-GCM 管理密钥库（connection.<id>），只写不回显；读取/轮换需管理员权限。" : "当前 Coordinator 未配置 management.vault/key 文件，vault 模式不可用；请先由管理员配置密钥库或改用 Worker 私有别名。"],
+  ];
+  const modeGroup = h("div", { class: "connection-credential-modes", role: "radiogroup", "aria-label": "受控凭证引用模式", "data-testid": "connection-credential-mode" });
+  for (const [mode, title, description] of modes) {
+    const unavailable = mode === "vault" && !vaultConfigured && form.existingCredential?.mode !== "vault";
+    modeGroup.appendChild(h("label", { class: `connection-mode-card ${form.credentialMode === mode ? "active" : ""} ${unavailable ? "disabled" : ""}` },
+      h("input", {
+        type: "radio", name: "connection-credential-mode", value: mode, checked: form.credentialMode === mode,
+        disabled: disabled || unavailable, "data-testid": `connection-credential-${mode}`,
+        onChange: () => { state.connectionDirty = true; form.credentialMode = mode; render(); },
+      }),
+      h("div", {}, h("strong", { text: title }), h("p", { class: "small muted", text: description }))));
+  }
+  section.appendChild(modeGroup);
+  const modeIssue = connectionErrorFor("/credential/mode") || (connectionErrorFor("/credential")?.path === "/credential" ? connectionErrorFor("/credential") : null);
+  if (modeIssue) section.appendChild(connectionFieldError(modeIssue, "connection-credential-mode-error", "受控凭证引用模式"));
+  if (form.credentialMode === "worker-alias") {
+    const aliasIssue = connectionErrorFor("/credential/alias");
+    section.appendChild(h("div", { class: `field ${aliasIssue ? "invalid" : ""}` },
+      h("label", { for: "connection-credential-alias" }, "Worker 私有别名", h("span", { class: "req", title: "必填", text: "*" })),
+      h("input", {
+        class: "input", id: "connection-credential-alias", "data-testid": "connection-credential-alias",
+        type: "text", maxlength: "64", value: form.alias, disabled, autocomplete: "off", spellcheck: "false",
+        "aria-invalid": aliasIssue ? "true" : "false", placeholder: "例如 orders.readonly（Worker 受控配置中的别名）",
+        onInput: (event) => { markConnectionDirty(); form.alias = event.target.value; },
+      }),
+      connectionFieldError(aliasIssue, "connection-credential-alias-error", "Worker 私有别名")));
+  } else if (form.credentialMode === "vault") {
+    const secretIssue = connectionErrorFor("/credential/secret") || connectionErrorFor("/secret");
+    const hasExisting = form.existingCredential?.mode === "vault";
+    if (hasExisting) {
+      section.appendChild(h("div", { class: "notice info", "data-testid": "connection-vault-existing" },
+        icon("shield", 18),
+        h("div", {}, h("strong", { text: "密钥已保存（受控引用，不回显）" }),
+          h("div", { class: "small", text: `引用 ${form.existingCredential.ref || "—"} · 版本 ${form.existingCredential.version ?? "—"} · 最近轮换 ${form.existingCredential.rotatedAtMs ? formatTime(form.existingCredential.rotatedAtMs) : "—"}。留空将保留现有密钥；输入新值将替换旧密钥。` }))));
+    }
+    section.appendChild(h("div", { class: `field ${secretIssue ? "invalid" : ""}` },
+      h("label", { for: "connection-credential-secret" }, hasExisting ? "新密钥值（可选；留空保留现有密钥）" : "密钥值（只写不回显）", hasExisting ? null : h("span", { class: "req", title: "必填", text: "*" })),
+      h("input", {
+        class: "input", id: "connection-credential-secret", "data-testid": "connection-credential-secret",
+        type: "password", value: form.secret, disabled, autocomplete: "new-password", spellcheck: "false",
+        "aria-invalid": secretIssue ? "true" : "false",
+        placeholder: hasExisting ? "留空保持现有密钥；不会回填明文" : "输入密钥值；保存后不再显示",
+        onInput: (event) => { markConnectionDirty(); form.secret = event.target.value; },
+      }),
+      connectionFieldError(secretIssue, "connection-credential-secret-error", "受控密钥值"),
+      h("div", { class: "small muted", text: "密钥只随保存请求发送到 Coordinator 并写入管理密钥库；不会写入连接记录、同步任务、审计、操作结果或浏览器回填。" })));
+  } else {
+    section.appendChild(h("p", { class: "small muted", "data-testid": "connection-credential-none-note", text: "不使用凭证引用；请确保连接配置中没有任何密码、令牌或私钥，且目标插件无需凭证即可连接。" }));
+  }
+  return section;
+}
+
+function connectionMetaCard(record) {
+  const form = state.connectionForm;
+  const credential = record.credential || {};
+  return h("section", { class: "card card-pad stack connection-side-card", "data-testid": "connection-meta-card" },
+    h("h2", {}, icon("shield", 20), "受控引用与修订"),
+    h("dl", { class: "kv" },
+      h("dt", { text: "连接 ID" }), h("dd", { class: "mono", text: record.id }),
+      h("dt", { text: "方向" }), h("dd", { "data-testid": "connection-meta-side", text: connectionSideLabel(record.side) }),
+      h("dt", { text: "凭证模式" }), h("dd", { "data-testid": "connection-meta-credential", text: connectionCredentialLabel(credential.mode) }),
+      h("dt", { text: "引用" }), h("dd", { class: "mono", "data-testid": "connection-meta-ref", text: credential.ref || "—" }),
+      credential.mode === "vault" ? h("dt", { text: "密钥版本" }) : null,
+      credential.mode === "vault" ? h("dd", { "data-testid": "connection-meta-version", text: String(credential.version ?? "—") }) : null,
+      h("dt", { text: "当前修订" }), h("dd", { "data-testid": "connection-meta-revision", text: String(record.revision) }),
+      h("dt", { text: "最后更新" }), h("dd", { text: `${formatTime(record.updatedAtMs)} · ${record.updatedBy || "—"}` }),
+      h("dt", { text: "密钥库" }), h("dd", { text: record.vaultConfigured ? "已配置（vault 模式可用）" : "未配置（vault 模式不可用）" })),
+    h("p", { class: "small muted", text: `任务参数（${CONNECTION_TASK_PARAMETER_FIELDS.join("、")}）不保存在连接中；连接只固定可复用的非敏感配置与受控引用。` }));
+}
+
+function connectionReferencesCard(record) {
+  const currentHash = location.hash || connectionViewHash(record.id);
+  const card = h("section", { class: "card card-pad stack connection-refs-card", "data-testid": "connection-references-card" },
+    h("div", { class: "row between" },
+      h("h2", {}, icon("workflow", 20), "被哪些任务引用"),
+      h("span", { class: "badge", "data-testid": "connection-reference-count", text: `${record.referenceCount ?? 0} 处引用` })));
+  const refs = record.references || [];
+  if (!refs.length) {
+    card.appendChild(h("div", { class: "empty-inline", "data-testid": "connection-references-empty" },
+      h("p", { class: "muted", text: "尚未被任何同步任务引用。创建任务时在向导第 1 步选择此连接，即可复用非敏感配置并保持密钥引用。" }),
+      canCreateSyncTask()
+        ? h("a", { class: "btn primary", href: routeHash("sync", { newSync: true, ...(record.side === "source" ? { sourceConn: record.id } : { targetConn: record.id }) }), "data-testid": "connection-create-task" }, icon("add", 16), "用此连接创建首个任务")
+        : h("span", { class: "small muted", "data-testid": "connection-create-task-denied", text: "当前身份不能创建同步任务；请由管理员或运维员创建后引用。" })));
+    return card;
+  }
+  const table = h("table", { class: "data-table connection-ref-table", "data-testid": "connection-references" },
+    h("thead", {}, h("tr", {}, ...["任务", "角色", "状态", "表", "工作节点", "固定修订", "最后作业"].map((title) => h("th", { text: title })))),
+    h("tbody", {}, ...refs.map((reference) => h("tr", { "data-testid": `connection-reference-${reference.syncId}-${reference.role}` },
+      h("td", {}, h("a", { href: routeHash("sync", { syncId: reference.syncId, back: currentHash }), "data-testid": `connection-reference-link-${reference.syncId}`, text: reference.name || reference.syncId }),
+        h("div", { class: "mono small muted", text: reference.syncId })),
+      h("td", { text: reference.role === "target" ? "写入目标" : "来源" }),
+      h("td", {}, h("span", { class: `badge ${syncStatusTone(reference.status)}`, text: syncStatusLabel(reference.status) })),
+      h("td", { class: "mono", text: reference.table || (reference.group ? "（多表）" : "—") }),
+      h("td", {}, reference.workerId
+        ? h("a", { class: "mono", href: routeHash("node", { workerId: reference.workerId, back: currentHash }), text: reference.workerId })
+        : h("span", { class: "muted", text: reference.group ? "动态选择" : "—" })),
+      h("td", {}, h("span", { class: `badge ${reference.stale ? "warn" : "muted"}`, "data-testid": `connection-reference-revision-${reference.syncId}-${reference.role}`, text: `r${reference.connectionRevision}${reference.stale ? ` · 连接已到 r${reference.currentRevision}（任务仍用保存时配置）` : " · 最新"}` })),
+      h("td", {}, reference.lastJobId
+        ? h("a", { class: "mono", href: routeHash("job", { jobId: reference.lastJobId, back: currentHash }), "data-testid": `connection-reference-job-${reference.syncId}`, text: reference.lastJobId })
+        : h("span", { class: "muted", text: "—" }))))));
+  card.appendChild(h("div", { class: "table-wrap" }, table));
+  if (record.referencesTruncated) card.appendChild(h("p", { class: "small muted", text: `仅显示前 ${refs.length} 处引用；删除拦截仍检查全部引用。` }));
+  if (canCreateSyncTask()) {
+    card.appendChild(h("div", { class: "actions-row" },
+      h("a", { class: "btn", href: routeHash("sync", { newSync: true, ...(record.side === "source" ? { sourceConn: record.id } : { targetConn: record.id }) }), "data-testid": "connection-create-task" }, icon("add", 16), "用此连接创建新任务")));
+  }
+  return card;
+}
+
+function connectionRelatedWorkersCard(record) {
+  const workers = record.relatedWorkers || [];
+  const currentHash = location.hash || connectionViewHash(record.id);
+  const card = h("section", { class: "card card-pad stack connection-side-card", "data-testid": "connection-related-workers" },
+    h("h2", {}, icon("dns", 20), "相关 Worker"),
+    workers.length
+      ? h("div", { class: "chip-list" }, ...workers.map((worker) => h("a", {
+        class: "badge info connection-worker-chip", href: routeHash("node", { workerId: worker.id, back: currentHash }),
+        "data-testid": `connection-related-worker-${worker.id}`, title: "查看 Worker 详情",
+      }, icon("dns", 13), h("span", { class: "mono", text: worker.id }),
+      worker.lastTest ? h("span", { text: " · 测试" }) : null,
+      worker.taskCount ? h("span", { text: ` · ${worker.taskCount} 任务` }) : null,
+      worker.eligible ? h("span", { text: " · 合格" }) : null)))
+      : h("p", { class: "muted small", "data-testid": "connection-related-workers-empty", text: "尚无关联 Worker。保存后测试连接会记录真实 Worker；任务引用后会按工作节点汇总。" }));
+  return card;
+}
+
+function connectionActionCard(record) {
+  const card = h("section", { class: "card card-pad stack connection-side-card", "data-testid": "connection-actions-card" },
+    h("h2", {}, icon("tune", 20), "维护操作"));
+  const vaultMode = record.credential?.mode === "vault";
+  if (!vaultMode) {
+    card.appendChild(h("p", { class: "small muted", "data-testid": "connection-rotate-unavailable", text: record.credential?.mode === "worker-alias"
+      ? "Worker 私有别名不在此轮换：由该 Worker 管理员在受控文件/配置中更新别名对应的密钥。"
+      : "当前连接没有 vault 受控密钥可轮换。" }));
+  }
+  card.appendChild(h("div", { class: "actions-row" },
+    h("button", { class: "btn", type: "button", "data-testid": "connection-rotate", disabled: !vaultMode || state.connectionBusy || !canRotateConnection(), onClick: () => { void rotateConnectionFlow(); } },
+      icon("key", 16), "轮换密钥"),
+    h("button", { class: "btn danger", type: "button", "data-testid": "connection-delete", disabled: state.connectionBusy || !canDeleteConnection(), onClick: () => { void deleteConnectionFlow(); } },
+      icon("delete", 16), "删除连接")));
+  if (!canRotateConnection() || !canDeleteConnection()) {
+    card.appendChild(h("p", { class: "small muted", "data-testid": "connection-admin-only-note", text: "轮换密钥与删除连接仅管理员可执行；当前身份保留只读/保存测试权限，服务端同样校验。" }));
+  }
+  return card;
+}
+
+function renderConnectionDetailSkeleton() {
+  const line = (width) => h("span", { class: `skeleton-block skeleton-line ${width}`, "aria-hidden": "true" });
+  return h("section", { class: "stack connection-skeleton", "data-testid": "connection-skeleton", role: "status", "aria-label": "正在加载数据连接", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载数据连接" }),
+    h("div", { class: "page-head skeleton-page-head", "aria-hidden": "true" },
+      h("div", {}, h("span", { class: "skeleton-block skeleton-line sk-w-35 skeleton-title" }), line("sk-w-55"))),
+    h("div", { class: "connection-layout", "aria-hidden": "true" },
+      h("div", { class: "stack" },
+        h("section", { class: "card card-pad stack connection-skeleton-card" },
+          h("div", { class: "row" }, h("span", { class: "skeleton-block skeleton-icon" }), line("sk-w-30")),
+          h("div", { class: "form-grid" }, ...[0, 1, 2, 3].map(() => h("div", { class: "field" }, line("sk-w-40"), h("span", { class: "skeleton-block skeleton-input" })))),
+          h("div", { class: "row" }, h("span", { class: "skeleton-block skeleton-btn" }), h("span", { class: "skeleton-block skeleton-btn" }))),
+        h("section", { class: "card card-pad stack connection-skeleton-card" },
+          line("sk-w-35"), line("sk-w-80"), line("sk-w-65"))),
+      h("div", { class: "stack" },
+        h("section", { class: "card card-pad stack connection-skeleton-card" }, line("sk-w-45"), line("sk-w-85"), line("sk-w-70"), line("sk-w-55")),
+        h("section", { class: "card card-pad stack connection-skeleton-card" }, line("sk-w-45"), line("sk-w-80"), line("sk-w-60")))));
+}
+
+function renderConnectionsSkeleton() {
+  const line = (width) => h("span", { class: `skeleton-block skeleton-line ${width}`, "aria-hidden": "true" });
+  const rows = [];
+  for (let index = 0; index < 4; index += 1) {
+    rows.push(h("div", { class: "connection-card connection-skeleton-row", "aria-hidden": "true" },
+      h("span", { class: "skeleton-block skeleton-icon" }),
+      h("div", { class: "connection-card-copy" },
+        h("div", { class: "row" }, line("sk-w-35"), line("sk-w-15")),
+        line("sk-w-55"), h("div", { class: "row" }, line("sk-w-25"), line("sk-w-25"), line("sk-w-20"))),
+      h("span", { class: "skeleton-block skeleton-btn" })));
+  }
+  return h("section", { class: "connection-list connection-skeleton-list", "data-testid": "connections-skeleton", role: "status", "aria-label": "正在加载数据连接", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载数据连接" }),
+    h("div", { "aria-hidden": "true" }, ...rows));
+}
+
+function connectionListRow(item) {
+  const test = item.lastTest;
+  const href = connectionViewHash(item.id, { back: "#/connections" });
+  const plugin = item.plugin || {};
+  return h("article", { class: "connection-card", "data-testid": `connection-card-${item.id}`, "data-side": item.side },
+    h("span", { class: "connection-icon", "aria-hidden": "true" }, icon(item.side === "sink" ? "play" : "database", 20)),
+    h("div", { class: "connection-card-copy" },
+      h("div", { class: "row between connection-card-head" },
+        h("div", { class: "row" },
+          h("a", { class: "connection-name", href, "data-testid": `connection-link-${item.id}` }, h("strong", { text: item.name }), h("span", { class: "mono small muted", text: item.id })),
+          h("span", { class: "badge info", "data-testid": `connection-side-${item.id}`, text: connectionSideLabel(item.side) })),
+        connectionTestStateBadge(test)),
+      h("div", { class: "small muted connection-plugin-line" },
+        h("span", { class: "mono", text: `${plugin.id || "—"}@${plugin.version || "—"}` }),
+        item.category ? h("span", { text: ` · ${item.category}` }) : null,
+        h("span", { text: ` · ${connectionCredentialLabel(item.credential?.mode)}` })),
+      h("div", { class: "row small connection-card-facts" },
+        test?.state === "ok" ? h("span", { "data-testid": `connection-worker-${item.id}` }, icon("dns", 13), ` ${test.workerId || "—"} · ${formatTime(test.testedAtMs)}`) : null,
+        test?.state === "error" ? h("span", { class: "muted" }, icon("warning", 13), ` ${test.error?.code || "test_failed"}`) : null,
+        h("span", { "data-testid": `connection-refcount-${item.id}` }, icon("workflow", 13), ` ${item.referenceCount ?? 0} 处引用`),
+        h("span", { class: "muted" }, `修订 ${item.revision}`))),
+    h("a", { class: "btn", href, "data-testid": `connection-open-${item.id}` }, "查看", icon("next", 14)));
+}
+
+function renderConnections() {
+  const loading = state.connectionsLoading && !state.connectionsLoaded;
+  const canCreate = canSaveConnection();
+  const header = h("div", { class: "page-head", "data-testid": "connections-head" },
+    h("div", {},
+      h("h1", { text: "数据连接" }),
+      h("p", { class: "page-subtitle", text: "复用连接配置、受控密钥引用与任务参数分开管理：连接保存非敏感配置与凭证引用；表、映射与调度属于任务参数。" })),
+    h("div", { class: "head-actions" },
+      h("button", { type: "button", class: "icon-button", title: "刷新数据连接", "aria-label": "刷新数据连接", "data-testid": "connections-refresh", onClick: () => { void reloadConnections(); } }, icon("refresh")),
+      h("a", { class: "btn primary", href: connectionViewHash(null), "data-testid": "connection-new", "aria-disabled": canCreate ? "false" : "true", onClick: (event) => { if (!canCreate) event.preventDefault(); } }, icon("add", 16), "新建连接")));
+  viewEl.appendChild(header);
+  if (!canCreate) {
+    viewEl.appendChild(h("div", { class: "notice info", "data-testid": "connections-readonly" }, icon("info", 18),
+      h("div", {}, "当前身份可查看连接与引用，但不能保存、测试、轮换或删除连接；服务端按同一角色拒绝写操作。")));
+  }
+  viewEl.appendChild(h("div", { id: "connections-notice-slot", class: "syncs-notice-slot", hidden: true }));
+  const region = h("div", { class: "connections-region", "data-testid": "connections-view", "aria-busy": loading ? "true" : "false" });
+  viewEl.appendChild(region);
+  if (loading) {
+    if (state.connectionsSkeletonVisible) region.appendChild(renderConnectionsSkeleton());
+    return;
+  }
+  if (state.connectionsError && !state.connectionsLoaded) {
+    region.appendChild(errorNotice(state.connectionsError, {
+      title: "读取数据连接失败",
+      testId: "connections-error",
+      object: "数据连接列表",
+      impact: "连接列表未更新，未修改任何连接或任务。",
+      next: "确认 Coordinator 与当前会话可用后重试。",
+      retry: () => { void reloadConnections(); },
+    }));
+    return;
+  }
+  if (state.connectionsError) {
+    region.appendChild(errorNotice(state.connectionsError, {
+      title: "刷新数据连接失败，已保留上次结果", testId: "connections-refresh-error",
+      object: "数据连接列表", retry: () => { void reloadConnections(); },
+    }));
+  }
+  if (!state.connections.length) {
+    const readyWorkers = connectionWorkerSummary();
+    region.appendChild(h("section", { class: "card empty-state connection-empty", "data-testid": "connections-empty" },
+      h("div", { class: "empty-icon" }, icon("link", 28)),
+      h("h2", { text: "还没有数据连接" }),
+      h("p", { text: "先把可复用的连接配置保存下来，再在真实 Worker 上测试；保存后可以直接创建首个同步任务并复用该连接。" }),
+      h("ol", { class: "connection-onboarding", "data-testid": "connections-onboarding" },
+        h("li", {}, h("strong", { text: "创建首个连接" }), h("span", { text: "填写名称、方向、插件与非敏感配置；密码/令牌放进受控密钥引用。" })),
+        h("li", {}, h("strong", { text: "在真实 Worker 上测试" }), h("span", { text: "提交只读插件探针，记录真实 Worker 与完成时间；可先测试再保存。" })),
+        h("li", {}, h("strong", { text: "保存并创建首个任务" }), h("span", { text: "进入同步向导预选该连接；任务固定保存时的连接修订，不改写密钥。" }))),
+      readyWorkers.length
+        ? h("div", { class: "notice info", "data-testid": "connections-ready-workers" },
+          icon("dns", 18),
+          h("div", {},
+            h("strong", { text: `已有 ${readyWorkers.length} 台 Worker 可运行连接插件：` }),
+            readyWorkers.map((worker) => worker.id).join("、")))
+        : h("div", { class: "notice warn", "data-testid": "connections-no-workers" },
+          icon("warning", 18),
+          h("div", { class: "grow" },
+            h("strong", { text: "当前没有合格 Worker" }),
+            h("div", { class: "small", text: "没有在线 Worker 注册并获授权运行连接器插件。请先到集群节点确认 Worker 在线，并检查插件安装/授权；仍可先创建连接，但测试需要合格 Worker。" })),
+          h("a", { class: "btn small", href: "#/nodes", "data-testid": "connections-check-nodes" }, icon("dns", 14), "检查集群节点")),
+      h("div", { class: "actions" },
+        canCreate
+          ? h("a", { class: "btn primary", href: connectionViewHash(null), "data-testid": "connection-new-empty" }, icon("add", 16), "创建首个连接")
+          : h("span", { class: "small muted", "data-testid": "connection-new-empty-denied", text: "当前身份不能创建连接；请由管理员或运维员创建。" }))));
+    return;
+  }
+  region.appendChild(h("div", { class: "connection-list", "data-testid": "connection-list" }, ...state.connections.map(connectionListRow)));
+  region.appendChild(h("p", { class: "small muted connection-list-note", text: "连接列表只展示非敏感配置摘要、受控引用元数据与真实测试结果；不存在密钥回显。刷新与测试结果均来自 Coordinator/Worker。" }));
+}
+
+function renderConnection() {
+  if (state.connectionNew) {
+    if (!state.connectionForm) {
+      viewEl.append(h("section", { class: "loading-card" }, h("h1", { text: "正在准备新建连接…" })));
+      return;
+    }
+    renderConnectionView(null);
+    return;
+  }
+  if (state.connectionError && !state.connection) {
+    viewEl.appendChild(h("div", { class: "page-head" },
+      h("div", {}, h("h1", { text: "数据连接" }), h("p", { class: "page-subtitle", text: `连接 ${state.route.connectionId || "—"}` })),
+      h("div", { class: "head-actions" }, backLink(state.route.back || "#/connections", "connection-back", state.route.back ? "返回上一页" : "返回数据连接"))));
+    viewEl.appendChild(errorNotice(state.connectionError, {
+      title: "无法读取数据连接",
+      testId: "connection-load-error",
+      object: `数据连接 ${state.route.connectionId || "—"}`,
+      impact: "未读取到连接配置、引用或测试结果；未修改任何数据。",
+      next: state.connectionError.code === "resource_not_found" ? "返回数据连接列表核对连接 ID 是否仍存在。" : "确认 Coordinator 与当前会话可用后重试。",
+      retry: () => { void loadConnectionRoute(routeGeneration).then(() => render()); },
+    }));
+    return;
+  }
+  if (!state.connection) {
+    if (state.connectionSkeletonVisible) { viewEl.appendChild(renderConnectionDetailSkeleton()); return; }
+    viewEl.appendChild(h("section", { class: "loading-card" }, h("h1", { text: "正在打开数据连接…" }), h("p", { class: "muted", text: "读取受控引用元数据、真实测试结果与任务引用…" })));
+    return;
+  }
+  renderConnectionView(state.connection);
+}
+
+function renderConnectionView(record) {
+  const form = state.connectionForm;
+  if (!form) { viewEl.append(h("section", { class: "loading-card" }, h("h1", { text: "正在读取连接表单…" }))); return; }
+  const editing = Boolean(record);
+  const currentHash = location.hash || (editing ? connectionViewHash(record.id) : "#/connections");
+  const backHref = state.route.back || "#/connections";
+  const backLabel = state.route.back ? "返回上一页" : "返回数据连接";
+  const disabled = !canSaveConnection();
+  const page = h("div", { class: "stack connection-page", "data-testid": "connection-view", "data-new": editing ? "false" : "true" });
+  page.appendChild(h("div", { class: "page-head" },
+    h("div", {},
+      h("h1", { "data-testid": "connection-title", text: editing ? record.name : "新建数据连接" }),
+      h("p", { class: "page-subtitle", text: editing
+        ? `${record.id} · ${connectionSideLabel(record.side)} · 修订 ${record.revision} · ${connectionCredentialLabel(record.credential?.mode)}`
+        : "创建可复用连接；保存非敏感配置与受控凭证引用，并在真实 Worker 上测试。" })),
+    h("div", { class: "head-actions" }, backLink(backHref, "connection-back", backLabel))));
+  if (editing) {
+    page.appendChild(h("div", { class: "connection-summary-row", "data-testid": "connection-summary" },
+      h("div", { class: "connection-summary-item" }, h("span", { class: "small muted", text: "测试状态" }), connectionTestStateBadge(record.lastTest)),
+      h("div", { class: "connection-summary-item" }, h("span", { class: "small muted", text: "最后测试 Worker" }), h("strong", { class: "mono", "data-testid": "connection-summary-worker", text: record.lastTest?.workerId || "—" })),
+      h("div", { class: "connection-summary-item" }, h("span", { class: "small muted", text: "最后测试时间" }), h("strong", { "data-testid": "connection-summary-time", text: record.lastTest?.testedAtMs ? formatTime(record.lastTest.testedAtMs) : "—" })),
+      h("div", { class: "connection-summary-item" }, h("span", { class: "small muted", text: "任务引用" }), h("strong", { "data-testid": "connection-summary-refs", text: `${record.referenceCount ?? 0} 处` }))));
+  }
+  if (state.connectionActionError) {
+    page.appendChild(h("div", { class: "stack" },
+      errorNotice(state.connectionActionError, {
+        title: "连接操作未完成",
+        testId: "connection-action-error",
+        object: `数据连接 ${record?.id || form.id || "新连接"}`,
+        impact: "操作被服务端拒绝或未完成；连接配置、密钥引用与引用任务保持原状（详见错误码）。",
+        next: state.connectionActionError.code === "connection_in_use" ? "先调整或删除引用该连接的任务，再重新删除。" : null,
+      }),
+      h("div", { class: "row" }, h("button", { class: "btn small", type: "button", "data-testid": "connection-reload", onClick: () => { void reloadConnectionFromServer(); } }, icon("refresh", 14), "重新加载最新连接"))));
+  }
+  if (state.connectionFormError) {
+    page.appendChild(h("div", { class: "stack" },
+      errorNotice(state.connectionFormError, {
+        title: "连接未能保存",
+        testId: "connection-form-error",
+        object: `数据连接 ${record?.id || form.id || "新连接"} 的表单`,
+        impact: "本次保存未写入任何字段；页面保留你填写的非敏感输入，密钥不会回显。",
+        next: state.connectionFormError.code === "connection_revision_conflict" ? "重新加载最新连接后再基于最新修订保存；需要保留的修改请先复制。" : null,
+      }),
+      state.connectionFormError.code === "connection_revision_conflict" || state.connectionFormError.path === "/expectedRevision"
+        ? h("div", { class: "row" }, h("button", { class: "btn small", type: "button", "data-testid": "connection-reload", onClick: () => { void reloadConnectionFromServer(); } }, icon("refresh", 14), "重新加载最新连接"))
+        : null));
+  }
+  if (state.connectionNotice) {
+    page.appendChild(notice(state.connectionNotice.tone || "info", state.connectionNotice.title, state.connectionNotice.description || "", { testId: state.connectionNotice.testId || "connection-notice" }));
+  }
+  if (!canSaveConnection()) {
+    page.appendChild(h("div", { class: "notice info", "data-testid": "connection-readonly" }, icon("info", 18),
+      h("div", {}, "当前身份只能查看该连接与引用；保存、测试、轮换与删除由服务端按角色拒绝。")));
+  }
+  const formCard = h("section", { class: "card card-pad stack connection-form-card", "data-testid": "connection-form" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("link", 20), "连接配置"), h("span", { class: "badge muted", text: editing ? `修订 ${record.revision}` : "新连接" })));
+  const nameIssue = connectionErrorFor("/name");
+  const sideIssue = connectionErrorFor("/side");
+  const pluginIssue = connectionErrorFor("/plugin");
+  const nameField = h("div", { class: `field ${nameIssue ? "invalid" : ""}` },
+    h("label", { for: "connection-name" }, "连接名称", h("span", { class: "req", title: "必填", text: "*" })),
+    h("input", {
+      class: "input", id: "connection-name", "data-testid": "connection-name", type: "text", value: form.name,
+      maxlength: "80", disabled, autocomplete: "off", "aria-invalid": nameIssue ? "true" : "false",
+      placeholder: "例如 订单库只读（生产）",
+      onInput: (event) => { markConnectionDirty(); form.name = event.target.value; },
+    }),
+    connectionFieldError(nameIssue, "connection-name-error", "连接名称"));
+  const sideField = h("div", { class: `field ${sideIssue ? "invalid" : ""}` },
+    h("label", { for: "connection-side" }, "方向"),
+    h("select", {
+      class: "input", id: "connection-side", "data-testid": "connection-side", disabled: disabled || editing,
+      "aria-invalid": sideIssue ? "true" : "false",
+      onChange: (event) => { void switchConnectionSide(event.target.value); },
+    },
+    ...["source", "sink"].map((side) => h("option", { value: side, selected: form.side === side, text: connectionSideLabel(side) }))),
+    editing ? h("div", { class: "small muted", text: "连接方向保存后不可更改；需要另一方向请新建连接。" }) : null,
+    connectionFieldError(sideIssue, "connection-side-error", "连接方向"));
+  const candidates = connectionPluginCandidates(form.side);
+  const pluginSelect = h("select", {
+    class: "input", id: "connection-plugin", "data-testid": "connection-plugin", disabled,
+    "aria-invalid": pluginIssue ? "true" : "false",
+    onChange: (event) => { void switchConnectionPlugin(event.target.value); },
+  }, !candidates.some((plugin) => pluginRefKey(plugin) === form.pluginKey)
+    ? h("option", { value: form.pluginKey || "", selected: true, text: form.pluginKey ? `当前插件 ${form.pluginKey}` : "未安装可用插件" }) : null,
+  ...candidates.map((plugin) => {
+    const key = pluginRefKey(plugin);
+    const presentation = pluginPresentation(plugin);
+    return h("option", { value: key, selected: key === form.pluginKey, text: `${presentation.displayName} · ${key} · ${plugin.type === "source" ? "来源" : "写入目标"}` });
+  }));
+  const pluginField = h("div", { class: `field ${pluginIssue ? "invalid" : ""}` },
+    h("label", { for: "connection-plugin" }, "插件（类型/连接器类别）", h("span", { class: "req", title: "必填", text: "*" })),
+    pluginSelect,
+    h("div", { class: "small muted", text: "只列出已安装且启用的对应方向插件；连接绑定固定 id@version，不按插件名写死。" }),
+    connectionFieldError(pluginIssue, "connection-plugin-error", "连接插件"));
+  const formGrid = h("div", { class: "form-grid connection-form-grid" }, nameField, sideField, pluginField);
+  formCard.appendChild(formGrid);
+  const pluginDetail = state.pluginDetails.get(form.pluginKey) || null;
+  const fields = connectionConfigFields(form.side, pluginDetail);
+  const configSection = h("div", { class: "connection-config-section", "data-testid": "connection-config-section" },
+    h("div", { class: "section-title" }, h("h3", {}, "非敏感连接配置"), h("span", { class: "small muted", text: "密码/令牌/密钥/连接串不可填写在此" })));
+  if (!form.pluginKey) {
+    configSection.appendChild(notice("warn", "尚未选择可用插件", "请先由管理员安装并启用对应方向的插件，或选择已安装插件后刷新页面。", { testId: "connection-config-no-plugin" }));
+  } else if (!pluginDetail) {
+    configSection.appendChild(h("div", { class: "muted small", text: "正在读取插件表单；若插件已停用，请由管理员启用后重试。" }));
+  } else if (!fields.length) {
+    configSection.appendChild(h("p", { class: "small muted", text: "该插件没有额外的非敏感表单字段；同步任务仍可复用该连接。" }));
+  } else {
+    const configGrid = h("div", { class: "form-grid" });
+    for (const field of fields) configGrid.appendChild(connectionConfigField(form.side, field));
+    configSection.appendChild(configGrid);
+  }
+  const hiddenNames = [...(CONNECTION_HIDDEN_FIELDS[form.side] || [])];
+  configSection.appendChild(h("p", { class: "small muted", "data-testid": "connection-task-params-note", text: `任务参数不存入连接：${CONNECTION_TASK_PARAMETER_FIELDS.join("、")}${hiddenNames.length ? `（如 ${hiddenNames.join("、")}）` : ""} 在同步任务中设置。` }));
+  formCard.appendChild(configSection);
+  formCard.appendChild(connectionCredentialSection(record));
+  const formActions = h("div", { class: "actions-row connection-form-actions" });
+  if (!editing) {
+    formActions.appendChild(h("button", { class: "btn primary", type: "button", "data-testid": "connection-save-test", disabled: state.connectionBusy || disabled, onClick: () => { void saveConnection({ thenTest: true }); } },
+      icon(state.connectionBusy ? "refresh" : "play", 16), state.connectionBusy ? "正在保存并测试…" : "保存并测试连接"));
+    formActions.appendChild(h("button", { class: "btn", type: "button", "data-testid": "connection-save", disabled: state.connectionBusy || disabled, onClick: () => { void saveConnection(); } },
+      icon("save", 16), "仅保存"));
+  } else {
+    formActions.appendChild(h("button", { class: "btn primary", type: "button", "data-testid": "connection-save", disabled: state.connectionBusy || disabled || !state.connectionDirty, onClick: () => { void saveConnection(); } },
+      icon("save", 16), state.connectionBusy ? "正在保存…" : "保存更改"));
+    formActions.appendChild(h("span", { class: "small muted", "data-testid": "connection-save-hint", text: state.connectionDirty ? "有未保存更改；保存后再测试。" : "没有未保存更改。" }));
+  }
+  formActions.appendChild(h("a", { class: "btn ghost", href: backHref, "data-testid": "connection-cancel" }, "取消"));
+  formCard.appendChild(formActions);
+  const left = h("div", { class: "stack connection-main" }, formCard);
+  if (editing) left.appendChild(connectionReferencesCard(record));
+  const right = h("div", { class: "stack connection-side" });
+  if (editing) {
+    right.appendChild(connectionTestCard(record));
+    right.appendChild(connectionMetaCard(record));
+    right.appendChild(connectionRelatedWorkersCard(record));
+    right.appendChild(connectionActionCard(record));
+  } else {
+    right.appendChild(h("section", { class: "card card-pad stack connection-side-card", "data-testid": "connection-new-guide" },
+      h("h2", {}, icon("info", 20), "首次使用"),
+      h("ol", { class: "connection-onboarding compact" },
+        h("li", {}, h("strong", { text: "填写并保存" }), h("span", { text: "只需非敏感配置与受控凭证引用；敏感值不回填。" })),
+        h("li", {}, h("strong", { text: "真实 Worker 测试" }), h("span", { text: "保存并测试会提交只读探针，返回真实 Worker 与时间；无合格 Worker 会明确提示。" })),
+        h("li", {}, h("strong", { text: "创建首个任务" }), h("span", { text: "保存后在详情页用此连接创建同步任务；任务固定连接修订。" })))));
+    right.appendChild(h("section", { class: "card card-pad stack connection-side-card", "data-testid": "connection-new-params" },
+      h("h2", {}, icon("shield", 20), "连接 vs 受控密钥 vs 任务参数"),
+      h("ul", { class: "connection-concept-list" },
+        h("li", {}, h("strong", { text: "可复用连接：" }), "名称、方向、插件、非敏感配置与凭证引用，跨任务复用。"),
+        h("li", {}, h("strong", { text: "受控密钥引用：" }), "vault（管理加密密钥库）或 worker-alias（Worker 私有别名）；密钥不进入连接记录/任务/审计/日志。"),
+        h("li", {}, h("strong", { text: "任务参数：" }), `${CONNECTION_TASK_PARAMETER_FIELDS.join("、")} 等按任务保存，不写回连接。`))));
+  }
+  page.appendChild(h("div", { class: "connection-layout" }, left, right));
+  viewEl.appendChild(page);
+  if (state.connectionFocus) {
+    const target = document.querySelector(`[data-testid="${CSS.escape(state.connectionFocus)}"]`);
+    if (target && typeof target.focus === "function" && !target.disabled) target.focus({ preventScroll: false });
+    state.connectionFocus = null;
+  }
+}
+
+async function switchConnectionPlugin(key) {
+  if (!state.connectionForm || !key) return;
+  state.connectionDirty = true;
+  state.connectionForm.pluginKey = key;
+  const ref = parsePluginKey(key);
+  let detail = null;
+  try { detail = ref ? await getPluginDetail(ref) : null; } catch { detail = null; }
+  state.connectionForm.config = connectionDefaultConfig(state.connectionForm.side, detail);
+  render();
+}
+
+async function switchConnectionSide(side) {
+  if (!state.connectionForm || !["source", "sink"].includes(side) || state.connectionForm.id) return;
+  state.connectionDirty = true;
+  state.connectionForm.side = side;
+  state.connectionForm.pluginKey = "";
+  state.connectionForm.config = {};
+  const candidates = connectionPluginCandidates(side);
+  if (candidates.length) {
+    state.connectionForm.pluginKey = pluginRefKey(candidates[0]);
+    const ref = parsePluginKey(state.connectionForm.pluginKey);
+    let detail = null;
+    try { detail = ref ? await getPluginDetail(ref) : null; } catch { detail = null; }
+    state.connectionForm.config = connectionDefaultConfig(side, detail);
+  }
+  render();
+}
+
+async function showConnectionErrorModal(title, error) {
+  await openModal({
+    title,
+    testId: "connection-error-dialog",
+    danger: true,
+    body: errorNotice(error, { title, testId: "connection-error-dialog-notice", object: "数据连接操作" }),
+    actions: [{ label: "知道了", value: true, className: "btn primary", testId: "connection-error-dialog-ok", initial: true }],
+  });
+}
+
+async function rotateConnectionFlow() {
+  const record = state.connection;
+  if (!record || state.connectionBusy) return;
+  if (!canRotateConnection()) return;
+  if (record.credential?.mode !== "vault") return;
+  let secret = "";
+  const dialogResult = await openModal({
+    title: "轮换受控密钥",
+    testId: "connection-rotate-dialog",
+    description: "新密钥只写不回显；旧密钥在成功后立即失效。失败或修订冲突会保留旧密钥。",
+    body: h("div", { class: "stack" },
+      notice("info", "受控密钥轮换", `连接 ${record.id} · 当前引用 ${record.credential.ref || "—"} · 修订 ${record.revision}。新密钥长度 1–65536 字节；不会进入审计、操作结果或任务。`),
+      h("div", { class: "field" },
+        h("label", { for: "connection-rotate-secret" }, "新密钥值（只写不回显）", h("span", { class: "req", title: "必填", text: "*" })),
+        h("input", { class: "input", id: "connection-rotate-secret", "data-testid": "connection-rotate-secret", type: "password",
+          autocomplete: "new-password", spellcheck: "false", placeholder: "输入新密钥；不会回填", onInput: (event) => { secret = event.target.value; } })),
+      h("p", { class: "small muted", text: "下一步将先 dry-run 预览影响并生成一次性确认令牌；预览不会包含旧/新密钥。" })),
+    actions: [
+      { label: "取消", value: null, className: "btn ghost", testId: "connection-rotate-cancel", initial: true },
+      { label: "下一步：预览影响", value: "preview", className: "btn primary", testId: "connection-rotate-preview" },
+    ],
+  });
+  if (dialogResult !== "preview") return;
+  if (!secret) {
+    state.connectionActionError = new ApiError({ code: "invalid_secret", kind: "invalid", message: "请输入新密钥值（不能为空）。", path: "/secret" });
+    render();
+    return;
+  }
+  state.connectionBusy = true;
+  state.connectionActionError = null;
+  state.connectionNotice = null;
+  render();
+  let preview;
+  try {
+    const response = await api.connectionAction(record.id, "rotate", { expectedRevision: record.revision, secret, dryRun: true });
+    preview = response.result?.preview;
+    const token = response.result?.confirmation?.token;
+    if (!preview || !token) throw new ApiError({ code: "invalid_response", message: "轮换预览未返回确认令牌。" });
+    const confirm = await openModal({
+      title: "确认轮换密钥",
+      testId: "connection-rotate-confirm",
+      danger: true,
+      body: h("div", { class: "stack" },
+        h("dl", { class: "kv" },
+          h("dt", { text: "连接" }), h("dd", { text: `${preview.name} · ${preview.id}` }),
+          h("dt", { text: "修订" }), h("dd", { text: `r${preview.revision} → r${preview.nextRevision}` }),
+          h("dt", { text: "密钥版本" }), h("dd", { text: `v${preview.credential?.currentVersion ?? "—"} → v${preview.credential?.nextVersion ?? "—"}` }),
+          h("dt", { text: "引用" }), h("dd", { class: "mono", text: preview.credential?.ref || "—" })),
+        notice("warn", "影响", preview.effect || "旧密钥立即失效；连接上的最近测试结果会被清除，需要重新测试。"),
+        h("p", { class: "small muted", text: "确认令牌一次性、绑定当前连接修订与输入；若期间连接被修改，轮换会被拒绝并保留旧密钥。" })),
+      actions: [
+        { label: "取消", value: null, className: "btn ghost", testId: "connection-rotate-confirm-cancel", initial: true },
+        { label: "确认轮换", value: "rotate", className: "btn danger-solid", testId: "connection-rotate-confirm-ok" },
+      ],
+    });
+    if (confirm !== "rotate") return;
+    const rotated = await api.connectionAction(record.id, "rotate", {
+      expectedRevision: record.revision, secret, confirm: token, requestId: connectionRequestId("connrotate"),
+    });
+    const updated = connectionUnwrap(rotated);
+    if (!updated) throw new ApiError({ code: "invalid_response", message: "轮换未返回连接记录。" });
+    state.connection = updated;
+    state.connectionForm = connectionFormFromRecord(updated);
+    state.connectionDirty = false;
+    state.connectionTestError = null;
+    state.connectionActionError = null;
+    state.connectionNotice = { tone: "ok", title: "密钥已轮换", description: `连接修订 ${updated.revision}，密钥版本 v${updated.credential?.version ?? "—"}；旧密钥已失效，最近测试已清除，请重新测试连接。`, testId: "connection-rotated" };
+  } catch (error) {
+    state.connectionActionError = error;
+  } finally {
+    state.connectionBusy = false;
+    render();
+  }
+}
+
+async function deleteConnectionFlow() {
+  const record = state.connection;
+  if (!record || state.connectionBusy) return;
+  if (!canDeleteConnection()) return;
+  state.connectionBusy = true;
+  state.connectionActionError = null;
+  state.connectionNotice = null;
+  render();
+  try {
+    const response = await api.connectionAction(record.id, "delete", { expectedRevision: record.revision, dryRun: true });
+    const preview = response.result?.preview;
+    const token = response.result?.confirmation?.token;
+    if (!preview || !token) throw new ApiError({ code: "invalid_response", message: "删除预览未返回确认令牌。" });
+    state.connectionBusy = false;
+    render();
+    const confirm = await openModal({
+      title: "确认删除数据连接",
+      testId: "connection-delete-dialog",
+      danger: true,
+      body: h("div", { class: "stack" },
+        h("dl", { class: "kv" },
+          h("dt", { text: "连接" }), h("dd", { text: `${preview.name} · ${preview.id}` }),
+          h("dt", { text: "修订" }), h("dd", { text: `r${preview.revision}` }),
+          h("dt", { text: "引用" }), h("dd", { text: "0 处（已核对全部同步任务）" }),
+          h("dt", { text: "凭证模式" }), h("dd", { text: connectionCredentialLabel(preview.credentialMode) })),
+        notice("warn", "影响", preview.effect || "删除连接记录；已保存任务固定的配置副本不受影响。"),
+        h("p", { class: "small muted", text: "此操作不可撤销；若连接仍被任务引用，服务端会返回 connection_in_use 并保持连接不变。" })),
+      actions: [
+        { label: "取消", value: null, className: "btn ghost", testId: "connection-delete-cancel", initial: true },
+        { label: "确认删除", value: "delete", className: "btn danger-solid", testId: "connection-delete-confirm" },
+      ],
+    });
+    if (confirm !== "delete") return;
+    state.connectionBusy = true;
+    render();
+    const deleted = await api.connectionAction(record.id, "delete", {
+      expectedRevision: record.revision, confirm: token, requestId: connectionRequestId("conndelete"),
+    });
+    if (!deleted.result?.deleted) throw new ApiError({ code: "invalid_response", message: "删除未返回 deleted=true。" });
+    state.connection = null;
+    state.connectionId = null;
+    state.connectionForm = null;
+    state.connectionDirty = false;
+    state.connectionBusy = false;
+    state.connectionsLoaded = false;
+    setToast(`已删除连接 ${record.id}`, "ok");
+    go("connections");
+  } catch (error) {
+    state.connectionActionError = error;
+    state.connectionBusy = false;
+    render();
+  }
+}
+
 const SYNC_MANAGED_SOURCE_FIELDS = new Set(["table", "cdc", "follow_seconds"]);
 
 function syncStatusLabel(status) {
@@ -6949,6 +8381,9 @@ function scheduleSyncPoll() {
 }
 
 async function initSyncForm(record) {
+  if (viewAllowed("connections") && !state.connectionsLoaded) {
+    try { await loadConnections({ quiet: true }); } catch { /* connection picker degrades to manual entry */ }
+  }
   const defaultFamily = record.group ? "native" : syncDefaultFamily();
   const sourceKey = record.source?.plugin ? pluginRefKey(record.source.plugin) : defaultSyncPluginKey("source", defaultFamily);
   const sourceFamily = syncPluginFamilyForRef("source", sourceKey) || defaultFamily;
@@ -6973,6 +8408,8 @@ async function initSyncForm(record) {
     workerId: record.workerId || state.nodes[0]?.id || "",
     sourcePlugin: sourceKey,
     targetPlugin: targetKey,
+    sourceConnectionId: record.connections?.source?.id || "",
+    targetConnectionId: record.connections?.target?.id || "",
     sourceConfig,
     targetConfig,
     table: record.table || "",
@@ -7016,6 +8453,9 @@ async function loadSyncRoute() {
     if (state.route.syncId !== id) return;
     state.sync = response.result.resource || response.result;
     state.syncError = null;
+    if (viewAllowed("connections") && !state.connectionsLoaded) {
+      try { await loadConnections({ quiet: true }); } catch { /* names fall back to ids */ }
+    }
     if (!state.syncForm || state.syncForm.id !== id) {
       await initSyncForm(state.sync);
     } else if (state.sync.status === "draft" && !state.syncFormDirty) {
@@ -7150,8 +8590,8 @@ async function switchSyncPlugin(side, key) {
   if (!state.syncForm || !key) return;
   state.syncFormDirty = true;
   state.syncError = null;
-  if (side === "source") state.syncForm.sourcePlugin = key;
-  else state.syncForm.targetPlugin = key;
+  if (side === "source") { state.syncForm.sourcePlugin = key; state.syncForm.sourceConnectionId = ""; }
+  else { state.syncForm.targetPlugin = key; state.syncForm.targetConnectionId = ""; }
   state.syncPluginLoading = true;
   render();
   const ref = parsePluginKey(key);
@@ -7260,6 +8700,9 @@ function buildSyncPayload() {
   if (sourceRef) payload.source = { plugin: sourceRef, config: openSyncConfig(form.sourceConfig) };
   const targetRef = parsePluginKey(form.targetPlugin);
   if (targetRef) payload.target = { plugin: targetRef, config: openSyncConfig(form.targetConfig) };
+  if (form.sourceConnectionId || form.targetConnectionId || state.sync?.connections) {
+    payload.connections = { source: form.sourceConnectionId || null, target: form.targetConnectionId || null };
+  }
   return payload;
 }
 
@@ -7428,6 +8871,127 @@ async function createSyncDraft() {
       next: "确认登录状态与同步写入权限后重试。",
     }), "error");
   }
+}
+
+async function createSyncTaskFromRoute() {
+  if (!canCreateSyncTask()) { go("syncs", {}, true); return; }
+  const id = `sync-${randomHex(4)}`;
+  const source = state.route.sourceConn || null;
+  const target = state.route.targetConn || null;
+  try {
+    const response = await api.saveSync({
+      syncId: id, name: `同步 ${id.slice(-4)}`,
+      connections: { source, target },
+      requestId: syncRequestId("syncnew"),
+    });
+    state.sync = response.result;
+    state.syncForm = null;
+    go("sync", { syncId: id, step: 1 }, true);
+  } catch (error) {
+    setBanner({ tone: "error", text: errorBannerText(error, {
+      object: "从数据连接创建同步任务",
+      impact: "同步任务未创建，所引用的数据连接与密钥保持不变。",
+      next: "返回数据连接列表核对连接方向与状态，或改用同步列表的“新建单表同步”手工选择连接。",
+    }) });
+    go("syncs", {}, true);
+  }
+}
+
+function syncConnectionPicker(side, form) {
+  const choices = (state.connections || []).filter((connection) => connection.side === (side === "source" ? "source" : "sink"));
+  const selectedId = side === "source" ? form.sourceConnectionId : form.targetConnectionId;
+  const selected = choices.find((connection) => connection.id === selectedId) || null;
+  const select = h("select", {
+    class: "input", id: `sync-${side}-connection`, "data-testid": `sync-${side}-connection`,
+    "aria-label": side === "source" ? "复用来源数据连接" : "复用写入目标数据连接",
+    onChange: (event) => { void switchSyncConnection(side, event.target.value); },
+  }, h("option", { value: "", selected: !selectedId, text: "不使用已保存连接（按任务填写插件配置）" }),
+  ...choices.map((connection) => h("option", {
+    value: connection.id, selected: connection.id === selectedId,
+    text: `${connection.name} · ${connection.plugin?.id || "—"}@${connection.plugin?.version || "—"}`,
+  })),
+  selectedId && !selected ? h("option", { value: selectedId, selected: true, text: `当前引用 ${selectedId}（连接不可用）` }) : null);
+  let proof = null;
+  if (selectedId) {
+    const test = selected?.lastTest;
+    if (!test) proof = h("div", { class: "small muted", "data-testid": `sync-${side}-connection-proof`, text: "该连接尚未测试；建议先在数据连接页完成真实 Worker 测试。" });
+    else if (test.state === "pending") proof = h("div", { class: "small muted", "data-testid": `sync-${side}-connection-proof`, text: `连接测试进行中（Worker ${test.workerId || "—"}）。` });
+    else if (test.state === "ok") proof = h("div", { class: "small muted", "data-testid": `sync-${side}-connection-proof`, text: `连接已在真实 Worker ${test.workerId || "—"} 测试通过（${formatTime(test.testedAtMs)}）。` });
+    else proof = h("div", { class: "small muted", "data-testid": `sync-${side}-connection-proof`, text: `连接最近测试失败：${test.error?.code || "test_failed"}；建议先在数据连接页修复并重新测试。` });
+  }
+  return h("div", { class: "field sync-connection-picker" },
+    h("label", { for: `sync-${side}-connection` }, side === "source" ? "复用数据连接（来源）" : "复用数据连接（写入目标）"),
+    select,
+    proof,
+    h("div", { class: "row between" },
+      h("span", { class: "small muted", text: "选择已保存连接会回填插件与非敏感配置；密钥仍由受控引用持有，不回显。" }),
+      viewAllowed("connections") ? h("a", { class: "small", href: "#/connections", "data-testid": `sync-${side}-connection-manage` }, "管理数据连接") : null));
+}
+
+async function switchSyncConnection(side, id) {
+  const form = state.syncForm;
+  if (!form) return;
+  state.syncFormDirty = true;
+  state.syncError = null;
+  const key = side === "source" ? "sourceConnectionId" : "targetConnectionId";
+  if (!id) { form[key] = ""; render(); return; }
+  try {
+    const response = await api.connection(id);
+    const connection = connectionUnwrap(response);
+    if (!connection) throw new ApiError({ code: "connection_not_found", message: "找不到所选数据连接。" });
+    const expectedSide = side === "source" ? "source" : "sink";
+    if (connection.side !== expectedSide) {
+      throw new ApiError({ code: "connection_side_mismatch", kind: "invalid", message: `连接 ${id} 的方向是 ${connection.side}，不能用于${side === "source" ? "来源" : "写入目标"}。` });
+    }
+    form[key] = connection.id;
+    const pluginKey = connectionPluginKey(connection.plugin);
+    let detail = null;
+    const ref = parsePluginKey(pluginKey);
+    if (ref) { try { detail = await getPluginDetail(ref); } catch { detail = null; } }
+    if (side === "source") {
+      form.sourcePlugin = pluginKey;
+      form.sourceConfig = { ...syncDefaultConfig("source", detail), ...(connection.config || {}) };
+      for (const managed of SYNC_MANAGED_SOURCE_FIELDS) delete form.sourceConfig[managed];
+    } else {
+      form.targetPlugin = pluginKey;
+      form.targetConfig = { ...syncDefaultConfig("target", detail), ...(connection.config || {}) };
+    }
+    render();
+  } catch (error) {
+    state.syncError = error;
+    render();
+  }
+}
+
+function syncConnectionsPanel(record) {
+  const currentHash = location.hash || routeHash("sync", { syncId: record.id });
+  const bindings = record.connections || null;
+  const card = h("section", { class: "card card-pad stack", "data-testid": "sync-connections", id: "sync-connections-section" },
+    h("div", { class: "row between" },
+      h("h2", {}, icon("link", 22), "数据连接"),
+      h("span", { class: "badge muted", "data-testid": "sync-connections-mode", text: bindings ? "已固定连接引用" : "未使用已保存连接" })));
+  if (!bindings) {
+    card.appendChild(h("p", { class: "small muted", "data-testid": "sync-connections-empty" },
+      "本任务未引用已保存的数据连接；端点插件与非敏感配置直接保存在任务中。",
+      viewAllowed("connections") ? h("a", { href: "#/connections", "data-testid": "sync-connections-manage" }, " 管理数据连接") : null));
+    return card;
+  }
+  const dl = h("dl", { class: "kv" });
+  for (const [side, label] of [["source", "来源连接"], ["target", "写入目标连接"]]) {
+    const binding = bindings[side];
+    if (!binding) { dl.append(h("dt", { text: label }), h("dd", { class: "muted", text: "未引用已保存连接" })); continue; }
+    const known = (state.connections || []).find((connection) => connection.id === binding.id);
+    const stale = known && known.revision !== binding.revision;
+    dl.append(h("dt", { text: label }), h("dd", {},
+      viewAllowed("connections")
+        ? h("a", { href: routeHash("connection", { workerId: binding.id, back: currentHash }), "data-testid": `sync-connection-${side}`, text: known?.name || binding.id })
+        : h("span", { "data-testid": `sync-connection-${side}`, text: known?.name || binding.id }),
+      h("span", { class: "mono small muted", text: ` · ${binding.id} · 保存时修订 r${binding.revision}` }),
+      stale ? h("span", { class: "badge warn", "data-testid": `sync-connection-stale-${side}`, text: `连接已到 r${known.revision}，任务仍用保存时配置` }) : null));
+  }
+  card.appendChild(dl);
+  card.appendChild(h("p", { class: "small muted", text: "任务保存时固定连接的非敏感配置与修订；连接后续修改不静默改写本任务。密钥只存在于受控引用中，不进入任务配置或布局。" }));
+  return card;
 }
 
 const syncFilters = {
@@ -7970,11 +9534,13 @@ function renderSyncWizard(record) {
       body.appendChild(h("div", { class: "sync-endpoint-grid" },
         h("section", { class: "sync-endpoint" },
           h("h3", {}, icon("table", 20), "来源（读取数据）"),
+          viewAllowed("connections") ? syncConnectionPicker("source", form) : null,
           h("div", { class: "field" }, h("label", {}, "来源插件版本（数据源）"), syncPluginSelect("source", form.sourcePlugin),
             syncEndpointGuidance("source", form.sourcePlugin)),
           syncRenderPluginFields("source", sourceDetail)),
         h("section", { class: "sync-endpoint" },
           h("h3", {}, icon("play", 20), "写入目标（写出数据）"),
+          viewAllowed("connections") ? syncConnectionPicker("target", form) : null,
           h("div", { class: "field" }, h("label", {}, "写入目标插件版本（写入目标）"), syncPluginSelect("target", form.targetPlugin),
             syncEndpointGuidance("target", form.targetPlugin),
             flowWarning ? h("div", { class: "notice warn sync-flow-warning", "data-testid": "sync-flow-warning" }, icon("info", 18),
@@ -8528,6 +10094,7 @@ function renderGroupDashboard(record) {
     actions));
   viewEl.append(renderSyncTabs(record));
   retirementPanel(record);
+  viewEl.append(syncConnectionsPanel(record));
   const dashboard = h("section", { class: "stack", "data-testid": "group-progress", "aria-label": "各表进度", id: "sync-progress-section" });
   viewEl.append(dashboard);
   for (const error of [state.syncError, record.progress?.lastError].filter(Boolean)) {
@@ -8706,6 +10273,7 @@ function renderSyncDashboard(record) {
     checkpointCard.appendChild(h("p", { class: "small muted", text: "当前任务未启用共享检查点：仅 Rust 原生插件配对并启用共享存储时记录决议与输出确认。" }));
   }
   dashboard.appendChild(checkpointCard);
+  dashboard.appendChild(syncConnectionsPanel(record));
   const progressCard = h("section", { class: "card card-pad stack", "data-testid": "sync-progress", id: "sync-progress-section" });
   progressCard.appendChild(h("div", { class: "row between" },
     h("h2", {}, icon("sync", 22), "进度与延迟"),
@@ -8845,7 +10413,9 @@ function renderSyncDetail() {
   }
   const record = state.sync;
   if (state.route.back && state.route.back.startsWith("#/") && !state.route.back.startsWith("#/syncs")) {
-    const label = state.route.back.startsWith("#/job") ? "返回作业详情" : state.route.back.startsWith("#/node") ? "返回 Worker 任务" : "返回上一页";
+    const label = state.route.back.startsWith("#/job") ? "返回作业详情"
+      : state.route.back.startsWith("#/node") ? "返回 Worker 任务"
+        : state.route.back.startsWith("#/connection") ? "返回数据连接" : "返回上一页";
     viewEl.append(h("div", { class: "row sync-context-back" }, backLink(state.route.back, "sync-context-back", label)));
   }
   if (record.groupParent) {
@@ -8857,6 +10427,7 @@ function renderSyncDetail() {
       h("div", {}, h("h1", { text: record.group ? "多表同步" : (record.name || "同步草稿") }),
         h("p", { class: "page-subtitle", text: "五步向导；未保存的表单离开前会提示，返回列表保留筛选与分页。" })),
       backLink(syncListReturnHash(), "sync-wizard-back", "返回同步任务")));
+    if (record.connections) viewEl.append(syncConnectionsPanel(record));
     renderSyncWizard(record);
   } else if (record.group) {
     renderGroupDashboard(record);

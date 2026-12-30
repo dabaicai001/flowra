@@ -1396,6 +1396,98 @@ details[open] > :not(summary) { animation: enter var(--motion-base) var(--ease);
 .job-detail-skeleton .job-stat { min-height: 62px; }
 .job-skeleton-stats .skeleton-line { height: 10px; }
 .job-runs-skeleton .data-table-wrap { overflow: hidden; }
+
+/* T06 data connections */
+.connections-region { min-width: 0; }
+.connection-list { display: flex; flex-direction: column; gap: 10px; }
+.connection-card { display: flex; align-items: center; gap: 14px; padding: 16px 18px; background: var(--page); border: 1px solid var(--border); border-radius: var(--panel-radius); min-width: 0; }
+.connection-card:hover { border-color: var(--outline); }
+.connection-icon { display: inline-grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: var(--panel-radius); background: var(--tint); color: var(--link); }
+.connection-card[data-side="sink"] .connection-icon { background: var(--info-bg); color: var(--info); }
+.connection-card-copy { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.connection-card-head { flex-wrap: wrap; gap: 8px 12px; }
+.connection-name { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 8px; color: var(--text); text-decoration: none; min-width: 0; }
+.connection-name:hover strong { color: var(--link); }
+.connection-name strong { font-size: 15px; overflow-wrap: anywhere; }
+.connection-plugin-line { overflow-wrap: anywhere; }
+.connection-card-facts { flex-wrap: wrap; gap: 6px 16px; color: var(--muted); }
+.connection-card-facts > span { display: inline-flex; align-items: center; gap: 4px; }
+.connection-list-note { margin-top: 4px; }
+.connection-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.connection-empty .empty-icon { display: inline-grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--tint); color: var(--link); margin-bottom: 4px; }
+.connection-empty h2 { margin: 0; }
+.connection-empty > .notice { width: min(100%, 720px); text-align: left; margin-top: 10px; }
+.connection-empty > .actions { margin-top: 14px; }
+.connection-onboarding { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: min(100%, 820px); margin: 14px auto 4px; padding: 0; list-style: none; counter-reset: conn-step; text-align: left; }
+.connection-onboarding li { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--panel-radius); background: var(--subtle); counter-increment: conn-step; position: relative; }
+.connection-onboarding li::before { content: counter(conn-step); display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--primary); color: var(--white); font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+.connection-onboarding li strong { color: var(--text); font-size: 13px; }
+.connection-onboarding li span { color: var(--muted); font-size: 12px; line-height: 1.55; }
+.connection-onboarding.compact { grid-template-columns: minmax(0, 1fr); width: 100%; margin: 4px 0 0; gap: 8px; }
+.connection-onboarding.compact li { padding: 10px 12px; }
+
+.connection-page { min-width: 0; }
+.connection-summary-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.connection-summary-item { display: flex; flex-direction: column; gap: 4px; padding: 11px 14px; border: 1px solid var(--border); border-radius: var(--panel-radius); background: var(--subtle); min-width: 0; }
+.connection-summary-item strong { font-size: 13px; overflow-wrap: anywhere; }
+.connection-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(300px, .85fr); gap: 16px; align-items: start; }
+.connection-main, .connection-side { min-width: 0; }
+.connection-form-card, .connection-side-card, .connection-refs-card { min-width: 0; }
+.connection-form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.connection-config-section { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+.connection-config-section .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.connection-credential { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+.connection-credential-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.connection-mode-card { display: flex; align-items: flex-start; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--panel-radius); background: var(--subtle); cursor: pointer; min-width: 0; }
+.connection-mode-card.active { border-color: var(--primary); background: var(--tint); }
+.connection-mode-card.disabled { opacity: .6; cursor: not-allowed; }
+.connection-mode-card input { margin-top: 3px; flex: none; }
+.connection-mode-card strong { display: block; font-size: 13px; }
+.connection-mode-card p { margin: 4px 0 0; line-height: 1.5; }
+.connection-form-actions { flex-wrap: wrap; align-items: center; }
+.connection-side-card h2, .connection-refs-card h2, .connection-form-card .section-title h2 { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; }
+.connection-side-card .notice { align-items: flex-start; }
+.connection-test-result { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: var(--panel-radius); border: 1px solid var(--border); background: var(--subtle); min-width: 0; }
+.connection-test-result.ok { border-color: color-mix(in srgb, var(--success) 35%, var(--border)); background: var(--success-bg); }
+.connection-test-result.error { border-color: color-mix(in srgb, var(--error) 35%, var(--border)); background: var(--error-bg); }
+.connection-test-result > .row { align-items: center; gap: 8px; color: var(--success); }
+.connection-test-result.error > .row { color: var(--error); }
+.connection-test-result .notice { background: var(--page); }
+.connection-test-facts { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 6px 10px; margin: 0; font-size: 12px; }
+.connection-test-facts dt { color: var(--muted); }
+.connection-test-facts dd { margin: 0; overflow-wrap: anywhere; }
+.connection-test-details { font-size: 12px; }
+.connection-test-details pre { margin: 8px 0 0; padding: 10px; max-height: 220px; overflow: auto; border-radius: var(--radius); background: var(--code-bg); color: var(--code-text); font-family: var(--mono); font-size: 11px; }
+.connection-test-result .field { margin-top: 2px; }
+.connection-worker-chip { text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+.connection-ref-table { min-width: 760px; }
+.connection-refs-card .empty-inline { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; padding: 12px; border: 1px dashed var(--outline); border-radius: var(--panel-radius); background: var(--subtle); }
+.connection-refs-card .empty-inline p { margin: 0; }
+.connection-concept-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.connection-concept-list strong { color: var(--text); }
+.sync-connection-picker { margin-bottom: 4px; padding: 10px 12px; border: 1px dashed var(--outline); border-radius: var(--panel-radius); background: var(--subtle); display: flex; flex-direction: column; gap: 6px; }
+.sync-connection-picker > label { color: var(--text); }
+.connection-skeleton .page-head { margin-bottom: 14px; }
+.connection-skeleton-card { min-height: 210px; justify-content: flex-start; }
+.connection-skeleton-row { min-height: 104px; }
+.connection-skeleton-row .connection-card-copy { gap: 10px; }
+.skeleton-input { height: 34px; border-radius: var(--radius); }
+.skeleton-btn { width: 86px; height: 34px; border-radius: var(--radius); flex: none; }
+.skeleton-title { height: 20px; }
+.connection-skeleton .skeleton-icon { width: 38px; height: 38px; }
+@media (max-width: 1150px) {
+  .connection-layout { grid-template-columns: minmax(0, 1fr); }
+  .connection-form-grid, .connection-credential-modes { grid-template-columns: minmax(0, 1fr); }
+  .connection-summary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .connection-card { flex-wrap: wrap; }
+  .connection-card > .btn { margin-left: 52px; }
+  .connection-card > .skeleton-btn { margin-left: 52px; }
+  .connection-onboarding { grid-template-columns: minmax(0, 1fr); }
+  .connection-summary-row { grid-template-columns: minmax(0, 1fr); }
+  .connection-config-section .form-grid { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 1240px) {
   .job-filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .job-filter-query { grid-column: 1 / -1; }

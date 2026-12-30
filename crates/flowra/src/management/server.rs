@@ -2,6 +2,7 @@ use super::catalog::{
     self, API_VERSION, DEFAULT_LIMIT, MAX_LIMIT, MAX_REQUEST_ID_LEN, OperationSpec, RESOURCES,
     operation, resource,
 };
+use super::connections;
 use super::controller;
 use super::settings::{CallerRole, Settings, TokenMaterial};
 use super::store::{
@@ -403,8 +404,8 @@ struct TokenEntry {
 
 #[derive(Clone)]
 pub(super) struct Caller {
-    identity: String,
-    role: CallerRole,
+    pub(super) identity: String,
+    pub(super) role: CallerRole,
     credential: Option<[u8; 32]>,
 }
 
@@ -430,13 +431,24 @@ impl Caller {
         match self.role {
             CallerRole::Designer => matches!(
                 kind,
-                "node" | "algorithm" | "plugin" | "draft" | "operator" | "plan" | "job"
+                "node"
+                    | "algorithm"
+                    | "plugin"
+                    | "draft"
+                    | "operator"
+                    | "plan"
+                    | "job"
+                    | "connection"
             ),
             CallerRole::Operator => matches!(
                 kind,
-                "node" | "algorithm" | "plugin" | "sync" | "job" | "process"
+                "node" | "algorithm" | "plugin" | "sync" | "job" | "process" | "connection"
             ),
-            _ => true,
+            // Connections include infrastructure metadata and credential
+            // references; read-only monitoring identities cannot enumerate or
+            // guess them. T14/T15 may introduce explicit per-resource grants.
+            CallerRole::Viewer => kind != "connection",
+            CallerRole::Admin => true,
         }
     }
     fn fingerprint(&self, operation: &str, input: &Value) -> String {
@@ -688,7 +700,7 @@ fn handle_connection(
     metrics.request_started();
     // A TLS connection opened before revocation must not retain old tokens.
     let tokens = token_entries(settings, base).unwrap_or_default();
-    let handled = handle_line(&line, runtime, store, settings, &tokens, metrics);
+    let handled = handle_line(&line, runtime, store, settings, &tokens, metrics, base);
     metrics.request_finished();
     // handle_line always returns a response and the post-action to perform
     // only after that response is flushed.
@@ -761,6 +773,7 @@ fn handle_line(
     settings: &Settings,
     tokens: &[TokenEntry],
     metrics: &ServerMetrics,
+    base: &Path,
 ) -> (Value, Option<PostAction>) {
     let parsed: Result<Envelope, _> = serde_json::from_slice(line);
     let envelope = match parsed {
@@ -904,12 +917,22 @@ fn handle_line(
         "capabilities" => {
             handle_capabilities(runtime, &caller, &correlation, &envelope.params, metrics)
         }
-        "resources.list" => {
-            handle_resources_list(runtime, store, &caller, &correlation, &envelope.params)
-        }
-        "resources.get" => {
-            handle_resources_get(runtime, store, &caller, &correlation, &envelope.params)
-        }
+        "resources.list" => handle_resources_list(
+            runtime,
+            store,
+            &caller,
+            &correlation,
+            &envelope.params,
+            settings,
+        ),
+        "resources.get" => handle_resources_get(
+            runtime,
+            store,
+            &caller,
+            &correlation,
+            &envelope.params,
+            settings,
+        ),
         "events.list" => {
             handle_events_list(runtime, store, &caller, &correlation, &envelope.params)
         }
@@ -925,6 +948,7 @@ fn handle_line(
                 &correlation,
                 &envelope.params,
                 metrics,
+                base,
             );
         }
         _ => simple_outcome(
@@ -1334,6 +1358,22 @@ fn unavailable_reason(
                 None
             }
         }
+        "connections.save" | "connections.rotate" | "connections.delete" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
+            } else {
+                None
+            }
+        }
+        "connections.test" => {
+            if runtime.role != Role::Coordinator {
+                Some("coordinator_only")
+            } else if !runtime.has_dispatch() {
+                Some("dispatch_unavailable")
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -1654,7 +1694,7 @@ fn security_resource(runtime: &Runtime) -> Value {
         .unwrap_or_else(|| json!({"nodeId": runtime.node_id}))
 }
 
-fn node_items(runtime: &Runtime) -> Vec<Value> {
+pub(super) fn node_items(runtime: &Runtime) -> Vec<Value> {
     let health = runtime.health_snapshot();
     let now = unix_ms();
     let mut items = Vec::new();
@@ -2151,6 +2191,7 @@ fn handle_resources_list(
     caller: &Caller,
     request_id: &str,
     params: &Value,
+    settings: &Settings,
 ) -> SimpleOutcome {
     let params: ListParams = match serde_json::from_value(params.clone()) {
         Ok(params) => params,
@@ -2410,6 +2451,29 @@ fn handle_resources_list(
                     Err(error) => Err(error),
                 }
             }
+        }
+        "connection" => {
+            let offset = match parse_offset(params.cursor.as_deref()) {
+                Ok(offset) => offset,
+                Err(error) => {
+                    return simple_outcome(
+                        error_response(request_id, &error, None),
+                        audit("error", Some(error.code.clone())),
+                    );
+                }
+            };
+            connections::list(runtime, store, settings, caller, &params.filter).map(|items| {
+                let (items, next) = page_items(items, offset, limit);
+                (
+                    "items".into(),
+                    json!({
+                        "items": items,
+                        "nextCursor": next,
+                        "hasMore": next.is_some(),
+                        "vaultConfigured": settings.vault_configured(),
+                    }),
+                )
+            })
         }
         "sync" => {
             if runtime.role != Role::Coordinator {
@@ -2715,6 +2779,7 @@ fn handle_resources_get(
     caller: &Caller,
     request_id: &str,
     params: &Value,
+    settings: &Settings,
 ) -> SimpleOutcome {
     let params: GetParams = match serde_json::from_value(params.clone()) {
         Ok(params) => params,
@@ -2830,6 +2895,7 @@ fn handle_resources_get(
                         .ok_or_else(|| ApiError::failed("resource_not_found"))
                 }
             }
+            "connection" => connections::get(runtime, store, settings, caller, &params.id),
             "sync" => {
                 if runtime.role != Role::Coordinator {
                     Err(ApiError::failed("resource_not_found"))
@@ -3215,6 +3281,12 @@ fn injective_target(
             .and_then(Value::as_str)
             .map(|id| ("sync", id.to_owned()));
     }
+    if spec_id.starts_with("connections.") {
+        return input
+            .get("id")
+            .and_then(Value::as_str)
+            .map(|id| ("connection", id.to_owned()));
+    }
     None
 }
 
@@ -3245,6 +3317,7 @@ fn empty_input(input: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_invoke_request(
     runtime: &Runtime,
     store: &mut Store,
@@ -3253,6 +3326,7 @@ fn handle_invoke_request(
     envelope_request_id: &str,
     raw_params: &Value,
     metrics: &ServerMetrics,
+    base: &Path,
 ) -> (Value, Option<PostAction>) {
     let parsed: Result<InvokeParams, _> = serde_json::from_value(raw_params.clone());
     let params = match parsed {
@@ -3361,7 +3435,7 @@ fn handle_invoke_request(
             }
         };
         let made_at = unix_ms();
-        match preview_operation(runtime, &*store, spec, &params.input) {
+        match preview_operation(runtime, &*store, settings, spec, &params.input) {
             Ok(preview) => {
                 let mut result = json!({"dryRun": true, "preview": preview});
                 if spec.confirmation_required {
@@ -3706,7 +3780,8 @@ fn handle_invoke_request(
             }
         };
         let made_at = unix_ms();
-        let execution = execute_mutation(runtime, store, caller, spec, &params.input);
+        let execution =
+            execute_mutation(runtime, store, settings, base, caller, spec, &params.input);
         let (status, result, error) = match &execution {
             Ok((value, _)) => ("completed", Some(value.clone()), None),
             Err(error) => ("failed", None, Some(error.to_value())),
@@ -4186,6 +4261,8 @@ fn execute_read(
 fn execute_mutation(
     runtime: &Runtime,
     store: &mut Store,
+    settings: &Settings,
+    base: &Path,
     caller: &Caller,
     spec: &OperationSpec,
     input: &Value,
@@ -4393,6 +4470,15 @@ fn execute_mutation(
         }
         "syncs.calibrate" => sync_tasks::calibrate(runtime, store, &caller.identity, input)
             .map(|value| (value, None)),
+        "connections.save" => connections::save(runtime, store, settings, base, caller, input)
+            .map(|value| (value, None)),
+        "connections.test" => connections::test_connection(runtime, store, settings, caller, input)
+            .map(|value| (value, None)),
+        "connections.rotate" => connections::rotate(runtime, store, settings, base, caller, input)
+            .map(|value| (value, None)),
+        "connections.delete" => {
+            connections::delete(store, settings, base, input).map(|value| (value, None))
+        }
         _ => Err(ApiError::failed("operation_not_implemented")),
     }
 }
@@ -4662,6 +4748,7 @@ fn checkpoint_prepare(store: &mut Store, input: &Value) -> Result<Value, ApiErro
 fn preview_operation(
     runtime: &Runtime,
     store: &Store,
+    settings: &Settings,
     spec: &OperationSpec,
     input: &Value,
 ) -> Result<Value, ApiError> {
@@ -4784,6 +4871,8 @@ fn preview_operation(
         "syncs.stop" | "syncs.delete" | "syncs.takeover" => {
             sync_tasks::retirement::change(runtime, store, spec.id, input, true)
         }
+        "connections.rotate" => connections::preview_rotate(store, settings, input),
+        "connections.delete" => connections::preview_delete(store, input),
         _ => Err(ApiError::invalid("dry_run_not_supported")),
     }
 }

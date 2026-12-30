@@ -27,6 +27,8 @@ const DRAFT: &str = "management.draft";
 const PLAN: &str = "management.plan";
 pub(super) const SYNC: &str = "management.sync";
 pub(super) const SYNC_STALE_REVISION: &str = "sync_stale_revision";
+const CONNECTION: &str = "management.connection";
+pub(super) const CONNECTION_STALE_REVISION: &str = "connection_stale_revision";
 const REQUEST: &str = "management.request";
 const OPERATION: &str = "management.operation";
 const EVENT: &str = "management.event";
@@ -251,8 +253,17 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX sync_tasks_updated ON sync_tasks(updated_at_ms DESC, id);
+                    CREATE TABLE connections (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        side TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX connections_updated ON connections(updated_at_ms DESC, id);
                     PRAGMA application_id=1179406170;
-                    PRAGMA user_version=4;
+                    PRAGMA user_version=5;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot initialize management store")?;
@@ -286,7 +297,16 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS sync_tasks_updated ON sync_tasks(updated_at_ms DESC, id);
-                    PRAGMA user_version=4;
+                    CREATE TABLE IF NOT EXISTS connections (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        side TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS connections_updated ON connections(updated_at_ms DESC, id);
+                    PRAGMA user_version=5;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
@@ -312,7 +332,16 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS sync_tasks_updated ON sync_tasks(updated_at_ms DESC, id);
-                    PRAGMA user_version=4;
+                    CREATE TABLE IF NOT EXISTS connections (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        side TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS connections_updated ON connections(updated_at_ms DESC, id);
+                    PRAGMA user_version=5;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
@@ -328,12 +357,38 @@ impl Store {
                         record TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS sync_tasks_updated ON sync_tasks(updated_at_ms DESC, id);
-                    PRAGMA user_version=4;
+                    CREATE TABLE IF NOT EXISTS connections (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        side TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS connections_updated ON connections(updated_at_ms DESC, id);
+                    PRAGMA user_version=5;
                     COMMIT;",
                 )
                 .map_err(|_| "cannot migrate management store")?;
             }
-            (4, APPLICATION_ID) => {}
+            (4, APPLICATION_ID) => {
+                db.execute_batch(
+                    "BEGIN IMMEDIATE;
+                    CREATE TABLE connections (
+                        id TEXT PRIMARY KEY,
+                        revision INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        side TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL,
+                        record TEXT NOT NULL
+                    );
+                    CREATE INDEX connections_updated ON connections(updated_at_ms DESC, id);
+                    PRAGMA user_version=5;
+                    COMMIT;",
+                )
+                .map_err(|_| "cannot migrate management store")?;
+            }
+            (5, APPLICATION_ID) => {}
             _ => return Err("unsupported management store version"),
         }
         let checkpoints = match checkpoint_dir {
@@ -1656,6 +1711,157 @@ impl Store {
         }
         Ok(Some(next))
     }
+
+    pub fn connection_record(
+        &self,
+        id: &str,
+    ) -> Result<Option<(Value, Option<u64>)>, &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            return shared
+                .get_record(CONNECTION, id)
+                .map(|record| record.map(|record| (record.value, Some(record.revision))))
+                .map_err(|_| "connection_store_error");
+        }
+        let db = self.local()?;
+        let row: Option<(String, u64)> = db
+            .query_row(
+                "SELECT record, revision FROM connections WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| "connection_store_error")?;
+        row.map(|(text, revision)| {
+            serde_json::from_str(&text)
+                .map(|value| (value, Some(revision)))
+                .map_err(|_| "connection_store_corrupt")
+        })
+        .transpose()
+    }
+
+    pub fn connection_records(&self) -> Result<Vec<(Value, Option<u64>)>, &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            let mut values: Vec<_> = list_all(shared, CONNECTION, "")
+                .map_err(|_| "connection_store_error")?
+                .into_iter()
+                .map(|record| (record.value, Some(record.revision)))
+                .collect();
+            values.sort_by(|(left, _), (right, _)| {
+                right["updatedAtMs"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .cmp(&left["updatedAtMs"].as_i64().unwrap_or(0))
+                    .then_with(|| {
+                        left["id"]
+                            .as_str()
+                            .unwrap_or("")
+                            .cmp(right["id"].as_str().unwrap_or(""))
+                    })
+            });
+            return Ok(values);
+        }
+        let db = self.local()?;
+        let mut statement = db
+            .prepare("SELECT record, revision FROM connections ORDER BY updated_at_ms DESC, id")
+            .map_err(|_| "connection_store_error")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+            })
+            .map_err(|_| "connection_store_error")?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (text, revision) = row.map_err(|_| "connection_store_error")?;
+            records.push((
+                serde_json::from_str(&text).map_err(|_| "connection_store_corrupt")?,
+                Some(revision),
+            ));
+        }
+        Ok(records)
+    }
+
+    pub fn save_connection_record(
+        &self,
+        record: &Value,
+        revision: Option<u64>,
+    ) -> Result<Option<u64>, &'static str> {
+        let id = record["id"].as_str().ok_or("connection_encode_error")?;
+        let updated = record["updatedAtMs"].as_i64().unwrap_or(0);
+        if let Backend::Shared(shared) = &self.backend {
+            let mut write = Self::record_write(CONNECTION, id, record.clone(), updated);
+            write.expected = revision.map_or(ExpectedRevision::Missing, ExpectedRevision::Revision);
+            return shared
+                .mutate_records(&[RecordMutation::Write(write)])
+                .map_err(|error| match error {
+                    flowra_store::StoreError::Fenced(_) => CONNECTION_STALE_REVISION,
+                    _ => "connection_store_error",
+                })?
+                .into_iter()
+                .next()
+                .flatten()
+                .map(|record| Some(record.revision))
+                .ok_or("connection_store_error");
+        }
+        let db = self.local()?;
+        let text = serde_json::to_string(record).map_err(|_| "connection_encode_error")?;
+        let name = record["name"].as_str().unwrap_or("");
+        let side = record["side"].as_str().unwrap_or("");
+        let next = revision
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("connection_store_error")?;
+        let changed = match revision {
+            Some(expected) => db.execute(
+                "UPDATE connections SET revision=?2, name=?3, side=?4, updated_at_ms=?5, record=?6
+                 WHERE id=?1 AND revision=?7",
+                params![id, next, name, side, updated, text, expected],
+            ),
+            None => db.execute(
+                "INSERT INTO connections(id, revision, name, side, updated_at_ms, record)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO NOTHING",
+                params![id, next, name, side, updated, text],
+            ),
+        }
+        .map_err(|_| "connection_store_error")?;
+        if changed == 0 {
+            return Err(CONNECTION_STALE_REVISION);
+        }
+        Ok(Some(next))
+    }
+
+    pub fn delete_connection_record(
+        &self,
+        id: &str,
+        revision: Option<u64>,
+    ) -> Result<(), &'static str> {
+        if let Backend::Shared(shared) = &self.backend {
+            let expected = revision.map_or(ExpectedRevision::Any, ExpectedRevision::Revision);
+            return shared
+                .mutate_records(&[RecordMutation::Delete(flowra_store::DeleteRecord {
+                    scope: CONNECTION.into(),
+                    key: id.into(),
+                    expected,
+                })])
+                .map_err(|error| match error {
+                    flowra_store::StoreError::Fenced(_) => CONNECTION_STALE_REVISION,
+                    _ => "connection_store_error",
+                })
+                .map(|_| ());
+        }
+        let db = self.local()?;
+        let changed = match revision {
+            Some(expected) => db.execute(
+                "DELETE FROM connections WHERE id=?1 AND revision=?2",
+                params![id, expected],
+            ),
+            None => db.execute("DELETE FROM connections WHERE id=?1", [id]),
+        }
+        .map_err(|_| "connection_store_error")?;
+        if changed == 0 {
+            return Err(CONNECTION_STALE_REVISION);
+        }
+        Ok(())
+    }
 }
 
 fn list_all(
@@ -2019,7 +2225,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let marker: i64 = db
             .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
             .unwrap();
@@ -2050,7 +2256,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let marker: i64 = db
             .query_row("SELECT value FROM legacy_marker", [], |row| row.get(0))
             .unwrap();
@@ -2154,7 +2360,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let index: i64 = db
             .query_row(
                 "SELECT count(*) FROM sqlite_schema
@@ -2189,7 +2395,7 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE future_marker (value INTEGER);
              INSERT INTO future_marker VALUES (7);
-             PRAGMA user_version=5;",
+             PRAGMA user_version=6;",
         )
         .unwrap();
         drop(db);
@@ -2203,7 +2409,7 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5, "a rejected newer store must stay untouched");
+        assert_eq!(version, 6, "a rejected newer store must stay untouched");
         let marker: i64 = db
             .query_row("SELECT value FROM future_marker", [], |row| row.get(0))
             .unwrap();
@@ -2214,7 +2420,7 @@ mod tests {
         assert_eq!(events, 1);
         // The rejection itself did not damage the existing rows: a compatible
         // schema marker can read them without a re-migration.
-        db.execute_batch("PRAGMA user_version=4;").unwrap();
+        db.execute_batch("PRAGMA user_version=5;").unwrap();
         drop(db);
         let store = Store::open(&path).unwrap();
         assert_eq!(
@@ -2241,6 +2447,6 @@ mod tests {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
     }
 }
