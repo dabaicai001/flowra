@@ -1,0 +1,88 @@
+{
+  "mode": "before",
+  "ok": true,
+  "screenshots": [
+    "docs/v02/design/screenshots/t02/before/desktop-1440-home-light.png",
+    "docs/v02/design/screenshots/t02/before/desktop-1440-home-light-menu-open.png",
+    "docs/v02/design/screenshots/t02/before/desktop-1440-home-light-access-dialog.png",
+    "docs/v02/design/screenshots/t02/before/desktop-1440-home-light-collapsed.png",
+    "docs/v02/design/screenshots/t02/before/desktop-1440-home-light-collapsed-menu-open.png",
+    "docs/v02/design/screenshots/t02/before/desktop-1440-home-dark.png",
+    "docs/v02/design/screenshots/t02/before/desktop-1440-home-dark-collapsed.png",
+    "docs/v02/design/screenshots/t02/before/desktop-1440-syncs-light.png",
+    "docs/v02/design/screenshots/t02/before/desktop-1440-drafts-light.png",
+    "docs/v02/design/screenshots/t02/before/desktop-1440-nodes-light.png",
+    "docs/v02/design/screenshots/t02/before/tablet-1024-dark-nodes.png",
+    "docs/v02/design/screenshots/t02/before/tablet-1024-light-syncs-collapsed.png",
+    "docs/v02/design/screenshots/t02/before/mobile-390-dark-syncs-menu-closed.png",
+    "docs/v02/design/screenshots/t02/before/mobile-390-dark-syncs-menu-open.png",
+    "docs/v02/design/screenshots/t02/before/mobile-390-dark-syncs-list-end.png",
+    "docs/v02/design/screenshots/t02/before/mobile-390-dark-drafts.png",
+    "docs/v02/design/screenshots/t02/before/mobile-390-light-syncs.png"
+  ],
+  "metrics": {
+    "nodeCardAlignment": {
+      "avatarTop": 277,
+      "avatarBottom": 321,
+      "titleTop": 287,
+      "titleBottom": 310,
+      "centerDelta": 0
+    },
+    "mobileFilters": {
+      "buttons": [
+        {
+          "id": "filter-all",
+          "top": 241,
+          "left": 14,
+          "right": 69,
+          "height": 38
+        },
+        {
+          "id": "filter-pending",
+          "top": 241,
+          "left": 89,
+          "right": 151,
+          "height": 38
+        },
+        {
+          "id": "filter-running",
+          "top": 241,
+          "left": 171,
+          "right": 232,
+          "height": 38
+        },
+        {
+          "id": "filter-paused",
+          "top": 241,
+          "left": 252,
+          "right": 314,
+          "height": 38
+        },
+        {
+          "id": "filter-draft",
+          "top": 283,
+          "left": 14,
+          "right": 69,
+          "height": 38
+        }
+      ],
+      "groupScrollWidth": 362,
+      "groupClientWidth": 362,
+      "rows": 2
+    },
+    "mobileMenu": null,
+    "mobileListEnd": {
+      "scrollY": 2150,
+      "maxScroll": 2150,
+      "navTop": 781,
+      "pagerBottom": 756,
+      "lastRowBottom": 679,
+      "pagerVisible": true,
+      "lastRowVisible": true
+    }
+  },
+  "pageErrors": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ]
+}

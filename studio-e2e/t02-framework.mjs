@@ -16,6 +16,7 @@ const bin = (name) => path.join(repoRoot, "target", "debug", `${name}${suffix}`)
 const evidenceDir = path.resolve(repoRoot, process.env.T02_EVIDENCE_DIR || "docs/v02/design/screenshots/t02");
 const roles = ["admin", "designer", "operator", "viewer"];
 const roleNames = { admin: "管理员", designer: "设计者", operator: "运维员", viewer: "只读" };
+const longUser = "operator.very.long.account.name.for.sidebar.test";
 
 const report = {
   ok: false,
@@ -143,6 +144,9 @@ try {
     fs.writeFileSync(path.join(cluster, tokenFile), token, { mode: 0o600 });
     coordinatorJson.management.identities[role] = { role, tokenFile };
   }
+  const longToken = randomBytes(32).toString("hex");
+  fs.writeFileSync(path.join(cluster, "long-user.token"), longToken, { mode: 0o600 });
+  coordinatorJson.management.identities[longUser] = { role: "admin", tokenFile: "long-user.token" };
   fs.writeFileSync(coordinatorConfig, JSON.stringify(coordinatorJson, null, 2));
 
   const coordinator = new Proc("coordinator", bin("flowra-coordinator"), ["--config", coordinatorConfig, "--console"], cluster);
@@ -183,6 +187,9 @@ try {
     passwords[role] = password;
     accounts[role] = { password: hashPassword(password) };
   }
+  const longPassword = randomBytes(24).toString("base64url");
+  passwords[longUser] = longPassword;
+  accounts[longUser] = { password: hashPassword(longPassword) };
   const accountsFile = path.join(tmp, "accounts.json");
   fs.writeFileSync(accountsFile, JSON.stringify({ accounts }), { mode: 0o600 });
 
@@ -206,10 +213,12 @@ try {
   page.on("pageerror", (error) => report.pageErrors.push(error.message));
   page.on("console", (message) => { if (message.type() === "error") report.consoleErrors.push(message.text()); });
 
-  const shot = async (name) => {
-    await page.screenshot({ path: path.join(evidenceDir, name), fullPage: true, animations: "disabled" });
-    report.screenshots.push(path.relative(repoRoot, path.join(evidenceDir, name)).replaceAll("\\", "/"));
+  const shot = async (name, { fullPage = false } = {}) => {
+    const file = path.join(evidenceDir, `fw-${name}`);
+    await page.screenshot({ path: file, fullPage, animations: "disabled" });
+    report.screenshots.push(path.relative(repoRoot, file).replaceAll("\\", "/"));
   };
+  const shotViewport = async (name) => shot(name, { fullPage: false });
   const assertNoOverflow = async (label) => {
     const metrics = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth }));
     ok(`overflow:${label}`, metrics.scrollWidth <= metrics.innerWidth + 1, JSON.stringify(metrics));
@@ -227,8 +236,42 @@ try {
     await page.getByLabel("账号", { exact: true }).fill(role);
     await page.getByLabel("密码", { exact: true }).fill(passwords[role]);
     await page.getByRole("button", { name: "登录", exact: true }).click();
-    await page.locator("#session").getByText(roleNames[role], { exact: true }).waitFor({ state: "visible", timeout: 20000 });
+    await page.getByTestId("session-account").waitFor({ state: "visible", timeout: 20000 });
     await page.locator("#view h1").first().waitFor({ state: "visible", timeout: 20000 });
+  };
+  const accountMenuState = () => page.evaluate(() => {
+    const trigger = document.querySelector('[data-testid="session-account"]');
+    const menu = document.querySelector('[data-testid="session-menu"]');
+    if (!trigger || !menu) return { exists: false };
+    const t = trigger.getBoundingClientRect();
+    const m = menu.getBoundingClientRect();
+    return {
+      exists: true,
+      menuVisible: !menu.hidden && menu.getClientRects().length > 0,
+      expanded: trigger.getAttribute("aria-expanded"),
+      triggerText: trigger.innerText.replace(/\s+/g, " ").trim(),
+      triggerLabel: trigger.getAttribute("aria-label"),
+      triggerTitle: trigger.title,
+      menuText: menu.innerText.replace(/\s+/g, " ").trim(),
+      menuItems: [...menu.querySelectorAll('[role="menuitem"]')].map((el) => el.innerText.replace(/\s+/g, " ").trim()),
+      triggerRect: { top: t.top, bottom: t.bottom, left: t.left, right: t.right },
+      menuRect: { top: m.top, bottom: m.bottom, left: m.left, right: m.right },
+      inViewport: m.left >= -1 && m.top >= -1 && m.right <= innerWidth + 1 && m.bottom <= innerHeight + 1,
+      placement: menu.dataset.placement || null,
+      activeTestId: document.activeElement?.dataset?.testid || null,
+      activeRole: document.activeElement?.getAttribute("role") || null,
+    };
+  });
+  const openAccountMenu = async () => {
+    const stateNow = await accountMenuState();
+    if (!stateNow.menuVisible) await page.getByTestId("session-account").click();
+    await page.getByTestId("session-menu").waitFor({ state: "visible" });
+  };
+  const closeAccountMenuByEsc = async () => {
+    if ((await accountMenuState()).menuVisible) {
+      await page.keyboard.press("Escape");
+      await page.getByTestId("session-menu").waitFor({ state: "hidden" });
+    }
   };
   const assertSqlHidden = async (label) => {
     const sqlState = await page.evaluate(() => ({
@@ -246,7 +289,7 @@ try {
   await api("GET", "studio", undefined, 401);
   await page.goto("/");
   await page.getByLabel("账号", { exact: true }).waitFor({ state: "visible" });
-  for (const [asset, needle] of [["/assets/app.js", "modal-dialog"], ["/assets/app.css", ".data-table"], ["/", "skip-main"]]) {
+  for (const [asset, needle] of [["/assets/app.js", "account-menu"], ["/assets/app.css", "account-trigger"], ["/assets/app.js", "modal-dialog"], ["/assets/app.css", ".data-table"], ["/", "skip-main"]]) {
     const response = await page.request.get(asset);
     const text = await response.text();
     ok(`static:${asset}`, response.status() === 200 && text.includes(needle), `${response.status()} ${text.length}`);
@@ -262,8 +305,18 @@ try {
       id: el.dataset.nav, text: el.textContent.trim(), href: el.getAttribute("href"),
     })),
     personalOutsideNav: !document.querySelector(".tabs #session") && Boolean(document.querySelector(".personal #session")),
-    personalLabel: document.querySelector(".personal .nav-group")?.textContent.trim(),
-    personalButtons: [...document.querySelectorAll(".personal button")].map((el) => el.textContent.trim()),
+    personalLabel: document.querySelector(".personal")?.getAttribute("aria-label"),
+    personalGroupHeadings: [...document.querySelectorAll(".personal .nav-group")].map((el) => el.textContent.trim()),
+    visiblePersonalButtons: [...document.querySelectorAll(".personal button")].filter((el) => el.offsetParent !== null).map((el) => el.textContent.replace(/\s+/g, " ").trim()),
+    sessionText: document.querySelector("#session")?.innerText.replace(/\s+/g, " ").trim() || "",
+    menuHidden: Boolean(document.querySelector('#session-menu')?.hidden),
+    menuItems: [...document.querySelectorAll('#session-menu [role="menuitem"]')].map((el) => ({ text: el.textContent.trim(), visible: el.offsetParent !== null })),
+    accountTrigger: {
+      text: document.querySelector('[data-testid="session-account"]')?.innerText.replace(/\s+/g, " ").trim() || "",
+      label: document.querySelector('[data-testid="session-account"]')?.getAttribute("aria-label") || "",
+      title: document.querySelector('[data-testid="session-account"]')?.getAttribute("title") || "",
+      expanded: document.querySelector('[data-testid="session-account"]')?.getAttribute("aria-expanded"),
+    },
     forbidden: [...document.querySelectorAll("a, button")].map((el) => el.textContent.trim())
       .filter((text) => /数据连接|插件中心|系统管理/.test(text)),
     navHtml: document.querySelector(".tabs")?.innerHTML || "",
@@ -271,10 +324,57 @@ try {
   ok("nav.groups", JSON.stringify(navInfo.groups) === JSON.stringify(["工作流", "运行任务", "集群"]), JSON.stringify(navInfo.groups));
   ok("nav.items", JSON.stringify(navInfo.items.map((item) => item.id)) === JSON.stringify(["builder", "drafts", "syncs", "queue", "nodes"]), JSON.stringify(navInfo.items));
   ok("nav.old-hashes", navInfo.items.every((item) => item.href === `#/${item.id}`));
-  ok("nav.personal-independent", navInfo.personalOutsideNav && navInfo.personalLabel === "个人", JSON.stringify(navInfo));
-  ok("nav.personal-actions", navInfo.personalButtons.includes("我的权限") && navInfo.personalButtons.includes("退出"));
+  ok("nav.personal-independent", navInfo.personalOutsideNav && navInfo.personalLabel === "个人"
+    && navInfo.personalGroupHeadings.length === 0 && (await page.getByRole("region", { name: "个人" }).count()) === 1, JSON.stringify(navInfo));
+  ok("nav.account-default-hidden", navInfo.menuHidden && navInfo.menuItems.length === 2
+    && navInfo.menuItems.every((item) => !item.visible) && navInfo.visiblePersonalButtons.length === 1
+    && navInfo.sessionText.includes("admin") && !/管理员|我的权限|退出|个人/.test(navInfo.sessionText),
+    JSON.stringify({ hidden: navInfo.menuHidden, items: navInfo.menuItems, buttons: navInfo.visiblePersonalButtons, text: navInfo.sessionText }));
+  ok("nav.account-trigger-accessible", navInfo.accountTrigger.label.includes("账号菜单") && navInfo.accountTrigger.label.includes("admin")
+    && navInfo.accountTrigger.label.includes("管理员") && navInfo.accountTrigger.title.includes("目录修订 1")
+    && navInfo.accountTrigger.expanded === "false" && !navInfo.accountTrigger.text.includes("管理员"),
+    JSON.stringify(navInfo.accountTrigger));
   ok("nav.no-unimplemented", navInfo.forbidden.length === 0 && !/connections|plugins-center|settings/.test(navInfo.navHtml), JSON.stringify(navInfo.forbidden));
   await assertSqlHidden("builder-home");
+  await openAccountMenu();
+  let menuState = await accountMenuState();
+  ok("menu.open-click", menuState.menuVisible && menuState.expanded === "true"
+    && JSON.stringify(menuState.menuItems) === JSON.stringify(["我的权限", "退出登录"])
+    && menuState.menuText.includes("管理员") && menuState.menuText.includes("目录修订 1")
+    && menuState.placement === "top" && menuState.menuRect.bottom <= menuState.triggerRect.top
+    && menuState.inViewport && menuState.activeTestId === "session-access" && menuState.activeRole === "menuitem",
+    JSON.stringify(menuState));
+  await shotViewport("14-account-menu-desktop.png");
+  await page.getByTestId("session-account").click();
+  menuState = await accountMenuState();
+  ok("menu.toggle-close", !menuState.menuVisible && menuState.expanded === "false"
+    && menuState.activeTestId === "session-account", JSON.stringify(menuState));
+  await page.getByTestId("session-account").focus();
+  await page.keyboard.press("ArrowDown");
+  menuState = await accountMenuState();
+  ok("menu.keyboard-arrow-open", menuState.menuVisible && menuState.activeTestId === "session-access", JSON.stringify(menuState));
+  await page.keyboard.press("ArrowDown");
+  ok("menu.keyboard-arrow-cycle", (await accountMenuState()).activeTestId === "session-logout");
+  await page.keyboard.press("ArrowUp");
+  ok("menu.keyboard-arrow-up", (await accountMenuState()).activeTestId === "session-access");
+  await page.keyboard.press("Escape");
+  menuState = await accountMenuState();
+  ok("menu.escape-close-focus", !menuState.menuVisible && menuState.activeTestId === "session-account", JSON.stringify(menuState));
+  await page.getByTestId("session-account").focus();
+  await page.keyboard.press("Enter");
+  ok("menu.keyboard-enter-open", (await accountMenuState()).menuVisible);
+  await page.keyboard.press("Tab");
+  menuState = await accountMenuState();
+  const afterTab = await page.evaluate(() => ({
+    menuHidden: document.querySelector('[data-testid="session-menu"]')?.hidden,
+    activeId: document.activeElement?.id || null,
+    activeTestId: document.activeElement?.dataset?.testid || null,
+    insideMenu: Boolean(document.querySelector('[data-testid="session-menu"]')?.contains(document.activeElement)),
+  }));
+  ok("menu.tab-closes-not-trapped", !menuState.menuVisible && afterTab.menuHidden && !afterTab.insideMenu && afterTab.activeId !== "session-account", JSON.stringify({ menuState, afterTab }));
+  await page.getByTestId("session-account").click();
+  await page.locator("#view h1").first().click();
+  ok("menu.click-outside-closes", !(await accountMenuState()).menuVisible);
   await shot("01-navigation-desktop.png");
   await page.goto("/#/missing-page");
   await page.getByTestId("not-found").waitFor({ state: "visible" });
@@ -490,10 +590,13 @@ try {
   ok("unsaved.confirm-leaves", page.url().endsWith("#/syncs"));
 
   /* ---------- Access dialog keyboard and focus return ---------- */
+  await openAccountMenu();
   await page.getByTestId("session-access").click();
   const accessDialog = page.getByTestId("access-dialog");
   await accessDialog.waitFor({ state: "visible" });
   ok("dialog.access-label", (await accessDialog.getAttribute("aria-label")) === "我的权限");
+  ok("dialog.access-opened-from-menu-closes-menu", !(await accountMenuState()).menuVisible
+    && await page.getByTestId("session-menu").evaluate((el) => el.hidden));
   ok("dialog.access-initial-focus", await page.evaluate(() => Boolean(document.querySelector("dialog[open]")?.contains(document.activeElement))));
   for (let i = 0; i < 6; i += 1) {
     await page.keyboard.press("Tab");
@@ -507,12 +610,13 @@ try {
   await shot("07-access-dialog.png");
   await page.keyboard.press("Escape");
   await accessDialog.waitFor({ state: "detached" });
-  ok("dialog.access-focus-return", await page.evaluate(() => document.activeElement?.dataset?.testid === "session-access"));
+  ok("dialog.access-focus-return", await page.evaluate(() => document.activeElement?.dataset?.testid === "session-account"));
+  await openAccountMenu();
   await page.getByTestId("session-access").click();
   await accessDialog.waitFor({ state: "visible" });
   await accessDialog.getByRole("button", { name: "关闭" }).click();
   await accessDialog.waitFor({ state: "detached" });
-  ok("dialog.access-close-return", await page.evaluate(() => document.activeElement?.dataset?.testid === "session-access"));
+  ok("dialog.access-close-return", await page.evaluate(() => document.activeElement?.dataset?.testid === "session-account"));
 
   /* ---------- Danger dialog: escape returns focus, confirm deletes ---------- */
   await page.locator('[data-nav="drafts"]').click();
@@ -557,6 +661,26 @@ try {
   await page.getByTestId("sync-list").waitFor({ state: "visible" });
   ok("keyboard.nav-enter", page.url().endsWith("#/syncs"));
 
+  /* ---------- Polling/re-render keeps account menu open and focused ---------- */
+  await page.goto("/#/sync?syncId=t02-sync-01&step=1");
+  await page.getByTestId("sync-wizard").waitFor({ state: "visible" });
+  await openAccountMenu();
+  await page.getByTestId("session-access").focus();
+  const beforePoll = await accountMenuState();
+  const syncBeforePoll = await api("GET", "syncs/t02-sync-01");
+  const syncRevision = (syncBeforePoll.result.resource || syncBeforePoll.result).revision;
+  await api("POST", "syncs", { syncId: "t02-sync-01", name: "T02 批量任务 01 轮询更新", expectedRevision: syncRevision });
+  await page.waitForFunction((next) => document.querySelector('[data-testid="sync-wizard-progress"]')?.textContent.includes(`修订 ${next}`),
+    syncRevision + 1, { timeout: 9000 });
+  await page.waitForTimeout(200);
+  const afterPoll = await accountMenuState();
+  ok("menu.polling-keeps-open-focus", beforePoll.menuVisible && afterPoll.menuVisible
+    && afterPoll.activeTestId === "session-access" && afterPoll.menuText.includes("管理员")
+    && (await page.locator('[data-testid="session-menu"]').count()) === 1,
+    JSON.stringify({ beforePoll, afterPoll }));
+  await page.keyboard.press("Escape");
+  await page.getByTestId("session-menu").waitFor({ state: "hidden" });
+
   /* ---------- Responsive and dark theme ---------- */
   await page.locator('[data-nav="syncs"]').click();
   await page.getByTestId("sync-list").waitFor({ state: "visible" });
@@ -566,10 +690,74 @@ try {
   await page.locator("html[data-mode=dark]").waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await assertNoOverflow("390-syncs-dark");
+  const mobileFilters = await page.evaluate(() => {
+    const group = document.querySelector(".sync-filters");
+    const buttons = [...group.querySelectorAll("button:not([hidden])")].filter((el) => el.offsetParent !== null);
+    const rects = buttons.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { id: el.id, text: el.innerText.replace(/\s+/g, " ").trim(), top: Math.round(r.top), left: Math.round(r.left), right: Math.round(r.right), height: Math.round(r.height), pressed: el.getAttribute("aria-pressed") };
+    });
+    return { rows: [...new Set(rects.map((r) => r.top))].length, rects, viewport: innerWidth, clientWidth: group.clientWidth, scrollWidth: group.scrollWidth };
+  });
+  ok("syncs.mobile-filter-single-row", mobileFilters.rows === 1 && mobileFilters.rects.length >= 2
+    && mobileFilters.rects.every((r) => r.height >= 40) && mobileFilters.rects.some((r) => r.id === "filter-draft" && r.pressed === "true")
+    && mobileFilters.rects.every((r) => r.left >= 0 && r.right <= mobileFilters.viewport + 1),
+    JSON.stringify(mobileFilters));
+  await page.locator("#filter-all").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => !location.hash.includes("status="));
+  await page.keyboard.press("Tab");
+  ok("syncs.mobile-filter-keyboard-reach", await page.evaluate(() => document.activeElement?.id === "filter-draft"));
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => location.hash.includes("status=draft"));
+  ok("syncs.mobile-filter-keyboard-activate", (await page.locator("#filter-draft").getAttribute("aria-pressed")) === "true");
   await shot("08-mobile-dark-syncs.png");
+  await page.getByTestId("session-account").click();
+  const mobileMenu = await accountMenuState();
+  ok("menu.mobile-below-in-viewport", mobileMenu.menuVisible && mobileMenu.placement === "bottom"
+    && mobileMenu.inViewport && mobileMenu.menuRect.top >= mobileMenu.triggerRect.bottom - 1
+    && mobileMenu.menuRect.right <= 390 + 1 && mobileMenu.menuRect.left >= -1, JSON.stringify(mobileMenu));
+  await shotViewport("15-mobile-account-menu.png");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("session-menu").waitFor({ state: "hidden" });
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(250);
+  const mobileBottom = await page.evaluate(() => {
+    const nav = document.querySelector(".tabs")?.getBoundingClientRect();
+    const pager = document.querySelector("#sync-pager .pager")?.getBoundingClientRect();
+    const rows = [...document.querySelectorAll(".sync-card:not([hidden])")];
+    const last = rows[rows.length - 1]?.getBoundingClientRect();
+    const next = document.querySelector('#sync-pager [data-testid="pager-next"]');
+    const nextRect = next?.getBoundingClientRect();
+    const hit = nextRect ? document.elementFromPoint(nextRect.left + nextRect.width / 2, nextRect.top + nextRect.height / 2) : null;
+    return {
+      scrollY: Math.round(scrollY), navTop: nav?.top, pagerBottom: pager?.bottom,
+      lastBottom: last?.bottom, nextHit: hit === next || Boolean(next?.contains(hit)),
+      nextDisabled: Boolean(next?.disabled), viewport: innerHeight,
+    };
+  });
+  ok("syncs.mobile-bottom-nav-not-covering", mobileBottom.navTop != null
+    && mobileBottom.pagerBottom <= mobileBottom.navTop - 4
+    && mobileBottom.lastBottom <= mobileBottom.navTop - 4
+    && mobileBottom.nextHit === true && mobileBottom.nextDisabled === false,
+    JSON.stringify(mobileBottom));
+  await shotViewport("09-mobile-dark-syncs-end.png");
   await page.locator('[data-nav="drafts"]').click();
   await page.getByTestId("drafts-body").waitFor({ state: "visible" });
   await assertNoOverflow("390-drafts-dark");
+  const draftsSpacing = await page.evaluate(() => {
+    const search = document.querySelector(".drafts-toolbar .filter-search")?.getBoundingClientRect();
+    const count = document.querySelector('[data-testid="drafts-total"]')?.getBoundingClientRect();
+    const card = document.querySelector('[data-testid^="draft-card-"]')?.getBoundingClientRect();
+    return search && count && card ? {
+      searchBottom: Math.round(search.bottom), countTop: Math.round(count.top),
+      gap: Math.round(count.top - search.bottom), countToCard: Math.round(card.top - count.bottom),
+      countRight: Math.round(count.right), viewport: innerWidth,
+    } : null;
+  });
+  ok("drafts.mobile-search-count-spacing", Boolean(draftsSpacing)
+    && draftsSpacing.gap >= 8 && draftsSpacing.countToCard >= 8
+    && draftsSpacing.countRight <= draftsSpacing.viewport - 12, JSON.stringify(draftsSpacing));
   await shot("09-mobile-dark-drafts.png");
   await page.goto("/#/builder?draft=t02-legacy&node=legacy-n1");
   await page.getByTestId("node-panel").waitFor({ state: "visible" });
@@ -579,6 +767,34 @@ try {
   await page.locator('[data-nav="nodes"]').click();
   await page.getByTestId("nodes-grid").waitFor({ state: "visible" });
   await assertNoOverflow("1024-nodes-dark");
+  if (!(await page.evaluate(() => document.documentElement.classList.contains("collapsed")))) {
+    await page.locator("#panel-toggle").click();
+    await page.waitForFunction(() => document.documentElement.classList.contains("collapsed"));
+  }
+  const collapsedTrigger = await page.evaluate(() => {
+    const trigger = document.querySelector('[data-testid="session-account"]');
+    const identity = document.querySelector(".account-trigger .identity");
+    const avatar = document.querySelector(".account-trigger .avatar");
+    const tr = trigger?.getBoundingClientRect();
+    const ar = avatar?.getBoundingClientRect();
+    return { label: trigger?.getAttribute("aria-label"), text: trigger?.innerText.replace(/\s+/g, " ").trim(),
+      identityDisplay: identity ? getComputedStyle(identity).display : null,
+      avatarVisible: Boolean(ar && ar.width > 0 && ar.height > 0 && ar.left >= 0 && ar.right <= 66),
+      triggerWidth: Math.round(tr?.width || 0) };
+  });
+  ok("sidebar.collapsed-account-accessible", collapsedTrigger.label.includes("admin")
+    && collapsedTrigger.label.includes("管理员") && collapsedTrigger.identityDisplay === "none"
+    && collapsedTrigger.avatarVisible && collapsedTrigger.triggerWidth <= 56, JSON.stringify(collapsedTrigger));
+  await openAccountMenu();
+  const collapsedMenu = await accountMenuState();
+  ok("menu.collapsed-sidebar-in-viewport", collapsedMenu.menuVisible && collapsedMenu.inViewport
+    && collapsedMenu.placement === "top" && collapsedMenu.menuRect.left >= 64 - 1
+    && collapsedMenu.menuRect.bottom <= collapsedMenu.triggerRect.top, JSON.stringify(collapsedMenu));
+  await shotViewport("16-collapsed-sidebar-menu.png");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("session-menu").waitFor({ state: "hidden" });
+  await page.locator("#panel-toggle").click();
+  await page.waitForFunction(() => !document.documentElement.classList.contains("collapsed"));
   await page.locator("#mode-toggle").click();
   await page.setViewportSize({ width: 1440, height: 960 });
 
@@ -587,28 +803,86 @@ try {
   await page.getByTestId("sync-list").waitFor({ state: "visible" });
   await page.locator(".sync-card").first().waitFor();
   ok("session.admin-data-present", (await page.locator("body").innerText()).includes("T02 批量任务"));
+  await openAccountMenu();
+  ok("session.menu-open-before-expiry", (await accountMenuState()).menuVisible
+    && (await accountMenuState()).menuItems.length === 2);
   await page.request.post("/api/v1/auth/logout", { data: {} });
-  await page.getByTestId("sync-refresh").click();
-  await page.getByTestId("login-notice").waitFor({ state: "visible", timeout: 15000 });
+  await page.getByTestId("login-notice").waitFor({ state: "visible", timeout: 12000 });
   await page.getByLabel("账号", { exact: true }).waitFor({ state: "visible" });
   const expiredBody = await page.locator("body").innerText();
   ok("session.expired-clears-admin-data", !expiredBody.includes("T02 批量任务") && !expiredBody.includes("管理员机密草稿"), expiredBody.slice(0, 120));
   ok("session.expired-login-notice", (await page.getByTestId("login-notice").innerText()).includes("登录已失效"));
+  const expiredAccount = await page.evaluate(() => ({
+    account: document.querySelector('[data-testid="session-account"]'),
+    menu: document.querySelector('[data-testid="session-menu"]'),
+    sessionChildren: document.querySelector("#session")?.children.length,
+    bodyHasOldAdminMenu: document.body.innerText.includes("我的权限") || document.body.innerText.includes("退出登录"),
+  }));
+  ok("session.expired-removes-account-menu", expiredAccount.account === null && expiredAccount.menu === null
+    && expiredAccount.sessionChildren === 0 && !expiredAccount.bodyHasOldAdminMenu, JSON.stringify(expiredAccount));
   await shot("11-session-expired-login.png");
   await fillLogin("designer");
   await page.getByTestId("permission-denied").waitFor({ state: "visible" });
   const designerBody = await page.locator("body").innerText();
   ok("session.designer-denied-old-deep-link", designerBody.includes("无权访问该页面") && !designerBody.includes("T02 批量任务") && !designerBody.includes("管理员机密草稿"));
   ok("session.designer-nav-hidden", await page.locator('[data-nav="syncs"]').evaluate((el) => el.hidden));
+  await openAccountMenu();
+  const designerMenu = await accountMenuState();
+  ok("session.designer-menu-identity", designerMenu.menuText.includes("designer") && designerMenu.menuText.includes("设计者")
+    && !designerMenu.menuText.includes("admin") && !designerMenu.menuText.includes("管理员")
+    && designerMenu.triggerLabel.includes("设计者"), JSON.stringify(designerMenu));
+  await page.keyboard.press("Escape");
+  await page.getByTestId("session-menu").waitFor({ state: "hidden" });
   await assertSqlHidden("designer-denied");
   await shot("12-designer-permission-denied.png");
   await page.getByTestId("denied-home").click();
   await page.getByTestId("plugin-card-org.flowra.example.normalize@0.1.0").waitFor({ state: "visible" });
   ok("session.designer-allowed-home", page.url().endsWith("#/builder"));
+  await openAccountMenu();
   await page.getByTestId("session-logout").click();
   await page.getByLabel("账号", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
   await api("GET", "studio", undefined, 401);
-  note("session expiry cleared in-memory/DOM data; designer login on old admin deep link landed on explicit permission-denied page");
+  note("session expiry cleared in-memory/DOM data and open account menu; designer login on old admin deep link landed on explicit permission-denied page");
+
+  /* ---------- Long username and boundaries ---------- */
+  await fillLogin(longUser);
+  await page.getByTestId("plugin-card-org.flowra.example.normalize@0.1.0").waitFor({ state: "visible" });
+  const longDesktop = await page.evaluate((expected) => {
+    const trigger = document.querySelector('[data-testid="session-account"]');
+    const identity = document.querySelector(".account-trigger .identity");
+    const personal = document.querySelector(".personal")?.getBoundingClientRect();
+    const tr = trigger?.getBoundingClientRect();
+    return {
+      triggerText: trigger?.innerText.replace(/\s+/g, " ").trim(),
+      identityTruncated: Boolean(identity && identity.scrollWidth > identity.clientWidth + 1),
+      overflowX: document.documentElement.scrollWidth > innerWidth + 1,
+      accessible: trigger?.getAttribute("aria-label")?.includes(expected) && trigger?.getAttribute("aria-label")?.includes("管理员"),
+      personalRight: Math.round(personal?.right || 0), triggerRight: Math.round(tr?.right || 0), viewport: innerWidth,
+    };
+  }, longUser);
+  ok("menu.long-username-desktop-truncates", longDesktop.identityTruncated && !longDesktop.overflowX
+    && longDesktop.accessible && longDesktop.triggerRight <= longDesktop.viewport, JSON.stringify(longDesktop));
+  await openAccountMenu();
+  const longMenuDesktop = await accountMenuState();
+  ok("menu.long-username-desktop-menu-wraps", longMenuDesktop.inViewport && longMenuDesktop.menuText.includes(longUser)
+    && longMenuDesktop.menuText.includes("管理员"), JSON.stringify(longMenuDesktop));
+  await shotViewport("17-long-username-menu-desktop.png");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("session-menu").waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertNoOverflow("390-long-username");
+  await openAccountMenu();
+  const longMenuMobile = await accountMenuState();
+  ok("menu.long-username-mobile-fits", longMenuMobile.inViewport && longMenuMobile.placement === "bottom"
+    && longMenuMobile.menuText.includes(longUser) && longMenuMobile.menuText.includes("管理员"), JSON.stringify(longMenuMobile));
+  await shotViewport("18-long-username-menu-mobile.png");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("session-menu").waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await openAccountMenu();
+  await page.getByTestId("session-logout").click();
+  await page.getByLabel("账号", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
+  await api("GET", "studio", undefined, 401);
 
   await page.waitForTimeout(200);
   const seriousConsole = report.consoleErrors.filter((text) => !/Failed to load resource/.test(text));

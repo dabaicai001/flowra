@@ -63,6 +63,7 @@ const state = {
   syncPollTimer: null,
   syncPluginLoading: false,
 };
+let accountMenu = null;
 
 class ApiError extends Error {
   constructor(error, status = 0) {
@@ -493,6 +494,7 @@ function resetUserState() {
     }
   } catch { /* session only */ }
   scrollMemory.clear();
+  teardownAccountMenu();
   sessionEl.replaceChildren();
 }
 
@@ -628,6 +630,7 @@ const roleNames = { admin:"管理员", viewer:"只读", operator:"运维员", de
 
 async function showLogin() {
   stopSyncPolling();
+  teardownAccountMenu();
   document.body.classList.add("signing-in");
   sessionEl.replaceChildren();
   document.querySelectorAll("[data-nav]").forEach((link) => { link.hidden = true; });
@@ -662,7 +665,207 @@ async function showLogin() {
   if (options.password) username.focus();
 }
 
-async function signOut() {
+function accountMenuItems() {
+  if (!accountMenu) return [];
+  return [...accountMenu.menu.querySelectorAll('[role="menuitem"]')].filter((el) => !el.hidden && !el.disabled);
+}
+
+function unbindAccountMenuDocumentListeners() {
+  if (!accountMenu?.handlers) return;
+  const { onPointerDown, onKeyDown, onViewportChange } = accountMenu.handlers;
+  document.removeEventListener("pointerdown", onPointerDown, true);
+  document.removeEventListener("keydown", onKeyDown, true);
+  window.removeEventListener("resize", onViewportChange);
+  window.removeEventListener("scroll", onViewportChange, true);
+  accountMenu.handlers = null;
+}
+
+function teardownAccountMenu() {
+  if (!accountMenu) return;
+  unbindAccountMenuDocumentListeners();
+  accountMenu.menu?.remove();
+  accountMenu = null;
+  sessionEl?.replaceChildren();
+}
+
+function positionAccountMenu() {
+  if (!accountMenu || !accountMenu.open) return;
+  const { trigger, menu } = accountMenu;
+  const rect = trigger.getBoundingClientRect();
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const margin = 12;
+  const gap = 8;
+  const compact = window.matchMedia("(max-width: 760px)").matches;
+  const collapsed = document.documentElement.classList.contains("collapsed");
+  menu.style.maxHeight = "none";
+  const width = menu.offsetWidth;
+  const naturalHeight = menu.scrollHeight;
+  const spaceAbove = rect.top - gap - margin;
+  const spaceBelow = viewportHeight - rect.bottom - gap - margin;
+  const openUp = spaceAbove >= naturalHeight || (spaceAbove < naturalHeight && spaceBelow < naturalHeight && spaceAbove >= spaceBelow);
+  const available = Math.max(120, openUp ? spaceAbove : spaceBelow);
+  const heightLimit = Math.min(naturalHeight, available, viewportHeight - margin * 2);
+  menu.style.maxHeight = `${Math.max(120, Math.floor(heightLimit))}px`;
+  const height = Math.min(menu.scrollHeight, Math.max(120, Math.floor(heightLimit)));
+  let top = openUp ? rect.top - gap - height : rect.bottom + gap;
+  top = Math.min(Math.max(margin, top), Math.max(margin, viewportHeight - margin - height));
+  let left = compact ? rect.right - width : collapsed ? rect.right + gap : rect.left;
+  left = Math.min(Math.max(margin, left), Math.max(margin, viewportWidth - margin - width));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.dataset.placement = openUp ? "top" : "bottom";
+}
+
+function bindAccountMenuDocumentListeners() {
+  if (!accountMenu || accountMenu.handlers) return;
+  const onPointerDown = (event) => {
+    if (!accountMenu?.open) return;
+    const target = event.target;
+    if (target instanceof Node && (accountMenu.menu.contains(target) || accountMenu.trigger.contains(target))) return;
+    closeAccountMenu();
+  };
+  const onKeyDown = (event) => {
+    if (event.key === "Escape" && accountMenu?.open) {
+      event.preventDefault();
+      closeAccountMenu({ restoreFocus: true });
+    }
+  };
+  const onViewportChange = () => { if (accountMenu?.open) positionAccountMenu(); };
+  document.addEventListener("pointerdown", onPointerDown, true);
+  document.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("resize", onViewportChange);
+  window.addEventListener("scroll", onViewportChange, true);
+  accountMenu.handlers = { onPointerDown, onKeyDown, onViewportChange };
+}
+
+function closeAccountMenu({ restoreFocus = false } = {}) {
+  if (!accountMenu || !accountMenu.open) {
+    if (restoreFocus && accountMenu?.trigger?.isConnected) accountMenu.trigger.focus({ preventScroll: true });
+    return;
+  }
+  const { trigger, menu } = accountMenu;
+  accountMenu.open = false;
+  menu.hidden = true;
+  delete menu.dataset.placement;
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.classList.remove("open");
+  unbindAccountMenuDocumentListeners();
+  if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+}
+
+function openAccountMenu({ focusItem = "first" } = {}) {
+  if (!accountMenu) return;
+  const { trigger, menu } = accountMenu;
+  if (accountMenu.open) {
+    positionAccountMenu();
+  } else {
+    menu.hidden = false;
+    accountMenu.open = true;
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.classList.add("open");
+    positionAccountMenu();
+    bindAccountMenuDocumentListeners();
+  }
+  const items = accountMenuItems();
+  const target = focusItem === "last" ? items[items.length - 1] : items[0];
+  target?.focus({ preventScroll: true });
+}
+
+function updateAccountMenuCopy() {
+  if (!accountMenu) return;
+  const target = state.boot?.target;
+  if (!target) return;
+  const revision = state.catalogRevision ?? "—";
+  const meta = `${target.nodeId} · 目录修订 ${revision}`;
+  if (accountMenu.meta.textContent !== meta) accountMenu.meta.textContent = meta;
+  const title = `${target.nodeId} · ${target.role} · 目录修订 ${revision}`;
+  if (accountMenu.trigger.title !== title) accountMenu.trigger.title = title;
+}
+
+function buildAccountMenu(key) {
+  if (accountMenu) {
+    unbindAccountMenuDocumentListeners();
+    accountMenu.menu?.remove();
+    accountMenu = null;
+  }
+  const target = state.boot.target;
+  const caller = state.boot.caller || {};
+  const identity = caller.identity || target.identity || "";
+  const roleLabel = roleNames[caller.role] || caller.role || target.role || "";
+  const initial = Array.from(identity)[0]?.toUpperCase() || "?";
+  const trigger = h("button", {
+    type: "button", id: "session-account", class: "account-trigger", "data-testid": "session-account",
+    "aria-haspopup": "menu", "aria-controls": "session-menu", "aria-expanded": "false",
+    "aria-label": `账号菜单：${identity}（${roleLabel}）`, title: "",
+  },
+    h("span", { class: "avatar", "aria-hidden": "true", text: initial }),
+    h("span", { class: "identity", text: identity }),
+    h("span", { class: "account-chevron", "aria-hidden": "true" }, icon("chevron-down", 15)));
+  const summary = h("div", { class: "account-summary", role: "presentation" },
+    h("span", { class: "avatar avatar-lg", "aria-hidden": "true", text: initial }),
+    h("div", { class: "account-summary-text" },
+      h("strong", { class: "account-summary-name", text: identity }),
+      h("span", { class: "account-summary-role", text: roleLabel })));
+  const meta = h("p", { class: "account-meta", text: `${target.nodeId} · 目录修订 ${state.catalogRevision ?? "—"}` });
+  const menu = h("div", {
+    id: "session-menu", class: "account-menu", role: "menu", "aria-label": "账号菜单",
+    "data-testid": "session-menu", hidden: true,
+  },
+    summary, meta,
+    h("div", { class: "account-menu-sep", role: "separator" }),
+    h("button", {
+      type: "button", class: "account-menu-item", role: "menuitem", "data-testid": "session-access",
+      onClick: () => {
+        const opener = accountMenu?.trigger || null;
+        closeAccountMenu();
+        if (opener) opener.focus({ preventScroll: true });
+        showAccess(opener);
+      },
+    }, h("span", { class: "account-menu-icon", "aria-hidden": "true" }, icon("info", 16)), h("span", { text: "我的权限" })),
+    state.boot.loginEnabled && h("button", {
+      type: "button", class: "account-menu-item", role: "menuitem", "data-testid": "session-logout",
+      onClick: () => {
+        const opener = accountMenu?.trigger || null;
+        closeAccountMenu({ restoreFocus: true });
+        signOut(opener);
+      },
+    }, h("span", { class: "account-menu-icon", "aria-hidden": "true" }, icon("log-out", 16)), h("span", { text: "退出登录" })));
+  trigger.addEventListener("click", () => {
+    if (accountMenu?.open) closeAccountMenu({ restoreFocus: true });
+    else openAccountMenu({ focusItem: "first" });
+  });
+  trigger.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    openAccountMenu({ focusItem: event.key === "ArrowUp" ? "last" : "first" });
+  });
+  menu.addEventListener("keydown", (event) => {
+    const items = accountMenuItems();
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(index + 1 + items.length) % items.length].focus({ preventScroll: true });
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(index - 1 + items.length) % items.length].focus({ preventScroll: true });
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0].focus({ preventScroll: true });
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1].focus({ preventScroll: true });
+    } else if (event.key === "Tab") {
+      closeAccountMenu({ restoreFocus: true });
+    }
+  });
+  sessionEl.replaceChildren(trigger, menu);
+  accountMenu = { key, trigger, menu, meta, open: false, handlers: null };
+  updateAccountMenuCopy();
+}
+
+async function signOut(trigger = null) {
   if (hasUnsavedChanges()) {
     const ok = await confirmDialog({
       title: "退出登录？",
@@ -670,6 +873,7 @@ async function signOut() {
       confirmLabel: "退出并放弃修改",
       cancelLabel: "继续编辑",
       testId: "signout-dialog",
+      trigger: trigger || accountMenu?.trigger || null,
     });
     if (!ok) return;
   }
@@ -761,22 +965,21 @@ async function reloadCurrentDraft() {
 }
 
 function updateSession() {
-  sessionEl.replaceChildren();
   if (state.bootError) {
-    sessionEl.appendChild(h("span", { class: "pill" }, h("span", { class: "dot offline" }), "Studio 离线"));
+    teardownAccountMenu();
+    sessionEl.replaceChildren(h("span", { class: "offline-pill" }, h("span", { class: "dot offline" }), "Studio 离线"));
     return;
   }
   const target = state.boot?.target;
-  if (!target) return;
-  sessionEl.append(h("span", { class: "pill", title: `${target.nodeId} · ${target.role} · 目录修订 ${state.catalogRevision}` },
-    h("span", { class: "avatar", "aria-hidden": "true", text: Array.from(target.identity)[0]?.toUpperCase() }),
-    h("span", { class: "identity", text: target.identity }), h("span", { class: "badge", text: roleNames[state.boot.caller.role] })));
-  sessionEl.append(h("button", { class:"btn ghost small", type: "button", "data-testid": "session-access", onClick:(event) => showAccess(event.currentTarget) },
-    icon("info"), h("span", { class: "btn-label", text: "我的权限" })));
-  if (state.boot.loginEnabled) {
-    sessionEl.append(h("button", { class: "btn ghost small", type: "button", "data-testid": "session-logout", onClick: signOut },
-      h("span", { class: "btn-label", text: "退出" })));
+  if (!target) {
+    teardownAccountMenu();
+    return;
   }
+  const caller = state.boot.caller || {};
+  const key = [caller.identity || target.identity, caller.role || target.role, target.nodeId, target.role, state.boot.loginEnabled ? "1" : "0"].join("\u0000");
+  if (!accountMenu || accountMenu.key !== key) buildAccountMenu(key);
+  updateAccountMenuCopy();
+  if (accountMenu.open) positionAccountMenu();
 }
 
 function updateNav() {
@@ -1162,13 +1365,18 @@ function renderCatalogList() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(plugin);
   }
+  const emptyGroups = [];
   for (const [key, plugins] of groups) {
     if (!state.draft && state.stage && state.stage !== key) continue;
     if (!plugins.length && query) continue;
+    if (!plugins.length && !state.stage) {
+      emptyGroups.push(stages[key]?.[0] || key);
+      continue;
+    }
     const label = (stages[key]?.slice(0,2).join(" · ") || key) + "  (" + plugins.length + ")";
     const list = h("div", { class: "plugin-list" });
     scroll.append(h("h3", { class: "catalog-category", text: label }), list);
-    if (!plugins.length) list.append(h("div", { class: "catalog-empty", text: "尚未安装。请由管理员安装对应插件，并在 Worker 重新加载。" }));
+    if (!plugins.length) list.append(h("div", { class: "catalog-empty compact", text: "该类型暂无已安装插件。" }));
     for (const plugin of plugins) {
       const ref = `${plugin.id}@${plugin.version}`;
       list.append(h("article", { class: "plugin-card", "data-testid": `plugin-card-${ref}` },
@@ -1184,6 +1392,9 @@ function renderCatalogList() {
         h("details", { class: "plugin-meta" }, h("summary", { text: "查看引用与摘要" }),
           h("div", { class: "mono" }, ref), h("div", { class: "mono" }, plugin.digest))));
     }
+  }
+  if (emptyGroups.length) {
+    scroll.append(h("p", { class: "catalog-empty catalog-empty-summary", text: `尚未安装 ${emptyGroups.join("、")} 插件。请由管理员安装，并在 Worker 重新加载。` }));
   }
   if (!scroll.childElementCount) scroll.append(h("p", { class: "catalog-empty", text: "没有匹配的节点，请更换关键词或取消分类筛选。" }));
 }
@@ -2646,6 +2857,11 @@ function draftMatchesQuery(draft) {
 }
 function renderDraftsBody(container) {
   const filtered = state.drafts.filter(draftMatchesQuery);
+  const totalEl = viewEl.querySelector('[data-testid="drafts-total"]');
+  if (totalEl) {
+    const totalText = `共 ${filtered.length} 个草稿`;
+    if (totalEl.textContent !== totalText) totalEl.textContent = totalText;
+  }
   const pages = Math.max(1, Math.ceil(filtered.length / DRAFT_PAGE_SIZE));
   const page = Math.min(Math.max(1, state.draftsPage), pages);
   if (page !== state.draftsPage) {
@@ -2656,8 +2872,6 @@ function renderDraftsBody(container) {
   const focused = document.activeElement;
   const focusTestId = focused && container.contains(focused) ? focused.dataset.testid : null;
   const parts = [];
-  parts.push(h("div", { class: "list-toolbar" },
-    h("span", { class: "muted small", "data-testid": "drafts-total", text: `共 ${filtered.length} 个草稿` })));
   if (!state.drafts.length) {
     parts.push(h("div", { class: "card empty-state", "data-testid": "drafts-empty" },
       h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("article", 32)),
@@ -2703,7 +2917,7 @@ function renderDrafts() {
       h("button", { class: "btn primary", type: "button", onClick: newDraft, "data-testid": "new-draft", text: "新建草稿" }))));
   const body = h("div", { class: "stack", "data-testid": "drafts-body" });
   if (state.drafts.length) {
-    viewEl.appendChild(h("div", { class: "filter-bar" },
+    viewEl.appendChild(h("div", { class: "filter-bar drafts-toolbar" },
       h("label", { class: "filter-search" }, icon("search"),
         h("input", { type: "search", value: state.draftsQuery, placeholder: "搜索草稿名称或 ID",
           "aria-label": "搜索草稿", "data-testid": "drafts-search",
@@ -2712,7 +2926,8 @@ function renderDrafts() {
             state.draftsPage = 1;
             draftsSessionToUrl();
             renderDraftsBody(body);
-          } }))));
+          } })),
+      h("span", { class: "list-count muted small", "data-testid": "drafts-total", text: `共 ${state.drafts.length} 个草稿` })));
   }
   viewEl.appendChild(body);
   renderDraftsBody(body);
@@ -2783,15 +2998,17 @@ function renderNodesBody(container) {
       h("span", { class: "metric" }, "内存 ", h("strong", { text: `${resources.memoryMiB ?? "—"} MiB` })));
     grid.appendChild(h("article", { class: "card node-card", "data-testid": `node-card-${node.id}` },
       h("div", { class: "node-head" },
-        h("div", { class: "node-identity" }, h("span", { class: "node-avatar", "aria-hidden": "true" }, icon("dns", 24)), h("h3", { class: "mono", text: node.id })),
+        h("div", { class: "node-identity" }, h("span", { class: "node-avatar", "aria-hidden": "true" }, icon("dns", 20)), h("h3", { class: "mono", text: node.id })),
         h("span", { class: "badge ok" }, icon("check", 14), h("span", { text: "在线" }))),
       metrics,
       node.execution?.transfer && transferDiagnostics(node),
       h("dl", { class: "kv" },
         h("dt", { text: "资源池" }), h("dd", { text: resources.pool || "—" }),
         h("dt", { text: "标签" }), h("dd", { class: "chip-list" }, ...(Object.entries(labels).length ? Object.entries(labels).map(([key, value]) => h("span", { class: "badge", text: `${key}:${value}` })) : [h("span", { class: "muted", text: "无" })])),
-        h("dt", { text: "能力" }), h("dd", { class: "chip-list" }, ...(capabilities.length ? capabilities.map((cap) => h("span", { class: "badge accent", text: cap })) : [h("span", { class: "muted", text: "无" })])),
-        h("dt", { text: "已注册插件 " + plugins.length + " / " + (state.boot.limits.maxWorkerPlugins ?? 16) }), h("dd", { class: "chip-list" }, ...(plugins.length ? plugins.map((plugin) => h("span", { class: "badge info mono", title: `摘要 ${plugin.digest}`, text: `${plugin.id}@${plugin.version}` })) : [h("span", { class: "muted", text: "尚未注册插件（安装插件后在 Worker 控制台执行 reload）" })]))),
+        h("dt", { text: "能力" }), h("dd", { class: "chip-list" }, ...(capabilities.length ? capabilities.map((cap) => h("span", { class: "badge accent", text: cap })) : [h("span", { class: "muted", text: "无" })]))),
+      h("div", { class: "node-plugins" },
+        h("span", { class: "node-plugins-label", text: "已注册插件 " + plugins.length + " / " + (state.boot.limits.maxWorkerPlugins ?? 16) }),
+        h("div", { class: "chip-list" }, ...(plugins.length ? plugins.map((plugin) => h("span", { class: "badge info mono", title: `摘要 ${plugin.digest}`, text: `${plugin.id}@${plugin.version}` })) : [h("span", { class: "muted", text: "尚未注册插件" })]))),
       h("details", {}, h("summary", { text: "会话详情" }),
         h("div", { class: "mono", text: `${node.session} · seq ${node.seq}` }))
     ));
@@ -3031,7 +3248,7 @@ function scheduleSyncsPoll() {
   stopSyncPolling();
   if (state.route.view !== "syncs") return;
   state.syncPollTimer = setTimeout(async () => {
-    if (state.route.view !== "syncs") return;
+    if (state.expired || !state.boot || state.route.view !== "syncs") return;
     const beforeItems = state.syncs;
     const before = JSON.stringify(beforeItems);
     const previousError = state.syncsError?.code;
@@ -3044,7 +3261,7 @@ function scheduleSyncsPoll() {
         else render();
       }
     } finally {
-      if (state.route.view === "syncs") scheduleSyncsPoll();
+      if (!state.expired && state.boot && state.route.view === "syncs") scheduleSyncsPoll();
     }
   }, 1600);
 }
@@ -3058,7 +3275,7 @@ function scheduleSyncPoll() {
       || state.sync.members?.some((member) => member.wizard?.blockers?.some((b) => b.code === "check_running")));
   const delay = pendingChecks ? 350 : (state.sync.status === "draft" ? 2500 : 700);
   state.syncPollTimer = setTimeout(async () => {
-    if (state.route.view !== "sync" || state.route.syncId !== id) return;
+    if (state.expired || !state.boot || state.route.view !== "sync" || state.route.syncId !== id) return;
     const snapshot = (value) => JSON.stringify(value, (key, field) => key === "generatedAtMs" ? undefined : field);
     const before = snapshot(state.sync);
     try {
@@ -3104,7 +3321,7 @@ function scheduleSyncPoll() {
         return;
       }
     }
-    scheduleSyncPoll();
+    if (!state.expired && state.boot) scheduleSyncPoll();
   }, delay);
 }
 
@@ -3656,7 +3873,7 @@ function applySyncFilter() {
     const button = document.getElementById("filter-" + key);
     if (!button) continue;
     const count = state.syncs.filter((item) => matches(item) && syncMatchesQuery(item)).length;
-    button.hidden = !count && key !== active && !["all", "pending", "running", "paused"].includes(key);
+    button.hidden = !count && key !== active && key !== "all";
     button.setAttribute("aria-pressed", String(key === active));
     const counter = button.querySelector("span");
     if (counter && counter.textContent !== String(count)) counter.textContent = String(count);
@@ -3682,6 +3899,16 @@ function applySyncFilter() {
   const label = "共 " + filtered.length + " 个任务";
   if (total.textContent !== label) total.textContent = label;
   renderSyncPager(filtered.length, pages, page);
+}
+
+function revealActiveSyncFilter() {
+  const group = document.querySelector(".sync-filters");
+  const activeButton = group?.querySelector('button[aria-pressed="true"]:not([hidden])');
+  if (!group || !activeButton || group.scrollWidth <= group.clientWidth + 1) return;
+  const groupRect = group.getBoundingClientRect();
+  const buttonRect = activeButton.getBoundingClientRect();
+  if (buttonRect.left < groupRect.left) group.scrollLeft -= groupRect.left - buttonRect.left + 8;
+  else if (buttonRect.right > groupRect.right) group.scrollLeft += buttonRect.right - groupRect.right + 8;
 }
 
 function syncListRow(item) {
@@ -3752,6 +3979,7 @@ function renderSyncs() {
         state.syncsPage = 1;
         syncSessionToUrl();
         applySyncFilter();
+        revealActiveSyncFilter();
       } }, label, h("span"))));
   viewEl.append(h("div", { class: "filter-bar" }, filters,
       h("label", { class: "filter-search" }, icon("search"), searchInput)),
@@ -3764,6 +3992,7 @@ function renderSyncs() {
     h("div", { id: "sync-pager" }));
   rememberSyncReturn(syncListUrl());
   updateSyncsListDom(state.syncs);
+  revealActiveSyncFilter();
 }
 
 function setSyncText(testid, value) {

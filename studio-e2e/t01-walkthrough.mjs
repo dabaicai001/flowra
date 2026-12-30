@@ -372,6 +372,12 @@ try {
     t.clicks.push(label);
     t.steps.push(label);
   }
+  async function openAccountMenu(p = page) {
+    const trigger = p.getByTestId("session-account");
+    await trigger.waitFor({ state: "visible", timeout: 15000 });
+    if (!(await p.getByTestId("session-menu").isVisible())) await trigger.click();
+    await p.getByTestId("session-menu").waitFor({ state: "visible" });
+  }
   async function fill(p, t, locator, label, value) {
     await locator.fill(value);
     t.fills.push(label);
@@ -403,8 +409,9 @@ try {
     await account.fill(role);
     await page.getByLabel("密码", { exact: true }).fill(passwords[role]);
     await page.getByRole("button", { name: "登录", exact: true }).click();
-    await page.getByRole("button", { name: "我的权限" }).waitFor({ state: "visible", timeout: 20000 });
-    await page.waitForFunction(() => document.querySelector("#session")?.innerText?.includes("我的权限"));
+    await page.getByTestId("session-account").waitFor({ state: "visible", timeout: 20000 });
+    assert.ok(await page.getByTestId("session-menu").evaluate((el) => el.hidden), "account menu must start hidden");
+    assert.ok(!(await page.locator("#session").innerText()).includes("我的权限"), "menu actions must stay hidden until account menu opens");
     await page.locator("#view h1").first().waitFor({ state: "visible", timeout: 20000 });
     const boot = await bootInfo(page);
     assert.equal(boot.status, 200, "authenticated studio boot status");
@@ -425,7 +432,8 @@ try {
     return entry;
   }
   async function logout(role) {
-    await page.getByRole("button", { name: "退出", exact: true }).click();
+    await openAccountMenu();
+    await page.getByTestId("session-logout").click();
     await page.getByLabel("账号", { exact: true }).waitFor({ state: "visible", timeout: 15000 });
     report.roles[role].logout = "signed out to login page";
   }
@@ -486,7 +494,8 @@ try {
       .filter((text) => /账号|用户|角色|授权|系统设置|审计|子账号|个人中心/.test(text)));
   pathD.observations.accountManagementCandidates = accountEntryCandidates;
   pathD.observations.navItems = report.roles.admin.nav.map((item) => item.text);
-  await click(page, pathD, page.getByRole("button", { name: "我的权限" }), "打开“我的权限”对话框");
+  await click(page, pathD, page.getByTestId("session-account"), "打开账号菜单");
+  await click(page, pathD, page.getByTestId("session-access"), "打开“我的权限”对话框");
   const dialog = page.locator("dialog.access-dialog");
   await dialog.waitFor({ state: "visible" });
   pathD.observations.dialogLabel = await dialog.getAttribute("aria-label");
@@ -638,7 +647,7 @@ try {
   } else {
     pathB.steps.push("设计者同步任务导航隐藏；通过直链验证权限回退");
     await page.goto(`${base}/#/syncs`, { waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "我的权限" }).waitFor({ state: "visible" });
+    await page.getByTestId("session-account").waitFor({ state: "visible" });
     await page.waitForTimeout(500);
     pathB.observations.directSyncsHash = await page.evaluate(() => location.hash);
     pathB.observations.directSyncsHeading = await page.locator("#view h1").first().innerText().catch(() => null);
@@ -709,7 +718,7 @@ try {
   await shot("16-viewer-landing.png");
   const viewerScenario = { steps: [], clicks: [] };
   await page.goto(`${base}/#/builder`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "我的权限" }).waitFor({ state: "visible" });
+  await page.getByTestId("session-account").waitFor({ state: "visible" });
   await page.locator("#view h1").first().waitFor({ state: "visible" }).catch(() => {});
   await page.waitForTimeout(500);
   const viewerAddNode = page.getByTestId("add-node-org.flowra.example.normalize@0.1.0");
@@ -722,7 +731,7 @@ try {
     viewerScenario.syncsNavHidden = true;
     viewerScenario.steps.push("只读身份通过直链尝试进入同步任务");
     await page.goto(`${base}/#/syncs`, { waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "我的权限" }).waitFor({ state: "visible" });
+  await page.getByTestId("session-account").waitFor({ state: "visible" });
   }
   await page.locator("#view h1").first().waitFor({ state: "visible" }).catch(() => {});
   await page.waitForTimeout(500);

@@ -277,7 +277,8 @@ async function main() {
     await page.goto(base, { waitUntil: "domcontentloaded" });
     const pluginCard = page.getByTestId("plugin-card-org.flowra.example.normalize@0.1.0");
     await pluginCard.waitFor({ state: "visible", timeout: 12000 });
-    assert((await page.locator("#session .pill").getAttribute("title")).includes("目录修订 1"), "catalog revision missing");
+    assert((await page.locator("#session-account").getAttribute("title")).includes("目录修订 1"), "catalog revision missing");
+    assert(await page.locator("#session-menu").evaluate((el) => el.hidden), "account menu should start hidden");
     assert(!(await page.locator("body").innerText()).includes("F06"), "milestone label leaked into workspace");
     assert((await page.locator("#session").innerText()).includes("admin"), "server identity not displayed");
     await shot("01-builder-catalog.png");

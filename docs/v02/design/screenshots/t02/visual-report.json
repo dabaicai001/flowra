@@ -1,0 +1,77 @@
+{
+  "mode": "after",
+  "ok": true,
+  "screenshots": [
+    "docs/v02/design/screenshots/t02/desktop-1440-home-light.png",
+    "docs/v02/design/screenshots/t02/desktop-1440-home-light-menu-open.png",
+    "docs/v02/design/screenshots/t02/desktop-1440-home-light-access-dialog.png",
+    "docs/v02/design/screenshots/t02/desktop-1440-home-light-collapsed.png",
+    "docs/v02/design/screenshots/t02/desktop-1440-home-light-collapsed-menu-open.png",
+    "docs/v02/design/screenshots/t02/desktop-1440-home-dark.png",
+    "docs/v02/design/screenshots/t02/desktop-1440-home-dark-collapsed.png",
+    "docs/v02/design/screenshots/t02/desktop-1440-syncs-light.png",
+    "docs/v02/design/screenshots/t02/desktop-1440-drafts-light.png",
+    "docs/v02/design/screenshots/t02/desktop-1440-nodes-light.png",
+    "docs/v02/design/screenshots/t02/tablet-1024-dark-nodes.png",
+    "docs/v02/design/screenshots/t02/tablet-1024-light-syncs-collapsed.png",
+    "docs/v02/design/screenshots/t02/mobile-390-dark-syncs-menu-closed.png",
+    "docs/v02/design/screenshots/t02/mobile-390-dark-syncs-menu-open.png",
+    "docs/v02/design/screenshots/t02/mobile-390-dark-syncs-list-end.png",
+    "docs/v02/design/screenshots/t02/mobile-390-dark-drafts.png",
+    "docs/v02/design/screenshots/t02/mobile-390-light-syncs.png"
+  ],
+  "metrics": {
+    "nodeCardAlignment": {
+      "avatarTop": 266,
+      "avatarBottom": 306,
+      "titleTop": 266,
+      "titleBottom": 306,
+      "centerDelta": 0
+    },
+    "mobileFilters": {
+      "buttons": [
+        {
+          "id": "filter-all",
+          "top": 256,
+          "left": 14,
+          "right": 97,
+          "height": 40
+        },
+        {
+          "id": "filter-draft",
+          "top": 256,
+          "left": 103,
+          "right": 187,
+          "height": 40
+        }
+      ],
+      "groupScrollWidth": 366,
+      "groupClientWidth": 366,
+      "rows": 1
+    },
+    "mobileMenu": {
+      "menuTop": 56,
+      "menuBottom": 247,
+      "menuLeft": 114,
+      "menuRight": 378,
+      "triggerBottom": 48,
+      "viewportWidth": 390,
+      "viewportHeight": 844,
+      "inViewport": true,
+      "opensDown": true
+    },
+    "mobileListEnd": {
+      "scrollY": 2151,
+      "maxScroll": 2151,
+      "navTop": 777,
+      "pagerBottom": 746,
+      "lastRowBottom": 663,
+      "pagerVisible": true,
+      "lastRowVisible": true
+    }
+  },
+  "pageErrors": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ]
+}

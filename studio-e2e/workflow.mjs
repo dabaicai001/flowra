@@ -19,6 +19,12 @@ const shot = async name => {
   if (evidence) await page.screenshot({path:evidence+"/"+name+".png",fullPage:true,animations:"disabled"});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name+" overflow");
 };
+const openAccountMenu = async () => {
+  const trigger = page.getByTestId("session-account");
+  await trigger.waitFor({ state: "visible" });
+  if (!(await page.getByTestId("session-menu").isVisible())) await trigger.click();
+  await page.getByTestId("session-menu").waitFor({ state: "visible" });
+};
 // A full-page screenshot only proves the document scrolls sideways, not that a
 // card kept its description. Check every plugin description stays unclipped and
 // every card stays inside the viewport at both desktop and narrow widths.
@@ -61,7 +67,8 @@ try {
     await page.getByLabel("账号",{exact:true}).fill(username);
     await page.getByLabel("密码",{exact:true}).fill(accounts[username]);
     await page.getByRole("button",{name:"登录",exact:true}).click();
-    await page.getByRole("button",{name:"我的权限"}).waitFor();
+    await page.getByTestId("session-account").waitFor({ state: "visible" });
+    assert.ok(await page.getByTestId("session-menu").evaluate((el) => el.hidden), "account menu must start hidden");
     const boot=await api("studio");
     assert.equal(boot.caller.role,username);
     assert.equal(boot.limits.maxWorkerPlugins,256);
@@ -98,7 +105,8 @@ try {
     }
     console.log("role",username,"verified");
     if (username==="admin") break;
-    await page.getByRole("button",{name:"退出",exact:true}).click();
+    await openAccountMenu();
+    await page.getByTestId("session-logout").click();
     await page.getByLabel("账号",{exact:true}).waitFor();
     await api("studio",null,401);
   }
