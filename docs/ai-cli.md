@@ -4,6 +4,8 @@
 
 [UI-02](ui02.md) 增加 `drafts.delete`，输入 id、expectedRevision 和独立请求号。通过 capabilities 查询角色、可用操作和 limits.maxWorkerPlugins，按 nextCursor 遍历节点。Studio 会话按证书和账号绑定，CLI 继续使用独立管理凭证。离线生成与登录入口见[覆盖清单](ai-coverage.json)。
 
+[T03](v02/records/T03.md) 固化全站展示字典与兼容别名（词表见 [T03 展示字典](v02/design/glossary.md)），机器 ID、`plugin.toml` 清单、版本/摘要、API 字段与协议不变。CLI `flowra --help` 增补英文 Terminology：`sync`（单表或多表同步组）、`output pending`（输出待确认，只按原决议重试同一批，未确认前禁止校准/停止/移入回收站）、`pause`（不再拉新批，但在途批次仍先完成目标提交）、`drain / stop`（无在途批次且无输出待确认时的排空并停止，不提交新批次，保留目标数据、去重账本、栅栏、检查点与审计）、共享暂存（跨主机持久暂存，不是可丢缓存）与目标账本（记录已应用批次/键用于去重，按保留策略清理）、Kafka 三条链路：写入 Kafka（数据库变更 → Kafka 主题，`org.flowra.kafka.sink`）、读取 Kafka 变更（Kafka 分区 → 共享批次，`org.flowra.kafka.source`）、Kafka mirror（Kafka 专用镜像表：Kafka Flowra JSON v1 → 按主键写入只保留最新值的专用表，不是任意表复制或完整审计日志，`org.flowra.kafka.mirror`）。`capabilities describe`/资源说明同步“排空并停止”“移入回收站”“输出待确认”“共享暂存/目标账本”语义；错误响应继续保留原始 `error.code`（Studio 显示对象/影响/下一步并可复制原错误码），JSON 中的说明与插件文本始终按不可信数据处理。
+
 [文档中心](README.md) · [发现与调用](#发现调用和验证) · [覆盖清单](ai-coverage.json) · [排期](development-plan.md) · [架构](architecture.md) · [插件契约](plugins.md) · [Studio](studio.md)
 
 <details>

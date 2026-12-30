@@ -24,6 +24,14 @@ Flowra 用 Rust 实现数据同步与流处理。在 Studio 里选好源表和�
 
 写 Kafka 时可选 **Flowra JSON v1（默认）、Canal JSON、Debezium JSON**。已有消费者可以按消息结构选格式。只需要最新状态时，还可把 Flowra JSON 按批写回 **MySQL 或 PostgreSQL 专用镜像表**，同一主键在一批里只落最后一次变更，删除也会生效。
 
+**先分清三条 Kafka 链路（统一展示名称见 [T03 展示字典](docs/v02/design/glossary.md)）：**
+
+- **写入 Kafka（数据库变更）**：数据库变更 → Kafka 主题（`org.flowra.kafka.sink`），只写变更事件，不读 Kafka、不写回数据库；单表单分区，至少一次，按事件 ID 去重。
+- **读取 Kafka 变更**：Kafka 分区 → 共享变更批次（`org.flowra.kafka.source`），按显式分区序号读取，跨分区不保证全局顺序，当前仅独立作业，尚未接入托管同步。
+- **Kafka → 数据库专用镜像表**：消费 Flowra JSON v1，按主键合并写入只保留最新值的专用镜像表（`org.flowra.kafka.mirror`），不是任意业务表复制，也不是完整审计日志；当前仅独立作业，尚未接入托管同步。
+
+Studio 节点的“按目标找插件”与同步向导用同一展示名、流向与限制；插件 `plugin.toml` 的历史清单名只作为兼容检索别名。
+
 两种数据库源与三种格式的六种组合已通过本地隔离收发测试；托管同步也在本地生产拓扑（1 Coordinator + 2 Workers、TLS/mTLS、签名策略、cgroup v2）中经 Studio 向导与 JSON CLI 走通，按键镜像作为独立作业经 `jobs.submit` 验证。Kafka 按至少一次交付，重试可能重复；回写目前是独立批次作业。详见[配置、格式边界与实测](docs/kafka-export.md)。
 
 ## 什么时候选 Flowra

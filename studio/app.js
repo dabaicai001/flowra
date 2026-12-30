@@ -404,23 +404,38 @@ function confirmDialog({ title, description, confirmLabel = "确认", cancelLabe
   }).then((value) => value === true);
 }
 
-function errorNotice(error, { title = "请求失败", testId = null, hint = null, retry = null } = {}) {
-  const code = error?.code || "request_failed";
-  const message = error?.message || title;
+function errorNotice(error, {
+  title = "请求失败", testId = null, hint = null, retry = null, tone = "error",
+  object = null, impact = null, next = null, hintTestId = null,
+} = {}) {
+  const g = errorGuidance(error, { object, impact, next });
+  const base = testId || "error";
   const detail = {
-    code,
+    code: g.code,
     status: error?.status ?? null,
     kind: error?.kind ?? null,
     retryable: Boolean(error?.retryable),
-    path: error?.path ?? null,
-    message,
+    path: g.path,
+    message: g.message || title,
+    guidance: { object: g.object, impact: g.impact, next: g.next },
   };
-  return h("div", { class: "notice error", role: "alert", ...(testId ? { "data-testid": testId } : {}) },
+  return h("div", {
+    class: `notice ${tone}`, role: tone === "error" ? "alert" : "status",
+    ...(testId ? { "data-testid": testId } : {}), "data-error-code": g.code,
+  },
     icon("warning", 18),
-    h("div", { class: "grow" },
-      h("strong", {}, h("span", { class: "mono", text: code }), " ", message),
-      error?.path ? h("div", { class: "small mono", text: error.path }) : null,
-      hint ? h("div", { class: "small", text: hint }) : null,
+    h("div", { class: "grow error-guidance" },
+      h("div", { class: "error-heading" },
+        h("strong", { text: title }),
+        h("code", { class: "mono error-code", "data-testid": `${base}-code`, text: g.code }),
+        copyCodeButton(g.code, { testId: "error-copy-code" })),
+      g.message && g.message !== g.code ? h("div", { class: "small error-message", text: g.message }) : null,
+      g.path ? h("div", { class: "small mono error-path", text: g.path }) : null,
+      h("dl", { class: "error-facts" },
+        h("dt", { text: "对象" }), h("dd", { "data-testid": `${base}-object`, text: g.object }),
+        h("dt", { text: "影响" }), h("dd", { "data-testid": `${base}-impact`, text: g.impact }),
+        h("dt", { text: "下一步" }), h("dd", { "data-testid": `${base}-next`, text: g.next })),
+      hint ? h("div", { class: "small error-hint", ...(hintTestId ? { "data-testid": hintTestId } : {}), text: hint }) : null,
       h("details", { class: "error-details" },
         h("summary", { text: "错误详情（可复制编码）" }),
         h("pre", { text: JSON.stringify(detail, null, 2) }))),
@@ -548,17 +563,426 @@ function isTerminal(stateName) {
 }
 
 function pluginTypeLabel(type) {
-  return { source: "数据源", transform: "转换算子", sink: "写入目标" }[type] || type || "插件";
+  return { source: "数据源", transform: "处理插件", sink: "写入目标" }[type] || type || "插件";
 }
 
 const stages = {
   source: ["数据源", "Source", "dns"],
-  transform: ["转换算子", "Transform", "transform"],
-  action: ["行动算子", "Action", "play"],
+  transform: ["处理插件", "Transform", "transform"],
+  action: ["行动插件", "Action", "play"],
   sink: ["写入目标", "Sink", "database"],
 };
 function stageOf(plugin) {
   return plugin.type === "transform" && plugin.category === "行动" ? "action" : plugin.type;
+}
+
+/* --------------------- T03 naming dictionary and guidance --------------------- */
+
+// Canonical user-facing vocabulary. Machine IDs, historical plugin packages,
+// protocol versions and API field names are never changed here; this dictionary
+// only controls presentation, search aliases and help text.
+const NAMING = {
+  intents: [
+    {
+      id: "ship-orders-to-kafka",
+      phrase: "将订单发到 Kafka",
+      testId: "intent-to-kafka",
+      badge: "数据库变更 → Kafka",
+      summary: "把数据库表（例如订单表）的新增、修改和删除变更写入 Kafka 主题。来源选数据库数据源（如 MySQL 数据源），写入目标选“写入 Kafka（数据库变更）”；它不会从 Kafka 读取消息，也不会写回数据库。",
+      pluginIds: ["org.flowra.kafka.sink"],
+      aliases: ["把订单发到 Kafka", "订单发到 Kafka", "写入 Kafka"],
+      boundary: "限制：仅写入数据库变更事件（Flowra JSON v1 / Canal JSON / Debezium JSON）；每个同步任务固定单表、单分区（0.1.0）；至少一次，重试可能重复，下游按事件 ID 去重。若目标是“消费 Kafka 后写回数据库”，请改用“消费后写回数据库”的选型。",
+    },
+    {
+      id: "consume-and-write-db",
+      phrase: "消费后写回数据库",
+      testId: "intent-consume-db",
+      badge: "读取 Kafka → 专用镜像表",
+      summary: "先从 Kafka 读取变更消息，再由按键镜像目标按主键合并写入数据库专用镜像表。读取用数据源“读取 Kafka 变更”，写回用写入目标“Kafka → 数据库专用镜像表”。",
+      pluginIds: ["org.flowra.kafka.source", "org.flowra.kafka.mirror"],
+      aliases: ["Kafka 写回数据库", "写回数据库", "消费 Kafka 写回"],
+      boundary: "限制：读取 Kafka 与按键镜像当前都是独立作业（尚未接入托管同步）；镜像仅消费 Flowra JSON v1，只写只保留最新值的专用镜像表，不是任意业务表的逐行复制，也不是完整审计日志；至少一次，重试按事件 ID 与主键去重。",
+    },
+  ],
+  plugins: {
+    "org.flowra.kafka.sink": {
+      displayName: "写入 Kafka（数据库变更）",
+      description: "把 MySQL / PostgreSQL 的单表变更事件批量发送到 Kafka 主题；只写出，不写回数据库。",
+      direction: "MySQL / PostgreSQL 数据库变更 → Kafka 主题",
+      limits: "仅写入变更事件，不写回数据库；每个同步任务固定单表、单分区；支持 Flowra JSON v1 / Canal JSON / Debezium JSON；至少一次，按事件 ID 去重。",
+      aliases: ["Kafka CDC 批量写入", "写入 Kafka", "将订单发到 Kafka", "数据库变更写入 Kafka", "MySQL → Kafka", "PostgreSQL → Kafka"],
+    },
+    "org.flowra.kafka.source": {
+      displayName: "读取 Kafka 变更",
+      description: "按显式分区序号读取 Kafka 变更消息并写入共享变更批次；仅读取，不写数据库。",
+      direction: "Kafka 分区 → 共享变更批次（读取消息）",
+      limits: "仅独立作业，尚未接入托管同步；必须显式指定分区与序号；跨分区不保证全局顺序；快照写入共享 PostgreSQL；不写回数据库。",
+      aliases: ["Kafka 分区变更读取", "消费 Kafka", "读取 Kafka", "Kafka 输入", "消费后写回数据库"],
+    },
+    "org.flowra.kafka.mirror": {
+      displayName: "Kafka → 数据库专用镜像表",
+      description: "消费 Kafka 中 Flowra JSON v1 变更，按主键合并写入 MySQL / PostgreSQL 专用镜像表，只保留最新值。",
+      direction: "Kafka 变更 → 按主键写入专用镜像表（仅保留最新值）",
+      limits: "仅消费 Flowra JSON v1；仅独立作业，尚未接入托管同步；只写专用镜像表，不是任意业务表复制，也不是完整审计日志；至少一次，按事件 ID/主键去重。",
+      aliases: ["Kafka → MySQL / PostgreSQL 按键镜像", "Kafka 按键镜像", "消费后写回数据库", "写回数据库", "Kafka 写回 MySQL", "Kafka 写回 PostgreSQL"],
+    },
+    "org.flowra.mysql.source": {
+      displayName: "MySQL 数据源（快照 + 实时增量）",
+      description: "读取 MySQL 8.0 一致快照与 binlog 增量，写入共享暂存批次供写入目标使用。",
+      direction: "MySQL 数据库 → 共享暂存批次",
+      limits: "Rust 原生；需 Worker 私有连接别名、TLS 与 rust-source-v1 授权；需 Coordinator 启用共享元数据与对象存储；日志断档停止并诊断，不跳过缺口。",
+      aliases: ["MySQL 8 Rust 源连接器", "MySQL 源", "读取 MySQL", "MySQL 8 Rust 源"],
+    },
+    "org.flowra.mysql.sink": {
+      displayName: "MySQL 写入目标（幂等批写）",
+      description: "把共享批次在单个 MySQL 事务内写入目标表，并记录目标账本用于去重。",
+      direction: "共享暂存批次 → MySQL 目标表",
+      limits: "Rust 原生；需 rust-sink-v1 授权与共享存储；同事务写目标表与去重账本；基线会覆盖源键并删除目标多余行；需预先准备目标表。",
+      aliases: ["MySQL 8 Rust 幂等批写", "MySQL 8 Rust 目标连接器", "MySQL 目标", "写回 MySQL"],
+    },
+    "org.flowra.postgres.cdc": {
+      displayName: "PostgreSQL 变更源（触发器 CDC）",
+      description: "用单表触发器捕获 PostgreSQL 变更并按持久化序号写入共享变更流，搭配事件写入目标。",
+      direction: "PostgreSQL 表变更 → 共享变更流",
+      limits: "单表触发器 CDC；需预先安装预置表结构；仅接受可无损 JSON 往返的列类型；搭配事件写入目标（例如写入 Kafka）。",
+      aliases: ["PostgreSQL 托管变更流", "Postgres CDC", "读取 PostgreSQL 变更"],
+    },
+    "org.flowra.doris.sink": {
+      displayName: "Doris 变更日志写入",
+      description: "按共享句柄向独立 Doris 日志表批量写入变更结果，结果不明时停止确认。",
+      direction: "共享变更批次 → Doris 日志表",
+      limits: "仅独立作业，未接入托管同步；按共享句柄批量写入；结果不明时停止确认。",
+      aliases: ["Doris 变更日志写入"],
+    },
+  },
+  bannedTerms: ["转换算子", "行动算子", "可丢缓存", "永久删除"],
+};
+
+const ERROR_GUIDANCE = {
+  resource_not_found: {
+    object: "目标资源",
+    impact: "服务端找不到该资源，无法读取或操作；不会修改任何数据。",
+    next: "返回对应列表核对资源 ID 是否拼写正确，或该资源是否已移入回收站/删除。",
+  },
+  sync_not_found: {
+    object: "目标同步任务",
+    impact: "无法读取该同步任务的配置、进度与诊断；不会修改任何目标数据。",
+    next: "返回同步任务列表，核对任务 ID、筛选条件或回收站后再打开。",
+  },
+  permission_denied: {
+    object: "当前账号与目标资源",
+    impact: "当前身份无权执行或读取该操作，服务端已拒绝，数据和配置未被改动。",
+    next: "改用有权限的账号，或联系管理员授予对应资源的读取/操作权限后重试。",
+  },
+  login_required: {
+    object: "当前登录会话",
+    impact: "会话缺失或已失效，无法读取工作区数据。",
+    next: "重新输入账号与密码登录；未保存的修改不会保留。",
+  },
+  studio_unreachable: {
+    object: "flowra-studio 代理或本地网络",
+    impact: "页面无法连接 Studio 服务，当前操作未提交。",
+    next: "确认 flowra-studio 仍在运行且本机端口可达，然后重试。",
+  },
+  service_unavailable: {
+    object: "Coordinator 管理接口",
+    impact: "Studio 暂时无法读取协调端状态，当前操作未完成。",
+    next: "确认 Coordinator 已启动且 management 配置与令牌文件有效，然后重新连接。",
+  },
+  invalid_response: {
+    object: "Studio 服务响应",
+    impact: "响应不是合法 JSON，页面无法判断操作结果。",
+    next: "刷新页面核对状态；若操作写入了目标，请先查任务/作业记录再重试，避免重复提交。",
+  },
+  server_busy: {
+    object: "Coordinator 管理队列",
+    impact: "管理请求暂时无法受理，读请求已有限重试，写请求不会自动重放。",
+    next: "稍等片刻后刷新或重试；写操作前先核对目标对象是否已变更，避免重复提交。",
+  },
+  shared_storage_required: {
+    object: "Coordinator 显式共享存储配置",
+    impact: "同步无法持久化检查点、共享暂存与幂等账本，测试或启动被阻止。",
+    next: "按部署手册配置 storage.metadata 与 storage.objects（及凭证引用）并重启 Coordinator，再回到同步向导重试。",
+  },
+  mixed_sync_runtime: {
+    object: "来源与写入目标插件运行时",
+    impact: "来源与目标必须同为 Rust 原生或同为历史进程插件，当前组合无法保存或启动。",
+    next: "把来源和写入目标改成同一运行时的插件版本后重新检查。",
+  },
+  outputs_pending: {
+    object: "待确认的提交决议与目标批次",
+    impact: "原批次目标事务结果尚未确认，校准或停止会越过待确认决议，已被拒绝。",
+    next: "先点“按原决议重试”核对并完成同一批次确认，待确认消失后再校准或执行其他维护操作。",
+  },
+  sync_drain_required: {
+    object: "仍有在途批次或未排空的同步任务",
+    impact: "停止/移入回收站/接管被拒绝，避免丢失在途批次或悬空写入。",
+    next: "先暂停并等待所有表进入“已暂停”，确认没有“输出待确认”批次，再预览并确认操作。",
+  },
+  invalid_retirement_state: {
+    object: "同步任务当前退役状态",
+    impact: "当前状态不允许该操作（例如尚未停止就移入回收站）。",
+    next: "刷新任务状态：先排空并停止，再移入回收站；回收站中的任务用“接管”按原身份恢复。",
+  },
+  sync_revision_conflict: {
+    object: "同步任务修订",
+    impact: "页面上的任务版本已过期，本次保存或操作未覆盖服务端记录。",
+    next: "刷新或重新打开任务核对最新修订，再基于最新内容保存或重试。",
+  },
+  event_source_mismatch: {
+    object: "事件写入目标的来源别名与任务绑定",
+    impact: "来源与写入目标的流标识/别名不一致，无法启动事件输出。",
+    next: "核对来源与目标配置中的流标识和连接别名，修正后重新执行只读测试。",
+  },
+  stream_not_provisioned: {
+    object: "事件流共享账本",
+    impact: "目标事件流尚未在共享 PostgreSQL 预置，连接检查不写入消息。",
+    next: "由管理员按部署文档执行预置脚本并登记该同步任务的流标识，然后重新检查连接。",
+  },
+  required_field: {
+    object: "标出的插件配置字段",
+    impact: "必填配置缺失，当前步骤无法保存或通过校验。",
+    next: "按字段路径填写缺失值后重新保存或校验。",
+  },
+  invalid_input: {
+    object: "当前输入或插件配置",
+    impact: "输入未通过结构或格式校验，操作未向后端提交。",
+    next: "按字段路径修正输入后重试。",
+  },
+  target_database_error: {
+    object: "目标数据库事务或表结构",
+    impact: "本批目标提交未确认；已提交批次与检查点保留，任务不会跳过该批继续推进。",
+    next: "按诊断核对目标连接、权限、表结构与账本；修复后点“按原决议重试”同一批次，待确认期间不要校准。",
+  },
+  draft_conflict: {
+    object: "当前草稿",
+    impact: "草稿已被其他会话更新，本次保存被拒绝，未覆盖较新版本。",
+    next: "先复制需要保留的修改，再点“重新加载草稿”核对最新内容后重新编辑保存。",
+  },
+  plugin_not_found: {
+    object: "草稿引用的插件版本",
+    impact: "该 id@version 不在目录中，无法读取表单或执行预览。",
+    next: "由管理员安装并启用对应插件版本，确认 Worker 已注册后刷新目录。",
+  },
+  plugin_unavailable: {
+    object: "指定 Worker 的插件注册",
+    impact: "当前没有在线 Worker 注册该插件版本，作业或预览保持等待，不会自动改用未授权版本。",
+    next: "核对插件版本与摘要、在 Worker 重载目录并确认节点在线，然后重试。",
+  },
+  stale_generation: {
+    object: "旧同步代次或旧尝试",
+    impact: "旧执行写入已被目标栅栏拒绝，目标行与账本保持不变。",
+    next: "确认旧执行已停止，刷新任务核对最新代次，再按页面操作恢复或重试。",
+  },
+  stale_assignment: {
+    object: "Worker 上的旧调度分配",
+    impact: "该分配与协调端记录不再匹配，旧执行被拒绝。",
+    next: "刷新任务或作业状态，核对当前分配与节点会话后再恢复。",
+  },
+  stale_sync_assignment: {
+    object: "Worker 上的同步分配",
+    impact: "同步任务配置或分配已变化，旧执行被拒绝。",
+    next: "刷新同步任务核对修订与分配，确认旧执行停止后按原权限恢复。",
+  },
+  injected_failure: {
+    object: "当前数据请求",
+    impact: "读取未完成，页面保留已有内容并退出加载骨架。",
+    next: "稍后重试；若持续失败，请复制原错误码并附上操作时间联系管理员。",
+  },
+};
+
+const BLOCKER_GUIDANCE = {
+  connection_test_required: "回到第 1 步点击“保存并测试连接”，确认来源与写入目标的只读检查都通过。",
+  table_required: "在选表步骤选择一张源表并保存。",
+  table_check_required: "保存所选表并重新检查源字段与目标结构。",
+  incremental_not_ready: "核对源端日志预检、权限与日志保留，修正后重新测试再选择全量 + 实时增量。",
+  target_table_missing: "先在目标库创建与源表一致的表，再重新测试；Flowra 不会自动建表或改列。",
+  target_extra_columns: "在目标表删除多余列或改用与源表一致的表，再重新测试。",
+  target_column_missing: "在目标表补齐缺失列后重新测试。",
+  target_column_narrowed: "把目标列类型放宽到能容纳源列类型后重新测试。",
+  mapping_unconfirmed: "核对字段映射、目标已有数据与影响说明，勾选确认后再继续。",
+  target_ledger_exists: "打开原同步任务继续或校准；如确需新建，先备份并按保留策略显式处理旧账本表。",
+  worker_required: "选择一台在线且已注册所需插件版本的执行 Worker。",
+  source_plugin_required: "在来源选择一个已启用的数据源插件版本。",
+  target_plugin_required: "在写入目标选择一个与来源运行时匹配的已启用插件版本。",
+  check_running: "等待只读检查完成，期间不要修改表单或重复提交。",
+  mapping_stale: "先点击“重新测试表结构”，再分析字段映射与目标已有数据。",
+};
+
+function pluginKeyOf(plugin) {
+  return plugin ? `${plugin.id}@${plugin.version}` : "";
+}
+
+function pluginPresentation(plugin) {
+  if (!plugin) return { displayName: "", description: "", direction: "", limits: "", aliases: [] };
+  const named = NAMING.plugins[plugin.id] || {};
+  const legacyName = plugin.name || plugin.id || "";
+  return {
+    displayName: named.displayName || legacyName || plugin.id,
+    description: named.description || plugin.description || pluginTypeLabel(plugin.type),
+    direction: named.direction || "",
+    limits: named.limits || "",
+    aliases: [legacyName, plugin.description, named.displayName, ...(named.aliases || [])].filter(Boolean),
+  };
+}
+
+function pluginDisplayNameByKey(key) {
+  const ref = parsePluginKey(key);
+  if (!ref) return key || "";
+  const plugin = (state.plugins || []).find((item) => pluginRefKey(item) === key)
+    || state.pluginDetails.get(key)
+    || ref;
+  return pluginPresentation(plugin).displayName;
+}
+
+function pluginSearchText(plugin) {
+  const pres = pluginPresentation(plugin);
+  const stageAliases = {
+    source: ["数据源", "Source", "来源"],
+    transform: ["处理插件", "转换算子", "Transform", "处理链"],
+    action: ["行动插件", "行动算子", "Action"],
+    sink: ["写入目标", "Sink", "目标"],
+  }[stageOf(plugin)] || [];
+  return [plugin.name, plugin.id, plugin.version, plugin.category, plugin.description,
+    pres.displayName, pres.description, pres.direction, pres.limits, ...pres.aliases, ...stageAliases]
+    .filter(Boolean).join(" ").toLowerCase();
+}
+
+function activeIntent() {
+  const query = state.search.trim().toLowerCase();
+  if (!query) return null;
+  return NAMING.intents.find((intent) =>
+    intent.phrase.toLowerCase() === query
+    || (intent.aliases || []).some((alias) => alias.toLowerCase() === query)) || null;
+}
+
+function intentGuidanceNode() {
+  const intent = activeIntent();
+  if (!intent) return null;
+  const options = intent.pluginIds.map((id) => {
+    const named = NAMING.plugins[id] || {};
+    return h("li", { "data-testid": `intent-option-${id}` },
+      h("strong", { text: named.displayName || id }),
+      h("span", { class: "small", text: ` · 流向：${named.direction || "—"}` }),
+      h("div", { class: "small muted", text: `限制：${named.limits || "—"}` }));
+  });
+  return h("section", { class: "intent-guidance card", "data-testid": "intent-guidance", "aria-label": "目标选型指引" },
+    h("div", { class: "row between" },
+      h("strong", { text: `目标：${intent.phrase}` }),
+      h("span", { class: "badge info", text: intent.badge })),
+    h("p", { class: "small", "data-testid": "intent-summary", text: intent.summary }),
+    h("ul", { class: "intent-options" }, ...options),
+    h("p", { class: "small muted", "data-testid": "intent-boundary", text: intent.boundary }));
+}
+
+function namingHelpDetails() {
+  return h("details", { class: "catalog-help", "data-testid": "naming-help" },
+    h("summary", { text: "术语与流向说明（帮助）" }),
+    h("div", { class: "catalog-help-body small" },
+      h("p", {}, h("strong", { text: "三种 Kafka 方向不要混用： " }),
+        "“读取 Kafka”是数据源（Kafka 分区 → 共享变更批次）；“写入 Kafka”是写入目标（数据库变更 → Kafka 主题）；“Kafka → 数据库专用镜像表”是按键合并、只保留最新值的专用表写入，不是任意业务表复制或完整审计日志。"),
+      h("p", {}, h("strong", { text: "排空与停止： " }),
+        "暂停请求后不再拉取新批次，但已读取并在途的批次仍会先完成目标提交再进入“已暂停”；停止（排空）仅在无在途批次、无“输出待确认”时可用，不会提交新批次，并保留目标数据、账本、检查点与审计。"),
+      h("p", {}, h("strong", { text: "共享暂存与目标账本： " }),
+        "共享暂存是跨主机可恢复的持久暂存，不是可丢缓存；目标账本记录已应用批次与键，用于幂等去重，必须按保留策略处理，不能按时间猜测清理。")));
+}
+
+function intentSearchBar() {
+  const syncPressed = () => document.querySelectorAll(".intent-chip").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.phrase === state.search.trim()));
+  });
+  return h("div", { class: "intent-bar", role: "group", "aria-label": "按目标寻找插件" },
+    h("span", { class: "small muted intent-label", text: "按目标找" }),
+    ...NAMING.intents.map((intent) => h("button", {
+      type: "button", class: "intent-chip", "data-testid": intent.testId, "data-phrase": intent.phrase,
+      "aria-pressed": String(state.search.trim() === intent.phrase), title: intent.summary,
+      onClick: () => {
+        state.search = intent.phrase;
+        const input = document.querySelector(".search-input");
+        if (input) input.value = intent.phrase;
+        renderCatalogList();
+        syncPressed();
+      },
+    }, intent.phrase)),
+    h("button", {
+      type: "button", class: "intent-clear", "data-testid": "intent-clear", title: "清空搜索",
+      onClick: () => {
+        state.search = "";
+        const input = document.querySelector(".search-input");
+        if (input) { input.value = ""; input.focus(); }
+        renderCatalogList();
+        syncPressed();
+      },
+    }, "清空"));
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fall through to legacy copy */ }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch { return false; }
+}
+
+function copyCodeButton(code, { testId = "error-copy-code", label = "复制错误码" } = {}) {
+  const btn = h("button", {
+    type: "button", class: "btn small ghost copy-code", "data-testid": testId,
+    "aria-label": `${label}：${code}`, title: `${label}：${code}`,
+  }, icon("clipboard", 14), h("span", { text: label }));
+  btn.addEventListener("click", async () => {
+    const copied = await copyText(code);
+    const span = btn.querySelector("span");
+    if (copied) {
+      setToast(`已复制错误码：${code}`, "ok");
+      if (span) span.textContent = "已复制";
+      setTimeout(() => { if (span) span.textContent = label; }, 1200);
+    } else {
+      setToast(`复制失败，请手动选择错误码：${code}`, "error");
+    }
+  });
+  return btn;
+}
+
+function errorGuidance(error, context = {}) {
+  const code = error?.code || context.code || "request_failed";
+  const known = ERROR_GUIDANCE[code] || {};
+  return {
+    code,
+    object: context.object || known.object || "当前操作请求",
+    impact: context.impact || known.impact || "操作未完成，已保留页面与已保存数据。",
+    next: context.next || known.next || "按错误详情修正后重试；若仍失败，请复制原错误码并附上操作时间联系管理员。",
+    message: error?.message || context.message || "",
+    path: error?.path ?? context.path ?? null,
+  };
+}
+
+function errorFacts(g, { compact = false } = {}) {
+  return h("dl", { class: `error-facts${compact ? " compact" : ""}` },
+    h("dt", { text: "对象" }), h("dd", { text: g.object }),
+    h("dt", { text: "影响" }), h("dd", { text: g.impact }),
+    h("dt", { text: "下一步" }), h("dd", { text: g.next }));
+}
+
+function errorBannerText(error, context = {}) {
+  const g = errorGuidance(error, context);
+  return `${g.object}：${g.code}${g.message ? ` — ${g.message}` : ""}。影响：${g.impact} 下一步：${g.next}`;
+}
+
+function blockerNext(blocker) {
+  return BLOCKER_GUIDANCE[blocker?.code] || "按提示完成对应步骤并重新检查后再继续。";
 }
 
 function setToast(message, tone = "") {
@@ -667,7 +1091,13 @@ async function showLogin() {
   const options = await apiRequest("GET", "/api/v1/auth/options");
   const username = h("input", { class:"input", name:"username", autocomplete:"username", required:true, maxlength:64 });
   const password = h("input", { class:"input", type:"password", name:"password", autocomplete:"current-password", required:true, maxlength:256 });
-  const error = h("p", { class:"login-error", role:"alert", text: location.search.includes("login=failed") ? "单点登录未通过，请检查证书和企业账号绑定。" : "" });
+  const error = h("div", { class:"login-error", role:"alert" });
+  const renderLoginError = (code, text) => {
+    error.replaceChildren(h("span", { text }), " ", copyCodeButton(code, { testId: "login-error-copy-code", label: "复制错误码" }));
+  };
+  if (location.search.includes("login=failed")) {
+    renderLoginError("sso_failed", "登录失败：单点登录未通过，请检查证书和企业账号绑定。对象：当前登录账号；影响：未建立会话，无法进入 Studio；下一步：检查证书与企业账号绑定后重试。");
+  }
   const notice = state.bootNotice ? h("div", { class: "notice warn", role: "status", "data-testid": "login-notice", text: state.bootNotice }) : null;
   const submit = h("button", { class:"btn primary", type:"submit", text:"登录" });
   const brand = document.querySelector(".brand").cloneNode(true);
@@ -681,8 +1111,13 @@ async function showLogin() {
       history.replaceState(null, "", location.pathname + location.hash);
       state.bootNotice = null;
       location.reload();
-    } catch {
-      error.textContent = "登录失败。请检查账号、密码和证书，连续失败请稍后重试。";
+    } catch (err) {
+      const g = errorGuidance(err, {
+        object: "当前登录账号",
+        impact: "未建立登录会话，无法进入 Studio，未读取工作区数据。",
+        next: "检查账号、密码和证书后重试，连续失败请稍后重试。",
+      });
+      renderLoginError(g.code, `登录失败。${g.message ? `${g.message} ` : ""}对象：${g.object}；影响：${g.impact}；下一步：${g.next}`);
       password.value = "";
       password.focus();
       submit.disabled = false;
@@ -937,7 +1372,13 @@ async function signOut(trigger = null) {
     resetUserState();
     history.replaceState(null, "", "/");
     location.reload();
-  } catch { setToast("退出失败，请重试。", "error"); }
+  } catch (error) {
+    setToast(errorBannerText(error, {
+      object: "当前登录会话",
+      impact: "退出登录未完成，页面仍保持当前会话。",
+      next: "确认网络与 Studio 服务可用后重试退出登录。",
+    }), "error");
+  }
 }
 
 function showAccess(trigger = null) {
@@ -952,7 +1393,7 @@ function showAccess(trigger = null) {
       ["编辑草稿","drafts.save"],["删除草稿","drafts.delete"],["运行预览","jobs.preview"],
       ["发布计划","plans.publish"],["执行原生作业","jobs.submit"],["取消运行","jobs.cancel"],
       ["配置同步","syncs.save"],["启动同步","syncs.start"],["暂停同步","syncs.pause"],
-      ["校准同步","syncs.calibrate"],["回收同步","syncs.delete"],["接管同步","syncs.takeover"],
+      ["排空并停止同步","syncs.stop"],["校准同步","syncs.calibrate"],["移入回收站（同步）","syncs.delete"],["接管同步","syncs.takeover"],
       ["安装插件","plugins.install"],["关闭服务","process.shutdown"],
     ].map(([label,key])=>h("div",{class:"row between"},label,h("span",{class:permitted(key)?"badge ok":"muted",text:permitted(key)?"允许":"无权限"})))));
   openModal({ title: "我的权限", body, testId: "access-dialog", className: "access-dialog", trigger: trigger || document.activeElement });
@@ -971,7 +1412,7 @@ function expireSession() {
     state.bootNotice = null;
     document.body.classList.remove("signing-in");
     state.expired = false;
-    setBanner({ tone: "error", text: "无法读取登录选项，请重试。" });
+    setBanner({ tone: "error", text: "无法读取登录选项：对象：登录页配置；影响：无法显示登录方式或恢复会话；下一步：确认 Coordinator 与 Studio 可用后刷新重试。" });
   });
 }
 
@@ -1020,7 +1461,11 @@ async function reloadCurrentDraft() {
     setBanner(null);
     render();
   } catch (error) {
-    setBanner({ tone: "error", text: `重新加载草稿失败：${error.code} ${error.message || ""}` });
+    setBanner({ tone: "error", text: errorBannerText(error, {
+      object: "当前草稿",
+      impact: "草稿未重新加载，页面仍保留当前内容，不会覆盖服务端保存的修订。",
+      next: "核对草稿是否仍存在及修订号后重试；如仍未保存，先复制需要保留的修改。",
+    }) });
   }
 }
 
@@ -1072,9 +1517,11 @@ function renderOffline() {
   viewEl.replaceChildren(
     h("section", { class: "card card-pad stack", "data-testid": "offline-view" },
       h("h1", { text: "Studio 暂时无法连接 Coordinator" }),
-      h("div", { class: "notice error" },
-        h("div", {}, h("strong", { text: `${code} ` }), detail,
-          h("div", { class: "small muted", text: "请确认 Coordinator 已启动、配置文件路径正确，且 management 配置与令牌文件有效。" }))),
+      errorNotice(error || { code, message: detail }, {
+        title: "Studio 无法读取 Coordinator",
+        testId: "offline-error",
+        hint: "请确认 Coordinator 已启动、配置文件路径正确，且 management 配置与令牌文件有效。",
+      }),
       h("div", { class: "row" }, action)
     )
   );
@@ -1236,7 +1683,11 @@ async function onRoute() {
           } catch (error) {
             if (state.expired) return;
             state.draft = null;
-            setBanner({ tone: "error", text: `打开草稿失败：${error.code} ${error.message || ""}` });
+            setBanner({ tone: "error", text: errorBannerText(error, {
+              object: `草稿 ${state.route.draftId || "—"}`,
+              impact: "草稿未打开，未编辑或覆盖任何内容。",
+              next: "返回草稿列表核对草稿是否存在，或重新打开草稿。",
+            }) });
           } finally {
             state.loadingDraft = false;
           }
@@ -1269,7 +1720,11 @@ async function onRoute() {
     }
   } catch (error) {
     if (state.expired) return;
-    setBanner({ tone: "error", text: `加载失败：${error.code} ${error.message || ""}` });
+    setBanner({ tone: "error", text: errorBannerText(error, {
+      object: `页面 ${location.hash || "#/"} 的数据请求`,
+      impact: "当前页面数据未更新，已保留上一次可见内容（如有）。",
+      next: "确认登录状态与 Coordinator 可用后重试或刷新页面。",
+    }) });
     render();
   } finally {
     if (generation === routeGeneration && !state.expired) {
@@ -1373,12 +1828,15 @@ function renderBuilder() {
   const refresh = h("button", { class: "icon-button", onClick: refreshCatalogAndRender, title: "刷新目录", "aria-label": "刷新目录", "data-testid": "refresh-catalog" }, icon("refresh"));
   const catalog = h("aside", { class: "catalog-panel", "aria-label": "插件目录" },
     h("div", { class: "catalog-head" }, h("h2", { text: "节点库" }), search, refresh),
+    h("div", { class: "catalog-tools" }, intentSearchBar(), namingHelpDetails()),
     state.plugins.some(p=>!p.enabled) && h("label", {class:"row small muted catalog-disabled"},
       h("input",{type:"checkbox",checked:!!state.includeDisabled,onChange:e=>{state.includeDisabled=e.target.checked;renderCatalogList();}}),"显示停用版本"),
     h("div", { class: "catalog-scroll", id: "catalog-scroll" }));
   if (!state.draft) {
     const start = h("section", { class: "start", "data-testid": "no-draft" },
-      h("div", { class: "page-head" }, h("h1", { text: "创建工作流" }),
+      h("div", { class: "page-head" }, h("div", {},
+        h("h1", { text: "创建工作流" }),
+        h("p", { class: "page-subtitle", text: "草稿是尚未发布的工作流编辑版本；插件已安装到目录不等于 Worker 运行时已加载。" })),
         h("button", { class: "btn primary", onClick: newDraft, "data-testid": "new-draft" }, icon("add"), "新建草稿")));
     const shortcuts = h("div", { class: "stage-shortcuts", "aria-label": "按节点类型筛选" });
     for (const [key, [title, subtitle, symbol]] of Object.entries(stages)) {
@@ -1426,10 +1884,12 @@ function renderCatalogList() {
   for (const plugin of state.plugins) {
     if (!state.includeDisabled && !plugin.enabled) continue;
     const key = stageOf(plugin);
-    if (query && ![...(stages[key] || []), plugin.name, plugin.id, plugin.version, plugin.category, plugin.description].some(v => v?.toLowerCase().includes(query))) continue;
+    if (query && !pluginSearchText(plugin).includes(query)) continue;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(plugin);
   }
+  const guidance = intentGuidanceNode();
+  if (guidance) scroll.append(guidance);
   const emptyGroups = [];
   for (const [key, plugins] of groups) {
     if (!state.draft && state.stage && state.stage !== key) continue;
@@ -1444,27 +1904,36 @@ function renderCatalogList() {
     if (!plugins.length) list.append(h("div", { class: "catalog-empty compact", text: "该类型暂无已安装插件。" }));
     for (const plugin of plugins) {
       const ref = `${plugin.id}@${plugin.version}`;
+      const pres = pluginPresentation(plugin);
       list.append(h("article", { class: "plugin-card", "data-testid": `plugin-card-${ref}` },
         h("div", { class: "plugin-card-head" },
           pluginSymbol(key),
-          h("div", { class: "plugin-card-heading" }, h("h3", { text: plugin.name }), h("span", { class: "small muted", text: `v${plugin.version}` })),
+          h("div", { class: "plugin-card-heading" }, h("h3", { text: pres.displayName }), h("span", { class: "small muted", text: `v${plugin.version}` })),
           h("button", { class: "icon-button add-node", disabled: !plugin.enabled || !canWrite(), "data-testid": `add-node-${ref}`,
-            "aria-label": `添加节点 ${plugin.name} v${plugin.version}`, title: "添加节点", onClick: () => addPluginNode(plugin) }, icon("add"))),
+            "aria-label": `添加节点 ${pres.displayName} v${plugin.version}`, title: "添加节点", onClick: () => addPluginNode(plugin) }, icon("add"))),
         (plugin.enabled && !state.nodes.some(n => n.resources?.plugins?.some(p => p.id === plugin.id && p.version === plugin.version && p.digest === plugin.digest))
           || !plugin.enabled || plugin.permissions?.length > 0) && h("div", { class: "plugin-card-badges" },
           plugin.enabled && !state.nodes.some(n => n.resources?.plugins?.some(p => p.id === plugin.id && p.version === plugin.version && p.digest === plugin.digest))
-            && h("span", { class: "badge warn", text: "等待 Worker 加载" }),
+            && h("span", { class: "badge warn", title: "已安装到目录，但还没有可调度 Worker 注册该版本；注册也不代表运行时已加载。", text: "Worker 尚未注册" }),
           !plugin.enabled && h("span", { class: "badge warn", text: "已停用" }),
           plugin.permissions?.length > 0 && h("span", { class: "badge warn", text: `需要权限 ${plugin.permissions.join("、")}` })),
-        h("p", { class: "plugin-description", text: plugin.description || pluginTypeLabel(plugin.type) }),
+        h("p", { class: "plugin-description", text: pres.description }),
+        (pres.direction || pres.limits) && h("dl", { class: "plugin-guidance" },
+          pres.direction ? [h("dt", { text: "流向" }), h("dd", { "data-testid": `plugin-direction-${ref}`, text: pres.direction })] : null,
+          pres.limits ? [h("dt", { text: "限制" }), h("dd", { "data-testid": `plugin-limits-${ref}`, text: pres.limits })] : null),
         h("details", { class: "plugin-meta" }, h("summary", { text: "查看引用与摘要" }),
-          h("div", { class: "mono" }, ref), h("div", { class: "mono" }, plugin.digest))));
+          h("div", { class: "mono" }, ref), h("div", { class: "mono" }, plugin.digest),
+          plugin.name && plugin.name !== pres.displayName
+            ? h("div", { class: "small muted", text: `原清单名称（兼容检索）：${plugin.name}` })
+            : null)));
     }
   }
   if (emptyGroups.length) {
-    scroll.append(h("p", { class: "catalog-empty catalog-empty-summary", text: `尚未安装 ${emptyGroups.join("、")} 插件。请由管理员安装，并在 Worker 重新加载。` }));
+    scroll.append(h("p", { class: "catalog-empty catalog-empty-summary", text: `尚未安装 ${emptyGroups.join("、")} 插件。请由管理员安装并确认 Worker 已注册版本；注册不代表运行时已加载。` }));
   }
-  if (!scroll.childElementCount) scroll.append(h("p", { class: "catalog-empty", text: "没有匹配的节点，请更换关键词或取消分类筛选。" }));
+  if (!scroll.querySelector(".plugin-card") && !scroll.querySelector(".catalog-category")) {
+    scroll.append(h("p", { class: "catalog-empty", text: "没有匹配的插件，请更换关键词、清空搜索或取消分类筛选。" }));
+  }
 }
 
 async function refreshCatalogAndRender() {
@@ -1474,7 +1943,11 @@ async function refreshCatalogAndRender() {
     setToast(`目录已刷新：${state.plugins.length} 个版本`, "ok");
     render();
   } catch (error) {
-    setBanner({ tone: "error", text: `刷新目录失败：${error.code} ${error.message || ""}` });
+    setBanner({ tone: "error", text: errorBannerText(error, {
+      object: "插件目录、草稿与 Worker 快照",
+      impact: "目录未刷新，页面继续显示上一次目录内容。",
+      next: "确认登录状态与 Coordinator 可用后再次点击刷新目录。",
+    }) });
   }
 }
 
@@ -1505,7 +1978,11 @@ async function newDraft() {
     render();
     setToast("已创建草稿", "ok");
   } catch (error) {
-    setBanner({ tone: "error", text: `新建草稿失败：${error.code} ${error.message || ""}` });
+    setBanner({ tone: "error", text: errorBannerText(error, {
+      object: "新草稿",
+      impact: "未创建草稿，当前页面内容未改变。",
+      next: "确认登录状态与写入权限后重试新建草稿。",
+    }) });
   }
 }
 
@@ -1551,7 +2028,7 @@ function markDirty() {
 async function saveDraft() {
   if (!state.draft || state.saving) return false;
   if (!state.draft.name || !state.draft.name.trim()) {
-    setBanner({ tone: "error", text: "草稿名称不能为空。" });
+    setBanner({ tone: "error", text: "草稿名称不能为空。对象：草稿名称字段；影响：保存未执行；下一步：填写 1 至 120 个字符的名称后再保存。" });
     return false;
   }
   if (!validPolicy()) return false;
@@ -1572,9 +2049,17 @@ async function saveDraft() {
     return true;
   } catch (error) {
     if (error.code === "draft_conflict") {
-      setBanner({ tone: "error", text: "草稿已被其他会话更新，当前修改尚未保存。为避免覆盖，请重新加载草稿后再编辑。", action: "reload-draft" });
+      setBanner({ tone: "error", text: errorBannerText(error, {
+        object: "当前草稿",
+        impact: "草稿已被其他会话更新，本次修改尚未保存，服务端较新版本未被覆盖。",
+        next: "先复制需要保留的修改，点击“重新加载草稿”核对最新内容后再编辑保存。",
+      }), action: "reload-draft" });
     } else {
-      setBanner({ tone: "error", text: `保存失败：${error.code}${error.message ? ` — ${error.message}` : ""}` });
+      setBanner({ tone: "error", text: errorBannerText(error, {
+        object: "当前草稿",
+        impact: "保存未完成，当前修改仍在页面中但尚未写入服务端。",
+        next: "确认登录状态、修订号与网络后再次保存。",
+      }) });
     }
     return false;
   } finally {
@@ -1611,7 +2096,12 @@ function renderSqlEditor() {
         publish.disabled = !permitted("plans.publish");
       }
     } catch (error) {
-      result.replaceChildren(h("p", { class: "notice error", text: [error.code, error.path, error.message].filter(Boolean).join(" · ") }));
+      result.replaceChildren(errorNotice(error, {
+        title: "计划校验或发布未完成",
+        object: "当前 SQL 计划草稿",
+        impact: "计划未发布，没有创建任务版本或启动作业。",
+        next: "按错误路径修正 SQL 或任务 ID 后重新校验。",
+      }));
       publish.disabled = !permitted("plans.publish") || action !== "publish";
     } finally {
       for (const el of [task, key, sql, check]) el.disabled = false;
@@ -1760,7 +2250,7 @@ function renderNodePanel() {
   if (!node) {
     return h("div", { class: "card empty-state", "data-testid": "no-node-selected" },
       h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("add", 32)),
-      h("h2", { text: "选择插件，添加第一个节点" }),h("p",{class:"muted",text:"从数据源开始，再添加转换或行动算子。选中节点后可配置上游和预览数据。"}));
+      h("h2", { text: "选择插件，添加第一个节点" }),h("p",{class:"muted",text:"从数据源开始，再添加处理插件或行动插件。选中节点后可配置上游和预览数据。"}));
   }
   const detail = state.pluginDetails.get(`${node.plugin.id}@${node.plugin.version}`) || null;
   const panel = h("article", { class: "card card-pad node-panel", "data-testid": "node-panel" });
@@ -2070,7 +2560,7 @@ async function renderQueue() {
   const body = h("div", { class: "stack", role: "status", text: "正在读取队列…" });
   const refresh = h("button", { class: "btn", type: "button", "data-testid": "queue-refresh", onClick: () => renderQueue() }, icon("refresh"), "刷新");
   viewEl.replaceChildren(h("div", { class: "page-head" },
-    h("div", {}, h("h1", { text: "调度队列" }), h("p", { class: "page-subtitle", text: "按实际尝试顺序查看等待作业；分页位置保存在地址中。" })),
+    h("div", {}, h("h1", { text: "调度队列" }), h("p", { class: "page-subtitle", text: "按实际尝试顺序查看等待调度的运行任务（作业）；分页位置保存在地址中。" })),
     h("div", { class: "head-actions" }, refresh)), body);
   try {
     const { result } = await api.queue(cursor);
@@ -2110,7 +2600,14 @@ async function renderQueue() {
     body.append(navRow);
   } catch (error) {
     if (!body.isConnected) return;
-    body.replaceChildren(errorNotice(error, { title: "读取队列失败", testId: "queue-error", retry: () => renderQueue() }));
+    body.replaceChildren(errorNotice(error, {
+      title: "读取调度队列失败",
+      testId: "queue-error",
+      object: "等待调度的作业队列",
+      impact: "无法查看等待作业顺序与等待原因；已运行作业不受影响。",
+      next: "确认 Coordinator 与当前会话可用后点击“重试”。",
+      retry: () => renderQueue(),
+    }));
   }
 }
 
@@ -2137,7 +2634,7 @@ async function requestVersionSwitch(node, version) {
     const detail = await getPluginDetail({ id: node.plugin.id, version });
     const current = await getPluginDetail(node.plugin);
     if (!detail) {
-      setToast("目标版本未安装，无法切换；请先安装插件并刷新目录。", "error");
+      setToast("插件版本未安装：对象：目标插件版本；影响：无法切换版本；下一步：由管理员安装并启用版本、确认 Worker 已注册后刷新目录。", "error");
       render();
       return;
     }
@@ -2152,7 +2649,11 @@ async function requestVersionSwitch(node, version) {
     state.versionPrompt = { nodeId: node.id, from: node.plugin.version, to: version, diff };
     render();
   } catch (error) {
-    setBanner({ tone: "error", text: `读取插件版本失败：${error.code} ${error.message || ""}` });
+    setBanner({ tone: "error", text: errorBannerText(error, {
+      object: "目标插件版本",
+      impact: "未切换到新版本，草稿保留当前插件版本与配置。",
+      next: "核对插件版本是否已安装并启用，刷新目录后重试。",
+    }) });
   }
 }
 
@@ -2487,10 +2988,18 @@ function updateValidationDom(nodeId) {
         candidatesView(result, validation.expanded));
     } else {
       const error = validation.error || {};
+      const node = state.draft?.nodes.find((item) => item.id === nodeId);
+      const pluginRef = node?.plugin ? `${node.plugin.id}@${node.plugin.version}` : nodeId;
+      const g = errorGuidance(error, {
+        object: `节点 ${pluginRef}`,
+        impact: "当前节点配置未通过校验，无法运行预览；尚未写入目标。",
+        next: "按标出的字段修正配置后重新校验；字段错误会标在对应输入框。",
+      });
       summary.classList.add("error");
-      summary.appendChild(h("div", { class: "code-line" }, h("span", { class: "badge danger", text: error.code || "invalid" }), error.path ? h("code", { text: error.path }) : null));
-      if (error.message) summary.appendChild(h("div", { class: "small", text: error.message }));
-      else summary.appendChild(h("div", { class: "small", text: "请根据标出的字段修正后重新校验。" }));
+      summary.appendChild(h("div", { class: "code-line" }, h("span", { class: "badge danger", text: g.code }), error.path ? h("code", { text: error.path }) : null,
+        copyCodeButton(g.code)));
+      summary.appendChild(h("div", { class: "small", text: g.message || g.next }));
+      summary.appendChild(errorFacts(g, { compact: true }));
     }
   }
   const wrappers = viewEl.querySelectorAll(".field[data-field]");
@@ -2501,7 +3010,9 @@ function updateValidationDom(nodeId) {
     wrapper.classList.toggle("invalid", Boolean(error));
     const slot = wrapper.querySelector(`[data-error-for="${CSS.escape(key)}"]`);
     if (slot) {
-      slot.textContent = error ? `${error.code}${error.path ? ` · ${error.path}` : ""}${error.message ? ` — ${error.message}` : ""}` : "";
+      slot.textContent = error
+        ? `${error.code}${error.path ? ` · ${error.path}` : ""}${error.message ? ` — ${error.message}` : ""} · 对象：字段 ${key}；影响：此字段未通过校验；下一步：修正后重新校验。`
+        : "";
       if (error) slot.setAttribute("role", "alert"); else slot.removeAttribute("role");
     }
   }
@@ -2551,10 +3062,22 @@ function updatePreviewDom(nodeId) {
   } else if (preview.status === "submitting") {
     body.appendChild(h("div", { class: "notice", text: "正在提交预览作业…" }));
   } else if (preview.status === "error") {
-    body.appendChild(h("div", { class: "notice error" }, h("div", {}, h("strong", { text: `${preview.error?.code || "preview_failed"} ` }), preview.error?.path ? h("code", { text: preview.error.path }) : null, preview.error?.message ? ` — ${preview.error.message}` : "")));
+    body.appendChild(errorNotice(preview.error || { code: "preview_failed" }, {
+      title: "预览作业未提交",
+      testId: "preview-error",
+      object: `节点 ${node.plugin.id}@${node.plugin.version}`,
+      impact: "没有返回预览结果，目标未被写入。",
+      next: "按错误提示修正配置或示例输入后重试预览。",
+    }));
     body.appendChild(h("div", { class: "actions-row" }, h("button", { class: "btn small primary", type: "button", onClick: () => startPreview(nodeId), text: "重试预览" })));
   } else if (preview.status === "query_error") {
-    body.appendChild(h("div", { class: "notice error" }, h("div", {}, h("strong", { text: "查询预览状态失败： " }), preview.error?.message || preview.error?.code || "未知错误")));
+    body.appendChild(errorNotice({ code: preview.error?.code || "preview_query_failed", message: preview.error?.message || "未知错误" }, {
+      title: "查询预览状态失败",
+      testId: "preview-query-error",
+      object: `预览作业 ${preview.jobId || "—"}`,
+      impact: "页面无法确认预览是否完成，未改写目标。",
+      next: "稍后点击“刷新状态”重新查询；如持续失败再重试预览或核对 Worker。",
+    }));
     body.appendChild(h("div", { class: "actions-row" }, h("button", { class: "btn small", type: "button", onClick: () => { refreshPreview(nodeId); }, text: "刷新状态" })));
   } else {
     const job = preview.job || {};
@@ -2589,8 +3112,13 @@ function updatePreviewDom(nodeId) {
       renderResult(body, job.result);
     } else if (stateName === "Failed") {
       const error = job.error || {};
-      body.appendChild(h("div", { class: "notice error", "data-testid": "preview-error" },
-        h("div", {}, h("strong", { text: `${error.code || "plugin_failed"} ` }), error.path ? h("code", { text: error.path }) : null, error.message ? ` — ${error.message}` : "")));
+      body.appendChild(errorNotice({ ...error, code: error.code || "plugin_failed" }, {
+        title: "预览作业失败",
+        testId: "preview-error",
+        object: `预览作业 ${job.job_id || job.run_id || "—"} · 节点 ${node.plugin.id}@${node.plugin.version}`,
+        impact: "未返回预览结果，目标未被写入；预览作业已结束。",
+        next: "核对插件配置、Worker 授权与日志后调整配置并重试预览。",
+      }));
       body.appendChild(h("div", { class: "actions-row" }, h("button", { class: "btn small primary", type: "button", onClick: () => startPreview(nodeId), text: "重试预览" })));
     } else if (stateName === "Cancelled") {
       body.appendChild(h("div", { class: "notice", text: "预览已取消，资源已释放。" }));
@@ -2793,7 +3321,11 @@ async function cancelPreview(nodeId) {
     await pollPreview(nodeId, preview.jobId);
     setToast("已请求取消预览作业", "ok");
   } catch (error) {
-    setToast(`取消预览失败：${error.code} ${error.message || ""}`, "error");
+    setToast(errorBannerText(error, {
+      object: "当前预览作业",
+      impact: "取消请求未完成，预览作业可能仍在等待或运行。",
+      next: "点击“刷新状态”核对预览作业状态，再决定是否重试取消。",
+    }), "error");
   }
 }
 
@@ -2835,7 +3367,7 @@ async function addPluginNode(pluginSummary) {
     if (!detail) detail = await getPluginDetail({ id: pluginSummary.id, version: pluginSummary.version });
     if (!detail) throw new ApiError({ code: "plugin_not_found", message: "插件版本不在目录中。" });
     if (!state.draft) {
-      const created = await api.createDraft({ name: `${pluginSummary.name} 草稿`, nodes: [], edges: [] });
+      const created = await api.createDraft({ name: `${pluginPresentation(pluginSummary).displayName} 草稿`, nodes: [], edges: [] });
       openDraft(created.result);
       state.dirty = false;
       state.validations.clear();
@@ -2866,9 +3398,13 @@ async function addPluginNode(pluginSummary) {
     state.currentHash = location.hash || "#/";
     await refreshDrafts();
     render();
-    setToast(`已添加节点 ${pluginSummary.name} v${pluginSummary.version}`, "ok");
+    setToast(`已添加节点 ${pluginPresentation(pluginSummary).displayName} v${pluginSummary.version}`, "ok");
   } catch (error) {
-    setBanner({ tone: "error", text: `添加节点失败：${error.code} ${error.message || ""}` });
+    setBanner({ tone: "error", text: errorBannerText(error, {
+      object: "草稿中的新节点",
+      impact: "节点未添加，草稿保持原样。",
+      next: "确认插件版本仍已安装并启用、目录已刷新后重试添加节点。",
+    }) });
     render();
   }
 }
@@ -2903,7 +3439,11 @@ async function deleteDraft(draft) {
       await refreshDrafts().catch(() => {});
       render();
     }
-    setBanner({ tone: "error", text: e.code === "draft_conflict" ? "草稿已更新或被删除，请核对最新版本。" : "删除失败，请刷新核对。 " + e.code });
+    setBanner({ tone: "error", text: errorBannerText(e, {
+      object: `草稿「${draft.name || draft.id}」`,
+      impact: "草稿未删除，服务端与页面可能已不一致。",
+      next: e.code === "draft_conflict" ? "刷新草稿列表核对最新修订后再决定是否删除。" : "刷新草稿列表确认状态后重试删除。",
+    }) });
   }
 }
 
@@ -3075,7 +3615,8 @@ function renderNodesBody(container) {
         h("dt", { text: "标签" }), h("dd", { class: "chip-list" }, ...(Object.entries(labels).length ? Object.entries(labels).map(([key, value]) => h("span", { class: "badge", text: `${key}:${value}` })) : [h("span", { class: "muted", text: "无" })])),
         h("dt", { text: "能力" }), h("dd", { class: "chip-list" }, ...(capabilities.length ? capabilities.map((cap) => h("span", { class: "badge accent", text: cap })) : [h("span", { class: "muted", text: "无" })]))),
       h("div", { class: "node-plugins" },
-        h("span", { class: "node-plugins-label", text: "已注册插件 " + plugins.length + " / " + (state.boot.limits.maxWorkerPlugins ?? 16) }),
+        h("span", { class: "node-plugins-label", title: "已注册表示目录版本可调度，不等于 Worker 运行时已加载；运行时加载与卸载由后续插件中心验证。",
+          text: "已注册插件 " + plugins.length + " / " + (state.boot.limits.maxWorkerPlugins ?? 16) }),
         h("div", { class: "chip-list" }, ...(plugins.length ? plugins.map((plugin) => h("span", { class: "badge info mono", title: `摘要 ${plugin.digest}`, text: `${plugin.id}@${plugin.version}` })) : [h("span", { class: "muted", text: "尚未注册插件" })]))),
       h("details", {}, h("summary", { text: "会话详情" }),
         h("div", { class: "mono", text: `${node.session} · seq ${node.seq}` }))
@@ -3095,12 +3636,16 @@ function renderNodes() {
   viewEl.appendChild(h("div", { class: "page-head" },
     h("div", {},
       h("h1", { text: "集群节点" }),
-      h("p", { class: "page-subtitle", text: "Worker 注册状态与资源快照；搜索、状态筛选和分页保存在地址中。" })),
+      h("p", { class: "page-subtitle", text: "Worker（工作节点）注册状态与资源快照；已注册不等于运行时已加载。搜索、状态筛选和分页保存在地址中。" })),
     h("div", { class: "head-actions" },
       h("button", { class: "btn", type: "button", onClick: async () => { await refreshNodes(); render(); }, "data-testid": "refresh-nodes", text: state.nodesLoading ? "刷新中…" : "刷新节点" }))));
   if (state.nodesError) {
     viewEl.appendChild(errorNotice(state.nodesError, {
       title: "读取节点失败",
+      testId: "nodes-error",
+      object: "集群 Worker 节点列表",
+      impact: "无法显示 Worker 注册状态、资源与插件快照；既有节点不会被改动。",
+      next: "确认 Coordinator 可访问后点击“重试”或“刷新节点”。",
       hint: "请确认 Coordinator 可访问，然后重试刷新。",
       retry: async () => { await refreshNodes(); render(); },
     }));
@@ -3267,16 +3812,51 @@ function defaultSyncPluginKey(side, family = null) {
 }
 
 function syncErrorHint(code) {
-  if (code === "shared_storage_required") {
-    return "Coordinator 尚未启用显式共享元数据/对象存储；请按部署手册配置 storage.metadata 与 storage.objects（及凭证引用）并重启，再回到本页重试。";
+  return ERROR_GUIDANCE[code]?.next || "";
+}
+
+function syncEndpointGuidance(side, key) {
+  const ref = parsePluginKey(key);
+  if (!ref) return null;
+  const summary = (state.plugins || []).find((item) => pluginRefKey(item) === key);
+  const detail = state.pluginDetails.get(key);
+  const plugin = summary || (detail ? { ...detail, name: detail.name } : ref);
+  const pres = pluginPresentation(plugin);
+  return h("div", { class: "endpoint-guidance", "data-testid": `sync-${side}-guidance` },
+    h("div", {}, h("strong", { text: pres.displayName }), h("span", { class: "small muted mono", text: ` · ${key}` })),
+    pres.direction ? h("div", { class: "small", text: `流向：${pres.direction}` }) : null,
+    pres.limits ? h("div", { class: "small muted", text: `限制：${pres.limits}` }) : null);
+}
+
+function syncFlowWarning() {
+  if (!state.syncForm) return "";
+  const sourceId = parsePluginKey(state.syncForm.sourcePlugin)?.id;
+  const targetId = parsePluginKey(state.syncForm.targetPlugin)?.id;
+  if (!sourceId || !targetId) return "";
+  if (targetId === "org.flowra.kafka.mirror" && sourceId !== "org.flowra.kafka.source") {
+    return "写入目标“Kafka → 数据库专用镜像表”需要从 Kafka 读取，请把来源改为“读取 Kafka 变更”；当前来源不是 Kafka 数据源，流向不匹配。";
   }
-  if (code === "mixed_sync_runtime") {
-    return "来源与目标必须同为 Rust 原生插件或同为历史进程插件，不能混用。";
+  if (targetId === "org.flowra.kafka.sink" && sourceId === "org.flowra.kafka.source") {
+    return "来源“读取 Kafka 变更”读取的是 Kafka 消息；写入目标“写入 Kafka（数据库变更）”写入的是数据库变更，二者不能组成“消费后写回数据库”。若需写回数据库请改选镜像目标，否则请改选数据库来源。";
   }
-  if (code === "outputs_pending") {
-    return "目标提交尚待确认；请按原决议重试原批次，完成确认前不能校准。";
+  if (targetId === "org.flowra.kafka.mirror" && sourceId === "org.flowra.kafka.source") {
+    return "当前流向：Kafka 变更 → 专用镜像表（仅保留最新值，仅消费 Flowra JSON v1）。";
   }
   return "";
+}
+
+function drainHelpDetails({ testId = "drain-help", open = false } = {}) {
+  return h("details", { class: "help-details", "data-testid": testId, open },
+    h("summary", { text: "暂停、排空与停止的区别（哪些批次还会提交）" }),
+    h("div", { class: "small help-body" },
+      h("p", {}, h("strong", { text: "暂停： " }),
+        "请求暂停后不再读取新批次；已读取并在途的源批次仍会继续写入目标，目标确认提交后才进入“已暂停”，不会丢弃该批次或源句柄。"),
+      h("p", {}, h("strong", { text: "排空并停止： " }),
+        "仅在任务已暂停、已完成或失败，且没有在途批次、没有“输出待确认”批次时可执行；它不会提交任何新批次，只停止写入并保留目标数据、目标账本、检查点、写入栅栏与审计记录，之后可移入回收站或按原身份接管。"),
+      h("p", {}, h("strong", { text: "输出待确认： " }),
+        "原提交决议已持久化但目标事务结果尚未确认；必须先“按原决议重试”同一批次，待确认期间禁止校准、停止或移入回收站。"),
+      h("p", {}, h("strong", { text: "共享暂存与账本： " }),
+        "共享暂存是跨主机可恢复的持久暂存，不是可丢缓存；目标账本记录已应用批次与键，用于幂等去重，必须按保留策略清理，不能按时间猜测删除。")));
 }
 
 function syncDisplayFields(side, detail) {
@@ -3626,11 +4206,12 @@ function syncCheckNotice(side, check) {
         h("pre", { class: "sync-json", text: JSON.stringify(result, null, 2) })));
   }
   const error = check.error || {};
-  const details = [error.path, error.message].filter(Boolean).join(" · ");
-  return h("div", { class: "notice error", "data-testid": `sync-${side}-check` },
-    icon("warning", 18),
-    h("div", {}, h("strong", { text: `${label}检查失败 · ${error.code || "error"}` }),
-      details ? h("div", { class: "small", text: details }) : null));
+  return errorNotice({ ...error, code: error.code || "error" }, {
+    title: `${label}只读检查失败`,
+    testId: `sync-${side}-check`,
+    object: side === "source" ? `来源连接与表结构（同步任务 ${state.sync?.id || "—"}）` : `写入目标连接与表结构（同步任务 ${state.sync?.id || "—"}）`,
+    impact: `${label}只读检查未通过，当前步骤不能继续；不会写入目标数据。`,
+  });
 }
 
 function choiceField(field, id, testId, value, commit) {
@@ -3682,7 +4263,8 @@ function syncRenderPluginFields(side, detail) {
         field.required ? h("span", { class: "req", title: "必填", text: "*" }) : null),
       input,
       issue
-        ? h("div", { class: "field-error", "data-testid": `sync-${side}-${field.key}-error`, text: `${issue.code}${issue.message ? ` · ${issue.message}` : ""}` })
+        ? h("div", { class: "field-error", "data-testid": `sync-${side}-${field.key}-error`,
+            text: `${issue.code}${issue.message ? ` · ${issue.message}` : ""} · 对象：${side === "source" ? "来源" : "写入目标"}配置字段 ${field.key}；影响：当前连接检查或保存未通过；下一步：${blockerNext(issue)}` })
         : null));
   }
   return grid;
@@ -3735,9 +4317,10 @@ function syncPluginSelect(side, currentKey) {
   for (const plugin of candidates) {
     const key = pluginRefKey(plugin);
     seen.add(key);
+    const pres = pluginPresentation(plugin);
     select.appendChild(h("option", {
       value: key, selected: key === currentKey,
-      text: `${plugin.name || plugin.id} · ${key} · ${syncRuntimeLabel(syncPluginFamily(side, plugin))}`,
+      text: `${pres.displayName} · ${key} · ${syncRuntimeLabel(syncPluginFamily(side, plugin))}`,
     }));
   }
   if (currentKey && !seen.has(currentKey)) {
@@ -3761,7 +4344,7 @@ function syncWorkerSelect(currentWorker) {
     const plugins = (node.resources?.plugins || []).map((plugin) => `${plugin.id}@${plugin.version}`);
     select.appendChild(h("option", {
       value: node.id, selected: node.id === currentWorker,
-      text: `${node.id} · ${plugins.length} 个插件${node.pool ? ` · ${node.pool}` : ""}`,
+      text: `${node.id} · ${plugins.length} 个已注册插件版本${node.pool ? ` · ${node.pool}` : ""}`,
     }));
   }
   if (currentWorker && !seen.has(currentWorker)) {
@@ -3920,7 +4503,7 @@ async function openSyncCalibration() {
   if (state.sync?.progress?.checkpoint?.pendingOutput) {
     state.syncError = {
       code: "outputs_pending",
-      message: "目标提交待确认；请先按原决议重试，待确认期间禁止校准。",
+      message: "输出待确认（旧称目标提交待确认）；请先按原决议重试同一批次，待确认期间禁止校准。",
     };
     render();
     return;
@@ -3963,7 +4546,11 @@ async function createSyncDraft() {
     state.syncForm = null;
     go("sync", { syncId: id, step: 1 });
   } catch (error) {
-    setToast(`无法新建同步：${error.code || "请求失败"} ${error.message || ""}`, "error");
+    setToast(errorBannerText(error, {
+      object: "同步任务草稿",
+      impact: "未创建同步草稿，未启动任何任务。",
+      next: "确认登录状态与同步写入权限后重试。",
+    }), "error");
   }
 }
 
@@ -3971,7 +4558,7 @@ const syncFilters = {
   all: ["全部", (task) => task.retirement !== "deleted"],
   stopped: ["已停止", (task) => task.retirement === "stopped"],
   deleted: ["回收站", (task) => task.retirement === "deleted"],
-  pending: ["待确认", (task) => task.pendingOutput || task.group?.tables?.some((table) => table.pendingOutput)],
+  pending: ["输出待确认", (task) => task.pendingOutput || task.group?.tables?.some((table) => table.pendingOutput)],
   running: ["运行中", (task) => task.status === "running"],
   paused: ["已暂停", (task) => !task.retirement && task.status === "paused"],
   failed: ["失败", (task) => !task.retirement && task.status === "failed"],
@@ -3995,7 +4582,8 @@ function syncMatchesQuery(item) {
   const query = state.syncQuery.trim().toLowerCase();
   if (!query) return true;
   const tables = (item.group?.tables || []).map((member) => member.table).join(" ");
-  return [item.name, item.id, item.table, item.workerId, tables].filter(Boolean).join(" ").toLowerCase().includes(query);
+  const legacyStatus = item.pendingOutput ? "输出待确认 目标提交待确认 待确认" : "";
+  return [item.name, item.id, item.table, item.workerId, tables, legacyStatus].filter(Boolean).join(" ").toLowerCase().includes(query);
 }
 function syncFilteredItems() {
   const match = (syncFilters[state.syncFilter] || syncFilters.all)[1];
@@ -4088,7 +4676,7 @@ function syncListRow(item) {
         h("div", { class: "small muted", "data-testid": key + "-source" }))),
     h("div", { class: "sync-state" },
       h("span", { "data-testid": key + "-status" }),
-      h("span", { class: "badge warn", "data-testid": key + "-pending", text: "目标提交待确认" })),
+      h("span", { class: "badge warn", "data-testid": key + "-pending", title: "旧称：目标提交待确认；原提交决议已持久化，待目标确认", text: "输出待确认" })),
     h("span", { class: "sync-worker mono", "data-testid": key + "-worker" }),
     h("div", { class: "sync-lag", "data-testid": key + "-lag" },
       h("span", { "data-testid": key + "-lag-badge" }),
@@ -4155,6 +4743,7 @@ function renderSyncsNotice() {
   slot.appendChild(errorNotice(state.syncsError, {
     title: "读取同步任务失败",
     testId: "syncs-error",
+    object: "同步任务列表",
     hint: "请确认 Coordinator 与当前会话仍可用，然后重试。",
     retry: () => { retrySyncsLoad(); },
   }));
@@ -4177,12 +4766,12 @@ function renderSyncs() {
       else refreshSyncsInPlace({ button: refreshButton });
     } }, icon("refresh"));
   viewEl.appendChild(h("div", { class: "page-head" },
-    h("div", {}, h("h1", { text: "同步任务" }), h("p", { class: "page-subtitle", text: "查看、配置与恢复同步任务；筛选、搜索和分页保存在地址中，可直接分享或返回。" })),
+    h("div", {}, h("h1", { text: "同步任务" }), h("p", { class: "page-subtitle", text: "持续把源表变更写入目标；单表同步与多表同步（同步组）分开管理，筛选、搜索和分页保存在地址中。" })),
     h("div", { class: "head-actions" },
       refreshButton,
-      h("button", { class: "btn", type: "button", disabled: !canWrite(), "data-testid": "sync-new-group",
+      h("button", { class: "btn", type: "button", disabled: !canWrite(), "data-testid": "sync-new-group", title: "多表同步（同步组）",
         onClick: () => { location.hash = "#/sync?newGroup=1"; } }, icon("table"), "多表同步"),
-      h("button", { class: "btn primary", type: "button", "data-testid": "sync-new", disabled: !canWrite(), onClick: createSyncDraft }, icon("add"), "新建同步"))));
+      h("button", { class: "btn primary", type: "button", "data-testid": "sync-new", disabled: !canWrite(), onClick: createSyncDraft, title: "新建单表同步" }, icon("add"), "新建单表同步"))));
   if (!canWrite()) {
     viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-readonly" },
       h("div", {}, "当前身份为只读，可以查看同步进度、延迟与诊断。")));
@@ -4201,9 +4790,9 @@ function renderSyncs() {
     region.appendChild(h("div", { class: "card empty-state", "data-testid": "syncs-empty" },
       h("div", { class: "empty-icon" }, icon("sync")),
       h("h2", { text: "还没有同步任务" }),
-      h("p", { text: "连接数据源和目标，选择数据表并配置同步方式。" }),
+      h("p", { text: "连接数据源和写入目标，选择数据表并配置同步方式；单表同步承接一张表，多表同步用同步组管理多张表。" }),
       canWrite() && h("div", { class: "actions" },
-        h("button", { class: "btn primary", type: "button", "data-testid": "sync-new-empty", onClick: createSyncDraft }, icon("add"), "新建同步"))));
+        h("button", { class: "btn primary", type: "button", "data-testid": "sync-new-empty", onClick: createSyncDraft }, icon("add"), "新建单表同步"))));
     return;
   }
   const filters = h("div", { class: "sync-filters filter-tabs", role: "group", "aria-label": "筛选同步任务" },
@@ -4219,7 +4808,9 @@ function renderSyncs() {
       h("label", { class: "filter-search" }, icon("search"), searchInput)),
     h("section", { class: "sync-list", "aria-label": "同步任务列表", "data-testid": "sync-list" },
       h("div", { class: "sync-columns", "aria-hidden": "true" },
-        ["任务名称", "状态", "执行节点", "批次确认耗时", "阶段与进度"].map((text) => h("span", { text }))),
+        [["任务名称", "单表同步或同步组名称"], ["状态", "草稿/运行中/暂停/完成/失败/已停止"],
+          ["执行节点", "实际执行的 Worker"], ["本批确认耗时", "当前批次确认耗时：从源批次完成到目标确认"],
+          ["阶段与进度", "当前阶段、已应用目标序号与增量变更"]].map(([text, title]) => h("span", { title, text }))),
       state.syncs.map(syncListRow),
       h("p", { class: "empty-state", id: "sync-no-match", text: "当前筛选下没有任务" })),
     h("div", { class: "list-toolbar" }, h("p", { id: "sync-total", class: "small muted", role: "status" })),
@@ -4314,11 +4905,14 @@ function syncBlockerList(blockers) {
   if (!blockers.length) return null;
   const list = h("div", { class: "stack" });
   for (const blocker of blockers) {
-    list.appendChild(h("div", { class: "notice warn", "data-testid": `sync-blocker-${blocker.code}` },
-      icon("warning", 18),
-      h("div", {}, h("strong", { text: `${blocker.code} ` }),
-        blocker.message || "",
-        blocker.path ? h("div", { class: "small mono", text: blocker.path }) : null)));
+    list.appendChild(errorNotice({ code: blocker.code, message: blocker.message, path: blocker.path }, {
+      title: "同步步骤未完成",
+      tone: "warn",
+      testId: `sync-blocker-${blocker.code}`,
+      object: `同步任务 ${state.sync?.id || "—"} · 步骤 ${blocker.step || "—"}`,
+      impact: "当前步骤尚未满足继续或启动条件，任务不会向后推进。",
+      next: blockerNext(blocker),
+    }));
   }
   return list;
 }
@@ -4475,15 +5069,14 @@ function renderSyncWizard(record) {
   const loadFieldError = state.syncError;
   if (loadFieldError) {
     const actionLabel = state.syncError.path && String(state.syncError.path).includes("/config/") ? "请修正对应字段" : "请检查输入";
-    body.appendChild(h("div", { class: "notice error", "data-testid": "sync-error" },
-      icon("warning", 18),
-      h("div", {}, h("strong", { text: `${loadFieldError.code || "request_failed"} ` }),
-        actionLabel,
-        loadFieldError.path ? h("div", { class: "small mono", text: loadFieldError.path }) : null,
-        loadFieldError.message ? h("div", { class: "small", text: loadFieldError.message }) : null)));
     const hint = syncErrorHint(loadFieldError.code);
-    if (hint) body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-error-hint" },
-      icon("info", 18), h("div", {}, h("strong", { text: "处理位置 · " }), hint)));
+    body.appendChild(errorNotice(loadFieldError, {
+      title: "同步操作未完成",
+      testId: "sync-error",
+      object: `同步任务 ${record.id} · 第 ${step} 步`,
+      impact: "当前步骤的请求未完成，任务未继续推进；已提交的目标数据保持不变。",
+      next: hint || `${actionLabel}后重试。`,
+    }));
   }
 
   if (step === 1) {
@@ -4499,26 +5092,36 @@ function renderSyncWizard(record) {
         syncWorkerSelect(form.workerId)));
       body.appendChild(h("div", { class: "sync-endpoint-grid" },
         h("section", { class: "sync-endpoint" },
-          h("h3", {}, icon("table", 20), "来源"),
-          h("div", { class: "field" }, h("label", {}, "源插件版本"), syncPluginSelect("source", form.sourcePlugin)),
+          h("h3", {}, icon("table", 20), "来源（读取数据）"),
+          h("div", { class: "field" }, h("label", {}, "来源插件版本（数据源）"), syncPluginSelect("source", form.sourcePlugin),
+            syncEndpointGuidance("source", form.sourcePlugin)),
           syncRenderPluginFields("source", sourceDetail)),
         h("section", { class: "sync-endpoint" },
-          h("h3", {}, icon("play", 20), "目标"),
-          h("div", { class: "field" }, h("label", {}, "目标插件版本"), syncPluginSelect("target", form.targetPlugin)),
+          h("h3", {}, icon("play", 20), "写入目标（写出数据）"),
+          h("div", { class: "field" }, h("label", {}, "写入目标插件版本（写入目标）"), syncPluginSelect("target", form.targetPlugin),
+            syncEndpointGuidance("target", form.targetPlugin)),
           syncRenderPluginFields("target", targetDetail))));
+      const flowWarning = syncFlowWarning();
+      if (flowWarning) {
+        body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-flow-warning" }, icon("info", 18),
+          h("div", {}, h("strong", { text: "流向提示 · " }), flowWarning)));
+      }
       const sourceFamily = syncPluginFamilyForRef("source", form.sourcePlugin);
       const targetFamily = syncPluginFamilyForRef("target", form.targetPlugin);
       if (sourceFamily === "native" || targetFamily === "native") {
         body.appendChild(h("div", { class: "notice info", "data-testid": "sync-runtime-hint" },
           icon("info", 18),
           h("div", {}, h("strong", { text: "Rust 原生同步 · " }),
-            "两端固定为原生连接器，需要 Coordinator 启用显式共享元数据与对象存储。检查点决议先于目标写入持久化；目标提交待确认时只重试原批次，不能校准。")));
+            "两端固定为原生连接器，需要 Coordinator 启用显式共享元数据与对象存储。检查点决议先于目标写入持久化；输出待确认时只重试原批次，不能校准。")));
       }
       if (sourceFamily && targetFamily && sourceFamily !== targetFamily) {
-        body.appendChild(h("div", { class: "notice error", "data-testid": "sync-runtime-mismatch" },
-          icon("warning", 18),
-          h("div", {}, h("strong", { text: "mixed_sync_runtime · " }),
-            "来源与目标必须同为 Rust 原生插件或同为历史进程插件。")));
+        body.appendChild(errorNotice({ code: "mixed_sync_runtime", message: "来源与目标必须同为 Rust 原生插件或同为历史进程插件。" }, {
+          title: "来源与写入目标运行时不一致",
+          testId: "sync-runtime-mismatch",
+          object: "来源与写入目标插件运行时",
+          impact: "两端运行时不一致，无法保存或测试该同步组合。",
+          next: ERROR_GUIDANCE.mixed_sync_runtime.next,
+        }));
       }
     } else {
       body.appendChild(h("div", { class: "notice info" }, h("span", { class: "spin" }), "正在加载插件表单…"));
@@ -4667,16 +5270,31 @@ function renderSyncWizard(record) {
       body.appendChild(syncMappingTable(mapping));
     }
     if (mapping.targetTableExists === false) {
-      body.appendChild(h("div", { class: "notice error" },
-        h("div", {}, h("strong", { text: "target_table_missing " }), "目标表不存在。请先在目标库创建与源表一致的表，再重新测试；Flowra 不会自动执行建表 DDL。")));
+      body.appendChild(errorNotice({ code: "target_table_missing", message: "目标表不存在。请先在目标库创建与源表一致的表，再重新测试；Flowra 不会自动执行建表 DDL。" }, {
+        title: "写入目标表不存在",
+        testId: "sync-target-table-missing",
+        object: `写入目标表 ${form.table || "—"}`,
+        impact: "同步无法写入目标表；尚未启动任何目标写入。",
+        next: BLOCKER_GUIDANCE.target_table_missing,
+      }));
     }
     if (mapping.ledgerExists) {
-      body.appendChild(h("div", { class: "notice error", "data-testid": "sync-ledger-exists" },
-        h("div", {}, h("strong", { text: "target_ledger_exists " }), "目标表已有 Flowra 同步账本。请打开原同步任务继续或校准，或在备份后显式清理 _flowra_sink_* 再新建任务。")));
+      body.appendChild(errorNotice({ code: "target_ledger_exists", message: "目标表已有 Flowra 同步账本（用于去重与幂等）。请打开原同步任务继续或校准，或在备份后显式清理 _flowra_sink_* 再新建任务。" }, {
+        title: "目标表已有同步账本",
+        testId: "sync-ledger-exists",
+        object: `写入目标表 ${form.table || "—"} 的目标账本`,
+        impact: "同一目标表不能静默覆盖旧任务的去重账本，启动被阻止。",
+        next: BLOCKER_GUIDANCE.target_ledger_exists,
+      }));
     }
     if (Array.isArray(mapping.extraTargetColumns) && mapping.extraTargetColumns.length) {
-      body.appendChild(h("div", { class: "notice error" },
-        h("div", {}, h("strong", { text: "target_extra_columns " }), `目标表多余列：${mapping.extraTargetColumns.join(", ")}`)));
+      body.appendChild(errorNotice({ code: "target_extra_columns", message: `目标表多余列：${mapping.extraTargetColumns.join(", ")}` }, {
+        title: "目标表列与源表不一致",
+        testId: "sync-target-extra-columns",
+        object: `写入目标表 ${form.table || "—"}`,
+        impact: "目标表存在源表没有的列，字段映射无法通过。",
+        next: BLOCKER_GUIDANCE.target_extra_columns,
+      }));
     }
     if (mapping.hasExistingRows) {
       body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-existing-rows" },
@@ -4705,8 +5323,8 @@ function renderSyncWizard(record) {
     summary.append(
       h("dt", { text: "任务" }), h("dd", { text: `${form.name || record.id} · ${record.id}` }),
       h("dt", { text: "执行 Worker" }), h("dd", { class: "mono", text: record.group ? "动态选择" : form.workerId || "未选择" }),
-      h("dt", { text: "来源插件" }), h("dd", { class: "mono", text: `${form.sourcePlugin} · ${JSON.stringify(form.sourceConfig)}` }),
-      h("dt", { text: "目标插件" }), h("dd", { class: "mono", text: `${form.targetPlugin} · ${JSON.stringify(form.targetConfig)}` }),
+      h("dt", { text: "来源插件" }), h("dd", {}, h("div", { text: pluginDisplayNameByKey(form.sourcePlugin) }), h("div", { class: "mono small", text: `${form.sourcePlugin} · ${JSON.stringify(form.sourceConfig)}` })),
+      h("dt", { text: "写入目标插件" }), h("dd", {}, h("div", { text: pluginDisplayNameByKey(form.targetPlugin) }), h("div", { class: "mono small", text: `${form.targetPlugin} · ${JSON.stringify(form.targetConfig)}` })),
       h("dt", { text: "运行时" }), h("dd", { "data-testid": "sync-confirm-runtime", text: `${syncRuntimeLabel(syncPluginFamilyForRef("source", form.sourcePlugin))} / ${syncRuntimeLabel(syncPluginFamilyForRef("target", form.targetPlugin))}` }),
       h("dt", { text: "表与方式" }), h("dd", { text: (record.group ? record.members.map((m) => m.table).join("、") : form.table || "未选表") + " · " + syncModeLabel(form.mode) }),
       h("dt", { text: "调度" }), h("dd", { text: record.group ? groupPolicyText(record)
@@ -4730,6 +5348,7 @@ function renderSyncWizard(record) {
         h("div", {}, "建立全量基线后，增量轮询的最短等待为 ", h("strong", { text: `${record.pollIntervalMs} ms` }),
           "。暂停会在当前批次目标提交完成后生效。日志断档时停止并给出诊断，不会跳过缺口。")));
     }
+    body.appendChild(drainHelpDetails({ testId: "sync-drain-help" }));
     const wizardBlockers = record.wizard?.blockers || [];
     if (wizardBlockers.length) body.appendChild(syncBlockerList(wizardBlockers));
     body.appendChild(h("div", { class: "actions-row" },
@@ -4797,11 +5416,24 @@ function syncDiagnosticIssuesNodes(record, diagnostics) {
   const nodes = [];
   for (const item of diagnostics.issues || []) {
     const tone = item.severity === "error" ? "error" : item.severity === "warning" ? "warn" : "info";
+    const nextFromActions = Array.isArray(item.actions) && item.actions.length
+      ? item.actions.map((action) => action.title || action.id).filter(Boolean).join("；")
+      : "";
+    const g = errorGuidance({ code: item.code, message: item.message, path: item.path }, {
+      object: `同步任务 ${record.id} · 表 ${record.table || "—"}`,
+      impact: item.severity === "error"
+        ? "当前问题阻断同步继续推进；已提交的目标数据与检查点保持原样。"
+        : item.severity === "warning"
+          ? "同步可能等待或需要处理；未确认的批次不会被跳过。"
+          : "信息提示，当前未修改目标数据。",
+      next: nextFromActions || blockerNext(item),
+    });
     const box = h("div", { class: `notice ${tone}`, "data-testid": `sync-issue-${item.code}` },
       icon(item.severity === "error" || item.severity === "warning" ? "warning" : "info", 18),
       h("div", { class: "stack sync-issue" },
         h("div", {}, h("strong", { class: "mono", text: item.code || "issue" }), item.message ? ` · ${item.message}` : ""),
         item.path ? h("div", { class: "small mono", text: item.path }) : null,
+        errorFacts(g, { compact: true }),
         Array.isArray(item.actions) && item.actions.length
           ? h("ul", { class: "sync-actions" }, ...item.actions.map((action) => h("li", { text: action.title || action.id })))
           : null));
@@ -4873,10 +5505,11 @@ function capacityText(record) {
   return [data.warning ? "容量预警" : "共享暂存", usage.items + " / " + (usage.maxItems ?? policy.max_items) + " 项",
     usage.bytes.toLocaleString() + " / " + (usage.maxBytes ?? policy.max_bytes).toLocaleString() + " 字节",
     "检查点保留 " + data.checkpointHistory + " 批",
-    policy.dry_run ? "仅预演回收" : "回收宽限 " + policy.grace_seconds + " 秒"].join(" · ");
+    policy.dry_run ? "仅预演回收" : "回收宽限 " + policy.grace_seconds + " 秒",
+    "持久暂存，不是可丢缓存"].join(" · ");
 }
 
-const retirementLabels = { stop: "停止", delete: "移入回收站", takeover: "接管" };
+const retirementLabels = { stop: "排空并停止", delete: "移入回收站", takeover: "接管" };
 async function retirementAction(action, confirmation) {
   const record = state.sync;
   await runSyncBusy(async () => {
@@ -4914,7 +5547,10 @@ function retirementPanel(record) {
   const label = retirementLabels[scope.action];
   const card = h("section", { class: "card card-pad stack", "aria-label": label + "范围", "data-testid": "retirement-preview" },
     h("h2", { text: label + " · " + record.name }),
-    h("p", { text: "保留目标数据、账本、写入栅栏、检查点和审计记录。接管沿用原任务身份，确认后仍需手动恢复。" }),
+    h("p", { text: scope.action === "stop"
+      ? "排空并停止不会提交新批次；仅在任务已暂停、已完成或失败，且无在途批次、无“输出待确认”批次时可用。目标数据、目标账本（去重用途）、写入栅栏、检查点与审计记录都会保留。"
+      : "保留目标数据、目标账本（去重用途）、写入栅栏、检查点和审计记录。接管沿用原任务身份，确认后仍需手动恢复。" }),
+    scope.action === "stop" ? drainHelpDetails({ testId: "retirement-drain-help" }) : null,
     h("ul", {}, scope.preview.affected.map((m) => h("li", {
       text: [m.id, m.table || "任务组", "代次 " + m.generation, "目标序号 " + m.seq,
         m.checkpoint && "检查点 #" + m.checkpoint.checkpointId].filter(Boolean).join(" · ") }))),
@@ -5020,16 +5656,23 @@ function renderGroupDashboard(record) {
   const dashboard = h("section", { class: "stack", "data-testid": "group-progress", "aria-label": "各表进度" });
   viewEl.append(dashboard);
   for (const error of [state.syncError, record.progress?.lastError].filter(Boolean)) {
-    dashboard.append(h("div", { class: "notice error", role: "alert" }, icon("warning"),
-      h("div", {}, h("strong", { text: [error.code, error.path].filter(Boolean).join(" · ") }), h("p", { text: error.message || "请打开对应成员排查。" }))));
+    dashboard.append(errorNotice(error, {
+      title: "多表同步错误",
+      testId: "group-error",
+      object: `同步组 ${record.id}`,
+      impact: "至少一张成员表未完成；各表独立提交，未完成成员不会跳过失败批次。",
+      next: "打开失败成员查看诊断，按成员提示修复后重试或恢复。",
+    }));
   }
   if (record.status === "failed" && !record.retirement) dashboard.append(h("p", { class: "notice warn",
-    text: "请打开失败成员查看诊断。目标提交待确认时，恢复会重试原决议。若自动纳表预检失败，请先修复目标空表及字段，再重试。" }));
+    text: "请打开失败成员查看诊断。输出待确认时，恢复会按原决议重试原批次。若自动纳表预检失败，请先修复目标空表及字段，再重试。" }));
   dashboard.append(h("div", { class: "sync-metric-grid" }, ["running", "paused", "completed", "failed"].map((key) =>
     syncMetric(syncStatusLabel(key), record.group[key], "group-" + key))),
   h("div", { class: "card card-pad stack" },
     h("h2", { text: "表与检查点" }),
     h("p", { class: "small muted", text: "各表按批次独立提交。打开表名可查看位点、分片和故障诊断。" }),
+    h("p", { class: "small muted", "data-testid": "sync-storage-note", text: "共享暂存是跨主机可恢复的持久暂存，不是可丢缓存；目标账本记录已应用批次与键，用于幂等去重，清理必须按保留策略。" }),
+    drainHelpDetails({ testId: "group-drain-help" }),
     h("div", { class: "group-rows" }, record.members.map((member) => {
       const prefix = "group-" + member.id + "-";
       return h("article", { class: "group-row", "data-testid": "group-member-" + member.table },
@@ -5061,7 +5704,14 @@ function updateGroupDashboard(record) {
     const error = viewEl.querySelector('[data-testid="' + prefix + 'error"]');
     if (!error) return false;
     error.hidden = !problem;
-    if (problem) setSyncText(prefix + "error", [problem.code, problem.path, problem.message].filter(Boolean).join(" · "));
+    if (problem) {
+      setSyncText(prefix + "error", [
+        problem.code, problem.path, problem.message,
+        `对象：成员 ${member.table || member.id}`,
+        "影响：该表未继续推进，其他表独立提交",
+        `下一步：${blockerNext(problem)}`,
+      ].filter(Boolean).join(" · "));
+    }
     setSyncText(prefix + "phase", syncPhaseLabel(member.phase));
     setSyncBadge(prefix + "status", syncStatusLabel(member.retirement || member.status), syncStatusTone(member.status));
     const usage = member.lifecycle?.usage;
@@ -5131,25 +5781,26 @@ function renderSyncDashboard(record) {
   }
   for (const error of errors) {
     const hint = syncErrorHint(error.code);
-    viewEl.appendChild(h("div", { class: "notice error sync-error", "data-testid": record.status === "failed" && error.code === record.progress?.lastError?.code ? "sync-last-error" : "sync-error" },
-      icon("warning", 18),
-      h("div", {}, h("strong", {}, h("span", { class: "mono", text: error.code || "request_failed" }), " "), error.message || "",
-        error.path ? h("div", { class: "small mono", text: error.path }) : null,
-        hint ? h("div", { class: "small", "data-testid": "sync-error-hint", text: hint }) : null,
-        h("details", { class: "error-details" },
-          h("summary", { text: "错误详情（可复制编码）" }),
-          h("pre", { text: JSON.stringify({ code: error.code || "request_failed", path: error.path || null, message: error.message || null }, null, 2) })))));
+    viewEl.appendChild(errorNotice({ code: error.code || "request_failed", message: error.message, path: error.path }, {
+      title: "同步执行错误",
+      testId: record.status === "failed" && error.code === record.progress?.lastError?.code ? "sync-last-error" : "sync-error",
+      object: `同步任务 ${record.id} · 表 ${record.table || "—"}`,
+      impact: "当前批次未确认完成，后续批次不会越过该批；已提交的目标数据、目标账本与检查点保持原样。",
+      next: hint || "打开诊断核对源端、目标端与 Worker，修复后按页面提供的操作重试或恢复。",
+    }));
   }
   if (record.status === "paused" && !record.retirement) {
     viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-paused-notice" },
-      icon("pause", 18), h("div", {}, h("strong", { text: "已暂停 · " }), "已在批次边界停止轮询；恢复会从最后已提交的源句柄继续，不会跳过源变更。")));
+      icon("pause", 18), h("div", {}, h("strong", { text: "已暂停 · " }),
+        "已在批次边界停止轮询，不再拉取新批次；恢复会从最后已提交的源句柄继续，不会跳过源变更。停止（排空）只在无在途批次、无“输出待确认”时可用，不会提交新批次。")));
   }
   if (pendingOutput) {
     viewEl.appendChild(h("div", { class: "notice warn", "data-testid": "sync-pending-output" },
       icon("warning", 18),
-      h("div", {}, h("strong", { text: `目标提交待确认 · 检查点 ${syncCheckpointIdText(checkpoint)} ` }),
-        "原提交决议已持久化，但目标事务结果尚未确认。保留原批次句柄、目标表与目标账本；请核对共享批次、目标结构与权限，修复后按原决议重试同一批次，待确认期间禁止校准。")));
+      h("div", {}, h("strong", { title: "旧称：目标提交待确认", text: `输出待确认 · 检查点 ${syncCheckpointIdText(checkpoint)} ` }),
+        "原提交决议已持久化，但目标事务结果尚未确认。保留原批次句柄、目标表与用于去重的目标账本；请核对共享批次、目标结构与权限，修复后按原决议重试同一批次，待确认期间禁止校准、停止或移入回收站。")));
   }
+  viewEl.appendChild(drainHelpDetails({ testId: "sync-drain-help" }));
   if (state.syncCalibration?.action) retirementPanel(record);
   else if (state.syncCalibration) viewEl.appendChild(renderCalibrationPanel());
   const dashboard = h("div", { class: "sync-dashboard" });
@@ -5160,6 +5811,8 @@ function renderSyncDashboard(record) {
     h("span", { class: `badge ${checkpointTone}`, "data-testid": "sync-checkpoint-pending", text: syncCheckpointLabel(checkpoint) })));
   if (checkpoint) {
     if (record.lifecycle) checkpointCard.append(h("p", { class: "small", "data-testid": "sync-capacity", text: capacityText(record) }));
+    checkpointCard.append(h("p", { class: "small muted", "data-testid": "sync-storage-note",
+      text: "共享暂存是跨主机可恢复的持久暂存，不是可丢缓存；目标账本记录已应用批次与键，用于幂等去重，清理必须按保留策略，不能按时间猜测删除。" }));
     checkpointCard.appendChild(h("dl", { class: "kv sync-checkpoint-kv" },
       h("dt", { text: "运行 ID" }), h("dd", { class: "mono", "data-testid": "sync-checkpoint-run", text: checkpoint.runId || "—" }),
       h("dt", { text: "检查点编号" }), h("dd", { class: "mono", "data-testid": "sync-checkpoint-id", text: syncCheckpointIdText(checkpoint) }),
@@ -5215,7 +5868,7 @@ function renderSyncDashboard(record) {
     h("dt", { text: "源位置" }), h("dd", { class: "mono", "data-testid": "sync-source-position", text: formatPosition(source.position) }),
     h("dt", { text: "轮询间隔" }), h("dd", { "data-testid": "sync-poll-interval", text: `${source.pollIntervalMs ?? record.pollIntervalMs} ms` }),
     h("dt", { text: "最近源批次完成" }), h("dd", { "data-testid": "sync-source-finished", text: formatTime(source.finishedAtMs) }),
-    h("dt", { text: "目标账本当前/最近句柄" }), h("dd", { class: "mono", "data-testid": "sync-last-handle", text: applied.lastHandle || "—" })));
+    h("dt", { text: "目标账本当前/最近句柄（去重依据）" }), h("dd", { class: "mono", "data-testid": "sync-last-handle", text: applied.lastHandle || "—" })));
   dashboard.appendChild(progressCard);
 
   const diagnostics = state.syncDiagnosis || record.diagnostics || {};
@@ -5258,7 +5911,15 @@ function renderSyncDetail() {
     if (state.syncError) {
       viewEl.appendChild(h("section", { class: "card card-pad stack", "data-testid": "sync-missing" },
         h("h1", { text: "无法打开同步任务" }),
-        h("div", { class: "notice error" }, h("div", {}, h("strong", { text: `${state.syncError.code || "error"} ` }), state.syncError.message || "读取失败。")),
+        errorNotice(state.syncError, {
+          title: "同步任务读取失败",
+          testId: "sync-missing-error",
+          object: `同步任务 ${state.route.syncId || "—"}`,
+          impact: "无法显示该同步任务的配置、进度与诊断；不会修改任何目标数据。",
+          next: ["sync_not_found", "resource_not_found"].includes(state.syncError.code)
+            ? "返回同步任务列表，核对任务 ID、筛选条件或回收站后再打开。"
+            : "确认当前会话与 Coordinator 可用后重试，或返回同步任务列表。",
+        }),
         h("div", { class: "row" }, h("a", { class: "btn primary", href: syncListReturnHash(), text: "返回同步任务" }))));
     } else {
       viewEl.appendChild(h("div", { class: "card card-pad muted", text: "同步任务不存在。" }));

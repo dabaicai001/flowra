@@ -119,7 +119,7 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
     ResourceSpec {
         kind: "sync",
         title: "同步任务",
-        description: "F13 本机单表同步：五步向导状态、连接与表检查、源/目标插件固定版本、阶段进度、增量延迟、已应用批次、暂停恢复、校准范围与诊断。列表返回摘要，get 返回完整向导/进度/诊断/历史。只在 Coordinator 可读。",
+        description: "单表同步或多表同步（同步组）：五步向导状态、连接与表检查、来源/写入目标插件固定版本与摘要、阶段进度、增量延迟、已应用批次、暂停/排空并停止/移入回收站/接管、校准范围与诊断；目标账本（用于幂等去重）与共享暂存均有配额和保留策略，输出待确认时只允许按原决议重试。列表返回摘要，get 返回完整向导/进度/诊断/历史。只在 Coordinator 可读。",
         filters: &["status", "mode"],
         schema: sync_schema,
     },
@@ -429,7 +429,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "syncs.save",
         title: "保存同步向导配置",
-        description: "创建或按 expectedRevision 更新同步草稿的 Worker、源/目标插件与配置、表、方式、映射确认、调度与轮询间隔；结构变化会重置不再适用的连接检查与映射确认。不会启动作业。启动后的同步配置只读。",
+        description: "创建或按 expectedRevision 更新同步草稿的 Worker、来源/写入目标插件与配置、表、方式、映射确认、调度与轮询间隔；结构变化会重置不再适用的连接检查与映射确认。不会启动作业。启动后的同步配置只读。",
         mutating: true,
         confirmation_required: false,
         dry_run: false,
@@ -439,7 +439,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "syncs.test",
         title: "测试同步连接与表结构",
-        description: "为同步草稿在同一指定 Worker 上提交两个只读预览子作业：源插件 discover（带表时返回字段与预检）与目标插件 test（只读连接、目标表、列、是否已有数据与账本摘要）。结果异步写入 sync.checks；不写目标表，不建立基线。",
+        description: "为同步草稿在同一指定 Worker 上提交两个只读预览子作业：来源插件 discover（带表时返回字段与预检）与写入目标插件 test（只读连接、目标表、列、是否已有数据与账本摘要）。结果异步写入 sync.checks；不写目标表，不建立基线。失败时保留原错误码、路径与对象/影响/下一步说明。",
         mutating: true,
         confirmation_required: false,
         dry_run: false,
@@ -449,7 +449,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "syncs.start",
         title: "启动同步",
-        description: "预检通过后固定插件版本和摘要，由指定 Worker 执行单表同步。Rust 源与目标必须配对且使用共享存储，先持久化检查点决议再派发目标批次。重复启动返回 sync_already_started。",
+        description: "预检通过后固定插件版本和摘要，由指定 Worker 执行单表同步。Rust 来源与写入目标必须配对且使用共享存储，先持久化检查点决议再派发目标批次。重复启动返回 sync_already_started。",
         mutating: true,
         confirmation_required: false,
         dry_run: false,
@@ -459,7 +459,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "syncs.pause",
         title: "暂停同步",
-        description: "请求在安全批次边界暂停：已在执行的源批次会先应用目标端提交完成，然后状态变为 paused；不会丢弃已生成的源句柄或跳过变更。暂停期间不再轮询源端。",
+        description: "请求在安全批次边界暂停：不再读取新批次；已经读取并在途的源批次仍会先完成目标端提交与确认，然后状态变为 paused。不会丢弃已生成的源句柄或跳过变更；暂停期间不再轮询来源。",
         mutating: true,
         confirmation_required: false,
         dry_run: false,
@@ -469,7 +469,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "syncs.resume",
         title: "恢复同步",
-        description: "恢复已暂停或正在暂停的同步。Rust 同步失败后可在修复后恢复，有未确认决议时先按原批次重试，禁止越过待确认输出进行校准。",
+        description: "恢复已暂停或正在暂停的同步。Rust 同步失败后可在修复后恢复；输出待确认时先按原决议（原批次、原句柄与目标账本）重试同一批，禁止越过待确认输出进行校准、停止或移入回收站。",
         mutating: true,
         confirmation_required: false,
         dry_run: false,
@@ -478,8 +478,8 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     },
     OperationSpec {
         id: "syncs.stop",
-        title: "停止同步",
-        description: "排空后停止并保留任务身份。先读取任务 scopeDigest，预览并确认。组任务按全体成员原子处理。",
+        title: "排空并停止同步",
+        description: "仅在任务已暂停、已完成或失败且无在途批次、无输出待确认时可用；排空并停止不会提交新批次，只停止写入并保留目标数据、目标账本（用于幂等去重，不可按时间猜测清理）、写入栅栏、检查点和审计记录。先读取任务 scopeDigest，预览并确认。组任务按全体成员原子处理。",
         mutating: true,
         confirmation_required: true,
         dry_run: true,
@@ -488,8 +488,8 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     },
     OperationSpec {
         id: "syncs.delete",
-        title: "软删除同步",
-        description: "软删除已停止任务并保留账本、恢复点和审计。先读取任务 scopeDigest，预览并确认。组任务按全体成员原子处理。",
+        title: "移入回收站（同步）",
+        description: "把已停止任务移入回收站（软删除）并从活跃清单隐藏，保留目标数据、目标账本、恢复点与审计。先读取任务 scopeDigest，预览并确认。组任务按全体成员原子处理。",
         mutating: true,
         confirmation_required: true,
         dry_run: true,
@@ -499,7 +499,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "syncs.takeover",
         title: "接管同步",
-        description: "按原同步 ID 接管已停止或软删除的任务，保留代次与目标栅栏，需另行恢复。先读取任务 scopeDigest，预览并确认。组任务按全体成员原子处理。",
+        description: "按原同步 ID 接管已停止或位于回收站的任务，保留代次与目标栅栏，接管后仍需手动恢复。先读取任务 scopeDigest，预览并确认。组任务按全体成员原子处理。",
         mutating: true,
         confirmation_required: true,
         dry_run: true,
@@ -509,7 +509,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "syncs.calibrate",
         title: "重新校准同步",
-        description: "仅对 paused/failed 同步可用且必须先用 --dry-run 预览修改范围并取得确认令牌。确认后在单代次内重建源基线并由目标端 rebase 对账：覆盖全部源键、删除目标多余行、旧句柄保持失效。危险结构变化仍被阻止。",
+        description: "校准：仅对暂停或失败的同步可用，输出待确认时禁止。必须先用 --dry-run 预览破坏性范围并取得确认令牌。确认后在单代次内重建源基线并由目标端 rebase 对账：覆盖全部源键、删除目标多余行、旧源句柄保持失效。日志断档或危险结构变化仍被阻止。",
         mutating: true,
         confirmation_required: true,
         dry_run: true,

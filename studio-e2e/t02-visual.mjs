@@ -15,7 +15,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
 const bin = (name) => path.join(repoRoot, "target", "debug", `${name}${suffix}`);
-const evidenceRoot = path.resolve(repoRoot, "docs/v02/design/screenshots/t02");
+const evidenceRoot = path.resolve(repoRoot, process.env.T02_VISUAL_EVIDENCE_DIR || "docs/v02/design/screenshots/t02");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function runFlowra(args, input) {

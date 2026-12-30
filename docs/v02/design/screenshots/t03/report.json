@@ -1,0 +1,155 @@
+{
+  "ok": true,
+  "flow": "T03 naming, guidance, error facts and compatibility aliases",
+  "scope": "isolated local dev_cluster + disposable accounts + local built plugin packages; local evidence only, not production readiness",
+  "environment": {
+    "browser": "148.0.7778.96",
+    "node": "v24.22.0",
+    "viewports": [
+      "1440x960",
+      "1366x768",
+      "1280x800",
+      "1920x1080"
+    ],
+    "mode": "light/dark, reduced-motion",
+    "base": "http://127.0.0.1:<临时回环端口>"
+  },
+  "assertions": {
+    "catalog.raw-machine-names-unchanged": "{\"org.flowra.example.normalize@0.1.0\":\"规范字段\",\"org.flowra.kafka.mirror@0.1.0\":\"Kafka → MySQL / PostgreSQL 按键镜像\",\"org.flowra.kafka.sink@0.1.0\":\"Kafka CDC 批量写入\",\"org.flowra.kafka.source@0.1.0\":\"Kafka 分区变更读取\",\"org.flowra.mysql.source@1.3.1\":\"MySQL 8 Rust 源连接器\"}",
+    "catalog.intent-to-kafka-selection": "{\"search\":\"将订单发到 Kafka\",\"cards\":[\"plugin-card-org.flowra.kafka.sink@0.1.0\"],\"cardText\":\"写入 Kafka（数据库变更）\\nv0.1.0\\nWorker 尚未注册\\n需要权限 rust-sink-v1\\n\\n把 MySQL / PostgreSQL 的单表变更事件批量发送到 Kafka 主题；只写出，不写回数据库。\\n\\n流向\\nMySQL / PostgreSQL 数据库变更 → Kafka 主题\\n限制\\n仅写入变更事件，不写回数据库；每个同步任务固定单表、单分区；支持 Flowra JSON v1 / Canal JSON / Debezium JSON；至少一次，按事件 ID 去重。\\n查看引用与摘要\",\"direction\":\"MySQL / PostgreSQL 数据库变更 → Kafka 主题\",\"limits\":\"仅写入变更事件，不写回数据库；每个同步任务固定单表、单分区；支持 Flowra JSON v1 / Canal JSON / Debezium JSON；至少一次，按事件 ID 去重。\",\"guidance\":\"目标：将订单发到 Kafka\\n数据库变更 → Kafka\\n\\n把数据库表（例如订单表）的新增、修改和删除变更写入 Kafka 主题。来源选数据库数据源（如 MySQL 数据源），写入目标选“写入 Kafka（数据库变更）”；它不会从 Kafka 读取消息，也不会写回数据库。\\n\\n写入 Kafka（数据库变更） · 流向：MySQL / PostgreSQL 数据库变更 → Kafka 主题\\n限制：仅写入变更事件，不写回数据库；每个同步任务固定单表、单分区；支持 Flowra JSON v1 / Canal JSON / Debezium JSON；至少一次，按事件 ID 去重。\\n\\n限制：仅写入数据库变更事件（Flowra JSON v1 / Canal JSON / Debezium JSON）；每个同步任务固定单表、单分区（0.1.0）；至少一次，重试可能重复，下游按事件 ID 去重。若目标是“消费 Kafka 后写回数据库”，请改用“消费后写回数据库”的选型。\"}",
+    "catalog.intent-consume-db-selection": "{\"search\":\"消费后写回数据库\",\"cards\":[\"plugin-card-org.flowra.kafka.mirror@0.1.0\",\"plugin-card-org.flowra.kafka.source@0.1.0\"],\"sourceText\":\"读取 Kafka 变更\\nv0.1.0\\nWorker 尚未注册\\n需要权限 rust-source-v1\\n\\n按显式分区序号读取 Kafka 变更消息并写入共享变更批次；仅读取，不写数据库。\\n\\n流向\\nKafka 分区 → 共享变更批次（读取消息）\\n限制\\n仅独立作业，尚未接入托管同步；必须显式指定分区与序号；跨分区不保证全局顺序；快照写入共享 PostgreSQL；不写回数据库。\\n查看引用与摘要\",\"mirrorText\":\"Kafka → 数据库专用镜像表\\nv0.1.0\\nWorker 尚未注册\\n需要权限 rust-sink-v1\\n\\n消费 Kafka 中 Flowra JSON v1 变更，按主键合并写入 MySQL / PostgreSQL 专用镜像表，只保留最新值。\\n\\n流向\\nKafka 变更 → 按主键写入专用镜像表（仅保留最新值）\\n限制\\n仅消费 Flowra JSON v1；仅独立作业，尚未接入托管同步；只写专用镜像表，不是任意业务表复制，也不是完整审计日志；至少一次，按事件 ID/主键去重。\\n查看引用与摘要\",\"sourceDirection\":\"Kafka 分区 → 共享变更批次（读取消息）\",\"sourceLimits\":\"仅独立作业，尚未接入托管同步；必须显式指定分区与序号；跨分区不保证全局顺序；快照写入共享 PostgreSQL；不写回数据库。\",\"mirrorDirection\":\"Kafka 变更 → 按主键写入专用镜像表（仅保留最新值）\",\"mirrorLimits\":\"仅消费 Flowra JSON v1；仅独立作业，尚未接入托管同步；只写专用镜像表，不是任意业务表复制，也不是完整审计日志；至少一次，按事件 ID/主键去重。\",\"guidance\":\"目标：消费后写回数据库\\n读取 Kafka → 专用镜像表\\n\\n先从 Kafka 读取变更消息，再由按键镜像目标按主键合并写入数据库专用镜像表。读取用数据源“读取 Kafka 变更”，写回用写入目标“Kafka → 数据库专用镜像表”。\\n\\n读取 Kafka 变更 · 流向：Kafka 分区 → 共享变更批次（读取消息）\\n限制：仅独立作业，尚未接入托管同步；必须显式指定分区与序号；跨分区不保证全局顺序；快照写入共享 PostgreSQL；不写回数据库。\\nKafka → 数据库专用镜像表 · 流向：Kafka 变更 → 按主键写入专用镜像表（仅保留最新值）\\n限制：仅消费 Flowra JSON v1；仅独立作业，尚未接入托管同步；只写专用镜像表，不是任意业务表复制，也不是完整审计日志；至少一次，按事件 ID/主键去重。\\n\\n限制：读取 Kafka 与按键镜像当前都是独立作业（尚未接入托管同步）；镜像仅消费 Flowra JSON v1，只写只保留最新值的专用镜像表，不是任意业务表的逐行复制，也不是完整审计日志；至少一次，重试按事件 ID 与主键去重。\"}",
+    "catalog.manual-phrase-search": "{\"manualToKafka\":[\"plugin-card-org.flowra.kafka.sink@0.1.0\"],\"manualConsume\":[\"plugin-card-org.flowra.kafka.mirror@0.1.0\",\"plugin-card-org.flowra.kafka.source@0.1.0\"]}",
+    "catalog.legacy-alias-Kafka CDC 批量写入": "[\"plugin-card-org.flowra.kafka.sink@0.1.0\"]",
+    "catalog.legacy-alias-Kafka → MySQL / PostgreSQL 按键镜像": "[\"plugin-card-org.flowra.kafka.mirror@0.1.0\"]",
+    "catalog.legacy-alias-Kafka 分区变更读取": "[\"plugin-card-org.flowra.kafka.source@0.1.0\"]",
+    "catalog.legacy-alias-转换算子": "[\"plugin-card-org.flowra.example.normalize@0.1.0\"]",
+    "catalog.legacy-name-retained-in-details": "写入 Kafka（数据库变更）\nv0.1.0\nWorker 尚未注册\n需要权限 rust-sink-v1\n\n把 MySQL / PostgreSQL 的单表变更事件批量发送到 Kafka 主题；只写出，不写回数据库。\n\n流向\nMySQL / PostgreSQL 数据库变更 → Kafka 主题\n限制\n仅写入变更事件，不写回数据库；每个同步任务固定单表、单分区；支持 Flowra JSON v1 / Canal JSON / Debezium JSON；至少一次，按事件 ID",
+    "help.flows-drain-and-staging": "术语与流向说明（帮助）\n\n三种 Kafka 方向不要混用： “读取 Kafka”是数据源（Kafka 分区 → 共享变更批次）；“写入 Kafka”是写入目标（数据库变更 → Kafka 主题）；“Kafka → 数据库专用镜像表”是按键合并、只保留最新值的专用表写入，不是任意业务表复制或完整审计日志。\n\n排空与停止： 暂停请求后不再拉取新批次，但已读取并在途的批次仍会先完成目标提交再进入“已暂停”；停止（排空）仅在无在途批次、无“输出待确认”时可用，不会提交新批次，并保留目标数据、账本、检查点与审计。\n\n共享暂存与目标账本： 共享暂存是跨主机可恢复的持久暂存，不是可丢缓存；目标账本记录已应用批次与键，用于幂等去重，必须按保留策略处理，不能按时间猜测清理。",
+    "scan.builder-no-legacy-main-labels": "跳到主内容\nFlowra Studio\n工作流\n创建工作流\n草稿\n运行任务\n同步任务\n调度队列\n集群\n集群节点\nA\nadmin\n工作流\n创建工作流\n创建工作流\n\n草稿是尚未发布的工作流编辑版本；插件已安装到目录不等于 Worker 运行时已加载。\n\n新建草稿\n数据源\nSource\n2\n处理插件\nTransform\n1\n行动插件\nAction\n0\n写入目标\nSink\n2\n节点库\n按目标找\n将订单发到 Kafka\n消费后写回数据库\n清空\n术语与流向说明（帮助）\n\n三种 Kafka 方向不要混用： “读取 Kafka”是数据源（Kafka 分区 → 共享变更批次）；“写入 Kafka”是写入目标（数据库变更 → Kafka 主题）；“Kafka → 数据库专用镜像表”是按键合并、只保留最新值的专用表写入，不是任意业务表复制或完整审计日志。\n\n排空与停止： 暂停请求后不再拉取新批次，但已读取并在途",
+    "layout.width-1280": "{\"scrollWidth\":1280,\"innerWidth\":1280,\"guidanceRight\":1252,\"guidanceLeft\":236,\"cardRight\":1252,\"cardLeft\":236,\"guidanceWidth\":1016}",
+    "layout.width-1366": "{\"scrollWidth\":1366,\"innerWidth\":1366,\"guidanceRight\":1336,\"guidanceLeft\":238,\"cardRight\":1336,\"cardLeft\":238,\"guidanceWidth\":1098}",
+    "layout.width-1440": "{\"scrollWidth\":1440,\"innerWidth\":1440,\"guidanceRight\":1408,\"guidanceLeft\":240,\"cardRight\":1408,\"cardLeft\":240,\"guidanceWidth\":1169}",
+    "layout.width-1920": "{\"scrollWidth\":1920,\"innerWidth\":1920,\"guidanceRight\":1884,\"guidanceLeft\":244,\"cardRight\":1884,\"cardLeft\":244,\"guidanceWidth\":1640}",
+    "wizard.option-display-names": "{\"source\":[{\"value\":\"org.flowra.kafka.source@0.1.0\",\"text\":\"读取 Kafka 变更 · org.flowra.kafka.source@0.1.0 · Rust 原生\"},{\"value\":\"org.flowra.mysql.source@1.3.1\",\"text\":\"MySQL 数据源（快照 + 实时增量） · org.flowra.mysql.source@1.3.1 · Rust 原生\"}],\"target\":[{\"value\":\"org.flowra.kafka.mirror@0.1.0\",\"text\":\"Kafka → 数据库专用镜像表 · org.flowra.kafka.mirror@0.1.0 · Rust 原生\"},{\"value\":\"org.flowra.kafka.sink@0.1.0\",\"text\":\"写入 Kafka（数据库变更） · org.flowra.kafka.sink@0.1.0 · Rust 原生\"}]}",
+    "wizard.db-to-kafka-flow-consistent": "{\"source\":\"MySQL 数据源（快照 + 实时增量） · org.flowra.mysql.source@1.3.1\\n流向：MySQL 数据库 → 共享暂存批次\\n限制：Rust 原生；需 Worker 私有连接别名、TLS 与 rust-source-v1 授权；需 Coordinator 启用共享元数据与对象存储；日志断档停止并诊断，不跳过缺口。\",\"target\":\"写入 Kafka（数据库变更） · org.flowra.kafka.sink@0.1.0\\n流向：MySQL / PostgreSQL 数据库变更 → Kafka 主题\\n限制：仅写入变更事件，不写回数据库；每个同步任务固定单表、单分区；支持 Flowra JSON v1 / Canal JSON / Debezium JSON；至少一次，按事件 ID 去重。\",\"warning\":false}",
+    "wizard.mirror-source-mismatch-warning": "{\"target\":\"Kafka → 数据库专用镜像表 · org.flowra.kafka.mirror@0.1.0\\n流向：Kafka 变更 → 按主键写入专用镜像表（仅保留最新值）\\n限制：仅消费 Flowra JSON v1；仅独立作业，尚未接入托管同步；只写专用镜像表，不是任意业务表复制，也不是完整审计日志；至少一次，按事件 ID/主键去重。\",\"warning\":\"流向提示 · 写入目标“Kafka → 数据库专用镜像表”需要从 Kafka 读取，请把来源改为“读取 Kafka 变更”；当前来源不是 Kafka 数据源，流向不匹配。\"}",
+    "wizard.kafka-to-mirror-flow-consistent": "{\"source\":\"读取 Kafka 变更 · org.flowra.kafka.source@0.1.0\\n流向：Kafka 分区 → 共享变更批次（读取消息）\\n限制：仅独立作业，尚未接入托管同步；必须显式指定分区与序号；跨分区不保证全局顺序；快照写入共享 PostgreSQL；不写回数据库。\",\"warning\":\"流向提示 · 当前流向：Kafka 变更 → 专用镜像表（仅保留最新值，仅消费 Flowra JSON v1）。\"}",
+    "error.sync-not-found-structured": "同步任务读取失败\nresource_not_found\n复制错误码\n对象\n同步任务 t03-missing\n影响\n无法显示该同步任务的配置、进度与诊断；不会修改任何目标数据。\n下一步\n返回同步任务列表，核对任务 ID、筛选条件或回收站后再打开。\n错误详情（可复制编码）",
+    "error.copy-original-code-clipboard": "{\"copiedMissing\":\"resource_not_found\"}",
+    "error.list-structured-and-actionable": "读取同步任务失败\nshared_storage_required\n复制错误码\n隔离测试：未启用共享存储\n对象\n同步任务列表\n影响\n同步无法持久化检查点、共享暂存与幂等账本，测试或启动被阻止。\n下一步\n按部署手册配置 storage.metadata 与 storage.objects（及凭证引用）并重启 Coordinator，再回到同步向导重试。\n请确认 Coordinator 与当前会话仍可用，然后重试。\n错误详情（可复制编码）\n重试",
+    "error.list-copy-code": "shared_storage_required",
+    "error.list-retry-recovers-and-terms": "{\"errorGone\":true,\"codeHeader\":[\"任务名称\",\"状态\",\"执行节点\",\"本批确认耗时\",\"阶段与进度\"],\"subtitle\":\"持续把源表变更写入目标；单表同步与多表同步（同步组）分开管理，筛选、搜索和分页保存在地址中。\",\"legacySearch\":\"搜索任务名称、ID 或表名\"}",
+    "error.validation-structured": "unknown_column\n/config/column\n复制错误码\n隔离测试：列不存在\n对象\n节点 org.flowra.example.normalize@0.1.0\n影响\n当前节点配置未通过校验，无法运行预览；尚未写入目标。\n下一步\n按标出的字段修正配置后重新校验；字段错误会标在对应输入框。",
+    "error.validation-copy-code": "unknown_column",
+    "help.drain-explains-inflight-batches": "暂停、排空与停止的区别（哪些批次还会提交）\n\n暂停： 请求暂停后不再读取新批次；已读取并在途的源批次仍会继续写入目标，目标确认提交后才进入“已暂停”，不会丢弃该批次或源句柄。\n\n排空并停止： 仅在任务已暂停、已完成或失败，且没有在途批次、没有“输出待确认”批次时可执行；它不会提交任何新批次，只停止写入并保留目标数据、目标账本、检查点、写入栅栏与审计记录，之后可移入回收站或按原身份接管。\n\n输出待确认： 原提交决议已持久化但目标事务结果尚未确认；必须先“按原决议重试”同一批次，待确认期间禁止校准、停止或移入回收站。\n\n共享暂存与账本： 共享暂存是跨主机可恢复的持久暂存，不是可丢缓存；目标账本记录已应用批次与键，用于幂等去重，必须按保留策略清理，不能按时间猜测删除。",
+    "layout.dark-1366-consume-db": "{\"mode\":\"dark\",\"scrollWidth\":1366,\"innerWidth\":1366,\"guidanceWidth\":1098}",
+    "docs.glossary-columns-and-terms": "glossary missing required section",
+    "docs.studio-t03-section": "studio.md missing T03",
+    "docs.ai-cli-terminology": "ai-cli.md missing T03",
+    "docs.cli-help-terminology": "cli.rs help missing terms",
+    "docs.catalog-sync-wording": "catalog.rs missing T03 wording",
+    "docs.readme-bilingual-flows": "README terminology missing",
+    "cli.help-run": "status=0",
+    "cli.capabilities-stop-description": "{\"apiVersion\":\"v1\",\"ok\":true,\"requestId\":\"req-5dff39ad2b4cfc20c89ca364\",\"result\":{\"algorithms\":[{\"default\":true,\"description\":\"选放入后 CPU、内存、槽位三项占用率最大值最低的合格节点。\",\"id\":\"balanced\",\"name\":\"负载均衡\",\"rule\":\"min(max((used+request)/capacity))\",\"version\":\"1\"},{\"default\":false,\"description\":\"优先当前作业单元最少的节点，再按负载均衡排",
+    "cli.capabilities-save-description": "{\"apiVersion\":\"v1\",\"ok\":true,\"requestId\":\"req-24441178ae59081924d8dab3\",\"result\":{\"algorithms\":[{\"default\":true,\"description\":\"选放入后 CPU、内存、槽位三项占用率最大值最低的合格节点。\",\"id\":\"balanced\",\"name\":\"负载均衡\",\"rule\":\"min(max((used+request)/capacity))\",\"version",
+    "browser.no-page-errors": "[]",
+    "browser.no-unexpected-console-errors": "[]"
+  },
+  "screenshots": [
+    "docs/v02/design/screenshots/t03/01-kafka-write-search-light.png",
+    "docs/v02/design/screenshots/t03/02-kafka-mirror-search-light.png",
+    "docs/v02/design/screenshots/t03/03-naming-help-light.png",
+    "docs/v02/design/screenshots/t03/04-sync-wizard-flow-light.png",
+    "docs/v02/design/screenshots/t03/05-sync-wizard-mirror-warning.png",
+    "docs/v02/design/screenshots/t03/06-error-guidance-light.png",
+    "docs/v02/design/screenshots/t03/07-drain-help-light.png",
+    "docs/v02/design/screenshots/t03/08-kafka-mirror-search-dark-1366.png"
+  ],
+  "pageErrors": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+  ],
+  "notes": [],
+  "failures": [],
+  "workerRegisteredPlugins": false,
+  "rawCatalog": {
+    "count": 5,
+    "names": {
+      "org.flowra.example.normalize@0.1.0": "规范字段",
+      "org.flowra.kafka.mirror@0.1.0": "Kafka → MySQL / PostgreSQL 按键镜像",
+      "org.flowra.kafka.sink@0.1.0": "Kafka CDC 批量写入",
+      "org.flowra.kafka.source@0.1.0": "Kafka 分区变更读取",
+      "org.flowra.mysql.source@1.3.1": "MySQL 8 Rust 源连接器"
+    },
+    "digests": {
+      "org.flowra.example.normalize@0.1.0": "9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908",
+      "org.flowra.kafka.mirror@0.1.0": "18c3c4374b958a3c6ef3f2fbf8ed16b2b25505ed708175be6b56200499772fec",
+      "org.flowra.kafka.sink@0.1.0": "7c3f61b1d231211b478c452c795258eb158d269d3b1717732f5081565b0540c7",
+      "org.flowra.kafka.source@0.1.0": "3ee2039629528740475e979bc02a12b5dcdd29904af96501f3de2a6a45b02cbb",
+      "org.flowra.mysql.source@1.3.1": "da67f5004ebb0d14cdd7821313169b5782a9bfe74bf0bcb9f02e8c9195950931"
+    }
+  },
+  "aliasChecks": {
+    "Kafka CDC 批量写入": [
+      "plugin-card-org.flowra.kafka.sink@0.1.0"
+    ],
+    "Kafka → MySQL / PostgreSQL 按键镜像": [
+      "plugin-card-org.flowra.kafka.mirror@0.1.0"
+    ],
+    "Kafka 分区变更读取": [
+      "plugin-card-org.flowra.kafka.source@0.1.0"
+    ],
+    "转换算子": [
+      "plugin-card-org.flowra.example.normalize@0.1.0"
+    ]
+  },
+  "visibleScan": {
+    "builder": "跳到主内容\nFlowra Studio\n工作流\n创建工作流\n草稿\n运行任务\n同步任务\n调度队列\n集群\n集群节点\nA\nadmin\n工作流\n创建工作流\n创建工作流\n\n草稿是尚未发布的工作流编辑版本；插件已安装到目录不等于 Worker 运行时已加载。\n\n新建草稿\n数据源\nSource\n2\n处理插件\nTransform\n1\n行动插件\nAction\n0\n写入目标\nSink\n2\n节点库\n按目标找\n将订单发到 Kafka\n消费后写回数据库\n清空\n术语与流向说明（帮助）\n\n三种 Kafka 方向不要混用： “读取 Kafka”是数据源（Kafka 分区 → 共享变更批次）；“写入 Kafka”是写入目标（数据库变更 → Kafka 主题）；“Kafka → 数据库专用镜像表”是按键合并、只保留最新值的专用表写入，不是任意业务表复制或完整审计日志。\n\n排空与停止： 暂停请求后不再拉取新批次，但已读取并在途的批次仍会先完成目标提交再进入“已暂停”；停止（排空）仅在无在途批次、无“输出待确认”时可用，不会提交新批次，并保留目标数据、账本、检查点与审计。\n\n共享暂存与目标账本： 共享暂存是跨主机可恢复的持久暂存，不是可丢缓存；目标账本记录已应用批次与键，用于幂等去重，必须按保留策略处理，不能按时间猜测清理。\n\n数据源 · Source (2)\n读取 Kafka 变更\nv0.1.0\nWorker 尚未注册\n需要权限 rust-source-v1\n\n按显式分区序号读取 Kafka 变更消息并写入共享变更批次；仅读取，不写数据库。\n\n流向\nKafka 分区 → 共享变更批次（读取消息）\n限制\n仅独立作业，尚未接入托管同步；必须显式指定分区与序号；跨分区不保证全局顺序；快照写入共享 PostgreSQL；不写回数据库。\n查看引用与摘要\nMySQL 数据源（快照 + 实时增量）\nv1.3.1\nWorker"
+  },
+  "layoutMatrix": [
+    {
+      "width": 1280,
+      "scrollWidth": 1280,
+      "innerWidth": 1280,
+      "guidanceRight": 1252,
+      "guidanceLeft": 236,
+      "cardRight": 1252,
+      "cardLeft": 236,
+      "guidanceWidth": 1016
+    },
+    {
+      "width": 1366,
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "guidanceRight": 1336,
+      "guidanceLeft": 238,
+      "cardRight": 1336,
+      "cardLeft": 238,
+      "guidanceWidth": 1098
+    },
+    {
+      "width": 1440,
+      "scrollWidth": 1440,
+      "innerWidth": 1440,
+      "guidanceRight": 1408,
+      "guidanceLeft": 240,
+      "cardRight": 1408,
+      "cardLeft": 240,
+      "guidanceWidth": 1169
+    },
+    {
+      "width": 1920,
+      "scrollWidth": 1920,
+      "innerWidth": 1920,
+      "guidanceRight": 1884,
+      "guidanceLeft": 244,
+      "cardRight": 1884,
+      "cardLeft": 244,
+      "guidanceWidth": 1640
+    }
+  ],
+  "seriousConsoleErrors": []
+}

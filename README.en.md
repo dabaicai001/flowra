@@ -24,6 +24,14 @@ Flowra is a distributed replication and stream processing platform written in Ru
 
 Choose **Flowra JSON v1 (default), Canal JSON or Debezium JSON** for Kafka. For a view of the latest state, a separate batch job can apply Flowra JSON to dedicated **MySQL or PostgreSQL mirror tables**. It combines changes to each key within the batch and handles deletes.
 
+**Three Kafka routes use distinct names (see the [T03 display dictionary](docs/v02/design/glossary.md)):**
+
+- **Write to Kafka (database changes)**: database changes → Kafka topic (`org.flowra.kafka.sink`). It only publishes change events; it does not read Kafka or write back to a database. One table per task/partition, at least once, deduplicated downstream by event ID.
+- **Read Kafka changes**: Kafka partition → shared change batches (`org.flowra.kafka.source`). It reads by explicit partition offset, provides no global order across partitions, and is currently an independent job not yet wired into managed sync.
+- **Kafka → dedicated database mirror tables**: consumes Flowra JSON v1 and merges by primary key into dedicated latest-value mirror tables (`org.flowra.kafka.mirror`). It is not a generic row copy of arbitrary business tables and not a complete audit log; it is currently an independent job not yet wired into managed sync.
+
+Studio’s goal-based plugin search and the sync wizard show the same display names, directions and limits; historical `plugin.toml` names remain searchable compatibility aliases. Pausing stops reading new batches, while the in-flight batch still commits before the task becomes paused. Drain/stop submits no new batches and keeps target data, the deduplication ledger, fences, checkpoints and audit records.
+
 All six source and format combinations passed isolated local connector tests. Managed sync also ran end to end on a local production topology (1 Coordinator + 2 Workers, TLS/mTLS, signed native policy, cgroup v2) through the Studio wizard and the JSON CLI, and the keyed mirror ran as independent `jobs.submit` work. Delivery to Kafka is at least once, so retries can duplicate events. See [setup, format limits and measurements](docs/kafka-export.md).
 
 ## When to choose Flowra

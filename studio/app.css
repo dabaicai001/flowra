@@ -1131,3 +1131,47 @@ details[open] > :not(summary) { animation: enter var(--motion-base) var(--ease);
   .skeleton-search { flex: 1 1 100%; }
   .skeleton-row { min-height: 74px; height: auto; }
 }
+
+/* T03 naming guidance: purpose search, plugin direction/limits, error facts and help. */
+.catalog-tools { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 8px 0 10px; }
+.intent-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.intent-label { margin-right: 2px; white-space: nowrap; }
+.intent-chip, .intent-clear {
+  min-height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--page); color: var(--text); font-size: 12px; line-height: 1.4; cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease);
+}
+.intent-clear { padding: 0 6px; border-color: transparent; background: transparent; color: var(--link); }
+.intent-chip:hover, .intent-clear:hover { background: var(--subtle); border-color: var(--outline); }
+.intent-chip[aria-pressed="true"] { background: var(--tint); border-color: var(--link); color: var(--link); font-weight: 600; }
+.catalog-help { min-width: 0; border-radius: var(--radius); background: var(--subtle); padding: 7px 10px; }
+.catalog-help summary, .help-details summary { cursor: pointer; color: var(--link); font-size: 12px; font-weight: 500; line-height: 1.5; }
+.catalog-help-body { margin-top: 6px; color: var(--muted); }
+.catalog-help-body p { margin: 4px 0; overflow-wrap: anywhere; }
+.intent-guidance { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0 0 12px; padding: 12px 14px; background: var(--subtle); }
+.intent-guidance p { margin: 0; overflow-wrap: anywhere; }
+.intent-options { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.intent-options li { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page); overflow-wrap: anywhere; }
+.intent-options .small { line-height: 1.55; }
+.plugin-guidance { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; margin: 6px 0 0; font-size: 12px; line-height: 1.55; color: var(--muted); min-width: 0; }
+.plugin-guidance dt { color: var(--text); font-weight: 500; }
+.plugin-guidance dd { margin: 0; overflow-wrap: anywhere; }
+.start .plugin-card { grid-template-areas: "sym head add" "sym desc add" "sym badges add" "sym guide add" "sym meta add"; }
+.start .plugin-card .plugin-guidance { grid-area: guide; margin-top: 2px; }
+.picker .plugin-card .plugin-guidance { margin-top: 4px; }
+.endpoint-guidance { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.help-details { min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--subtle); }
+.help-body { margin-top: 6px; color: var(--muted); }
+.help-body p { margin: 4px 0; overflow-wrap: anywhere; }
+.error-guidance { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.error-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.error-code { padding: 1px 6px; border: 1px solid var(--border); border-radius: var(--tag-radius); background: var(--page); color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
+.copy-code { min-height: 24px; height: 24px; padding: 0 6px; font-size: 11px; }
+.error-message, .error-hint { overflow-wrap: anywhere; }
+.error-path { overflow-wrap: anywhere; }
+.error-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; margin: 4px 0 0; font-size: 12px; line-height: 1.55; }
+.error-facts dt { color: var(--text); font-weight: 600; white-space: nowrap; }
+.error-facts dd { margin: 0; overflow-wrap: anywhere; }
+.error-facts.compact { font-size: 11.5px; gap: 1px 6px; margin-top: 2px; }
+.validation-block .error-facts { margin-bottom: 4px; }
+.login-error { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }

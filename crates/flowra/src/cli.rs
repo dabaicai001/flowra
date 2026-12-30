@@ -51,6 +51,25 @@ Invocation:
   flowra --version
   flowra security <command> [options]   Offline PKI and encrypted vault administration
 
+Terminology (user-facing names; machine IDs and protocol fields are unchanged):
+  sync             Ongoing source-table change sync: one table or a multi-table group.
+  output pending   Commit decision is persisted but the target transaction is not yet
+                   confirmed. Retry the same decision; do not calibrate, stop or delete
+                   until the pending output is confirmed.
+  pause            Stops reading new batches; a batch already read and in flight still
+                   commits to the target before the task becomes paused.
+  drain / stop     Allowed only after pausing, with no in-flight batch and no output
+                   pending. It submits no new batch and keeps target data, the dedup
+                   ledger, fences, checkpoints and audit records.
+  shared staging   Durable cross-host staging, not a discardable cache.
+  target ledger    Target-side record of applied batches and keys, used for dedup and
+                   idempotency. Clean it only by retention policy, never by guessing time.
+  Kafka write      Database changes -> Kafka topic (org.flowra.kafka.sink).
+  Kafka read       Kafka partition -> shared change batches (org.flowra.kafka.source).
+  Kafka mirror     Kafka Flowra JSON v1 -> keyed dedicated mirror table, latest value
+                   only (org.flowra.kafka.mirror), not a generic table copy or audit log.
+  Error responses keep the original machine code in error.code and never execute text.
+
 Exit codes: 0 success, 2 invalid input, 3 denied/confirmation required,
 4 temporarily unavailable, 1 other failure.
 ";
