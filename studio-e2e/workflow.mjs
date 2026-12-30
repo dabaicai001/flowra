@@ -83,12 +83,16 @@ try {
       const id=new URLSearchParams(page.url().split("?")[1]).get("draft");
       assert.ok(id);
       await page.locator('[data-nav="drafts"]').click();
-      page.once("dialog",dialog=>dialog.dismiss());
       const remove=page.getByTestId("delete-draft-"+id);
       await remove.click();
+      const removeDialog=page.getByTestId("delete-draft-dialog");
+      await removeDialog.waitFor();
+      await removeDialog.getByTestId("delete-draft-dialog-cancel").click();
+      await removeDialog.waitFor({state:"detached"});
       await remove.waitFor();
-      page.once("dialog",dialog=>dialog.accept());
       await remove.click();
+      await page.getByTestId("delete-draft-dialog").waitFor();
+      await page.getByTestId("delete-draft-dialog-confirm").click();
       await remove.waitFor({state:"detached"});
       await api("drafts/"+id,null,404);
     }

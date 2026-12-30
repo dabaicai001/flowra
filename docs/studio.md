@@ -33,6 +33,12 @@ Studio 是浏览器操作入口。用户完成首次同步时无需终端、SQL 
 
 Studio 前端（UI-01，2026-12-25）按用户确认的第一种方案改用 **Linear 的紧凑工具界面 + shadcn/ui 的中性色令牌**。实现位于 [studio/app.css](../studio/app.css)（原生 CSS 变量与响应式规则）、[studio/index.html](../studio/index.html)（应用壳与内嵌图标库）和 [studio/app.js](../studio/app.js)（图标、外观初始化与页面交互）。不引入 React、Tailwind 或第二套组件库；图标是随页面打包的 `lucide-static@1.96.0` SVG symbol 子集（ISC/MIT 许可保留在页面中），无 CDN、外网请求或运行时下载。编辑器、草稿、节点、调度队列、F13 同步向导与 P06c 原生同步页面共用这一套令牌和组件。
 
+### T02 导航、路由与组件基线（2026-12-30）
+
+- 导航按**工作流**（创建工作流、草稿）、**运行任务**（同步任务、调度队列）、**集群**（集群节点）组织，**个人**入口独立放在侧栏底部；未实现的数据连接、插件中心、系统管理入口不发布（分别由 T06、T10–T13、T14–T18 承接）。无权限路由显示说明页而非静默回退，未知路由显示不存在页。实现记录见 [T02 实现](v02/design/t02-implementation.md)。
+- 共享组件与语义令牌：`.data-table`/`.data-table-wrap`、`.filter-bar`/`.filter-tabs`/`.filter-search`、`pager()`、`.detail-head`/`.detail-grid`、`notice()`/`errorNotice()`（错误码、路径、可展开详情与重试）、`openModal()`（原生 `<dialog>`、Tab 焦点循环、Esc/关闭后焦点返回）；危险操作使用模态确认，不再使用原生 `confirm()`。静态资源仍由 `flowra-studio` 内嵌单一 HTML/CSS/JS 并保持严格 CSP 与本地 Lucide 图标。
+- 上下文与恢复：同步筛选/搜索/分页、草稿搜索/分页、节点筛选/分页与队列 cursor/页码写入 hash 查询；刷新回到原对象；`popstate` 手动恢复滚动；未保存草稿/同步表单离开时弹出确认（取消保留输入与焦点），`beforeunload` 同步提示。登录失效（401）清空内存与 DOM 数据后显示重新登录提示，不串账号。隐藏的 SQL 入口保持不渲染。浏览器回归见 [t02-framework.mjs](../studio-e2e/t02-framework.mjs) 与 `docs/v02/design/screenshots/t02/report.json`。
+
 ### 颜色、主题与对比度
 
 - 语义令牌集中在 `:root`：`--page` 主表面、`--subtle` 侧栏与次级表面、`--fill` 控件/标签底色、`--hover` 深悬停底色、`--border`/`--outline` 分隔线与控件边框、`--text`/`--muted` 文本、`--link` 链接与焦点、`--primary`/`--white` 主按钮、`--code-bg`/`--code-text` 代码块，以及 `--error`、`--success`、`--warning`、`--info` 与其 `-bg` 浅底。`--tint` 为 `--primary` 与 `--page` 的 10% 混色，用于选中态、图标底和强调徽标。禁止组件内新增写死颜色；新增语义状态必须成对定义前景/背景并测试对比度。
@@ -51,7 +57,7 @@ Studio 前端（UI-01，2026-12-25）按用户确认的第一种方案改用 **L
 
 ### 组件规范
 
-- **应用壳与导航**。左侧 `208px` 固定侧栏（宽屏），品牌矢量标记 + "Flowra Studio"，分组“工作空间 / 运行管理”（节点和队列归运行管理），每项为 Lucide 线框图标 + 文字；当前项 `aria-current="page"`，使用 `--tint` 底 + `--link` 半粗体。顶栏 56px：左侧面板按钮折叠侧栏至 `66px` 图标栏（用 `localStorage["flowra-studio-sidebar"]` 记忆，桌面端），随后是“分组 › 当前页”面包屑；右侧为 `32px` 强调色/明暗模式图标按钮，均有 `aria-label` 与 `title`。侧栏底部会话区显示首字母头像、身份，只读身份追加警告徽标。`1240px` 及以下侧栏收窄至 `174px` 并折叠编辑器目录；`980px` 及以下编辑器与调度、同步面板改单列；`760px` 及以下侧栏变顶部品牌条，导航固定在底部安全区上方（图标 + 文字），隐藏分组标题和折叠按钮，同时保留顶部工具栏。
+- **应用壳与导航**。左侧 `208px` 固定侧栏（宽屏），品牌矢量标记 + "Flowra Studio"，分组“工作流 / 运行任务 / 集群”（T02 起，节点与队列归运行任务、节点归集群；未实现入口不发布），每项为 Lucide 线框图标 + 文字；当前项 `aria-current="page"`，使用 `--tint` 底 + `--link` 半粗体。首个可聚焦元素为“跳到主内容”（键盘聚焦可见，激活聚焦 `main#view`）。顶栏 56px：左侧面板按钮折叠侧栏至 `66px` 图标栏（用 `localStorage["flowra-studio-sidebar"]` 记忆，桌面端），随后是“分组 › 当前页”面包屑；右侧为 `32px` 强调色/明暗模式图标按钮，均有 `aria-label` 与 `title`。侧栏底部独立“个人”区（`<section aria-label="个人">`）显示首字母头像、身份、角色徽标、“我的权限”与“退出”，只读身份追加警告徽标。`1240px` 及以下侧栏收窄至 `174px` 并折叠编辑器目录；`980px` 及以下编辑器与调度、同步面板改单列；`760px` 及以下侧栏变顶部品牌条，导航固定在底部安全区上方（图标 + 文字），隐藏分组标题和折叠按钮，个人入口留在顶部右侧，同时保留顶部工具栏。
 - **按钮与输入**。`.btn` 默认 34px 高（小号 28px）、13px/500、1px `--border`、白底；`.btn.primary` 为靛蓝实心白字主操作（保存、新建、运行预览、重试等），`.btn.tonal` 为 `--tint` 底链接色，`.btn.outlined`、`.btn.ghost`、`.btn.danger` 用于次级与危险动作；`.icon-button` 32px 透明图标按钮。`.field` 输入、选择、多行文本为 1px 描边、6px 圆角、36px 最小高度，焦点显示 `--link` 边框与 `--tint` 外圈；错误显示 `--error-bg` 填充 + 2px 内描边 + 字段文案 + `aria-invalid`；禁用控件降低对比度并保留可读标签。
 - **卡片、图标与插件目录**。插件卡、草稿卡、节点卡、通知与表格均为白底 1px 边框 8px 圆角（仅悬停轻微阴影）；目录搜索框是 32px 高描边输入，带搜索图标和刷新图标按钮；插件项用 `36px` `--tint` 方形图标底，数据源用成功色变体；目录在宽屏为常驻栏，窄屏收进 `<details>`。
 - **提示、徽标与状态**。`.badge` 为 6px 圆角、24px 最小高度、12px/500 的文字标签：`accent`（tint/link）、`ok`（success）、`warn`（warning）、`danger`（error）、`info`（info）、`muted`。`.notice` 用对应语义浅底 + 图标 + 正文，错误、警告、信息与成功均带文字，不单独依赖颜色。toast 在右下角（移动端在底部导航上方），2.3 秒自动消失，`role="status"`。

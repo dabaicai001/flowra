@@ -7,6 +7,7 @@ const bannerEl = document.getElementById("banner");
 const toastEl = document.getElementById("toast");
 // The frontend SQL plan entry is deferred for this candidate; keep the implementation for later.
 const SQL_ENTRY_ENABLED = false;
+const KNOWN_VIEWS = ["builder", "drafts", "queue", "nodes", "syncs", "sync"];
 
 const state = {
   boot: null,
@@ -43,6 +44,20 @@ const state = {
   syncForm: null,
   syncFormDirty: false,
   syncTableSearch: "",
+  syncQuery: "",
+  syncsPage: 1,
+  draftsQuery: "",
+  draftsPage: 1,
+  nodesQuery: "",
+  nodesStatus: "all",
+  queueCursors: { 1: 0 },
+  bootNotice: null,
+  expired: false,
+  leavingDialogOpen: false,
+  allowNavigation: false,
+  currentHash: typeof location === "undefined" ? "" : (location.hash || "#/"),
+  lastRenderedHash: null,
+  syncReturnHash: null,
   syncCalibration: null,
   syncDiagnosis: null,
   syncPollTimer: null,
@@ -182,7 +197,7 @@ async function apiRequest(method, path, body, attempt = 0) {
     await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt));
     return apiRequest(method, path, body, attempt + 1);
   }
-  if (response.status === 401 && state.boot && !state.dirty) location.reload();
+  if (response.status === 401 && state.boot) expireSession();
   if (!response.ok || data.ok === false) throw new ApiError(data.error || { code: `http_${response.status}` }, response.status);
   return data;
 }
@@ -214,33 +229,271 @@ function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, "");
   const [path, query = ""] = raw.split("?");
   const params = new URLSearchParams(query);
-  const view = ["builder", "drafts", "queue", "nodes", "syncs", "sync"].includes(path) ? path : "builder";
+  const view = KNOWN_VIEWS.includes(path) ? path : (path === "" ? "builder" : "notfound");
   const stepText = params.get("step");
   const stepNumber = stepText && /^[1-5]$/.test(stepText) ? Number(stepText) : null;
-  return { view, draftId: params.get("draft"), nodeId: params.get("node"), syncId: params.get("syncId"),
-    newGroup: params.get("newGroup") === "1", step: stepNumber };
+  const pageText = params.get("page");
+  const pageNumber = pageText && /^[1-9][0-9]{0,5}$/.test(pageText) ? Number(pageText) : 1;
+  return { view, rawPath: path, draftId: params.get("draft"), nodeId: params.get("node"),
+    syncId: params.get("syncId"), newGroup: params.get("newGroup") === "1", step: stepNumber,
+    status: params.get("status") || null, q: params.get("q") || "", page: pageNumber,
+    cursor: params.get("cursor") || null };
 }
 
-function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = null } = {}) {
+function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = null, newGroup = false,
+  status = null, q = "", page = 1, cursor = null } = {}) {
   const params = new URLSearchParams();
   if (draftId) params.set("draft", draftId);
   if (nodeId) params.set("node", nodeId);
   if (syncId) params.set("syncId", syncId);
+  if (newGroup) params.set("newGroup", "1");
   if (step) params.set("step", String(step));
+  if (status) params.set("status", status);
+  if (q) params.set("q", q);
+  if (Number(page) > 1) params.set("page", String(page));
+  if (cursor !== null && cursor !== undefined && String(cursor) !== "" && String(cursor) !== "0") params.set("cursor", String(cursor));
   const query = params.toString();
   return `#/${view}${query ? `?${query}` : ""}`;
 }
 
+function replaceHash(target) {
+  history.replaceState(history.state, "", target);
+}
+
 function go(view, options = {}, replace = false) {
   const target = routeHash(view, options);
-  if (location.hash === target) {
+  if ((location.hash || "#/") === target) {
     onRoute();
   } else if (replace) {
-    history.replaceState(null, "", target);
+    replaceHash(target);
     onRoute();
   } else {
     location.hash = target;
   }
+}
+
+function updateRouteQuery(view, options, replace = true) {
+  const target = routeHash(view, options);
+  if (location.hash === target) return false;
+  if (replace) replaceHash(target);
+  else { location.hash = target; return true; }
+  state.route = parseRoute();
+  updateNav();
+  return false;
+}
+
+function refreshRouteFromUrl() {
+  state.route = parseRoute();
+}
+
+let modalSeq = 0;
+function openModal({ title, description = null, body = null, actions = [], testId = null, danger = false,
+  dismissible = true, className = "", trigger = null }) {
+  return new Promise((resolve) => {
+    const opener = trigger || document.activeElement;
+    const id = ++modalSeq;
+    const titleId = `modal-title-${id}`;
+    const descId = description ? `modal-desc-${id}` : null;
+    let settled = false;
+    const dialog = h("dialog", {
+      class: `modal-dialog${danger ? " danger" : ""}${className ? ` ${className}` : ""}`,
+      "aria-labelledby": titleId,
+      "aria-label": title,
+      tabindex: "-1",
+      ...(descId ? { "aria-describedby": descId } : {}),
+      ...(testId ? { "data-testid": testId } : {}),
+    });
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (dialog.open) dialog.close();
+      dialog.remove();
+      if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
+      else if (viewEl?.isConnected) viewEl.focus({ preventScroll: true });
+      resolve(value);
+    };
+    const head = h("div", { class: "modal-close-row" }, h("h2", { id: titleId, text: title }));
+    if (dismissible) {
+      head.appendChild(h("button", { type: "button", class: "icon-button", "aria-label": "关闭", title: "关闭", onClick: () => finish(null) }, icon("close")));
+    }
+    dialog.appendChild(head);
+    if (description) dialog.appendChild(h("p", { id: descId, text: description }));
+    if (body) dialog.appendChild(h("div", { class: "modal-body" }, body));
+    let initialControl = null;
+    if (actions.length) {
+      const row = h("div", { class: "modal-actions" });
+      for (const action of actions) {
+        const button = h("button", {
+          type: "button",
+          class: `btn ${action.className || ""}`.trim(),
+          ...(action.testId ? { "data-testid": action.testId } : {}),
+          onClick: () => finish(action.value),
+        }, action.label);
+        row.appendChild(button);
+        if (action.initial) initialControl = button;
+      }
+      dialog.appendChild(row);
+    }
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      if (dismissible) finish(null);
+    });
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key !== "Tab") return;
+      const focusables = [...dialog.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+        .filter((el) => el instanceof HTMLElement && !el.disabled && !el.hidden && el.offsetParent !== null);
+      if (!focusables.length) { event.preventDefault(); dialog.focus(); return; }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || !dialog.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog && dismissible) finish(null);
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    (initialControl || dialog.querySelector("button, input, select, textarea"))?.focus();
+  });
+}
+
+function confirmDialog({ title, description, confirmLabel = "确认", cancelLabel = "取消",
+  tone = "danger", testId = "confirm-dialog", trigger = null }) {
+  return openModal({
+    title,
+    description,
+    testId,
+    trigger,
+    danger: tone === "danger",
+    actions: [
+      { label: cancelLabel, value: false, className: "btn ghost", testId: `${testId}-cancel`, initial: true },
+      { label: confirmLabel, value: true, className: tone === "danger" ? "btn danger-solid" : "btn primary", testId: `${testId}-confirm` },
+    ],
+  }).then((value) => value === true);
+}
+
+function errorNotice(error, { title = "请求失败", testId = null, hint = null, retry = null } = {}) {
+  const code = error?.code || "request_failed";
+  const message = error?.message || title;
+  const detail = {
+    code,
+    status: error?.status ?? null,
+    kind: error?.kind ?? null,
+    retryable: Boolean(error?.retryable),
+    path: error?.path ?? null,
+    message,
+  };
+  return h("div", { class: "notice error", role: "alert", ...(testId ? { "data-testid": testId } : {}) },
+    icon("warning", 18),
+    h("div", { class: "grow" },
+      h("strong", {}, h("span", { class: "mono", text: code }), " ", message),
+      error?.path ? h("div", { class: "small mono", text: error.path }) : null,
+      hint ? h("div", { class: "small", text: hint }) : null,
+      h("details", { class: "error-details" },
+        h("summary", { text: "错误详情（可复制编码）" }),
+        h("pre", { text: JSON.stringify(detail, null, 2) }))),
+    retry ? h("button", { type: "button", class: "btn small", onClick: retry }, icon("refresh"), "重试") : null);
+}
+
+function notice(kind, title, description = "", options = {}) {
+  return h("div", { class: `notice ${kind}`, role: kind === "error" ? "alert" : "status", ...(options.testId ? { "data-testid": options.testId } : {}) },
+    icon(kind === "ok" ? "check" : kind === "warn" || kind === "error" ? "warning" : "info", 18),
+    h("div", { class: "grow" }, h("strong", { text: title }), description ? h("div", { class: "small", text: description }) : null),
+    options.action || null);
+}
+
+function pageHead(title, subtitle, actions = [], testId = null) {
+  return h("div", { class: "page-head", ...(testId ? { "data-testid": testId } : {}) },
+    h("div", {}, h("h1", { text: title }), subtitle ? h("p", { class: "page-subtitle", text: subtitle }) : null),
+    actions.length ? h("div", { class: "head-actions" }, ...actions) : null);
+}
+
+function pager({ page, total, pageSize, onPage, label = "分页" }) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  if (pages <= 1) return null;
+  const current = Math.min(Math.max(1, page), pages);
+  return h("nav", { class: "pager", "aria-label": label },
+    h("span", { class: "pager-info", "data-testid": "pager-info", text: `第 ${current} / ${pages} 页 · 共 ${total} 项` }),
+    h("div", { class: "pager-controls" },
+      h("button", { type: "button", class: "btn small", "data-testid": "pager-prev", disabled: current <= 1,
+        onClick: () => onPage(current - 1), text: "上一页" }),
+      h("button", { type: "button", class: "btn small", "data-testid": "pager-next", disabled: current >= pages,
+        onClick: () => onPage(current + 1), text: "下一页" })));
+}
+
+const scrollMemory = new Map();
+let scrollSaveTimer = null;
+function loadScrollMemory() {
+  try {
+    const raw = sessionStorage.getItem("flowra-studio-scroll");
+    if (!raw) return;
+    for (const [key, value] of Object.entries(JSON.parse(raw))) {
+      if (typeof key === "string" && Number.isFinite(value)) scrollMemory.set(key, value);
+    }
+  } catch { /* storage unavailable */ }
+}
+function persistScrollMemory() {
+  try {
+    const entries = [...scrollMemory.entries()].slice(-40);
+    sessionStorage.setItem("flowra-studio-scroll", JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* session only */ }
+}
+function rememberScrollNow() {
+  const key = location.hash || "#/";
+  scrollMemory.set(key, Math.max(0, window.scrollY));
+  if (scrollMemory.size > 40) scrollMemory.delete(scrollMemory.keys().next().value);
+  persistScrollMemory();
+}
+function restoreScrollFor(hash) {
+  const y = scrollMemory.get(hash || "#/") ?? 0;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    window.scrollTo(0, y);
+    if (state.lastRenderedHash === (hash || "#/")) state.lastRenderedHash = null;
+  }));
+}
+
+function resetUserState() {
+  stopSyncPolling();
+  state.boot = null;
+  state.bootError = null;
+  state.drafts = [];
+  state.draft = null;
+  state.selectedNodeId = null;
+  state.nodes = [];
+  state.nodesError = null;
+  state.plugins = [];
+  state.pluginDetails = new Map();
+  state.catalogRevision = null;
+  state.samples = new Map();
+  state.validations = new Map();
+  state.previews.forEach(clearPreviewTimer);
+  state.previews = new Map();
+  state.syncs = [];
+  state.syncsError = null;
+  state.sync = null;
+  state.syncError = null;
+  state.syncForm = null;
+  state.syncFormDirty = false;
+  state.syncDiagnosis = null;
+  state.syncCalibration = null;
+  state.versionPrompt = null;
+  state.dirty = false;
+  state.leavingDialogOpen = false;
+  state.allowNavigation = false;
+  state.route = parseRoute();
+  try {
+    for (const key of ["flowra-studio-scroll", "flowra-studio-queue-cursors", "flowra-studio-sync-return"]) {
+      sessionStorage.removeItem(key);
+    }
+  } catch { /* session only */ }
+  scrollMemory.clear();
+  sessionEl.replaceChildren();
 }
 
 function randomHex(bytes = 6) {
@@ -376,10 +629,13 @@ const roleNames = { admin:"管理员", viewer:"只读", operator:"运维员", de
 async function showLogin() {
   stopSyncPolling();
   document.body.classList.add("signing-in");
+  sessionEl.replaceChildren();
+  document.querySelectorAll("[data-nav]").forEach((link) => { link.hidden = true; });
   const options = await apiRequest("GET", "/api/v1/auth/options");
   const username = h("input", { class:"input", name:"username", autocomplete:"username", required:true, maxlength:64 });
   const password = h("input", { class:"input", type:"password", name:"password", autocomplete:"current-password", required:true, maxlength:256 });
   const error = h("p", { class:"login-error", role:"alert", text: location.search.includes("login=failed") ? "单点登录未通过，请检查证书和企业账号绑定。" : "" });
+  const notice = state.bootNotice ? h("div", { class: "notice warn", role: "status", "data-testid": "login-notice", text: state.bootNotice }) : null;
   const submit = h("button", { class:"btn primary", type:"submit", text:"登录" });
   const brand = document.querySelector(".brand").cloneNode(true);
   brand.removeAttribute("href");
@@ -390,6 +646,7 @@ async function showLogin() {
     try {
       await apiRequest("POST", "/api/v1/auth/login", { username:username.value.trim(), password:password.value });
       history.replaceState(null, "", location.pathname + location.hash);
+      state.bootNotice = null;
       location.reload();
     } catch {
       error.textContent = "登录失败。请检查账号、密码和证书，连续失败请稍后重试。";
@@ -397,7 +654,7 @@ async function showLogin() {
       password.focus();
       submit.disabled = false;
     }
-  } }, brand, h("h1", { text:"登录工作台" }),
+  } }, brand, h("h1", { text:"登录工作台" }), notice,
     options.password && [h("label", { class:"field" }, "账号", username),
     h("label", { class:"field" }, "密码", password), submit],
     options.sso && h("a", { class:"btn", href:"/api/v1/auth/sso", text:"使用企业单点登录" }), error);
@@ -406,29 +663,52 @@ async function showLogin() {
 }
 
 async function signOut() {
-  if (state.dirty && !confirm("退出将丢失未保存的修改。确定退出？")) return;
+  if (hasUnsavedChanges()) {
+    const ok = await confirmDialog({
+      title: "退出登录？",
+      description: "当前有未保存的修改。退出会丢失这些修改。确定退出？",
+      confirmLabel: "退出并放弃修改",
+      cancelLabel: "继续编辑",
+      testId: "signout-dialog",
+    });
+    if (!ok) return;
+  }
   try {
     await apiRequest("POST","/api/v1/auth/logout",{});
-    state.dirty = false;
+    resetUserState();
     history.replaceState(null, "", "/");
     location.reload();
   } catch { setToast("退出失败，请重试。", "error"); }
 }
 
-function showAccess() {
-  const dialog = h("dialog", { class:"access-dialog", "aria-label":"我的权限" },
-    h("div", { class:"row between" }, h("h2",{text:"我的权限"}), h("button",{class:"btn small",text:"关闭",onClick:()=>dialog.close()})),
-    h("p", {text:state.boot.caller.identity + " · " + roleNames[state.boot.caller.role]}),
-    h("div",{class:"access-list"}, [
+function showAccess(trigger = null) {
+  const body = h("div", { class: "stack" },
+    h("p", { text: state.boot.caller.identity + " · " + roleNames[state.boot.caller.role] }),
+    h("div", { class: "access-list" }, [
       ["编辑草稿","drafts.save"],["删除草稿","drafts.delete"],["运行预览","jobs.preview"],
       ["发布计划","plans.publish"],["执行原生作业","jobs.submit"],["取消运行","jobs.cancel"],
       ["配置同步","syncs.save"],["启动同步","syncs.start"],["暂停同步","syncs.pause"],
       ["校准同步","syncs.calibrate"],["回收同步","syncs.delete"],["接管同步","syncs.takeover"],
       ["安装插件","plugins.install"],["关闭服务","process.shutdown"],
     ].map(([label,key])=>h("div",{class:"row between"},label,h("span",{class:permitted(key)?"badge ok":"muted",text:permitted(key)?"允许":"无权限"})))));
-  document.body.append(dialog);
-  dialog.addEventListener("close",()=>dialog.remove(),{once:true});
-  dialog.showModal();
+  openModal({ title: "我的权限", body, testId: "access-dialog", className: "access-dialog", trigger: trigger || document.activeElement });
+}
+
+function expireSession() {
+  if (state.expired) return;
+  state.expired = true;
+  stopSyncPolling();
+  resetUserState();
+  state.expired = true;
+  state.bootNotice = "登录已失效，请重新登录。未保存的修改不会保留。";
+  document.body.classList.add("signing-in");
+  viewEl.replaceChildren(h("section", { class: "loading-card" }, h("h1", { text: "正在重新登录" }), h("p", { class: "muted", text: "当前会话已失效，请使用账号重新登录。" })));
+  showLogin().catch(() => {
+    state.bootNotice = null;
+    document.body.classList.remove("signing-in");
+    state.expired = false;
+    setBanner({ tone: "error", text: "无法读取登录选项，请重试。" });
+  });
 }
 
 function openDraft(draft) {
@@ -437,8 +717,21 @@ function openDraft(draft) {
   clearAllPreviews();
   state.settingsOpen = false;
   state.policyLabels = null;
-  state.draft = draft;
-  draft.scheduling ??= structuredClone(state.boot.schedulingDefaults);
+  const normalized = draft && typeof draft === "object" ? draft : {};
+  state.draft = {
+    ...normalized,
+    name: typeof normalized.name === "string" && normalized.name.trim() ? normalized.name : "未命名草稿",
+    nodes: Array.isArray(normalized.nodes)
+      ? normalized.nodes.filter((node) => node && typeof node === "object" && node.id && node.plugin).map((node) => ({
+        ...node,
+        config: node.config && typeof node.config === "object" && !Array.isArray(node.config) ? node.config : {},
+      }))
+      : [],
+    edges: Array.isArray(normalized.edges) ? normalized.edges.filter((edge) => edge && edge.from && edge.to) : [],
+    scheduling: normalized.scheduling && typeof normalized.scheduling === "object"
+      ? normalized.scheduling
+      : structuredClone(state.boot.schedulingDefaults),
+  };
 }
 
 function selectedNode() {
@@ -478,23 +771,34 @@ function updateSession() {
   sessionEl.append(h("span", { class: "pill", title: `${target.nodeId} · ${target.role} · 目录修订 ${state.catalogRevision}` },
     h("span", { class: "avatar", "aria-hidden": "true", text: Array.from(target.identity)[0]?.toUpperCase() }),
     h("span", { class: "identity", text: target.identity }), h("span", { class: "badge", text: roleNames[state.boot.caller.role] })));
-  sessionEl.append(h("button", { class:"btn ghost small", text:"我的权限", onClick:showAccess }));
-  if (state.boot.loginEnabled) sessionEl.append(h("button",{class:"btn ghost small", text:"退出", onClick:signOut }));
+  sessionEl.append(h("button", { class:"btn ghost small", type: "button", "data-testid": "session-access", onClick:(event) => showAccess(event.currentTarget) },
+    icon("info"), h("span", { class: "btn-label", text: "我的权限" })));
+  if (state.boot.loginEnabled) {
+    sessionEl.append(h("button", { class: "btn ghost small", type: "button", "data-testid": "session-logout", onClick: signOut },
+      h("span", { class: "btn-label", text: "退出" })));
+  }
 }
 
 function updateNav() {
+  const navSections = { builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", nodes: "集群" };
+  let found = false;
   document.querySelectorAll("[data-nav]").forEach((link) => {
     const active = link.dataset.nav === state.route.view
       || (link.dataset.nav === "syncs" && state.route.view === "sync");
     if (link.dataset.nav === "builder") link.href = routeHash("builder", { draftId: state.draft?.id, nodeId: state.selectedNodeId });
     link.classList.toggle("active", active);
     if (active) {
+      found = true;
       link.setAttribute("aria-current", "page");
-      document.getElementById("nav-section").textContent = ["nodes", "queue"].includes(link.dataset.nav) ? "运行管理" : "工作流";
-      document.getElementById("nav-page").textContent = link.textContent;
+      document.getElementById("nav-section").textContent = navSections[link.dataset.nav] || "工作流";
+      document.getElementById("nav-page").textContent = link.textContent.trim();
     }
     else link.removeAttribute("aria-current");
   });
+  if (!found) {
+    document.getElementById("nav-section").textContent = state.route.view === "notfound" ? "页面不存在" : "访问受限";
+    document.getElementById("nav-page").textContent = state.route.rawPath || "未知";
+  }
 }
 
 function renderOffline() {
@@ -522,8 +826,41 @@ async function retryBoot() {
 
 let bootPromise = null;
 function viewAllowed(view) {
+  if (!KNOWN_VIEWS.includes(view)) return true;
   const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",queue:"job",nodes:"node"}[view];
   return !state.boot?.readable || state.boot.readable.includes(resource);
+}
+
+function hasUnsavedChanges() {
+  return state.dirty || state.syncFormDirty;
+}
+
+function hasUnsavedForRoute(previous, next) {
+  if (state.dirty && previous.view === "builder" && previous.draftId) {
+    return !(next.view === "builder" && next.draftId === previous.draftId);
+  }
+  if (state.syncFormDirty && previous.view === "sync" && previous.syncId) {
+    return !(next.view === "sync" && next.syncId === previous.syncId);
+  }
+  return false;
+}
+
+function seedRouteState(route) {
+  if (route.view === "syncs") {
+    state.syncFilter = typeof syncFilters !== "undefined" && syncFilters[route.status] ? route.status : "all";
+    state.syncQuery = route.q || "";
+    state.syncsPage = route.page || 1;
+  } else if (route.view === "drafts") {
+    state.draftsQuery = route.q || "";
+    state.draftsPage = route.page || 1;
+  } else if (route.view === "nodes") {
+    state.nodesQuery = route.q || "";
+    state.nodesStatus = ["all", "online"].includes(route.status) ? route.status : "all";
+  } else if (route.view === "queue") {
+    const page = route.page || 1;
+    const cursor = route.cursor && /^[0-9]+$/.test(route.cursor) ? Number(route.cursor) : 0;
+    state.queueCursors[page] = cursor;
+  }
 }
 
 async function init() {
@@ -531,11 +868,14 @@ async function init() {
     const response = await api.studio();
     state.boot = response.result;
     state.bootError = null;
+    state.expired = false;
+    state.bootNotice = null;
     document.querySelectorAll("[data-nav]").forEach(link => {link.hidden = !viewAllowed(link.dataset.nav);});
     await Promise.all([viewAllowed("syncs") || viewAllowed("drafts") ? refreshPlugins() : null,
       viewAllowed("drafts") ? refreshDrafts() : null, refreshNodes()]);
     await onRoute();
   } catch (error) {
+    if (state.expired) return;
     if (error.code === "login_required") {
       try { await showLogin(); return; }
       catch { document.body.classList.remove("signing-in"); }
@@ -546,23 +886,71 @@ async function init() {
   }
 }
 
+let popNavigation = false;
+let routeGeneration = 0;
+
 async function onRoute() {
   if (!state.boot) return;
+  if (state.expired) return;
   stopSyncPolling();
-  state.route = parseRoute();
-  if (!viewAllowed(state.route.view)) state.route = {view:viewAllowed("syncs") ? "syncs" : "nodes"};
+  const targetHash = location.hash || "#/";
+  const nextRoute = parseRoute();
+  const previousHash = state.currentHash || targetHash;
+  if (targetHash !== previousHash && hasUnsavedForRoute(state.route, nextRoute) && !state.allowNavigation) {
+    if (state.leavingDialogOpen) return;
+    replaceHash(previousHash);
+    state.route = parseRoute();
+    updateNav();
+    state.leavingDialogOpen = true;
+    const leave = await confirmDialog({
+      title: "离开当前页面？",
+      description: "当前有未保存的修改。离开会丢失这些修改；选择“继续编辑”可返回并保留。",
+      confirmLabel: "放弃修改并离开",
+      cancelLabel: "继续编辑",
+      testId: "unsaved-dialog",
+    });
+    state.leavingDialogOpen = false;
+    if (!leave) { updateNav(); return; }
+    state.dirty = false;
+    state.syncFormDirty = false;
+    state.allowNavigation = true;
+    if (nextRoute.view === "builder" && !nextRoute.draftId) {
+      state.draft = null;
+      state.selectedNodeId = null;
+      state.versionPrompt = null;
+      clearAllPreviews();
+    }
+    if ((location.hash || "#/") === targetHash) onRoute();
+    else location.hash = targetHash;
+    return;
+  }
+  const navigating = targetHash !== previousHash;
+  if (navigating && state.route.view === "syncs") state.syncReturnHash = previousHash;
+  if (state.route.view === "syncs" && previousHash.startsWith("#/syncs")) state.syncReturnHash = previousHash;
+  state.currentHash = targetHash;
+  state.allowNavigation = false;
+  state.route = nextRoute;
+  seedRouteState(state.route);
+  if (state.route.view === "builder" && targetHash === "#/") {
+    if (!viewAllowed("builder")) {
+      const landing = viewAllowed("syncs") ? "syncs" : viewAllowed("drafts") ? "drafts" : "nodes";
+      replaceHash(routeHash(landing));
+      state.currentHash = location.hash || "#/";
+      state.route = parseRoute();
+      seedRouteState(state.route);
+    }
+  }
   updateNav();
   state.syncError = null;
   state.syncDiagnosis = null;
   state.syncCalibration = null;
+  const generation = ++routeGeneration;
   if (state.bootError) { render(); return; }
+  if (state.route.view === "notfound") { render(); return; }
+  if (!viewAllowed(state.route.view)) { render(); return; }
   try {
     if (state.route.view === "builder") {
       if (!state.route.draftId && state.draft) {
-        if (state.dirty && !confirm("放弃未保存的修改并返回首页？")) {
-          go("builder", { draftId: state.draft.id }, true);
-          return;
-        }
         state.dirty = false;
         state.draft = null;
         state.selectedNodeId = null;
@@ -570,22 +958,20 @@ async function onRoute() {
       }
       if (state.route.draftId) {
         if (!state.draft || state.draft.id !== state.route.draftId) {
-          if (state.dirty && !confirm("放弃未保存的修改并打开另一份草稿？")) {
-            go("builder", { draftId: state.draft.id }, true);
-            return;
-          }
+          state.dirty = false;
           state.loadingDraft = true;
           render();
           try {
             const requestedId = state.route.draftId;
             const response = await api.draft(requestedId);
-            if (requestedId !== state.route.draftId) return;
+            if (requestedId !== state.route.draftId || generation !== routeGeneration) return;
             openDraft(response.result.resource);
             state.selectedNodeId = state.route.nodeId || state.draft.nodes[0]?.id || null;
             await loadDraftDetails(state.draft);
             state.dirty = false;
             state.versionPrompt = null;
           } catch (error) {
+            if (state.expired) return;
             state.draft = null;
             setBanner({ tone: "error", text: `打开草稿失败：${error.code} ${error.message || ""}` });
           } finally {
@@ -614,8 +1000,25 @@ async function onRoute() {
       scheduleSyncPoll();
     }
   } catch (error) {
+    if (state.expired) return;
     setBanner({ tone: "error", text: `加载失败：${error.code} ${error.message || ""}` });
     render();
+  } finally {
+    if (generation === routeGeneration && !state.expired) {
+      if (popNavigation) {
+        popNavigation = false;
+        state.lastRenderedHash = targetHash;
+        restoreScrollFor(targetHash);
+      } else if (navigating) {
+        if (scrollMemory.has(targetHash)) {
+          state.lastRenderedHash = targetHash;
+          restoreScrollFor(targetHash);
+        } else {
+          window.scrollTo(0, 0);
+          state.lastRenderedHash = null;
+        }
+      }
+    }
   }
 }
 
@@ -641,12 +1044,15 @@ async function refreshNodes() {
 }
 
 function render() {
+  if (state.expired) return;
   updateNav();
   updateSession();
   renderBanner();
   renderToast();
   viewEl.replaceChildren();
   if (state.bootError) { renderOffline(); return; }
+  if (state.route.view === "notfound") { renderNotFound(); return; }
+  if (!viewAllowed(state.route.view)) { renderDenied(); return; }
   if (state.route.view === "builder") renderBuilder();
   else if (state.route.view === "drafts") renderDrafts();
   else if (state.route.view === "queue") renderQueue();
@@ -659,6 +1065,25 @@ function render() {
       control.title = "当前身份只读";
     });
   }
+}
+
+function renderNotFound() {
+  viewEl.appendChild(h("section", { class: "card card-pad stack notfound-card", "data-testid": "not-found" },
+    h("div", { class: "row" }, icon("info", 22), h("h1", { text: "页面不存在" })),
+    h("p", { class: "muted", text: `未找到地址 #/${state.route.rawPath || ""} 对应的页面。请检查链接，或返回可用的工作区。` }),
+    h("div", { class: "row" },
+      h("a", { class: "btn primary", href: "#/builder", "data-testid": "not-found-home", text: "返回工作区" }),
+      h("a", { class: "btn", href: "#/syncs", text: "同步任务" }))));
+}
+
+function renderDenied() {
+  const labels = { builder: "工作流", drafts: "草稿", sync: "同步任务详情", syncs: "同步任务", queue: "调度队列", nodes: "集群节点" };
+  const landing = viewAllowed("builder") ? "builder" : viewAllowed("syncs") ? "syncs" : viewAllowed("drafts") ? "drafts" : "nodes";
+  viewEl.appendChild(h("section", { class: "card card-pad stack notfound-card", "data-testid": "permission-denied", role: "alert" },
+    h("div", { class: "row" }, icon("warning", 22), h("h1", { text: "无权访问该页面" })),
+    h("p", { class: "muted", text: `当前身份（${state.boot?.caller?.identity || "未知"} · ${roleNames[state.boot?.caller?.role] || "未知角色"}）没有读取“${labels[state.route.view] || state.route.view}”的权限。可联系管理员调整角色或权限范围。` }),
+    h("p", { class: "small muted", text: "页面校验只是提示，服务端仍按同一身份拒绝未授权的读取与操作。" }),
+    h("div", { class: "row" }, h("a", { class: "btn primary", href: routeHash(landing), "data-testid": "denied-home", text: "前往可访问页面" }))));
 }
 
 /* ------------------------------ Builder ------------------------------ */
@@ -775,7 +1200,16 @@ async function refreshCatalogAndRender() {
 }
 
 async function newDraft() {
-  if (state.dirty && !confirm("放弃未保存的修改并新建草稿？")) return;
+  if (state.dirty) {
+    const leave = await confirmDialog({
+      title: "放弃未保存的修改？",
+      description: "当前草稿有未保存的修改。新建草稿会放弃这些修改。",
+      confirmLabel: "放弃并新建",
+      cancelLabel: "继续编辑",
+      testId: "new-draft-dialog",
+    });
+    if (!leave) return;
+  }
   try {
     const response = await api.createDraft({ name: "未命名草稿", nodes: [], edges: [] });
     openDraft(response.result);
@@ -787,6 +1221,7 @@ async function newDraft() {
     setBanner(null);
     history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id }));
     state.route = parseRoute();
+    state.currentHash = location.hash || "#/";
     await refreshDrafts();
     render();
     setToast("已创建草稿", "ok");
@@ -1037,6 +1472,7 @@ function selectNode(id) {
   state.versionPrompt = null;
   history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id, nodeId: id }));
   state.route = parseRoute();
+  state.currentHash = location.hash || "#/";
   render();
 }
 
@@ -1321,26 +1757,81 @@ function blockedView(job) {
   return job.blocked?.nodes?.map((n) => h("div", { class: "small", text: n.worker + " " + shortage(n.free, job.perUnit) }));
 }
 
-async function renderQueue(cursor = 0) {
+const QUEUE_PAGE_SIZE = 25;
+function saveQueueCursors() {
+  try { sessionStorage.setItem("flowra-studio-queue-cursors", JSON.stringify(state.queueCursors)); } catch { /* session only */ }
+}
+function loadQueueCursors() {
+  try {
+    const raw = sessionStorage.getItem("flowra-studio-queue-cursors");
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    for (const [key, value] of Object.entries(parsed || {})) {
+      if (/^[1-9][0-9]*$/.test(key) && Number.isFinite(value)) state.queueCursors[key] = value;
+    }
+  } catch { /* session only */ }
+}
+function queueNavigate(page, cursor) {
+  state.queueCursors[page] = cursor;
+  saveQueueCursors();
+  const target = routeHash("queue", { cursor: page > 1 ? cursor : null, page });
+  if (location.hash !== target) replaceHash(target);
+  state.currentHash = location.hash || "#/";
+  state.route = parseRoute();
+  updateNav();
+  renderQueue();
+}
+async function renderQueue() {
+  const page = Math.max(1, state.route.page || 1);
+  const cursor = state.route.cursor && /^[0-9]+$/.test(state.route.cursor)
+    ? Number(state.route.cursor)
+    : (state.queueCursors[page] ?? 0);
+  state.queueCursors[page] = cursor;
+  saveQueueCursors();
   const body = h("div", { class: "stack", role: "status", text: "正在读取队列…" });
-  const refresh = h("button", { class: "btn", onClick: () => renderQueue() }, icon("refresh"), "刷新");
-  viewEl.replaceChildren(h("div", { class: "page-head" }, h("h1", { text: "调度队列" }), refresh), body);
+  const refresh = h("button", { class: "btn", type: "button", "data-testid": "queue-refresh", onClick: () => renderQueue() }, icon("refresh"), "刷新");
+  viewEl.replaceChildren(h("div", { class: "page-head" },
+    h("div", {}, h("h1", { text: "调度队列" }), h("p", { class: "page-subtitle", text: "按实际尝试顺序查看等待作业；分页位置保存在地址中。" })),
+    h("div", { class: "head-actions" }, refresh)), body);
   try {
     const { result } = await api.queue(cursor);
     if (!body.isConnected) return;
     body.replaceChildren(h("p", { class: "muted", text: `${result.total} 个等待作业 · ${formatTime(result.snapshotAtMs)}` }));
-    if (!result.total) body.append(h("div", { class: "card empty-state" }, h("div", { class: "empty-icon" }, icon("check")), h("h2", { text: "暂无等待作业" })));
-    for (const job of result.items) {
-      body.append(h("article", { class: "card card-pad stack", "data-testid": "queue-job" },
-        h("div", { class: "row" }, h("span", { class: "badge info", text: "#" + job.position }), h("h3", { text: job.job_id }),
-          h("span", { class: "badge warn", text: `已等待 ${Math.floor(job.waitedMs / 1000)} 秒` })),
-        h("p", {}, waitReasonText(job.reason), blockedView(job)),
-        h("div", { class: "muted" }, policyText(job), ` · 当前优先级 ${priorities[job.effectivePriority]} · ${job.units} × ${amount(job.perUnit)}`),
-        h("details", {}, h("summary", { text: "运行详情" }), h("pre", { text: JSON.stringify(job, null, 2) }))));
+    if (!result.total) {
+      body.append(h("div", { class: "card empty-state", "data-testid": "queue-empty" }, h("div", { class: "empty-icon" }, icon("check")), h("h2", { text: "暂无等待作业" })));
+      return;
     }
-    if (result.nextCursor) body.append(h("button", { class: "btn", text: "下一页", onClick: () => renderQueue(result.nextCursor) }));
+    const tbody = h("tbody");
+    for (const job of result.items) {
+      tbody.appendChild(h("tr", { "data-testid": "queue-job" },
+        h("td", { class: "mono", text: "#" + job.position }),
+        h("td", { class: "mono", text: job.job_id }),
+        h("td", {}, h("span", { class: "badge warn", text: `已等待 ${Math.floor(job.waitedMs / 1000)} 秒` })),
+        h("td", {}, h("div", { text: waitReasonText(job.reason) }), blockedView(job)),
+        h("td", {},
+          h("div", { class: "muted" }, policyText(job), ` · 当前优先级 ${priorities[job.effectivePriority]} · ${job.units} × ${amount(job.perUnit)}`),
+          h("details", { class: "queue-detail" },
+            h("summary", { text: "运行详情" }),
+            h("pre", { text: JSON.stringify(job, null, 2) })))));
+    }
+    body.append(h("div", { class: "data-table-wrap" },
+      h("table", { class: "data-table" },
+        h("caption", { class: "sr-only", text: "等待调度的作业列表" }),
+        h("thead", {}, h("tr", {}, h("th", { text: "位置" }), h("th", { text: "作业" }), h("th", { text: "等待" }), h("th", { text: "等待原因" }), h("th", { text: "策略、优先级与资源" }))),
+        tbody)));
+    const nextCursor = result.nextCursor;
+    const hasNext = Boolean(nextCursor);
+    const navRow = h("nav", { class: "pager", "aria-label": "调度队列分页" },
+      h("span", { class: "pager-info", "data-testid": "pager-info", text: `第 ${page} 页 · 每页最多 ${QUEUE_PAGE_SIZE} 项 · 查看位置 ${cursor}` }),
+      h("div", { class: "pager-controls" },
+        h("button", { type: "button", class: "btn small", "data-testid": "pager-prev", disabled: page <= 1,
+          onClick: () => queueNavigate(page - 1, state.queueCursors[page - 1] ?? 0), text: "上一页" }),
+        h("button", { type: "button", class: "btn small", "data-testid": "pager-next", disabled: !hasNext,
+          onClick: () => queueNavigate(page + 1, Number(nextCursor)), text: "下一页" })));
+    body.append(navRow);
   } catch (error) {
-    body.replaceChildren(h("div", { class: "notice error", text: `读取失败 · ${error.code}，请刷新重试` }));
+    if (!body.isConnected) return;
+    body.replaceChildren(errorNotice(error, { title: "读取队列失败", testId: "queue-error", retry: () => renderQueue() }));
   }
 }
 
@@ -2055,6 +2546,7 @@ async function removeNode(nodeId) {
   await saveDraft();
   history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id, nodeId: state.selectedNodeId || undefined }));
   state.route = parseRoute();
+  state.currentHash = location.hash || "#/";
   render();
 }
 
@@ -2092,6 +2584,7 @@ async function addPluginNode(pluginSummary) {
     }
     history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id, nodeId: id }));
     state.route = parseRoute();
+    state.currentHash = location.hash || "#/";
     await refreshDrafts();
     render();
     setToast(`已添加节点 ${pluginSummary.name} v${pluginSummary.version}`, "ok");
@@ -2105,7 +2598,15 @@ async function addPluginNode(pluginSummary) {
 
 async function deleteDraft(draft) {
   if (!canWrite()) return;
-  if (!confirm("删除草稿「" + draft.name + "」？草稿及未保存的修改无法恢复。已发布计划和运行记录将保留。")) return;
+  const confirmed = await confirmDialog({
+    title: "删除草稿",
+    description: `删除草稿「${draft.name}」？草稿及未保存的修改无法恢复。已发布计划和运行记录将保留。`,
+    confirmLabel: "删除草稿",
+    cancelLabel: "取消",
+    tone: "danger",
+    testId: "delete-draft-dialog",
+  });
+  if (!confirmed) return;
   try {
     await api.deleteDraft(draft);
     if (state.draft?.id === draft.id) {
@@ -2127,59 +2628,151 @@ async function deleteDraft(draft) {
   }
 }
 
+const DRAFT_PAGE_SIZE = 12;
+function draftsListUrl() {
+  return routeHash("drafts", { q: state.draftsQuery, page: state.draftsPage });
+}
+function draftsSessionToUrl() {
+  const target = draftsListUrl();
+  if (location.hash !== target) replaceHash(target);
+  state.currentHash = location.hash || "#/";
+  state.route = parseRoute();
+  updateNav();
+}
+function draftMatchesQuery(draft) {
+  const query = state.draftsQuery.trim().toLowerCase();
+  if (!query) return true;
+  return [draft.name, draft.id].filter(Boolean).join(" ").toLowerCase().includes(query);
+}
+function renderDraftsBody(container) {
+  const filtered = state.drafts.filter(draftMatchesQuery);
+  const pages = Math.max(1, Math.ceil(filtered.length / DRAFT_PAGE_SIZE));
+  const page = Math.min(Math.max(1, state.draftsPage), pages);
+  if (page !== state.draftsPage) {
+    state.draftsPage = page;
+    draftsSessionToUrl();
+  }
+  const slice = filtered.slice((page - 1) * DRAFT_PAGE_SIZE, page * DRAFT_PAGE_SIZE);
+  const focused = document.activeElement;
+  const focusTestId = focused && container.contains(focused) ? focused.dataset.testid : null;
+  const parts = [];
+  parts.push(h("div", { class: "list-toolbar" },
+    h("span", { class: "muted small", "data-testid": "drafts-total", text: `共 ${filtered.length} 个草稿` })));
+  if (!state.drafts.length) {
+    parts.push(h("div", { class: "card empty-state", "data-testid": "drafts-empty" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("article", 32)),
+      h("h2", { text: "还没有草稿" }),
+      h("p", { text: "从插件目录添加节点开始搭建数据流程，草稿会保留节点配置与修订。" }),
+      h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onClick: newDraft, "data-testid": "new-draft", text: "新建草稿" }))));
+  } else if (!filtered.length) {
+    parts.push(h("div", { class: "card empty-state", "data-testid": "drafts-no-match" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("search", 32)),
+      h("h2", { text: "没有匹配的草稿" }),
+      h("p", { text: "调整搜索关键词，或清空搜索查看全部草稿。" }),
+      h("div", { class: "actions" }, h("button", { class: "btn", type: "button", "data-testid": "drafts-clear-search",
+        onClick: () => { state.draftsQuery = ""; state.draftsPage = 1; draftsSessionToUrl(); render(); }, text: "清空搜索" }))));
+  } else {
+    const list = h("div", { class: "draft-list", "data-testid": "draft-list" });
+    for (const draft of slice) {
+      list.appendChild(h("article", { class: "card draft-card", "data-testid": `draft-card-${draft.id}` },
+        h("div", { class: "row between" }, h("h3", { text: draft.name }), h("span", { class: "badge", text: `修订 ${draft.revision}` })),
+        h("div", { class: "meta" }, icon("article"), h("span", { text: `${draft.nodeCount} 个节点` })),
+        h("p", { class: "small muted", text: `最近更新：${formatTime(draft.updatedAtMs)}` }),
+        h("div", { class: "card-actions" },
+          canWrite() && h("button", { class: "btn ghost small remove", "aria-label": "删除草稿 " + draft.name,
+            "data-testid": "delete-draft-" + draft.id, onClick: () => deleteDraft(draft) }, icon("delete"), "删除"),
+          h("a", { class: "btn primary small", href: routeHash("builder", { draftId: draft.id }), "data-testid": `open-draft-${draft.id}`, text: "打开草稿" }))));
+    }
+    parts.push(list);
+    const pagerNode = pager({
+      page, total: filtered.length, pageSize: DRAFT_PAGE_SIZE, label: "草稿分页",
+      onPage: (next) => { state.draftsPage = next; draftsSessionToUrl(); renderDraftsBody(container); },
+    });
+    if (pagerNode) parts.push(pagerNode);
+  }
+  container.replaceChildren(...parts);
+  if (focusTestId) container.querySelector(`[data-testid="${focusTestId}"]`)?.focus({ preventScroll: true });
+}
 function renderDrafts() {
   viewEl.appendChild(h("div", { class: "page-head" },
     h("div", {},
-      h("h1", { text: "草稿" })),
+      h("h1", { text: "草稿" }),
+      h("p", { class: "page-subtitle", text: "草稿保存节点配置与修订；搜索和分页保存在地址中。" })),
     h("div", { class: "head-actions" },
       h("button", { class: "btn", type: "button", onClick: async () => { await refreshDrafts(); render(); }, text: "刷新" }),
       h("button", { class: "btn primary", type: "button", onClick: newDraft, "data-testid": "new-draft", text: "新建草稿" }))));
-  viewEl.appendChild(h("div", { class: "toolbar" }, h("span", { class: "muted small", text: `共 ${state.drafts.length} 个草稿` })));
-  if (!state.drafts.length) {
-    viewEl.appendChild(h("div", { class: "card empty-state", "data-testid": "drafts-empty" },
-      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("article", 32)),
-      h("h2", { text: "还没有草稿" }),
-      h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onClick: newDraft, "data-testid": "new-draft", text: "新建草稿" }))));
-    return;
+  const body = h("div", { class: "stack", "data-testid": "drafts-body" });
+  if (state.drafts.length) {
+    viewEl.appendChild(h("div", { class: "filter-bar" },
+      h("label", { class: "filter-search" }, icon("search"),
+        h("input", { type: "search", value: state.draftsQuery, placeholder: "搜索草稿名称或 ID",
+          "aria-label": "搜索草稿", "data-testid": "drafts-search",
+          onInput: (event) => {
+            state.draftsQuery = event.target.value;
+            state.draftsPage = 1;
+            draftsSessionToUrl();
+            renderDraftsBody(body);
+          } }))));
   }
-  const list = h("div", { class: "draft-list", "data-testid": "draft-list" });
-  for (const draft of state.drafts) {
-    list.appendChild(h("article", { class: "card draft-card", "data-testid": `draft-card-${draft.id}` },
-      h("div", { class: "row between" }, h("h3", { text: draft.name }), h("span", { class: "badge", text: `修订 ${draft.revision}` })),
-      h("div", { class: "meta" }, icon("article"), h("span", { text: `${draft.nodeCount} 个节点` })),
-      h("p", { class: "small muted", text: `最近更新：${formatTime(draft.updatedAtMs)}` }),
-      h("div", { class: "card-actions" },
-        canWrite() && h("button", { class: "btn ghost small remove", "aria-label": "删除草稿 " + draft.name,
-          "data-testid": "delete-draft-" + draft.id, onClick: () => deleteDraft(draft) }, icon("delete"), "删除"),
-        h("a", { class: "btn primary small", href: routeHash("builder", { draftId: draft.id }), "data-testid": `open-draft-${draft.id}`, text: "打开草稿" }))));
-  }
-  viewEl.appendChild(list);
+  viewEl.appendChild(body);
+  renderDraftsBody(body);
 }
 
 /* ------------------------------- Nodes ------------------------------- */
 
-function renderNodes() {
-  viewEl.appendChild(h("div", { class: "page-head" },
-    h("div", {},
-      h("h1", { text: "集群节点" })),
-    h("div", { class: "head-actions" },
-      h("button", { class: "btn", type: "button", onClick: async () => { await refreshNodes(); render(); }, "data-testid": "refresh-nodes", text: state.nodesLoading ? "刷新中…" : "刷新节点" }))));
-  if (state.nodesError) {
-    viewEl.appendChild(h("div", { class: "notice error" }, h("div", {}, h("strong", { text: `${state.nodesError.code} ` }), state.nodesError.message || "读取节点失败。")));
-  }
-  if (state.nodesLoading) {
-    viewEl.appendChild(h("div", { class: "card card-pad muted", text: "正在读取节点…" }));
-    return;
-  }
+const NODE_PAGE_SIZE = 12;
+function nodesListUrl() {
+  return routeHash("nodes", { status: state.nodesStatus !== "all" ? state.nodesStatus : null, q: state.nodesQuery, page: state.route.view === "nodes" ? state.route.page : 1 });
+}
+function nodesSessionToUrl(page = 1) {
+  const target = routeHash("nodes", { status: state.nodesStatus !== "all" ? state.nodesStatus : null, q: state.nodesQuery, page });
+  if (location.hash !== target) replaceHash(target);
+  state.currentHash = location.hash || "#/";
+  state.route = parseRoute();
+  updateNav();
+}
+function nodeMatchesQuery(node) {
+  const query = state.nodesQuery.trim().toLowerCase();
+  if (!query) return true;
+  const resources = node.resources || {};
+  const plugins = (resources.plugins || []).map((plugin) => `${plugin.id}@${plugin.version}`);
+  const labels = Object.entries(resources.labels || {}).map(([key, value]) => `${key}:${value}`);
+  return [node.id, resources.pool, ...plugins, ...labels, ...(resources.capabilities || [])]
+    .filter(Boolean).join(" ").toLowerCase().includes(query);
+}
+function nodeIsOnline(node) {
+  return node.online !== false && node.status !== "offline";
+}
+function renderNodesBody(container) {
+  let filtered = state.nodes.filter(nodeMatchesQuery);
+  if (state.nodesStatus === "online") filtered = filtered.filter(nodeIsOnline);
+  const pages = Math.max(1, Math.ceil(filtered.length / NODE_PAGE_SIZE));
+  const page = Math.min(Math.max(1, state.route.page || 1), pages);
+  if (page !== state.route.page) nodesSessionToUrl(page);
+  const slice = filtered.slice((page - 1) * NODE_PAGE_SIZE, page * NODE_PAGE_SIZE);
+  const focused = document.activeElement;
+  const focusTestId = focused && container.contains(focused) ? focused.dataset.testid : null;
+  const parts = [];
   if (!state.nodes.length) {
-    viewEl.appendChild(h("div", { class: "card empty-state", "data-testid": "nodes-empty" },
+    parts.push(h("div", { class: "card empty-state", "data-testid": "nodes-empty" },
       h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("dns", 32)),
       h("h2", { text: "暂无在线 Worker" }),
       h("p", { text: "启动 Worker 后刷新节点" })));
+    container.replaceChildren(...parts);
+    return;
+  }
+  if (!filtered.length) {
+    parts.push(h("div", { class: "card empty-state", "data-testid": "nodes-no-match" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("search", 32)),
+      h("h2", { text: "没有匹配的 Worker" }),
+      h("p", { text: "调整搜索关键词或状态筛选查看全部节点。" }),
+      h("div", { class: "actions" }, h("button", { class: "btn", type: "button", "data-testid": "nodes-clear-filter",
+        onClick: () => { state.nodesQuery = ""; state.nodesStatus = "all"; nodesSessionToUrl(1); render(); }, text: "清空筛选" }))));
+    container.replaceChildren(...parts);
     return;
   }
   const grid = h("div", { class: "nodes-grid", "data-testid": "nodes-grid" });
-  for (const node of state.nodes) {
+  for (const node of slice) {
     const resources = node.resources || {};
     const plugins = resources.plugins || [];
     const labels = resources.labels || {};
@@ -2203,7 +2796,53 @@ function renderNodes() {
         h("div", { class: "mono", text: `${node.session} · seq ${node.seq}` }))
     ));
   }
-  viewEl.appendChild(grid);
+  parts.push(h("div", { class: "list-toolbar" }, h("span", { class: "muted small", text: `共 ${filtered.length} 个 Worker` })));
+  parts.push(grid);
+  const pagerNode = pager({
+    page, total: filtered.length, pageSize: NODE_PAGE_SIZE, label: "Worker 分页",
+    onPage: (next) => { nodesSessionToUrl(next); renderNodesBody(container); },
+  });
+  if (pagerNode) parts.push(pagerNode);
+  container.replaceChildren(...parts);
+  if (focusTestId) container.querySelector(`[data-testid="${focusTestId}"]`)?.focus({ preventScroll: true });
+}
+function renderNodes() {
+  viewEl.appendChild(h("div", { class: "page-head" },
+    h("div", {},
+      h("h1", { text: "集群节点" }),
+      h("p", { class: "page-subtitle", text: "Worker 注册状态与资源快照；搜索、状态筛选和分页保存在地址中。" })),
+    h("div", { class: "head-actions" },
+      h("button", { class: "btn", type: "button", onClick: async () => { await refreshNodes(); render(); }, "data-testid": "refresh-nodes", text: state.nodesLoading ? "刷新中…" : "刷新节点" }))));
+  if (state.nodesError) {
+    viewEl.appendChild(errorNotice(state.nodesError, {
+      title: "读取节点失败",
+      hint: "请确认 Coordinator 可访问，然后重试刷新。",
+      retry: async () => { await refreshNodes(); render(); },
+    }));
+  }
+  if (state.nodesLoading) {
+    viewEl.appendChild(h("div", { class: "card card-pad muted", text: "正在读取节点…" }));
+    return;
+  }
+  if (state.nodes.length) {
+    viewEl.appendChild(h("div", { class: "filter-bar" },
+      h("div", { class: "filter-tabs", role: "group", "aria-label": "筛选 Worker 状态" },
+        h("button", { type: "button", "aria-pressed": String(state.nodesStatus === "all"), "data-testid": "nodes-filter-all",
+          onClick: () => { state.nodesStatus = "all"; nodesSessionToUrl(1); render(); } }, "全部", h("span", { text: String(state.nodes.length) })),
+        h("button", { type: "button", "aria-pressed": String(state.nodesStatus === "online"), "data-testid": "nodes-filter-online",
+          onClick: () => { state.nodesStatus = "online"; nodesSessionToUrl(1); render(); } }, "在线", h("span", { text: String(state.nodes.filter(nodeIsOnline).length) }))),
+      h("label", { class: "filter-search" }, icon("search"),
+        h("input", { type: "search", value: state.nodesQuery, placeholder: "搜索 Worker、资源池或插件版本",
+          "aria-label": "搜索 Worker", "data-testid": "nodes-search",
+          onInput: (event) => {
+            state.nodesQuery = event.target.value;
+            nodesSessionToUrl(1);
+            renderNodesBody(body);
+          } }))));
+  }
+  const body = h("div", { class: "stack", "data-testid": "nodes-body" });
+  viewEl.appendChild(body);
+  renderNodesBody(body);
 }
 
 const transferSamples = new Map();
@@ -2797,6 +3436,7 @@ async function saveSyncSilently() {
   if (state.route.newGroup) {
     history.replaceState(null, "", routeHash("sync", { syncId: state.sync.id, step: 1 }));
     state.route = parseRoute();
+    state.currentHash = location.hash || "#/";
   }
   state.syncForm.revision = state.sync.revision;
   state.syncForm.mappingConfirmed = Boolean(state.sync.mapping?.confirmed);
@@ -2833,6 +3473,7 @@ async function syncSaveAndTest() {
     if (state.sync.group && state.route.step === 1) {
       history.replaceState(null, "", routeHash("sync", { syncId: state.sync.id, step: 2 }));
       state.route = parseRoute();
+      state.currentHash = location.hash || "#/";
     }
   });
 }
@@ -2955,24 +3596,92 @@ const syncFilters = {
   pausing: ["正在暂停", (task) => task.status === "pausing"],
 };
 
+const SYNC_PAGE_SIZE = 20;
+function syncListReturnHash() {
+  if (state.syncReturnHash) return state.syncReturnHash;
+  try { return sessionStorage.getItem("flowra-studio-sync-return") || "#/syncs"; }
+  catch { return "#/syncs"; }
+}
+function rememberSyncReturn(hash) {
+  const value = hash || "#/syncs";
+  state.syncReturnHash = value;
+  try { sessionStorage.setItem("flowra-studio-sync-return", value); } catch { /* session only */ }
+}
+function syncMatchesQuery(item) {
+  const query = state.syncQuery.trim().toLowerCase();
+  if (!query) return true;
+  const tables = (item.group?.tables || []).map((member) => member.table).join(" ");
+  return [item.name, item.id, item.table, item.workerId, tables].filter(Boolean).join(" ").toLowerCase().includes(query);
+}
+function syncFilteredItems() {
+  const match = (syncFilters[state.syncFilter] || syncFilters.all)[1];
+  return state.syncs.filter((item) => match(item) && syncMatchesQuery(item));
+}
+function syncListUrl() {
+  return routeHash("syncs", {
+    status: state.syncFilter !== "all" ? state.syncFilter : null,
+    q: state.syncQuery,
+    page: state.syncsPage,
+  });
+}
+function syncSessionToUrl() {
+  const target = syncListUrl();
+  if (location.hash !== target) replaceHash(target);
+  state.currentHash = location.hash || "#/";
+  state.route = parseRoute();
+  rememberSyncReturn(target);
+  updateNav();
+}
+function renderSyncPager(total, pages, page) {
+  const holder = document.getElementById("sync-pager");
+  if (!holder) return;
+  const active = document.activeElement;
+  const focusTestId = active && holder.contains(active) ? active.dataset.testid : null;
+  holder.replaceChildren();
+  if (pages <= 1) return;
+  const node = pager({
+    page, total, pageSize: SYNC_PAGE_SIZE, label: "同步任务分页",
+    onPage: (next) => {
+      state.syncsPage = next;
+      syncSessionToUrl();
+      applySyncFilter();
+    },
+  });
+  if (node) holder.appendChild(node);
+  if (focusTestId) holder.querySelector(`[data-testid="${focusTestId}"]`)?.focus({ preventScroll: true });
+}
 function applySyncFilter() {
   const active = state.syncFilter;
   for (const [key, [, matches]] of Object.entries(syncFilters)) {
     const button = document.getElementById("filter-" + key);
-    const count = state.syncs.filter(matches).length;
+    if (!button) continue;
+    const count = state.syncs.filter((item) => matches(item) && syncMatchesQuery(item)).length;
     button.hidden = !count && key !== active && !["all", "pending", "running", "paused"].includes(key);
     button.setAttribute("aria-pressed", String(key === active));
     const counter = button.querySelector("span");
-    if (counter.textContent !== String(count)) counter.textContent = String(count);
+    if (counter && counter.textContent !== String(count)) counter.textContent = String(count);
   }
-  const visible = new Set(state.syncs.filter(syncFilters[active][1]).map((item) => item.id));
+  const filtered = syncFilteredItems();
+  const pages = Math.max(1, Math.ceil(filtered.length / SYNC_PAGE_SIZE));
+  const page = Math.min(Math.max(1, state.syncsPage), pages);
+  if (page !== state.syncsPage) {
+    state.syncsPage = page;
+    syncSessionToUrl();
+  }
+  const slice = filtered.slice((page - 1) * SYNC_PAGE_SIZE, page * SYNC_PAGE_SIZE);
+  const visible = new Set(slice.map((item) => item.id));
   for (const row of viewEl.querySelectorAll(".sync-card")) {
     row.hidden = !visible.has(row.dataset.syncId);
   }
-  document.getElementById("sync-no-match").hidden = visible.size > 0;
+  const noMatch = document.getElementById("sync-no-match");
+  if (noMatch) {
+    noMatch.hidden = visible.size > 0;
+    noMatch.textContent = state.syncQuery.trim() ? "没有匹配搜索的同步任务" : "当前筛选下没有任务";
+  }
   const total = document.getElementById("sync-total");
-  const label = "共 " + visible.size + " 个任务";
+  const label = "共 " + filtered.length + " 个任务";
   if (total.textContent !== label) total.textContent = label;
+  renderSyncPager(filtered.length, pages, page);
 }
 
 function syncListRow(item) {
@@ -2998,8 +3707,18 @@ function syncListRow(item) {
 }
 
 function renderSyncs() {
+  const searchInput = h("input", {
+    type: "search", value: state.syncQuery, placeholder: "搜索任务名称、ID 或表名",
+    "aria-label": "搜索同步任务", "data-testid": "sync-search",
+    onInput: (event) => {
+      state.syncQuery = event.target.value;
+      state.syncsPage = 1;
+      syncSessionToUrl();
+      applySyncFilter();
+    },
+  });
   viewEl.appendChild(h("div", { class: "page-head" },
-    h("h1", { text: "同步任务" }),
+    h("div", {}, h("h1", { text: "同步任务" }), h("p", { class: "page-subtitle", text: "查看、配置与恢复同步任务；筛选、搜索和分页保存在地址中，可直接分享或返回。" })),
     h("div", { class: "head-actions" },
       h("button", { class: "icon-button", type: "button", title: "刷新", "aria-label": "刷新同步任务",
         "data-testid": "sync-refresh", onClick: async () => { await refreshSyncs(); render(); } }, icon("refresh")),
@@ -3011,8 +3730,10 @@ function renderSyncs() {
       h("div", {}, "当前身份为只读，可以查看同步进度、延迟与诊断。")));
   }
   if (state.syncsError) {
-    viewEl.appendChild(h("div", { class: "notice error", "data-testid": "syncs-error" },
-      h("div", {}, h("strong", { text: state.syncsError.code + " " }), state.syncsError.message || "读取同步任务失败。")));
+    viewEl.appendChild(errorNotice(state.syncsError, {
+      title: "读取同步任务失败", testId: "syncs-error", hint: "请确认 Coordinator 与当前会话仍可用，然后重试。",
+      retry: async () => { await refreshSyncs(); render(); },
+    }));
     if (!state.syncs.length) return;
   }
   if (!state.syncs.length) {
@@ -3024,19 +3745,24 @@ function renderSyncs() {
         h("button", { class: "btn primary", type: "button", "data-testid": "sync-new-empty", onClick: createSyncDraft }, icon("add"), "新建同步"))));
     return;
   }
-  const filters = h("div", { class: "sync-filters", role: "group", "aria-label": "筛选同步任务" },
+  const filters = h("div", { class: "sync-filters filter-tabs", role: "group", "aria-label": "筛选同步任务" },
     Object.entries(syncFilters).map(([key, [label]]) =>
       h("button", { type: "button", id: "filter-" + key, onClick: () => {
         state.syncFilter = key;
+        state.syncsPage = 1;
+        syncSessionToUrl();
         applySyncFilter();
       } }, label, h("span"))));
-  viewEl.append(filters,
+  viewEl.append(h("div", { class: "filter-bar" }, filters,
+      h("label", { class: "filter-search" }, icon("search"), searchInput)),
     h("section", { class: "sync-list", "aria-label": "同步任务列表", "data-testid": "sync-list" },
       h("div", { class: "sync-columns", "aria-hidden": "true" },
         ["任务名称", "状态", "执行节点", "批次确认耗时", "阶段与进度"].map((text) => h("span", { text }))),
       state.syncs.map(syncListRow),
       h("p", { class: "empty-state", id: "sync-no-match", text: "当前筛选下没有任务" })),
-    h("p", { id: "sync-total", class: "small muted", role: "status" }));
+    h("div", { class: "list-toolbar" }, h("p", { id: "sync-total", class: "small muted", role: "status" })),
+    h("div", { id: "sync-pager" }));
+  rememberSyncReturn(syncListUrl());
   updateSyncsListDom(state.syncs);
 }
 
@@ -3819,10 +4545,10 @@ function renderGroupDashboard(record) {
       disabled: state.syncBusy, onClick: syncResume }, icon("play"), record.status === "failed" ? "修复后重试" : "恢复全部"));
   }
   retirementControls(record, actions);
-  viewEl.append(h("div", { class: "page-head sync-head" },
+  viewEl.append(h("div", { class: "page-head sync-head detail-head" },
     h("div", {},
       h("div", { class: "row" },
-        h("a", { class: "btn ghost small", href: "#/syncs", "data-testid": "sync-back", text: "← 同步任务" }),
+        h("a", { class: "btn ghost small", href: syncListReturnHash(), "data-testid": "sync-back", text: "← 同步任务" }),
         h("span", { class: "badge " + syncStatusTone(record.status), "data-testid": "sync-status", text: syncStatusLabel(record.retirement || record.status) })),
       h("h1", { text: record.name }),
       h("p", { class: "small muted", text: [record.id, record.group.total + " 张表", syncModeLabel(record.mode)].join(" · ") })),
@@ -3924,10 +4650,10 @@ function renderSyncDashboard(record) {
   retirementControls(record, headerActions);
   headerActions.appendChild(h("button", { class: "btn ghost", type: "button", "data-testid": "sync-diagnose-refresh", disabled: state.syncBusy, onClick: syncDiagnose },
     icon("bug", 18), "诊断"));
-  viewEl.appendChild(h("div", { class: "page-head sync-head" },
+  viewEl.appendChild(h("div", { class: "page-head sync-head detail-head" },
     h("div", {},
       h("div", { class: "row sync-title-row" },
-        h("a", { class: "btn ghost small", href: "#/syncs", "data-testid": "sync-back", text: "← 同步任务" }),
+        h("a", { class: "btn ghost small", href: syncListReturnHash(), "data-testid": "sync-back", text: "← 同步任务" }),
         h("span", { class: `badge ${syncStatusTone(record.status)}`, "data-testid": "sync-status" },
           icon(record.status === "running" ? "sync" : record.status === "completed" ? "check" : record.status === "failed" ? "warning" : "pause", 14),
           h("span", { text: syncStatusLabel(record.retirement || record.status) }))),
@@ -3946,7 +4672,10 @@ function renderSyncDashboard(record) {
       icon("warning", 18),
       h("div", {}, h("strong", {}, h("span", { class: "mono", text: error.code || "request_failed" }), " "), error.message || "",
         error.path ? h("div", { class: "small mono", text: error.path }) : null,
-        hint ? h("div", { class: "small", "data-testid": "sync-error-hint", text: hint }) : null)));
+        hint ? h("div", { class: "small", "data-testid": "sync-error-hint", text: hint }) : null,
+        h("details", { class: "error-details" },
+          h("summary", { text: "错误详情（可复制编码）" }),
+          h("pre", { text: JSON.stringify({ code: error.code || "request_failed", path: error.path || null, message: error.message || null }, null, 2) })))));
   }
   if (record.status === "paused" && !record.retirement) {
     viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-paused-notice" },
@@ -4067,7 +4796,7 @@ function renderSyncDetail() {
       viewEl.appendChild(h("section", { class: "card card-pad stack", "data-testid": "sync-missing" },
         h("h1", { text: "无法打开同步任务" }),
         h("div", { class: "notice error" }, h("div", {}, h("strong", { text: `${state.syncError.code || "error"} ` }), state.syncError.message || "读取失败。")),
-        h("div", { class: "row" }, h("a", { class: "btn primary", href: "#/syncs", text: "返回同步任务" }))));
+        h("div", { class: "row" }, h("a", { class: "btn primary", href: syncListReturnHash(), text: "返回同步任务" }))));
     } else {
       viewEl.appendChild(h("div", { class: "card card-pad muted", text: "同步任务不存在。" }));
     }
@@ -4079,8 +4808,10 @@ function renderSyncDetail() {
       "data-testid": "group-parent", text: "← 返回群组 " + record.groupParent }));
   }
   if (record.status === "draft") {
-    if (record.group) viewEl.append(h("div", { class: "page-head" }, h("h1", { text: "多表同步" }),
-      h("a", { class: "btn ghost small", href: "#/syncs", text: "返回同步任务" })));
+    viewEl.append(h("div", { class: "page-head" },
+      h("div", {}, h("h1", { text: record.group ? "多表同步" : (record.name || "同步草稿") }),
+        h("p", { class: "page-subtitle", text: "五步向导；未保存的表单离开前会提示，返回列表保留筛选与分页。" })),
+      h("a", { class: "btn ghost small", href: syncListReturnHash(), "data-testid": "sync-wizard-back", text: "← 返回同步任务" })));
     renderSyncWizard(record);
   } else if (record.group) {
     renderGroupDashboard(record);
@@ -4091,10 +4822,29 @@ function renderSyncDetail() {
 
 /* ------------------------------- Boot ------------------------------- */
 
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+let scrollPersistTimer = null;
+window.addEventListener("scroll", () => {
+  const key = location.hash || "#/";
+  scrollMemory.set(key, Math.max(0, window.scrollY));
+  if (scrollMemory.size > 40) scrollMemory.delete(scrollMemory.keys().next().value);
+  if (!scrollPersistTimer) scrollPersistTimer = setTimeout(() => { scrollPersistTimer = null; persistScrollMemory(); }, 200);
+}, { passive: true });
+window.addEventListener("popstate", () => { popNavigation = true; });
 window.addEventListener("hashchange", onRoute);
 window.addEventListener("beforeunload", (event) => {
-  if (state.dirty) { event.preventDefault(); event.returnValue = ""; }
+  if (hasUnsavedChanges()) {
+    rememberScrollNow();
+    event.preventDefault();
+    event.returnValue = "";
+  }
 });
+document.getElementById("skip-main")?.addEventListener("click", () => {
+  viewEl.focus({ preventScroll: true });
+  viewEl.scrollIntoView({ block: "start" });
+});
+loadScrollMemory();
+loadQueueCursors();
 initAppearance();
 
 init();
