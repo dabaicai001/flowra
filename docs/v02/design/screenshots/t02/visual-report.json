@@ -29,10 +29,15 @@
       "ariaBusy": "true",
       "rows": 4,
       "decorative": true,
-      "rowHeight": 67,
-      "colHeight": 37,
+      "hasFilterToolbar": true,
+      "hasSearchPlaceholder": true,
+      "filterBarHeight": 36,
+      "rowHeight": 68,
+      "colHeight": 38,
+      "headerTop": 201,
+      "firstRowTop": 239,
       "regionTop": 151,
-      "regionHeight": 340,
+      "regionHeight": 388,
       "animationName": "none",
       "scrollWidth": 1440,
       "innerWidth": 1440
@@ -41,8 +46,11 @@
       "ariaBusy": "false",
       "skeletonGone": true,
       "rows": 25,
+      "filterBarHeight": 36,
       "rowHeight": 68,
       "colHeight": 38,
+      "headerTop": 201,
+      "firstRowTop": 239,
       "regionTop": 151,
       "scrollWidth": 1440,
       "innerWidth": 1440
@@ -75,6 +83,9 @@
         325,
         325
       ],
+      "searchClientWidth": 252,
+      "searchPlaceholderWidth": 148,
+      "searchPlaceholderFits": true,
       "scrollWidth": 1366,
       "innerWidth": 1366
     },
@@ -149,7 +160,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1280,
@@ -208,7 +222,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1280,
@@ -267,7 +284,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1280,
@@ -326,7 +346,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1366,
@@ -385,7 +408,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1366,
@@ -444,7 +470,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1366,
@@ -503,7 +532,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1366,
@@ -562,7 +594,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1440,
@@ -621,7 +656,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1440,
@@ -680,7 +718,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1440,
@@ -739,7 +780,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1440,
@@ -798,7 +842,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1920,
@@ -857,7 +904,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1920,
@@ -916,7 +966,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1920,
@@ -975,7 +1028,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       },
       {
         "width": 1920,
@@ -1034,7 +1090,10 @@
           325,
           325,
           325
-        ]
+        ],
+        "searchClientWidth": 252,
+        "searchPlaceholderWidth": 148,
+        "searchPlaceholderFits": true
       }
     ]
   },

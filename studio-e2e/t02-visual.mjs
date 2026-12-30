@@ -304,14 +304,20 @@ try {
     const skeleton = document.querySelector('[data-testid="syncs-skeleton"]');
     const row = skeleton?.querySelector(".skeleton-row");
     const cols = skeleton?.querySelector(".sync-columns");
+    const filterBar = skeleton?.querySelector(".skeleton-filter-bar");
     const block = skeleton?.querySelector(".skeleton-block");
     const r = region?.getBoundingClientRect();
     return {
       ariaBusy: region?.getAttribute("aria-busy"),
       rows: skeleton?.querySelectorAll(".skeleton-row").length,
       decorative: [...(skeleton?.querySelectorAll(".skeleton-block") || [])].every((el) => el.getAttribute("aria-hidden") === "true"),
+      hasFilterToolbar: Boolean(filterBar),
+      hasSearchPlaceholder: Boolean(skeleton?.querySelector(".skeleton-search")),
+      filterBarHeight: Math.round(filterBar?.getBoundingClientRect().height || 0),
       rowHeight: Math.round(row?.getBoundingClientRect().height || 0),
       colHeight: Math.round(cols?.getBoundingClientRect().height || 0),
+      headerTop: Math.round(cols?.getBoundingClientRect().top || 0),
+      firstRowTop: Math.round(row?.getBoundingClientRect().top || 0),
       regionTop: Math.round(r?.top || 0),
       regionHeight: Math.round(r?.height || 0),
       animationName: block ? getComputedStyle(block).animationName : null,
@@ -328,13 +334,17 @@ try {
     const region = document.querySelector('[data-testid="syncs-region"]');
     const card = document.querySelector(".sync-card");
     const cols = document.querySelector(".sync-list .sync-columns");
+    const filterBar = document.querySelector(".filter-bar");
     const r = region?.getBoundingClientRect();
     return {
       ariaBusy: region?.getAttribute("aria-busy"),
       skeletonGone: !document.querySelector('[data-testid="syncs-skeleton"]'),
       rows: document.querySelectorAll(".sync-card").length,
+      filterBarHeight: Math.round(filterBar?.getBoundingClientRect().height || 0),
       rowHeight: Math.round(card?.getBoundingClientRect().height || 0),
       colHeight: Math.round(cols?.getBoundingClientRect().height || 0),
+      headerTop: Math.round(cols?.getBoundingClientRect().top || 0),
+      firstRowTop: Math.round(card?.getBoundingClientRect().top || 0),
       regionTop: Math.round(r?.top || 0),
       scrollWidth: document.documentElement.scrollWidth, innerWidth,
     };
@@ -395,11 +405,23 @@ try {
     const avatar = card?.querySelector(".node-avatar")?.getBoundingClientRect();
     const title = card?.querySelector(".node-head h3")?.getBoundingClientRect();
     const metrics = [...(card?.querySelectorAll(".metric") || [])].map((el) => Math.round(el.getBoundingClientRect().top));
+    const search = document.querySelector('[data-testid="nodes-search"]');
+    const searchStyle = search ? getComputedStyle(search) : null;
+    let placeholderWidth = 0;
+    if (search && searchStyle) {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      ctx.font = searchStyle.font;
+      placeholderWidth = Math.ceil(ctx.measureText(search.placeholder).width);
+    }
     return {
       avatarTop: Math.round(avatar?.top || 0), avatarBottom: Math.round(avatar?.bottom || 0),
       titleTop: Math.round(title?.top || 0), titleBottom: Math.round(title?.bottom || 0),
       centerDelta: Math.round(((title.top + title.bottom) / 2) - ((avatar.top + avatar.bottom) / 2)),
       metricTops: metrics,
+      searchClientWidth: search?.clientWidth || 0,
+      searchPlaceholderWidth: placeholderWidth,
+      searchPlaceholderFits: Boolean(search && placeholderWidth <= search.clientWidth + 1),
       scrollWidth: document.documentElement.scrollWidth, innerWidth,
     };
   });
@@ -489,10 +511,22 @@ try {
               const card = document.querySelector('[data-testid="node-card-worker-a"]');
               const avatar = card?.querySelector(".node-avatar")?.getBoundingClientRect();
               const title = card?.querySelector(".node-head h3")?.getBoundingClientRect();
+              const search = document.querySelector('[data-testid="nodes-search"]');
+              const searchStyle = search ? getComputedStyle(search) : null;
+              let placeholderWidth = 0;
+              if (search && searchStyle) {
+                const canvas = document.createElement("canvas");
+                const ctx = canvas.getContext("2d");
+                ctx.font = searchStyle.font;
+                placeholderWidth = Math.ceil(ctx.measureText(search.placeholder).width);
+              }
               result.avatarTitleCenterDelta = avatar && title
                 ? Math.round(((title.top + title.bottom) / 2) - ((avatar.top + avatar.bottom) / 2)) : null;
               result.metricCount = card?.querySelectorAll(".metric").length || 0;
               result.metricTops = [...(card?.querySelectorAll(".metric") || [])].map((el) => Math.round(el.getBoundingClientRect().top));
+              result.searchClientWidth = search?.clientWidth || 0;
+              result.searchPlaceholderWidth = placeholderWidth;
+              result.searchPlaceholderFits = Boolean(search && placeholderWidth <= search.clientWidth + 1);
             }
             return result;
           }, { view, width: viewport.width, mode, collapsed });
@@ -505,12 +539,13 @@ try {
           if (view === "syncs") {
             if (entry.rows !== 20) failures.push("sync rows");
             if (!entry.listBelowFilter) failures.push("sync filter/list alignment");
-            if (viewport.width === 1440 && Math.abs(entry.cardHeight - report.metrics.skeleton.rowHeight) > 4) failures.push("skeleton geometry drift");
+            if (viewport.width === 1440 && Math.abs(entry.cardHeight - report.metrics.skeleton.rowHeight) > 2) failures.push("skeleton geometry drift");
           }
           if (view === "drafts" && Math.abs(entry.toolbarCenterDelta ?? 99) > 2) failures.push("drafts toolbar alignment");
           if (view === "nodes") {
             if (entry.avatarTitleCenterDelta !== 0) failures.push("node icon/title alignment");
             if (entry.metricCount !== 3 || new Set(entry.metricTops).size !== 1) failures.push("node metric alignment");
+            if (!entry.searchPlaceholderFits) failures.push("node search placeholder clipped");
           }
           if (failures.length) report.matrixFailures.push({ ...entry, failures });
           report.metrics.matrix.push(entry);
@@ -560,18 +595,44 @@ try {
     && report.matrixFailures.length === 0
     && report.http401Verification.verified
     && report.metrics.skeleton.ariaBusy === "true"
+    && report.metrics.skeleton.hasFilterToolbar
+    && report.metrics.skeleton.hasSearchPlaceholder
     && report.metrics.loadedSyncs.skeletonGone
     && report.metrics.loadedSyncs.ariaBusy === "false"
-    && Math.abs(report.metrics.loadedSyncs.rowHeight - report.metrics.skeleton.rowHeight) <= 4
-    && Math.abs(report.metrics.loadedSyncs.colHeight - report.metrics.skeleton.colHeight) <= 4
+    && Math.abs(report.metrics.loadedSyncs.filterBarHeight - report.metrics.skeleton.filterBarHeight) <= 2
+    && Math.abs(report.metrics.loadedSyncs.rowHeight - report.metrics.skeleton.rowHeight) <= 2
+    && Math.abs(report.metrics.loadedSyncs.colHeight - report.metrics.skeleton.colHeight) <= 2
+    && Math.abs(report.metrics.loadedSyncs.headerTop - report.metrics.skeleton.headerTop) <= 2
+    && Math.abs(report.metrics.loadedSyncs.firstRowTop - report.metrics.skeleton.firstRowTop) <= 2
     && Math.abs(report.metrics.loadedSyncs.regionTop - report.metrics.skeleton.regionTop) <= 2
+    && report.metrics.nodeAlignment.searchPlaceholderFits
     && report.metrics.menuOpen.withinSidebar && !report.metrics.menuOpen.overlapsContent
     && report.metrics.collapsedMenu.withinSidebar && !report.metrics.collapsedMenu.overlapsContent;
   fs.writeFileSync(path.join(evidenceRoot, "visual-report.json"), JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify({
     ok: report.ok, screenshots: report.screenshots.length,
     matrixChecked: report.metrics.matrix.length,
-    skeletonGeometry: { skeleton: report.metrics.skeleton.rowHeight, loaded: report.metrics.loadedSyncs.rowHeight },
+    skeletonGeometry: {
+      skeleton: {
+        filterBarHeight: report.metrics.skeleton.filterBarHeight,
+        rowHeight: report.metrics.skeleton.rowHeight,
+        colHeight: report.metrics.skeleton.colHeight,
+        headerTop: report.metrics.skeleton.headerTop,
+        firstRowTop: report.metrics.skeleton.firstRowTop,
+      },
+      loaded: {
+        filterBarHeight: report.metrics.loadedSyncs.filterBarHeight,
+        rowHeight: report.metrics.loadedSyncs.rowHeight,
+        colHeight: report.metrics.loadedSyncs.colHeight,
+        headerTop: report.metrics.loadedSyncs.headerTop,
+        firstRowTop: report.metrics.loadedSyncs.firstRowTop,
+      },
+    },
+    nodeSearch: {
+      clientWidth: report.metrics.nodeAlignment.searchClientWidth,
+      placeholderWidth: report.metrics.nodeAlignment.searchPlaceholderWidth,
+      fits: report.metrics.nodeAlignment.searchPlaceholderFits,
+    },
     http401: report.http401,
   }));
   if (!report.ok) throw new Error(`visual verification failed: matrixFailures=${report.matrixFailures.length} http401Verified=${report.http401Verification.verified}`);

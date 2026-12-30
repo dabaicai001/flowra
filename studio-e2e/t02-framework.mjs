@@ -581,6 +581,7 @@ try {
     const skeleton = document.querySelector('[data-testid="syncs-skeleton"]');
     const row = skeleton?.querySelector(".skeleton-row");
     const cols = skeleton?.querySelector(".sync-columns");
+    const filterBar = skeleton?.querySelector(".skeleton-filter-bar");
     const blocks = [...(skeleton?.querySelectorAll(".skeleton-block") || [])];
     const firstBlock = blocks[0];
     return {
@@ -588,8 +589,13 @@ try {
       ariaBusy: region?.getAttribute("aria-busy"),
       rows: skeleton?.querySelectorAll(".skeleton-row").length || 0,
       decorative: blocks.length > 0 && blocks.every((el) => el.getAttribute("aria-hidden") === "true"),
+      hasFilterToolbar: Boolean(filterBar),
+      hasSearchPlaceholder: Boolean(skeleton?.querySelector(".skeleton-search")),
+      filterBarHeight: Math.round(filterBar?.getBoundingClientRect().height || 0),
       rowHeight: Math.round(row?.getBoundingClientRect().height || 0),
       colHeight: Math.round(cols?.getBoundingClientRect().height || 0),
+      headerTop: Math.round(cols?.getBoundingClientRect().top || 0),
+      firstRowTop: Math.round(row?.getBoundingClientRect().top || 0),
       regionTop: Math.round(region?.getBoundingClientRect().top || 0),
       regionMinHeight: Math.round(region?.getBoundingClientRect().height || 0),
       animationName: firstBlock ? getComputedStyle(firstBlock).animationName : null,
@@ -599,6 +605,7 @@ try {
   });
   ok("skeleton.slow-initial-load-shows", skeletonState.skeletonSeen && skeletonState.ariaBusy === "true"
     && skeletonState.rows >= 3 && skeletonState.decorative && skeletonState.regionMinHeight >= 300
+    && skeletonState.hasFilterToolbar && skeletonState.hasSearchPlaceholder && skeletonState.filterBarHeight > 0
     && skeletonState.scrollWidth <= skeletonState.innerWidth + 1, JSON.stringify(skeletonState));
   ok("skeleton.reduced-motion-static", skeletonState.animationName === "none"
     && skeletonState.transitionDuration === "0s", JSON.stringify(skeletonState));
@@ -618,22 +625,29 @@ try {
   const loadedSyncState = await page.evaluate(() => {
     const card = document.querySelector(".sync-card");
     const cols = document.querySelector(".sync-list .sync-columns");
+    const filterBar = document.querySelector(".filter-bar");
     const region = document.querySelector('[data-testid="syncs-region"]');
     return {
       skeletonGone: !document.querySelector('[data-testid="syncs-skeleton"]'),
       ariaBusy: region?.getAttribute("aria-busy"),
       rows: document.querySelectorAll(".sync-card:not([hidden])").length,
       loadedRows: document.querySelectorAll(".sync-card").length,
+      filterBarHeight: Math.round(filterBar?.getBoundingClientRect().height || 0),
       rowHeight: Math.round(card?.getBoundingClientRect().height || 0),
       colHeight: Math.round(cols?.getBoundingClientRect().height || 0),
+      headerTop: Math.round(cols?.getBoundingClientRect().top || 0),
+      firstRowTop: Math.round(card?.getBoundingClientRect().top || 0),
       regionTop: Math.round(region?.getBoundingClientRect().top || 0),
       scrollWidth: document.documentElement.scrollWidth, innerWidth,
     };
   });
   ok("skeleton.exit-and-geometry-match", loadedSyncState.skeletonGone && loadedSyncState.ariaBusy === "false"
     && loadedSyncState.rows === 20 && loadedSyncState.loadedRows === 25
-    && Math.abs(loadedSyncState.rowHeight - skeletonState.rowHeight) <= 4
-    && Math.abs(loadedSyncState.colHeight - skeletonState.colHeight) <= 4
+    && Math.abs(loadedSyncState.filterBarHeight - skeletonState.filterBarHeight) <= 2
+    && Math.abs(loadedSyncState.rowHeight - skeletonState.rowHeight) <= 2
+    && Math.abs(loadedSyncState.colHeight - skeletonState.colHeight) <= 2
+    && Math.abs(loadedSyncState.headerTop - skeletonState.headerTop) <= 2
+    && Math.abs(loadedSyncState.firstRowTop - skeletonState.firstRowTop) <= 2
     && Math.abs(loadedSyncState.regionTop - skeletonState.regionTop) <= 2,
     JSON.stringify({ skeletonState, loadedSyncState }));
   ok("skeleton.desktop-no-overflow", loadedSyncState.scrollWidth <= loadedSyncState.innerWidth + 1,
@@ -774,6 +788,20 @@ try {
   await page.getByTestId("nodes-grid").waitFor({ state: "visible" });
   await page.getByTestId("node-card-worker-a").waitFor();
   ok("nodes.initial", (await visibleNodeCards()) === 2, String(await visibleNodeCards()));
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const nodeSearchFit = await page.evaluate(() => {
+    const input = document.querySelector('[data-testid="nodes-search"]');
+    const style = input ? getComputedStyle(input) : null;
+    let placeholderWidth = 0;
+    if (input && style) {
+      const ctx = document.createElement("canvas").getContext("2d");
+      ctx.font = style.font;
+      placeholderWidth = Math.ceil(ctx.measureText(input.placeholder).width);
+    }
+    return { placeholderWidth, clientWidth: input?.clientWidth || 0, fits: Boolean(input && placeholderWidth <= input.clientWidth + 1) };
+  });
+  ok("nodes.search-hint-1366", nodeSearchFit.fits, JSON.stringify(nodeSearchFit));
+  await page.setViewportSize({ width: 1440, height: 960 });
   await page.getByTestId("nodes-search").fill("worker-a");
   await page.waitForFunction(() => location.hash.includes("q=worker-a"));
   ok("nodes.search", (await visibleNodeCards()) === 1 && await page.getByTestId("node-card-worker-a").isVisible());

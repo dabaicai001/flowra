@@ -4120,15 +4120,27 @@ function renderSyncsSkeleton() {
       h("div", { class: "skeleton-cell" }, syncSkeletonLine("sk-w-85")),
       h("span", { class: "skeleton-block skeleton-chevron", "aria-hidden": "true" })));
   }
+  const filterChips = ["skeleton-chip-sm", "skeleton-chip-md", "skeleton-chip-sm", "skeleton-chip-md"];
   return h("section", {
-    class: "sync-list skeleton-list", "data-testid": "syncs-skeleton",
+    class: "skeleton-list", "data-testid": "syncs-skeleton",
     role: "status", "aria-label": "正在加载同步任务",
   },
     h("span", { class: "sr-only", text: "正在加载同步任务" }),
-    h("div", { class: "sync-columns skeleton-columns", "aria-hidden": "true" },
-      ["sk-w-45", "sk-w-60", "sk-w-60", "sk-w-55", "sk-w-75"].map((width) => h("span", {}, syncSkeletonLine(width))),
-      h("span", {}, syncSkeletonLine("skeleton-line-sm sk-w-80"))),
-    rows);
+    h("div", { class: "filter-bar skeleton-filter-bar", "aria-hidden": "true" },
+      h("div", { class: "filter-tabs skeleton-filters", "aria-hidden": "true" },
+        filterChips.map((size) => h("span", { class: `skeleton-block skeleton-chip ${size}`, "aria-hidden": "true" }))),
+      h("span", { class: "skeleton-block skeleton-search", "aria-hidden": "true" })),
+    h("section", { class: "sync-list skeleton-list", "aria-label": "同步任务占位", "aria-hidden": "true" },
+      h("div", { class: "sync-columns skeleton-columns", "aria-hidden": "true" },
+        ["sk-w-45", "sk-w-60", "sk-w-60", "sk-w-55", "sk-w-75"].map((width) => h("span", {}, syncSkeletonLine(width))),
+        h("span", {}, syncSkeletonLine("skeleton-line-sm sk-w-80"))),
+      rows),
+    h("div", { class: "list-toolbar skeleton-list-toolbar", "aria-hidden": "true" },
+      h("span", { class: "skeleton-block skeleton-line sk-w-15", "aria-hidden": "true" }),
+      h("span", { class: "skeleton-pager", "aria-hidden": "true" },
+        h("span", { class: "skeleton-block skeleton-page-btn", "aria-hidden": "true" }),
+        h("span", { class: "skeleton-block skeleton-page-btn", "aria-hidden": "true" }),
+        h("span", { class: "skeleton-block skeleton-page-btn", "aria-hidden": "true" }))));
 }
 
 function renderSyncsNotice() {

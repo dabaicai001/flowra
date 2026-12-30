@@ -1,6 +1,6 @@
 # T02 导航、页面框架与设计系统实现记录
 
-> 实现者自评（DSH），2026-12-30。分支 `codex/v02-t02`，基线 `17f0826`（含 T01 成果）。本文件是 [UI-01 设计语言](../../ui-01.md) 与 [T02 评审输入](review.md) 的继任实现记录，并同步更新 [Studio 交互设计](../../studio.md)。仅本地开发验证，不等于生产就绪；远端 CI 延至全部任务完成后统一验证。2026-12-30 首轮修订按 Codex REVISE 统一验收口径并以真实断言替换两条占位断言（80→84 项断言）；同日第二轮 Codex REVISE 按用户 UI 返工要求重做账号弹出菜单与整页视觉（84→111 项断言）；同日第三轮按用户桌面优先决定完成账号摘要精简与技术信息迁移、可中断交互动效、真实异步骨架屏与 1280/1366/1440/1920 桌面矩阵复验（111→135 项断言），细节见第 8 节。历史断言、截图与失败记录保留在 Git 历史与 `t02/before/`。
+> 实现者自评（DSH），2026-12-30。分支 `codex/v02-t02`，基线 `17f0826`（含 T01 成果）。本文件是 [UI-01 设计语言](../../ui-01.md) 与 [T02 评审输入](review.md) 的继任实现记录，并同步更新 [Studio 交互设计](../../studio.md)。仅本地开发验证，不等于生产就绪；远端 CI 延至全部任务完成后统一验证。2026-12-30 首轮修订按 Codex REVISE 统一验收口径并以真实断言替换两条占位断言（80→84 项断言）；同日第二轮 Codex REVISE 按用户 UI 返工要求重做账号弹出菜单与整页视觉（84→111 项断言）；同日第三轮按用户桌面优先决定完成账号摘要精简与技术信息迁移、可中断交互动效、真实异步骨架屏与 1280/1366/1440/1920 桌面矩阵复验（111→135 项断言）；同日第四轮 Codex REVISE 补齐骨架筛选/搜索工具栏同高占位与表头/首行坐标实测、修正 1366 节点搜索提示截断（135→136 项断言），见第 8.6 节。历史断言、截图与失败记录保留在 Git 历史与 `t02/before/`。
 
 ## 1. 输入、边界与静态打包核对
 
@@ -92,17 +92,23 @@
 
 ### 8.3 真实异步骨架屏
 
-- 新增可复用 `.skeleton-block`/`.skeleton-line`/`.skeleton-stack` 与 `renderSyncsSkeleton()`，接入同步任务列表首次真实加载 `loadSyncsInitial()`（不预载 syncs，首访确实异步）。仅等待超过 140ms 且未返回时出现；`syncs-region` 使用 `aria-busy="true"`，装饰块全部 `aria-hidden="true"` 并附 `.sr-only` 状态文本；骨架行/表头复用最终 `.sync-card` 网格与 8px/6px 圆角，1.6s 柔和透明度脉动、无强光扫动，reduce 下静止。
-- 实测（`report.json`、`visual-report.json`）：慢请求（真实本地请求被测试暂缓）骨架 4 行、`aria-busy=true`、`rowHeight=67/colHeight=37/regionTop=151`，加载后 `68/38/151`（差值 ≤1px、≤2px 阈值内）、`aria-busy=false`、无横向溢出；25ms 快请求（`skeletonSeen=false`）无闪烁；空响应显示空状态、骨架/`aria-busy` 退出；500 故障退出骨架并显示 `injected_failure` 与重试，重试恢复 20 条可见行；后台轮询请求被暂缓期间原卡片 DOM 节点保持连接、筛选 `草稿` 保持、焦点仍在 `sync-search`、滚动 250 保持、无骨架出现，响应后仍保持；登录失效发生在骨架期间时骨架/旧数据清空并显示“登录已失效”。
+- 新增可复用 `.skeleton-block`/`.skeleton-line`/`.skeleton-stack` 与 `renderSyncsSkeleton()`，接入同步任务列表首次真实加载 `loadSyncsInitial()`（不预载 syncs，首访确实异步）。仅等待超过 140ms 且未返回时出现；`syncs-region` 使用 `aria-busy="true"`，装饰块全部 `aria-hidden="true"` 并附 `.sr-only` 状态文本；骨架包含与最终 `.filter-bar` 同高（36px）的筛选胶囊/搜索占位和列表工具栏占位，表头 38px、行高 68px 复用最终 `.sync-card` 网格与 8px/6px 圆角，1.6s 柔和透明度脉动、无强光扫动，reduce 下静止。
+- 实测（`report.json`、`visual-report.json`）：慢请求（真实本地请求被测试暂缓）骨架 4 行、`aria-busy=true`、`filterBarHeight=36/colHeight=38/rowHeight=68/regionTop=151`，表头 `headerTop=201`、首行 `firstRowTop=239`；加载后 `36/38/68/151`、表头 `201`、首行 `239`（同视角差 0px，阈值 ≤2px）、`aria-busy=false`、无横向溢出；25ms 快请求（`skeletonSeen=false`）无闪烁；空响应显示空状态、骨架/`aria-busy` 退出；500 故障退出骨架并显示 `injected_failure` 与重试，重试恢复 20 条可见行；后台轮询请求被暂缓期间原卡片 DOM 节点保持连接、筛选 `草稿` 保持、焦点仍在 `sync-search`、滚动 250 保持、无骨架出现，响应后仍保持；登录失效发生在骨架期间时骨架/旧数据清空并显示“登录已失效”。
 
 ### 8.4 桌面布局、矩阵与 401 核实
 
-- 首页节点库改为全宽行（`desktop-1440-home-light.png`），单节点卡填充率约 1.0；节点卡资源指标为 3 列等宽网格（1366/1440/1920/暗色均同顶线），图标与标题中心差 0；草稿工具栏搜索/总数中心线差 ≤2px；同步筛选/列表与列表工具栏对齐；空状态统一。
-- `t02-visual.mjs` 实测 64 组矩阵（1280×800/1366×768/1440×960/1920×1080 × 明/暗 × 展开/折叠 × builder/syncs/drafts/nodes）：全部无横向溢出、侧栏宽度符合 208/64、菜单均在侧栏内且不遮内容、分页与卡片对齐；另生成 9 张当前版本桌面实拍（含 1280 额外视角）与 `visual-report.json`。旧移动截图与 `before/` 保留为历史。
+- 首页节点库改为全宽行（`desktop-1440-home-light.png`），单节点卡填充率约 1.0；节点卡资源指标为 3 列等宽网格（1366/1440/1920/暗色均同顶线），图标与标题中心差 0；草稿工具栏搜索/总数中心线差 ≤2px；同步筛选/列表与列表工具栏对齐；节点搜索框在 1366 展开侧栏下完整显示提示（输入区 `clientWidth=252`，提示文本测量 148px），桌面筛选栏搜索框宽 300px；空状态统一。
+- `t02-visual.mjs` 实测 64 组矩阵（1280×800/1366×768/1440×960/1920×1080 × 明/暗 × 展开/折叠 × builder/syncs/drafts/nodes）：全部无横向溢出、侧栏宽度符合 208/64、菜单均在侧栏内且不遮内容、分页与卡片对齐、节点搜索提示在所有桌面宽度/明暗/收展组合均不截断；另生成 9 张当前版本桌面实拍（含 1280 额外视角）与 `visual-report.json`。旧移动截图与 `before/` 保留为历史。
 - **visual-report.json 的 401 来源已核实**：是匿名打开 Studio 登录页时应用启动探测 `GET /api/v1/studio` 返回 401（`phase=anonymous-boot`）后进入登录表单；登录后全部认证请求无 401。`visual-report.json` 记录 `http401` 明细与 `http401Verification.verified=true`，此前 `consoleErrors` 中的一条 `Failed to load resource: 401` 即该预期匿名探测，不是会话异常或资源缺失。
 
 ### 8.5 用例更新、真实失败与边界
 
-- `t02-framework.mjs` 111→135 项断言（含骨架快/慢/空/故障重试/后台刷新/会话失效、菜单技术信息迁移与避让、折叠侧栏展开恢复、长用户名单行摘要、桌面动效时序与中断、减少动态效果）；`t02-visual.mjs` 重写为桌面证据/矩阵并核实 401；`run.mjs` 增加 `settleAnimations()` 有界等待（保留 reduce 零动画与 `enter` 动画断言，解决新动效下 `Animation.finished` 不结的真实测试挂起）；`run.mjs`/`t01-walkthrough.mjs` 复跑通过；未改产品假延时、未删断言或放宽门槛。
+- `t02-framework.mjs` 135→136 项断言（含骨架快/慢/空/故障重试/后台刷新/会话失效、骨架工具栏占位与表头/首行坐标、1366 节点搜索提示、菜单技术信息迁移与避让、折叠侧栏展开恢复、长用户名单行摘要、桌面动效时序与中断、减少动态效果）；`t02-visual.mjs` 重写为桌面证据/矩阵并核实 401、增加骨架/加载后工具栏与表头/首行坐标及节点搜索提示断言；`run.mjs` 增加 `settleAnimations()` 有界等待（保留 reduce 零动画与 `enter` 动画断言，解决新动效下 `Animation.finished` 不结的真实测试挂起）；`run.mjs`/`t01-walkthrough.mjs` 复跑通过；未改产品假延时、未删断言或放宽门槛。
 - 本轮真实失败与处理（保留）：①后台刷新保存了点击前 scrollY 并在响应后回写，导致返回列表滚动被重置（`syncs.back-restores-filter-page-scroll` 0 vs 176），改为不重建时不动滚动；②骨架快速加载断言把 25 个 DOM 行当成 20 个可见行；③装饰块遗漏 `aria-hidden`（`skeleton-icon`/`skeleton-chevron`）导致 `decorative=false`；④探测脚本在 `documentElement` 尚未就绪时挂载 MutationObserver，改 DOMContentLoaded 后挂载；⑤空/故障测试暂缓 220ms 时骨架仅可见 80ms 被轮询错过，测试暂缓改为 450ms；⑥Playwright 点击因侧栏过渡元素移动而等待稳定，动效中断用例改用 DOM `click()` 触发真实连续点击；⑦移除全页动画后 `run.mjs` 报 `settings motion missing`，恢复仅作用于 `details[open] > :not(summary)` 的展开动画；⑧大量短过渡使 `run.mjs` 的 `Animation.finished` 无限等待，改为有界 `settleAnimations()`；⑨移动端草稿截图因未等卡片/滚动复位出现空白，测试补等卡片与滚动复位；⑩队列刷新深链断言在 reload 后未等加载完成，补等待且仍断言非加载态；⑪初次故障页点击刷新图标无恢复（`sync-refresh` 在未首载成功时只走原地刷新），改为未加载成功时重试首载。
 - 边界与未验证：移动端专项延期（不追加手机专项）；`workflow.mjs` 仍依赖外部 MySQL 源/目标与 11 个算子包夹具，本轮未启动，仅保持语法与菜单适配；生产 HTTPS/mTLS 浏览器证书沿用既有证据未重走；无后端/权限/协议/持久化/插件/调度改动，不代表生产就绪；远端 CI 依 2026-12-30 决定延至 T01–T41 本地全部完成后统一验证，本卡未发起/查询/等待远端 CI。回退按版本整套回切 `studio/index.html`、`studio/app.css`、`studio/app.js`、测试与文档；旧草稿与 hash 兼容，无数据迁移。
+
+### 8.6 第四轮 REVISE：骨架工具栏几何与 1366 节点搜索提示
+
+- **失败事实（保留）**：第三轮骨架仅渲染表头与 4 行列表，缺少实际 `.filter-bar` 的筛选/搜索工具栏（加载后高 36px + 下边距 14px = 50px），导致同视角 1440 骨架表头位于 y≈151、首行 y≈188，而加载后表头 y≈201、首行 y≈239，产生约 50px 布局跳动；原报告只比较 `regionTop` 与行高，未检测表头/首行坐标，错误判为几何匹配。1366px 展开侧栏下节点页搜索框仅约 245px，提示“搜索 Worker、资源池或插件版本”末尾被截断。
+- **修正**：`renderSyncsSkeleton()` 增加 `.filter-bar.skeleton-filter-bar`（4 个筛选胶囊占位 + 300px 搜索框占位，高 36px、下边距 14px）和列表工具栏/分页占位；`.skeleton-columns` 高 38px、`.skeleton-row` 高 68px 与实表一致；桌面 `.filter-bar:not(.drafts-toolbar) .filter-search` 预留 300px（仅 `min-width:761px`），1366 节点搜索提示完整显示；移动端兼容样式保留并延期验收。
+- **复测**：`t02-visual.mjs` 与 `t02-framework.mjs` 新增 `filterBarHeight`、`headerTop`、`firstRowTop` 与节点搜索提示文本宽度断言（阈值 ≤2px）；实测 1440 同视角骨架/加载后：筛选栏 36/36、表头高 38/38、行高 68/68、表头顶部 201/201、首行顶部 239/239，差值 0px；1366 节点搜索 `clientWidth=252`、提示宽 148；64 组桌面矩阵全部通过；重拍 `desktop-1440-skeleton-syncs.png`、`desktop-1440-syncs-loaded.png`、`desktop-1366-nodes-light.png`。快请求不闪烁、慢载/空/失败重试/后台刷新/登录失效等原断言全部保留通过。
