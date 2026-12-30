@@ -8998,7 +8998,7 @@ function eventDetailCard(event, result, data) {
       h("dt", { text: "时间" }), h("dd", { text: `${formatTime(event.timestampMs)}（${formatRelative(event.timestampMs)}）` }),
       h("dt", { text: "操作人" }), h("dd", { class: "mono", "data-testid": "event-detail-identity", text: event.identity }),
       h("dt", { text: "操作" }), h("dd", { class: "mono", "data-testid": "event-detail-operation", text: event.operation }),
-      h("dt", { text: "结果" }), h("dd", { "data-testid": "event-detail-outcome", text: `${(T08_OUTCOMES.find(([key]) => key === event.outcome) || [event.outcome, event.outcome])[1]}${event.dryRun ? "（预检）" : ""}${event.detail ? ` · ${event.detail}` : ""}` }),
+      h("dt", { text: "结果" }), h("dd", { "data-testid": "event-detail-outcome", text: `${(T08_OUTCOMES.find(([key]) => key === event.outcome) || [event.outcome, event.outcome])[1]}${event.dryRun && event.outcome !== "dry_run" ? "（预检）" : ""}${event.detail ? ` · ${event.detail}` : ""}` }),
       h("dt", { text: "请求号" }), h("dd", { class: "mono", "data-testid": "event-detail-request", text: event.requestId || "未记录" }),
       h("dt", { text: "对象" }), h("dd", {}, h("span", { class: "mono", "data-testid": "event-detail-resource", text: `${event.resourceType || "—"}:${event.resourceId || "—"}` }),
         objectHref ? h("a", { class: "t08-inline-link", href: objectHref, "data-testid": "event-detail-object", text: "打开对象详情" }) : null),
@@ -9136,7 +9136,7 @@ function renderEvents() {
               h("td", { class: "small mono", text: `#${event.seq}` }),
               h("td", { class: "small mono", text: event.identity }),
               h("td", { class: "small mono", text: event.operation }),
-              h("td", {}, outcomeBadge(event.outcome), event.dryRun ? h("span", { class: "badge muted", text: "预检" }) : null),
+              h("td", {}, outcomeBadge(event.outcome), event.dryRun && event.outcome !== "dry_run" ? h("span", { class: "badge muted", text: "预检" }) : null),
               h("td", { class: "small mono" }, event.resourceType
                 ? (objectHref
                   ? h("a", { href: objectHref, "data-testid": `event-object-${event.seq}`, text: `${event.resourceType}:${event.resourceId ?? "—"}` })
@@ -12328,11 +12328,14 @@ function syncCheckNotice(side, check) {
       }
     } else if (result.sink) {
       const sink = result.sink;
+      // Do not claim a database product/version the sink did not report: the
+      // wizard is shared by every sink plugin (and non-database test sinks).
+      const version = typeof sink.serverVersion === "string" && sink.serverVersion.trim() ? `（${sink.serverVersion.trim()}）` : "";
       summary = sink.mappingMode === "event-v1"
         ? `事件目标已连接 · ${sink.destination} · ${sink.format} · 至少一次交付，重试可能重复。连接检查不写入消息。`
         : sink.table
-        ? `目标端连接成功（MySQL ${sink.serverVersion || "8.0"}），表 ${sink.table} ${sink.tableExists ? "存在" : "不存在"}。`
-        : `目标端连接成功（MySQL ${sink.serverVersion || "8.0"}）。`;
+        ? `目标端连接成功${version}，表 ${sink.table} ${sink.tableExists ? "存在" : "不存在"}。`
+        : `目标端连接成功${version}。`;
     }
     return h("div", { class: "stack" },
       h("div", { class: "notice ok", "data-testid": `sync-${side}-check` },

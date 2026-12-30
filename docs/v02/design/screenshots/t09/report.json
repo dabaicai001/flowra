@@ -1,0 +1,688 @@
+{
+  "ok": true,
+  "flow": "T09 first-round product experience acceptance on a real isolated cluster",
+  "scope": "isolated local 1 Coordinator + 2 Workers + test-only native fixture + local pgserver/S3; local evidence only, not independent review, production readiness or release authorization",
+  "environment": {
+    "browser": "148.0.7778.96",
+    "node": "v24.22.0",
+    "viewports": [
+      "1280x800",
+      "1366x768",
+      "1440x960",
+      "1920x1080"
+    ],
+    "mode": "light/dark",
+    "services": {
+      "kind": "local pgserver + moto ThreadedMotoServer",
+      "pgPort": 62747,
+      "s3Port": 62748,
+      "bucket": "flowra-t05"
+    },
+    "base": "http://127.0.0.1:<临时回环端口>",
+    "cluster": "1 Coordinator + worker-a + worker-b (same host, development mode, shared pgserver/moto storage, mTLS control)"
+  },
+  "assertions": {
+    "ui.admin-nav-delivered-entries": "[{\"nav\":\"home\",\"text\":\"首页\"},{\"nav\":\"alerts\",\"text\":\"告警\"},{\"nav\":\"events\",\"text\":\"事件\"},{\"nav\":\"builder\",\"text\":\"创建工作流\"},{\"nav\":\"drafts\",\"text\":\"草稿\"},{\"nav\":\"syncs\",\"text\":\"同步任务\"},{\"nav\":\"queue\",\"text\":\"调度队列\"},{\"nav\":\"connections\",\"text\":\"数据连接\"},{\"nav\":\"nodes\",\"text\":\"集群节点\"}]",
+    "empty.sync-list-fresh": "\"还没有同步任务\\n\\n连接数据源和写入目标，选择数据表并配置同步方式；单表同步承接一张表，多表同步用同步组管理多张表。\\n\\n新建单表同步\"",
+    "empty.connections-fresh-with-eligible-workers": "{\"text\":\"还没有数据连接 先把可复用的连接配置保存下来，再在真实 Worker 上测试；保存后可以直接创建首个同步任务并复用该连接。 创建首个连接 填写名称、方向、插件与非敏感配置；密码/令牌放进受控密钥引用。 在真实 Worker 上测试 提交只读插件探针，记录真实 Worker 与完成时间；可先测试再保存。 保存并创建首个任务 进入同步向导预选该连接；任务固定保存时的连接修订，不改写密钥。 已有 2 台 Worker 可运行连接插件：worker-a、worker-b 创建首个连接\",\"ready\":\"已有 2 台 Worker 可运行连接插件：worker-a、worker-b\"}",
+    "ui.source-connection-saved-tested-by-real-worker": "{\"sourceId\":\"conn-5695a49e\",\"worker\":\"worker-a\",\"secretEchoed\":false}",
+    "ui.sink-connection-saved-tested-by-real-worker": "worker-a",
+    "ui.connection-create-task-prefills-source-and-proof": "{\"sourceConn\":\"conn-5695a49e\",\"sourcePlugin\":\"org.flowra.test.t05-source@0.1.0\",\"sourceProof\":\"连接已在真实 Worker worker-a 测试通过（2026/12/31 01:00:17）。\",\"targetConn\":\"\"}",
+    "ui.sync-created-from-empty-config-pins-connections-and-tests": "{\"syncId\":\"sync-f8706339\",\"connections\":{\"source\":{\"id\":\"conn-5695a49e\",\"revision\":1},\"target\":{\"id\":\"conn-aa27149e\",\"revision\":1}},\"checks\":[\"ok\",\"ok\"]}",
+    "ui.target-check-does-not-claim-unreported-database-version": "目标端连接成功。",
+    "sync.list-search-keeps-url-and-filters-real-data": "{\"url\":\"#/syncs?q=T09\",\"cards\":1,\"value\":\"T09\"}",
+    "sync.deep-link-refresh-resumes-wizard": "{\"syncUrl\":\"http://127.0.0.1:60526/#/sync?syncId=sync-f8706339\",\"wizardProgress\":\"第 2 步 / 共 5 步 · 修订 2\"}",
+    "sync.back-restores-search-and-list": "{\"url\":\"#/syncs?q=T09\",\"value\":\"T09\",\"cards\":1}",
+    "backend.failed-sync-pending-output-for-alerts": "{\"status\":\"failed\",\"error\":\"fixture_target_apply_failed\",\"pending\":{\"checkpointId\":1,\"manifestDigest\":\"34bb55647528fbefbd7eb94ffedfa52443968840f38ebee85912f581be33532f\",\"pendingOutput\":true,\"planDigest\":\"c9887c0620889f00c4295c3baa948fbf29711d4b065a7ddb8ec6e9860ddd1baa\",\"runId\":\"sync-t09fail-g1\"}}",
+    "backend.strict-pin-waits-before-drain": "{\"algorithm\":{\"id\":\"balanced\",\"version\":\"1\"},\"assignments\":[],\"blocked\":{\"nodes\":[{\"free\":{\"cpuMillis\":0,\"memoryMiB\":0,\"slots\":0},\"short\":[\"slots\",\"cpuMillis\",\"memoryMiB\"],\"worker\":\"worker-a\"}],\"required\":{\"cpuMillis\":1000,\"memoryMiB\":1024,\"slots\":1}},\"capability\":\"probe\",\"cursor\":null,\"effectivePriority\":\"normal\",\"enqueuedAtMs\":1798650022726,\"event\":\"job\",\"generation\":1,\"job_id\":\"t09-pin-a\",\"perU",
+    "ui.maintenance-active-and-real-state": "{\"state\":\"正常（接受新任务）\",\"drainDisabled\":false,\"resumeDisabled\":true,\"text\":\"该节点当前接受新任务（未排空） 排空可停止新派发并安全处理已有分配；恢复调度按原调度规则重新评估等待作业。 维护状态与动作 来源：T08 真实维护操作。动作先预检影响、再确认提交；需要管理员或运维（operator）角色；结果写入维护记录、操作记录与审计。 当前维护状态 正常（接受新任务） 排空起始 当前未排空 最近更新 暂无记录 原因 未填写 操作人 / 请求号 暂无维护操作 操作记录 ID — 确认 — 当前活动分配 2 个 权限 当前身份可执行维护动作（管理员/运维） 排空（停止接收新任务） 可用 停止向该节点派发新任务；已有分配保持原绑定并安全结束；严格指定该节点的等待作业保持等待，恢复调度后按原规则派发。先预检影响，再确认提交。 恢复调度 未排空 该节点当前未排空，无需恢复。 最近维护记录 暂无维护操作记录；排空或恢复调度后会在这里保留最近 8 次结果（操作人、请求号、确认与影响范围）。 调度硬约束与回退 排空/恢复不修改租约、不取",
+    "ui.drain-preview-real-impact-and-strict-pins": "{\"text\":\"节点 worker-a 状态变化 正常 → 排空中（停止新派发） 请求号 node-drain-6a459da3-abe9-4f0c-9ce9-9ef28198931f 当前分配（不强制迁移） 2 个；保持原绑定并安全结束 正在等待的相关作业 共 1 个：严格指定本节点 1 个 · 可改派 0 个 · 其他等待 0 个 节点影响 确认后立即停止向该节点派发新任务；已有分配安全结束；严格指定该节点的作业保持等待；恢复调度后按原规则重新评估。 当前分配（2） t09-fill1 运行中 t09-fill2 运行中 严格指定本节点且不可迁移（1） t09-pin-a 等待调度 insufficient_resources 仅允许 worker-a；排空期间保持等待，恢复调度后按原规则派发 可改派到其他节点（0，当前可立即安排 0） 没有依赖本节点且可改派的其他等待作业。 注意 存在当前分配：排空不会取消或迁移它们，作业会在原节点安全结束后才释放槽位。 存在严格指定本节点的等待作业：它们不会改派到其他节点，恢复调度前保持等待。 确认后才写入维护记录、操作记录与审计；提交结果未知时不会自动重发，请先刷新节点状态核对。\",\"current\":\"当前分配（2） t09-fill1 运行中 t09-fill2 运行中\",\"strict\":\"严格指定本节点且不可迁移（1） t09-pin-a 等待调度 insufficient_resources 仅允许 worker-a；排空期间保持等待，恢复调度后按原规则派发\",\"confirmLabel\":\"确认排空\"}",
+    "ui.drain-escape-cancels-without-write": "{\"actions\":[{\"dryRun\":true,\"enabled\":true,\"id\":\"drain\",\"impact\":\"停止向该 Worker 派发新分配；已有分配安全结束；严格指定该节点的等待作业在恢复前不派发。\",\"label\":\"排空（停止接收新任务）\",\"operation\":\"nodes.drain\",\"reason\":null,\"reasonCode\":null,\"requiresConfirmation\":true},{\"dryRun\":true,\"enabled\":false,\"id\":\"resume\",\"impact\":\"按原调度规则重新评估等待作业；不强制迁移运行中的分配。\",\"label\":\"恢复调度\",\"operation\":\"nodes.resume\",\"reason\":\"该节点当前未排空，无需恢复。\",\"reasonCode\":\"not_draining\",\"requiresConfirmation\":true}],\"activeAllocations\":2,\"actor\":null,\"available\":true,\"confirmed\":false,\"draining\":false,\"history\":[],\"lastOperation\":null,\"note\":\"排空会立即停止向该节点派发新任务，已有分配继续运行并安全结束；严格指定该节点的作业在恢复调度前保持等待，不会被迁移到其他节点。恢复只清除排空约束并按原调度规则重新计算等待作业；不会强制迁移运行中的任务。操作需要管理员或运维角色，先预检、再确认，写入操作记录与审计。\",\"operationId\":null,\"origin\":\"T08 真实维护操作\",\"readOnly\":false,\"reason\":null,\"reasonText\":null,\"requestId\":null,\"sinceMs\":null,\"state\":\"active\",\"updatedAtMs\":null}",
+    "ui.drain-confirm-result-and-history": "{\"drained\":{\"state\":\"排空中（停止新派发）\",\"result\":\"排空已生效 节点 worker-a 当前状态：排空中（停止新派发）；操作人 admin；请求号 node-drain-f3e96059-17e4-4122-8a92-d88994903f4b；操作记录 op_a676152bc799f7aa2c9a81e11bbe8477；已通过确认令牌与审计记录。\",\"history\":[\"最近维护记录 排空（停止接收新任务） 排空中 admin · node-drain-f3e96059-17e4-4122-8a92-d88994903f4b 2026/12/31 01:00:24（刚刚） 影响作业 3 个 · 当前分配 2 个 · 严格指定等待 1 个 · 已确认 · 操作记录 op_a676152bc799f7aa2c9a81e11bbe8477\",\"排空（停止接收新任务） 排空中 admin · node-drain-f3e96059-17e4-4122-8a92-d88994903f4b 2026/12/31 01:00:24（刚刚） 影响作业 3 个 · 当前分配 2 个 · 严格指定等待 1 个 · 已确认 · 操作记录 op_a676152bc799f7aa2c9a81e11bbe8477\"]},\"maint\":{\"actions\":[{\"dryRun\":true,\"enabled\":false,\"id\":\"drain\",\"impact\":\"停止向该 Worker 派发新分配；已有分配安全结束；严格指定该节点的等待作业在恢复前不派发。\",\"label\":\"排空（停止接收新任务）\",\"operation\":\"nodes.drain\",\"reason\":\"该节点已在排空中；不会重复排空。\",\"reasonCode\":\"already_draining\",\"requiresConfirmation\":true},{\"dryRun\":true,\"enabled\":true,\"id\":\"resume\",\"impact\":\"按原调度规则重新评估等",
+    "backend.drain-no-new-dispatch-to-worker-a": "{\"fill1\":\"Running\",\"fill2\":\"Running\",\"pin\":\"Pending\",\"pinReason\":\"node_draining\"}",
+    "ui.resume-preview-shows-pinned-jobs": "\"节点 worker-a 状态变化 排空中 → 正常（按原规则恢复派发） 请求号 node-resume-23d501c7-9a3c-4c3f-b53b-013e1d94be2a 当前分配（不强制迁移） 1 个；保持原绑定并安全结束 正在等待的相关作业 共 1 个：严格指定本节点 1 个 · 可改派 0 个 · 其他等待 0 个 节点影响 确认后按原调度规则恢复派发；严格指定该节点的等待作业可重新被选中；不强制迁移运行中的分配。 当前分配（1） t09-fill2 运行中 严格指定本节点且不可迁移（1） t09-pin-a 等待调度 node_draining 仅允许 worker-a；恢复后按原规则派发 可改派到其他节点（0，当前可立即安排 0） 没有依赖本节点且可改派的其他等待作业。 确认后才写入维护记录、操作记录与审计；提交结果未知时不会自动重发，请先刷新节点状态核对。\"",
+    "ui.resume-result-history-and-original-placement": "{\"resumed\":{\"state\":\"正常（接受新任务）\",\"result\":\"恢复调度已生效 节点 worker-a 当前状态：正常（按原规则派发）；操作人 admin；请求号 node-resume-23d501c7-9a3c-4c3f-b53b-013e1d94be2a；操作记录 op_97c096335339e85e6d6005ffa0acbcab；已通过确认令牌与审计记录。\",\"history\":[\"最近维护记录 恢复调度 正常 admin · node-resume-23d501c7-9a3c-4c3f-b53b-013e1d94be2a 2026/12/31 01:00:25（刚刚） 影响作业 2 个 · 当前分配 1 个 · 严格指定等待 1 个 · 已确认 · 操作记录 op_97c096335339e85e6d6005ffa0acbcab 排空（停止接收新任务） 排空中 admin · node-drain-f3e96059-17e4-4122-8a92-d88994903f4b 2026/12/31 01:00:24（刚刚） 影响作业 3 个 · 当前分配 2 个 · 严格指定等待 1 个 · 已确认 · 操作记录 op_a676152bc799f7aa2c9a81e11bbe8477\",\"恢复调度 正常 admin · node-resume-23d501c7-9a3c-4c3f-b53b-013e1d94be2a 2026/12/31 01:00:25（刚刚） 影响作业 2 个 · 当前分配 1 个 · 严格指定等待 1 个 · 已确认 · 操作记录 op_97c096335339e85e6d6005ffa0acbcab\",\"排空（停止接收新任务） 排空中 admin · node-drain-f3e96059-17e4-4122-8a92-d",
+    "ui.builder-diagnostic-real-and-located": "{\"summary\":\"1 个阻断问题\",\"issues\":[{\"code\":\"required_field\",\"text\":\"required_field /nodes/1/config/column 节点 2 · 规范字段（node-6c3951f846b1） · 配置字段 · 字段 column 定位 配置未通过插件表单校验：required_field 修复建议：在右侧面板填写该必填字段后重新校验；字段位置见 /config/<fiel\"}]}",
+    "ui.designer-edited-and-saved-mapping-like-output": "{\"prefix\":\"T09\",\"norm\":{\"column\":\"name\",\"output\":\"t09_clean\"}}",
+    "ui.preview-runs-on-real-worker-and-shows-steps": "{\"previewFacts\":\"流程预览（逐步输入 / 输出） 已完成 重新预览流程 逐个节点提交受限预览作业到独立 Worker（jobs.preview）：数据源 read 返回的记录作为下游 transform 的输入；写入目标不实例化、不提交 apply/snapshot，目标端零写入。预览不改动草稿与已发布版本。 已完成 1 · 合成行数据源 数据源 · org.flowra.example.synthetic@0.1.0 编辑节点 Worker worker-b · 预览作业 preview-29bdc012d0949a7d3531c1d36a3ba6e6 · 运行 8578acdf10c97ea545ee027e25d6c49b 输入 {} 查看输入 JSON 输出 3 条记录 id name 1 T09-1 2 T09-2 3 T09-3 显示 3 条。 查看输出 JSON 已完成 2 · 规范字段 处理插件 · org.flowra.example.normalize@0.1.0 编辑节点 Worker worker-b · 预览作业 preview-b6b8648ff106451c713fb532\",\"previewRun\":[{\"plugin\":\"org.flowra.example.synthetic@0.1.0\",\"operation\":\"read\"},{\"plugin\":\"org.flowra.example.normalize@0.1.0\",\"operation\":\"transform\"}]}",
+    "permission.designer-can-edit-diagnose-preview-not-publish": "{\"designerPublish\":{\"disabled\":true,\"title\":\"发布计划需要管理员（plans.publish）；设计者可保存、诊断与预览\"},\"api\":403,\"plans\":0}",
+    "publish.confirm-shows-pins-and-impact": "{\"text\":\"发布任务版本？ 校验通过。发布将创建不可变任务版本（与最新版本语义一致时幂等返回）；不启动作业、不写目标，也不会改变当前草稿。 任务 ID draft-aa33e0db7ab2c41a372b920b 名称 未命名草稿 节点 / 连线 2 / 1 规范化摘要 26a8a2a869deadeff7354dc3096578f677f4a3c730c800455aed5871ad45873b 状态身份 ac408e031e98559ef7cc9b9cefd9dd6114913966039bee9028ab9e6778614511 固定插件版本与产物摘要（发布后不随草稿或插件目录升级改变）： node-150aaa25a69d · org.flowra.example.synthetic@0.1.0 · 69d8e8586c68632c… · plugin · 接受 无 → 产出 append node-6c3951f846b1 · org.flowra.example.normalize@0.1.0 · 9713331f49462fb1… · plugin · 接受 append → 产出 append 发布影响与前提 发布只创建不可变任务版本：不启动任何任务或作业，不执行插件，不写目标。后续修改或保存草稿不会改变已发布版本；语义未变化时再次发布幂等返回最新版本。若与最新版本语义不同，将创建下一个版本。 取消 确认发布\",\"preflight\":\"任务 ID draft-aa33e0db7ab2c41a372b920b 名称 未命名草稿 节点 / 连线 2 / 1 规范化摘要 26a8a2a869deadeff7354dc3096578f677f4a3c730c800455aed5871ad45873b 状态身份 ac408e031e98559ef7cc9b9cefd9dd6114913966039bee9028ab9e6778614511 固定插件版本与产物摘要（发布后不随草稿或插件目录升级改变）： node-150aaa25a69d · org.flowra.example.synthetic@0.1.0 · 69d8e8586c68632c… · plugin · 接受 无 → 产出 append node-6c3951f846b1 · org.flowra.example.normalize@0.1.0 · 9713331f49462fb1… · plugin · 接受 append → 产出 append 发布影响与前提 发布只创建不可变任",
+    "publish.escape-cancels-and-returns-focus": "0",
+    "publish.creates-immutable-v1-after-confirm": "{\"plans\":[{\"digest\":\"26a8a2a869deadeff7354dc3096578f677f4a3c730c800455aed5871ad45873b\",\"name\":\"未命名草稿\",\"nodeCount\":2,\"planId\":\"draft-aa33e0db7ab2c41a372b920b@1\",\"publishedAtMs\":1798650030361,\"publishedBy\":\"admin\",\"sharding\":{\"algorithm\":\"flowra-keygroup\",\"keyGroups\":128,\"units\":1,\"version\":1},\"stateIdentity\":\"ac408e031e98559ef7cc9b9cefd9dd6114913966039bee9028ab9e6778614511\",\"stateSchemaVersion\":1,\"taskId\":\"draft-aa33e0db7ab2c41a372b920b\",\"version\":1}],\"publishText\":\"已发布 draft-aa33e0db7ab2c41a372b920b@1\\n版本 1 · 2 个节点 · 摘要 26a8a2a869deadeff7354dc3096578f677f4a3c730c800455aed5871ad45873b · 新建不可变版本；未启动作业、未写入目标\"}",
+    "ui.builder-deep-link-refresh-restores-draft": "http://127.0.0.1:60526/#/builder?draft=draft-aa33e0db7ab2c41a372b920b",
+    "backend.slow-job-still-running-at-alert-time": "Running",
+    "oncall.home-real-derived-alerts-and-time-range": "[\"alert-row-pending_output~sync~t09fail\",\"alert-row-sync_failed~sync~t09fail\",\"alert-row-node_slow~node~worker-b\",\"alert-row-job_failed~job~s-t09fail-1-2-sinkbase\"]",
+    "oncall.alert-detail-real-evidence-and-range": "{\"title\":\"慢节点/高负载：worker-b\",\"evidence\":\"{\\n  \\\"reasons\\\": [\\n    \\\"runningJob\\\"\\n  ],\\n  \\\"signals\\\": [\\n    {\\n      \\\"jobId\\\": \\\"t09-slowjob\\\",\\n      \\\"metric\\\": \\\"runningJobMs\\\",\\n      \\\"runId\\\": \\\"ab44c6c202016dd9079ca6dbf7f5f188\\\",\\n      \\\"threshold\\\": 8000,\\n      \\\"value\\\": 10214\\n    }\\n  ],\\n  \\\"thresholds\\\": {\\n    \\\"cpuPercent\\\": 80,\\n    \\\"diskPercent\\\": 90,\\n    \\\"memoryPercent\\\": 90,\\n    \\\"runningJobMs\\\": 8000\\n  }\\n}\",\"url\":\"#/alerts?back=%23%2Fhome%3Ffrom%3D1798646440797%26to",
+    "oncall.node-task-to-job-diagnosis-with-back": "{\"title\":\"t09-slowjob\",\"diagnostics\":1,\"url\":\"#/job?back=%23%2Fnode%3Fid%3Dworker-b%26tab%3Dtasks%26back%3D%2523%252Falerts%253Fback%253D%252523%25252Fhome%25253Ffrom%25253D1798646440797%252526to%25253D1798650040797%2526from%253D1798646440797%2526to%253D1798650040797%2526id%253Dnode_sl\"}",
+    "oncall.chain-back-restores-alert-detail-range": "http://127.0.0.1:60529/#/alerts?back=%23%2Fhome%3Ffrom%3D1798646440797%26to%3D1798650040797&from=1798646440797&to=1798650040797&id=node_slow%7Enode%7Eworker-b",
+    "oncall.alert-detail-return-keeps-range": "http://127.0.0.1:60529/#/alerts?from=1798646440797&to=1798650040797",
+    "oncall.sync-failed-alert-detail": "{\"title\":\"同步失败：T09 待确认同步\",\"evidence\":\"{\\n  \\\"attempt\\\": 2,\\n  \\\"base\\\": {\\n    \\\"activeJobId\\\": null,\\n    \\\"groupParent\\\": null,\\n    \\\"id\\\": \\\"t09fail\\\",\\n    \\\"isGroup\\\": false,\\n    \\\"lag\\\": null,\\n    \\\"lastErrorCode\\\": \\\"fixture_target_apply_failed\\\",\\n    \\\"name\\\": \\\"T09 待确认同步\\\",\\n    \\\"pendingOutput\\\": true,\\n    \\\"status\\\": \\\"failed\\\",\\n    \\\"table\\\": \\\"orders\\\",\\n    \\\"updatedAtMs\\\": 179",
+    "oncall.sync-detail-localizes-failure-and-recovery-entry": "{\"status\":\"失败\",\"pending\":true,\"diagnostics\":\"诊断 error 同步失败，需要处理 fixture_target_apply_failed · 已持久化提交决议，目标确认未完成（fixture_target_apply_failed）。保留原批次，禁止校准。 对象 同步任务 t09fail · 表 orders 影响 当前问题阻断同步继续推进；已提交的目标数据与检查点保持原样。 下一步 检查目标作业和共享批次；修复后按原决议重试 检查目标作业和共享批次 修复后按原决议重试 按原决议重试 最后有效位点与句柄 最近历史（最多 8 条） 同步配置与调度\",\"failureLink\":true,\"url\":\"#/sync?syncId=t09fail&back=%23%2Falerts%3Fback%3D%2523%252Fhome%253Ffrom%253D1798646440797%2526to%253D1798650040797%26from%3D1798646440797%26to%3D1798650040797%26id%3Dsync_failed%257Esync%257Et09fail\"}",
+    "oncall.confirmed-retry-recovers-sync": "{\"status\":\"running\",\"applied\":2,\"pending\":false}",
+    "oncall.sync-ui-reflects-recovery-after-back": "{\"status\":\"运行中\",\"pending\":false,\"url\":\"#/sync?syncId=t09fail&back=%23%2Falerts%3Fback%3D%2523%252Fhome%253Ffrom%253D1798646440797%2526to%253D1798650040797%26from%3D1798646440797%26to%3D1798650040797%26id%3Dsync_failed%257Esync%257Et09fail\"}",
+    "operator.events-denied-per-delivered-role-model": "当前身份无权读取审计事件 无权读取审计事件 permission_denied 复制错误码 对象 管理审计事件 影响 设计者、运维与受限只读身份不能检索审计事件；服务端按同一身份拒绝，页面不泄露事件内容。 下一步 当前身份：operator（运维员）；可返回工作台查看当前身份可读的告警与节点。 错误详情（可复制编码） 返回工作台 查看告警与异常",
+    "events.dry-run-outcome-label-not-duplicated": "时间\t序号\t操作人\t操作\t结果\t对象\t请求号\t\n2026/12/31 01:00:40\t#157\tadmin\tresources.get\t成功\tjob:t09-slowjob\treq-147b809ee0516c3607f76fa2\t详情\n2026/12/31 01:00:40\t#156\tadmin\tresources.get\t成功\tjob:t09-slowjob\treq-fc72d7ae508dd968400bc571\t详情\n2026/12/31 01:00:31\t#155\tadmin\tresources.get\t成功\tjob:t09-slowjob\treq-35466352d72b42a7",
+    "events.filter-by-operation-object-and-range": "{\"url\":\"#/events?from=1798646440797&to=1798650040797&operation=nodes.drain&outcome=ok&resourceType=node&resourceId=worker-a\",\"rows\":[{\"testId\":\"event-row-70\",\"text\":\"2026/12/31 01:00:24 #70 admin nodes.drain 成功 node:worker-a node-drain-f3e96059-17e4-4122-8a92-d88994903f4b 详情\"}],\"count\":\"匹配 1 条 · 第 1 页 · 扫描 188 条\"}",
+    "events.event-detail-fields-and-identity": "{\"request\":\"node-drain-f3e96059-17e4-4122-8a92-d88994903f4b\",\"identity\":\"admin\",\"resource\":\"node:worker-a\",\"url\":\"#/events?from=1798646440797&to=1798650040797&event=70&operation=nodes.drain&outcome=ok&resourceType=node&resourceId=worker-a\"}",
+    "events.event-detail-deep-link-refresh": "http://127.0.0.1:60526/#/events?from=1798646440797&to=1798650040797&event=70&operation=nodes.drain&outcome=ok&resourceType=node&resourceId=worker-a",
+    "events.object-drilldown-back-keeps-filters-and-range": "http://127.0.0.1:60526/#/events?from=1798646440797&to=1798650040797&event=70&operation=nodes.drain&outcome=ok&resourceType=node&resourceId=worker-a",
+    "events.filter-kept-after-detail-clear": "http://127.0.0.1:60526/#/events?from=1798646440797&to=1798650040797&operation=nodes.drain&outcome=ok&resourceType=node&resourceId=worker-a",
+    "viewer.home-and-alerts-readable": "{\"stat\":\"2\",\"hasPriority\":true}",
+    "viewer.maintenance-readonly-and-write-denied": "{\"viewerMaint\":{\"drainDisabled\":true,\"resumeDisabled\":true,\"text\":\"该节点当前接受新任务（未排空） 排空可停止新派发并安全处理已有分配；恢复调度按原调度规则重新评估等待作业。 维护状态与动作 来源：T08 真实维护操作。动作先预检影响、再确认提交；需要管理员或运维（operator）角色；结果写入维护记录、操作记录与审计。 当前维护状态 正常（接受新任务） 排空起始 2026/12/31 01:00:25（20 秒前） 最近更新 2026/12/31 01:00:25（20 秒前） 原因 未填写 操作人 / 请求号 admin / node-resume-23d501c7-9a3c-4c3f-b53b-013e1d94be2a 操作记录 ID op_97c096335339e85e6d6005ffa0acbcab 确认 已通过一次性确认令牌 当前活动分配 0 个 权限 当前身份只读：需要管理员或运维（operator）角色 排空（停止接收新任务） 只读 需\"},\"viewerWrite\":{\"status\":403,\"body\":{\"apiVersion\":\"v1\",\"error\":{\"code\":\"permission_denied\",\"kind\":\"access_denied\",\"retryable\":false},\"ok\":false,\"requestId\":\"req-456752ea2f84827e8b755933\"}}}",
+    "viewer.sync-list-readable-but-write-disabled": "{\"cards\":2,\"newDisabled\":true,\"newExists\":true}",
+    "viewer.builder-readonly-and-publish-denied": "{\"saveDisabled\":true,\"publishDisabled\":true,\"publishTitle\":\"当前身份只读，不能发布\",\"nameDisabled\":true,\"readonlyNote\":\"当前身份只读：仅执行本地结构检查，未发起服务端诊断请求，不写入草稿；完整服务端诊断、预览与发布以可写身份运行。\",\"nodeCount\":2}",
+    "operator.maintenance-entry-available": "{\"drainDisabled\":false,\"resumeDisabled\":true,\"text\":\"该节点当前接受新任务（未排空） 排空可停止新派发并安全处理已有分配；恢复调度按原调度规则重新评估等待作业。 维护状态与动作 来源：T08 真实维护操作。动作先预检影响、再确认提交；需要管理员或运维（operator）角色；结果写入维护记录、操作记录与审计。 当前维护状态 正常（接受新任务） 排空起始 2026/12/31 01:00:25（21 秒前） 最近更新 2026/12/31 01:00:25（21 秒前） 原因 未填写 操作人 / 请求号 admin / node-resume-23d501c7-9a3c\"}",
+    "designer.sync-navigation-hidden-per-delivered-role": "{\"syncsHidden\":true,\"deniedNavVisible\":true}",
+    "ux.nav-home-loads-without-dead-link": "{\"nav\":\"home\",\"hash\":\"#/home?from=1798646440797&to=1798650040797\",\"ms\":377,\"markerOk\":true,\"notfound\":false,\"denied\":false,\"heading\":\"运维工作台\",\"text\":\"运维工作台 优先呈现需处理的任务、延迟与容量异常；所有卡片与告警按时间范围下钻，返回保留筛选上下文。 刷新 全部告警 事件检索 最近 15 分钟 最近 1 小时 最近 24 小时 最近 7 天 全部时间 时间范围：2026/12/31 00:00:40 至 2026/12/31 01:00:40（事件与失败作业按发生/\"}",
+    "ux.nav-alerts-loads-without-dead-link": "{\"nav\":\"alerts\",\"hash\":\"#/alerts?from=1798646440797&to=1798650040797\",\"ms\":198,\"markerOk\":true,\"notfound\":false,\"denied\":false,\"heading\":\"告警与异常\",\"text\":\"告警与异常 由真实节点目录/宿主采样、调度作业、同步记录、共享暂存与审计推导；状态类告警反映当前问题，失败作业按时间窗筛选。 刷新 事件检索 工作台 最近 15 分钟 最近 1 小时 最近 24 小时 最近 7 天 全部时间 严重 0 警告 2 提示 0 共 2 项 · 第 1 页 严重级别 全部级别 严重 警告 提示\"}",
+    "ux.nav-events-loads-without-dead-link": "{\"nav\":\"events\",\"hash\":\"#/events?from=1798646440797&to=1798650040797\",\"ms\":255,\"markerOk\":true,\"notfound\":false,\"denied\":false,\"heading\":\"事件检索\",\"text\":\"事件检索 按操作人、对象、结果、操作、请求号与时间范围检索管理审计事件；按最新优先分页，并显示当前可检索的保留范围。 刷新 告警与异常 工作台 最近 15 分钟 最近 1 小时 最近 24 小时 最近 7 天 全部时间 匹配 157 条 · 第 1 页 · 扫描 218 条 可检索保留范围 可检索 保留范围：最早 20\"}",
+    "ux.nav-builder-loads-without-dead-link": "{\"nav\":\"builder\",\"hash\":\"#/builder\",\"ms\":168,\"markerOk\":true,\"notfound\":false,\"denied\":false,\"heading\":\"创建工作流\",\"text\":\"创建工作流 草稿是尚未发布的工作流编辑版本；插件已安装到目录不等于 Worker 运行时已加载。 新建草稿 数据源 Source 2 处理插件 Transform 1 行动插件 Action 0 写入目标 Sink 1 最近编辑 全部草稿 未命名草稿 2026/12/31 01:00:27 节点库 按目标找 将订单发到\"}",
+    "ux.nav-drafts-loads-without-dead-link": "{\"nav\":\"drafts\",\"hash\":\"#/drafts\",\"ms\":201,\"markerOk\":true,\"notfound\":false,\"denied\":false,\"heading\":\"草稿\",\"text\":\"草稿 草稿保存节点配置与修订；搜索和分页保存在地址中。 刷新 新建草稿 共 1 个草稿 未命名草稿 修订 4 2 个节点 最近更新：2026/12/31 01:00:27 删除 打开草稿\"}",
+    "ux.nav-syncs-loads-without-dead-link": "{\"nav\":\"syncs\",\"hash\":\"#/syncs\",\"ms\":194,\"markerOk\":true,\"notfound\":false,\"denied\":false,\"heading\":\"同步任务\",\"text\":\"同步任务 持续把源表变更写入目标；单表同步与多表同步（同步组）分开管理，筛选、搜索和分页保存在地址中。 多表同步 新建单表同步 全部 2 运行中 1 草稿 1 任务名称 状态 执行节点 本批确认耗时 阶段与进度 T09 待确认同步 orders · 全量 + 实时增量 运行中 worker-a 空闲（没有新事件） 读取\"}",
+    "ux.nav-queue-loads-without-dead-link": "{\"nav\":\"queue\",\"hash\":\"#/queue\",\"ms\":159,\"markerOk\":true,\"notfound\":false,\"denied\":false,\"heading\":\"调度队列\",\"text\":\"调度队列 按实际尝试顺序查看等待调度的运行任务（作业）；分页位置保存在地址中。 刷新 0 个等待作业 · 2026/12/31 01:00:48 暂无等待作业\"}",
+    "ux.nav-nodes-loads-without-dead-link": "{\"nav\":\"nodes\",\"hash\":\"#/nodes\",\"ms\":167,\"markerOk\":true,\"notfound\":false,\"denied\":false,\"heading\":\"集群节点\",\"text\":\"集群节点 Worker（工作节点）注册状态与资源快照；已注册不等于运行时已加载。搜索、状态筛选和分页保存在地址中。 刷新节点 全部 2 在线 2 包含离线 共 2 个 Worker worker-a 在线 最后更新 2026/12/31 01:00:48 槽位 2 CPU 2000m 内存 2048 MiB 资源池 d\"}",
+    "ux.nav-connections-loads-without-dead-link": "{\"nav\":\"connections\",\"hash\":\"#/connections\",\"ms\":194,\"markerOk\":true,\"notfound\":false,\"denied\":false,\"heading\":\"数据连接\",\"text\":\"数据连接 复用连接配置、受控密钥引用与任务参数分开管理：连接保存非敏感配置与凭证引用；表、映射与调度属于任务参数。 新建连接 T09 订单目标（Worker 别名） conn-aa27149e 写入目标 测试通过 org.flowra.test.t05-sink@0.1.0 · 测试夹具 · Worker 私有别名 w\"}",
+    "ux.no-dead-navigation-entry": "[]",
+    "keyboard.first-tab-reaches-skip-link": "{\"tag\":\"BUTTON\",\"id\":\"skip-main\",\"testid\":\"\",\"nav\":\"\",\"name\":\"跳到主内容\"}",
+    "keyboard.navigation-order-named": "[{\"tag\":\"BUTTON\",\"id\":\"skip-main\",\"testid\":\"\",\"nav\":\"\",\"name\":\"跳到主内容\"},{\"tag\":\"A\",\"id\":\"\",\"testid\":\"\",\"nav\":\"\",\"name\":\"Flowra Studio 首页\"},{\"tag\":\"A\",\"id\":\"\",\"testid\":\"\",\"nav\":\"home\",\"name\":\"首页\"},{\"tag\":\"A\",\"id\":\"\",\"testid\":\"\",\"nav\":\"alerts\",\"name\":\"告警\"},{\"tag\":\"A\",\"id\":\"\",\"testid\":\"\",\"nav\":\"events\",\"name\":\"事件\"},{\"tag\":\"A\",\"id\":\"\",\"testid\":\"\",\"nav\":\"builder\",\"name\":\"创建工作流\"},{\"tag\":\"A\",\"id\":\"\",\"testid\":\"\",\"nav\":\"drafts\",\"name\":\"草稿\"},{\"tag\":\"A\",\"id\":\"\",\"testid\":\"\",\"nav\":\"syncs\",\"name\":\"同步任务\"},{\"tag\":\"A\",\"id\":\"\",\"testid\":\"\",\"nav\":\"queue\",\"name\":\"调度队列\"},{\"tag\":\"A\",\"id\":\"\",\"testid\":\"\",\"nav\":\"connections\",\"name\":\"数据连接\"}]",
+    "keyboard.skip-link-focused-before-enter": "{\"tag\":\"BUTTON\",\"id\":\"skip-main\",\"testid\":\"\",\"nav\":\"\",\"name\":\"跳到主内容\"}",
+    "keyboard.skip-link-enter-focuses-main": "view",
+    "keyboard.account-menu-escape-returns-focus": "focus back to account trigger",
+    "a11y.home-controls-have-accessible-names": "{\"controls\":31,\"unnamed\":[]}",
+    "icons.home-local-svg-no-character-or-image-icons": "{\"images\":0,\"letterAvatars\":[],\"svg\":9,\"iconButtons\":0,\"named\":0}",
+    "a11y.connections-controls-have-accessible-names": "{\"controls\":6,\"unnamed\":[]}",
+    "icons.connections-local-svg-no-character-or-image-icons": "{\"images\":0,\"letterAvatars\":[],\"svg\":12,\"iconButtons\":1,\"named\":1}",
+    "a11y.syncs-controls-have-accessible-names": "{\"controls\":9,\"unnamed\":[]}",
+    "icons.syncs-local-svg-no-character-or-image-icons": "{\"images\":0,\"letterAvatars\":[],\"svg\":10,\"iconButtons\":1,\"named\":1}",
+    "a11y.builder-controls-have-accessible-names": "{\"controls\":46,\"unnamed\":[]}",
+    "icons.builder-local-svg-no-character-or-image-icons": "{\"images\":0,\"letterAvatars\":[],\"svg\":54,\"iconButtons\":19,\"named\":19}",
+    "a11y.events-controls-have-accessible-names": "{\"controls\":50,\"unnamed\":[]}",
+    "icons.events-local-svg-no-character-or-image-icons": "{\"images\":0,\"letterAvatars\":[],\"svg\":6,\"iconButtons\":0,\"named\":0}",
+    "a11y.all-pages-accessible-names": "[]",
+    "skeleton.home-aria-hidden-geometry-and-same-view": "{\"skeletonFacts\":{\"busy\":\"true\",\"role\":null,\"srOnly\":\"正在加载运维工作台\",\"decorative\":39,\"stats\":4,\"firstStatHeight\":140,\"text\":\"正在加载运维工作台\"},\"loadedFacts\":{\"skeleton\":false,\"stats\":4,\"firstStatHeight\":140,\"busy\":null,\"svgUses\":[\"#i-refresh\",\"#i-warning\",\"#i-list\",\"#i-warning\",\"#i-list\",\"#i-server\",\"#i-sync\",\"#i-check\",\"#i-clock\"]}}",
+    "skeleton.background-refresh-preserves-focus-scroll": "{\"beforePoll\":{\"focused\":\"home-refresh\",\"scrollY\":0},\"afterPoll\":{\"focused\":\"home-refresh\",\"scrollY\":0}}",
+    "recovery.home-500-error-retry": "retry recovered workbench",
+    "recovery.offline-connections-list-error-and-retry": "{\"offlineError\":\"读取数据连接失败 studio_unreachable 复制错误码 无法连接 Studio 服务，请确认 flowra-studio 仍在运行。 对象 数据连接列表 影响 连接列表未更新，未修改任何连接或任务。 下一步 确认 Coordinator 与当前会话可用后重试。 错误详情（可复制编码） 重试\",\"retryOffline\":{\"cards\":2,\"error\":false}}",
+    "reduced-motion.skeleton-and-transitions-disabled": "{\"motionFacts\":{\"reduced\":true,\"animation\":\"none\",\"duration\":\"0s\"},\"transitionFacts\":{\"transition\":\"0s\"}}",
+    "matrix.home-1280-light": "{\"overflow\":false,\"width\":1280,\"scrollWidth\":1280,\"mode\":\"light\"}",
+    "matrix.home-1366-light": "{\"overflow\":false,\"width\":1366,\"scrollWidth\":1366,\"mode\":\"light\"}",
+    "matrix.home-1440-light": "{\"overflow\":false,\"width\":1440,\"scrollWidth\":1440,\"mode\":\"light\"}",
+    "matrix.home-1920-light": "{\"overflow\":false,\"width\":1920,\"scrollWidth\":1920,\"mode\":\"light\"}",
+    "matrix.home-1280-dark": "{\"overflow\":false,\"width\":1280,\"scrollWidth\":1280,\"mode\":\"dark\"}",
+    "matrix.home-1366-dark": "{\"overflow\":false,\"width\":1366,\"scrollWidth\":1366,\"mode\":\"dark\"}",
+    "matrix.home-1440-dark": "{\"overflow\":false,\"width\":1440,\"scrollWidth\":1440,\"mode\":\"dark\"}",
+    "matrix.home-1920-dark": "{\"overflow\":false,\"width\":1920,\"scrollWidth\":1920,\"mode\":\"dark\"}",
+    "matrix.collapsed-sidebar-no-overflow": "{\"overflow\":false,\"width\":1440,\"scrollWidth\":1440,\"mode\":\"light\"}",
+    "matrix.syncs-1280-light": "{\"overflow\":false,\"width\":1280,\"scrollWidth\":1280,\"mode\":\"light\"}",
+    "matrix.syncs-1366-dark": "{\"overflow\":false,\"width\":1366,\"scrollWidth\":1366,\"mode\":\"dark\"}",
+    "matrix.syncs-1920-light": "{\"overflow\":false,\"width\":1920,\"scrollWidth\":1920,\"mode\":\"light\"}",
+    "matrix.connections-1280-dark": "{\"overflow\":false,\"width\":1280,\"scrollWidth\":1280,\"mode\":\"dark\"}",
+    "matrix.connections-1440-light": "{\"overflow\":false,\"width\":1440,\"scrollWidth\":1440,\"mode\":\"light\"}",
+    "matrix.connections-1920-light": "{\"overflow\":false,\"width\":1920,\"scrollWidth\":1920,\"mode\":\"light\"}",
+    "matrix.events-1366-dark": "{\"overflow\":false,\"width\":1366,\"scrollWidth\":1366,\"mode\":\"dark\"}",
+    "matrix.events-1920-light": "{\"overflow\":false,\"width\":1920,\"scrollWidth\":1920,\"mode\":\"light\"}",
+    "matrix.builder-1280-dark": "{\"overflow\":false,\"width\":1280,\"scrollWidth\":1280,\"mode\":\"dark\"}",
+    "matrix.builder-1440-light": "{\"overflow\":false,\"width\":1440,\"scrollWidth\":1440,\"mode\":\"light\"}",
+    "matrix.builder-1920-light": "{\"overflow\":false,\"width\":1920,\"scrollWidth\":1920,\"mode\":\"light\"}",
+    "expiry.session-logout-clears-data-and-explains": "{\"notice\":\"登录已失效，请重新登录。未保存的修改不会保留。\",\"hasOldData\":false,\"account\":false,\"menu\":false}",
+    "page.errors-zero": "[]",
+    "console.no-unexpected-errors": "[]",
+    "secrets.not-in-dom-assertions-or-url": "no tokens/secrets in report"
+  },
+  "paths": {
+    "A-admin-empty-config": {
+      "name": "A-admin-empty-config",
+      "steps": 46,
+      "navigations": 0,
+      "backtracks": 2,
+      "identitySwitches": 0,
+      "fills": {
+        "登录账号": 1,
+        "登录密码": 1,
+        "connection-name": 2,
+        "connection-prefix": 1,
+        "connection-secret": 1,
+        "connection-alias": 1,
+        "connection-default-table": 1,
+        "sync-name": 1,
+        "sync-search": 1,
+        "events-operation": 1,
+        "events-resource": 1
+      },
+      "repeatedFills": 1,
+      "interruptions": [],
+      "blockers": [
+        "表选择未完成：T05 仅测试原生夹具不返回表清单；真实选表/映射路径归 T26/T27/T21"
+      ],
+      "timingsMs": {
+        "first-screen-after-login-ms": 2270,
+        "empty-syncs-ms": 132,
+        "connections-empty-ms": 96,
+        "connection-source-test-ms": 891,
+        "connection-sink-test-ms": 849,
+        "sync-create-and-test-ms": 517,
+        "node-maintenance-load-ms": 45,
+        "drain-confirm-submit-ms": 541,
+        "resume-confirm-submit-ms": 558,
+        "events-load-ms": 89
+      },
+      "keys": [
+        "Escape"
+      ]
+    },
+    "B-developer-canvas-preview-publish": {
+      "name": "B-developer-canvas-preview-publish",
+      "steps": 23,
+      "navigations": 0,
+      "backtracks": 0,
+      "identitySwitches": 1,
+      "fills": {
+        "catalog-search": 2,
+        "field-prefix": 1,
+        "field-output": 3
+      },
+      "repeatedFills": 3,
+      "interruptions": [
+        "发布需管理员：designer -> admin"
+      ],
+      "blockers": [],
+      "timingsMs": {
+        "builder-new-draft-ms": 380,
+        "catalog-ready-ms": 2,
+        "workflow-preview-ms": 1015,
+        "publish-confirm-submit-ms": 575
+      },
+      "keys": [
+        "tab/enter:add-normalize",
+        "tab/enter:port-out",
+        "tab/enter:port-in",
+        "Escape"
+      ]
+    },
+    "C-on-call-alerts-recovery": {
+      "name": "C-on-call-alerts-recovery",
+      "steps": 13,
+      "navigations": 0,
+      "backtracks": 4,
+      "identitySwitches": 0,
+      "fills": {},
+      "repeatedFills": 0,
+      "interruptions": [],
+      "blockers": [],
+      "timingsMs": {
+        "home-load-ms": 273,
+        "pending-output-retry-ms": 1629
+      },
+      "keys": []
+    },
+    "U-ux-audit": {
+      "name": "U-ux-audit",
+      "steps": 10,
+      "navigations": 0,
+      "backtracks": 0,
+      "identitySwitches": 0,
+      "fills": {},
+      "repeatedFills": 0,
+      "interruptions": [],
+      "blockers": [],
+      "timingsMs": {
+        "nav-audit-total-ms": 1913
+      },
+      "keys": [
+        "Tab#1",
+        "Tab#2",
+        "Tab#3",
+        "Tab#4",
+        "Tab#5",
+        "Tab#6",
+        "Tab#7",
+        "Tab#8",
+        "Tab#9",
+        "Tab#10"
+      ]
+    }
+  },
+  "screenshots": [
+    "docs/v02/design/screenshots/t09/01-admin-empty-connections-light-1440.png",
+    "docs/v02/design/screenshots/t09/02-admin-sync-wizard-tested-light-1440.png",
+    "docs/v02/design/screenshots/t09/03-admin-drain-confirm-light-1440.png",
+    "docs/v02/design/screenshots/t09/04-designer-canvas-preview-light-1440.png",
+    "docs/v02/design/screenshots/t09/05-admin-publish-confirm-light-1440.png",
+    "docs/v02/design/screenshots/t09/06-operator-home-alerts-light-1440.png",
+    "docs/v02/design/screenshots/t09/07-operator-sync-recovered-light-1440.png",
+    "docs/v02/design/screenshots/t09/08-admin-events-filter-light-1440.png"
+  ],
+  "extraScreenshots": [
+    "target/t09-evidence/screens/viewer-readonly-maintenance-light-1440.png",
+    "target/t09-evidence/screens/09-home-skeleton-light-1440.png",
+    "target/t09-evidence/screens/10-home-loaded-light-1440.png",
+    "target/t09-evidence/screens/11-home-dark-1920.png",
+    "target/t09-evidence/screens/connections-1280-dark.png",
+    "target/t09-evidence/screens/builder-1280-dark.png"
+  ],
+  "pageErrors": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ],
+  "notes": [
+    "Step 2 observed: {\"progress\":\"第 2 步 / 共 5 步 · 修订 2\",\"tablesEmpty\":true,\"tables\":0,\"text\":\"搜索并选择一张源表。检查会在指定 Worker 上读取源表字段与目标端当前表结构，不写入目标。 搜索库表 尚未读取到表列表。请回到第 1 步完成连接测试；如果上方检查失败，请修正该字段后重试。 保存所选表并检查 源端连接成功，读取到 2 个字段与预检信息。 查看只读测试原始结果 目标端连接成功。 查看只读测试原始结果 表 的源字段 字段 类型 原生类型 可空 主键 id integer bigint 否 主键 name string varchar(64) 否 同步步骤未完成 table_required 复制错误码 请选择要同步的表。 /table 对象 同步任务 sync-f8706339 · 步骤 tables 影响 当前步骤尚未满足继续或启动条件，任务不会向后推进。 下一步 在选表步骤选择一张源表并保存。 错误详情（可复制编码） 上一步 下一步：同步方式\"}",
+    "t09fail sync, its failed job and pending output are real managed-sync state from the T05 test-only native fixture (not a database connector).",
+    "Slow-node signal uses the T05 test-only native fixture's slow_discover_ms=58000 (bounded test delay, not a production connector).",
+    "Expected console errors retained: 10 (injected 500/offline/403/401 checks)."
+  ],
+  "issues": [
+    {
+      "id": "T09-F1",
+      "area": "同步向导第 2 步",
+      "title": "隔离夹具无表清单，真实“选表→映射→启动”向导路径未在 T09 端到端走通",
+      "reproduction": "空配置创建连接并进入同步向导第 1 步测试通过后点击“下一步：选表”；第 2 步显示“尚未读取到表列表”。",
+      "impact": "T09 只验证到“保存连接与双端测试通过”；真实选表/同名列映射/启动由后续卡交付。",
+      "expected": "真实 MySQL/PostgreSQL 连接器返回表清单后，可搜索选表、核对映射并启动。",
+      "disposition": "转后续卡 T26/T27/T21（不计入 T09 通过）",
+      "evidence": "report.json paths.A-admin-empty-config.blockers、02 截图",
+      "status": "open-future"
+    },
+    {
+      "id": "T09-F2",
+      "area": "计划发布权限",
+      "title": "设计者(designer)可编辑/诊断/预览但不可发布计划，T09 要求的“开发者发布”需管理员接力",
+      "reproduction": "designer 打开自己编辑的草稿，发布计划按钮禁用且 title 提示需管理员；POST /api/v1/plans/publish 返回 403 permission_denied。",
+      "impact": "T09 开发者路径在“发布”一步需要身份切换（管理员），不能算开发者独立完成发布。",
+      "expected": "按角色模型决定是否允许 designer 发布；若允许，需服务端/页面同步与 T07/T14/T15 权限断言更新。",
+      "disposition": "转后续卡 T15/T18（角色与页面授权；不计入 T09 通过）；当前行为与 T07 已验收断言一致，本卡不改权限语义",
+      "evidence": "report.json paths.B-developer-canvas-preview-publish、permission.designer-can-edit-diagnose-preview-not-publish",
+      "status": "open-future"
+    },
+    {
+      "id": "T09-F3",
+      "area": "值班员告警→事件链路",
+      "title": "值班员(operator)可看首页/告警但不能读取审计事件，无法从告警追到事件检索",
+      "reproduction": "operator 打开 #/events 显示“无权读取审计事件 · 当前身份：operator”；首页同步提示当前身份无权读取审计事件。",
+      "impact": "T08 已验收的角色矩阵将 events.search 排除在 operator 之外，T09 的“值班员从首页告警/事件追到…”中“事件”一段只能由 admin 完成；告警→对象→Worker/作业/同步链路 operator 可完成。",
+      "expected": "由 T17/T18 明确值班员审计可见范围（或专门的只读事件视图）并同步服务端/页面断言。",
+      "disposition": "转后续卡 T17/T18（审计中心/访问控制；不计入 T09 通过）；本卡不改 T08 权限语义",
+      "evidence": "report.json operator.events-denied-per-delivered-role-model、T08 既有断言",
+      "status": "open-future"
+    }
+  ],
+  "matrix": [
+    {
+      "label": "home-1280-light",
+      "overflow": false,
+      "width": 1280,
+      "scrollWidth": 1280,
+      "mode": "light"
+    },
+    {
+      "label": "home-1366-light",
+      "overflow": false,
+      "width": 1366,
+      "scrollWidth": 1366,
+      "mode": "light"
+    },
+    {
+      "label": "home-1440-light",
+      "overflow": false,
+      "width": 1440,
+      "scrollWidth": 1440,
+      "mode": "light"
+    },
+    {
+      "label": "home-1920-light",
+      "overflow": false,
+      "width": 1920,
+      "scrollWidth": 1920,
+      "mode": "light"
+    },
+    {
+      "label": "home-1280-dark",
+      "overflow": false,
+      "width": 1280,
+      "scrollWidth": 1280,
+      "mode": "dark"
+    },
+    {
+      "label": "home-1366-dark",
+      "overflow": false,
+      "width": 1366,
+      "scrollWidth": 1366,
+      "mode": "dark"
+    },
+    {
+      "label": "home-1440-dark",
+      "overflow": false,
+      "width": 1440,
+      "scrollWidth": 1440,
+      "mode": "dark"
+    },
+    {
+      "label": "home-1920-dark",
+      "overflow": false,
+      "width": 1920,
+      "scrollWidth": 1920,
+      "mode": "dark"
+    },
+    {
+      "label": "home-1440-collapsed-light",
+      "overflow": false,
+      "width": 1440,
+      "scrollWidth": 1440,
+      "mode": "light"
+    },
+    {
+      "label": "syncs-1280-light",
+      "overflow": false,
+      "width": 1280,
+      "scrollWidth": 1280,
+      "mode": "light"
+    },
+    {
+      "label": "syncs-1366-dark",
+      "overflow": false,
+      "width": 1366,
+      "scrollWidth": 1366,
+      "mode": "dark"
+    },
+    {
+      "label": "syncs-1920-light",
+      "overflow": false,
+      "width": 1920,
+      "scrollWidth": 1920,
+      "mode": "light"
+    },
+    {
+      "label": "connections-1280-dark",
+      "overflow": false,
+      "width": 1280,
+      "scrollWidth": 1280,
+      "mode": "dark"
+    },
+    {
+      "label": "connections-1440-light",
+      "overflow": false,
+      "width": 1440,
+      "scrollWidth": 1440,
+      "mode": "light"
+    },
+    {
+      "label": "connections-1920-light",
+      "overflow": false,
+      "width": 1920,
+      "scrollWidth": 1920,
+      "mode": "light"
+    },
+    {
+      "label": "events-1366-dark",
+      "overflow": false,
+      "width": 1366,
+      "scrollWidth": 1366,
+      "mode": "dark"
+    },
+    {
+      "label": "events-1920-light",
+      "overflow": false,
+      "width": 1920,
+      "scrollWidth": 1920,
+      "mode": "light"
+    },
+    {
+      "label": "builder-1280-dark",
+      "overflow": false,
+      "width": 1280,
+      "scrollWidth": 1280,
+      "mode": "dark"
+    },
+    {
+      "label": "builder-1440-light",
+      "overflow": false,
+      "width": 1440,
+      "scrollWidth": 1440,
+      "mode": "light"
+    },
+    {
+      "label": "builder-1920-light",
+      "overflow": false,
+      "width": 1920,
+      "scrollWidth": 1920,
+      "mode": "light"
+    }
+  ],
+  "servicesStderr": "127.0.0.1 - - [31/Dec/2026 01:00:08] \"PUT /flowra-t05 HTTP/1.1\" 200 -\r\n127.0.0.1 - - [31/Dec/2026 01:00:09] \"PUT /flowra-t05/flowra/objects/v1/plugin-package/9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908 HTTP/1.1\" 200 -\r\n127.0.0.1 - - [31/Dec/2026 01:00:10] \"PUT /flowra-t05/flowra/objects/v1/plugin-package/69d8e8586c68632c743ba8ccd5a89fa9c0a2ab3630417737355d7492bb3bc10e HTTP/1.1\" 200 -\r\n127.0.0.1 - - [31/Dec/2026 01:00:10] \"PUT /flowra-t05/flowra/objects/v1/plugin-package/9512c278a19f44a65072819918df336f834f684b15977d0b3fda660210af6f32 HTTP/1.1\" 200 -\r\n127.0.0.1 - - [31/Dec/2026 01:00:10] \"PUT /flowra-t05/flowra/objects/v1/plugin-package/bfc2b90f61828a5fd2a5eb9b62716ea481d0547e1734d87f6a3015e5b5792740 HTTP/1.1\" 200 -\r\n",
+  "pluginsSeen": [
+    {
+      "key": "org.flowra.example.normalize@0.1.0",
+      "type": "transform",
+      "enabled": true,
+      "status": null
+    },
+    {
+      "key": "org.flowra.example.synthetic@0.1.0",
+      "type": "source",
+      "enabled": true,
+      "status": null
+    },
+    {
+      "key": "org.flowra.test.t05-sink@0.1.0",
+      "type": "sink",
+      "enabled": true,
+      "status": null
+    },
+    {
+      "key": "org.flowra.test.t05-source@0.1.0",
+      "type": "source",
+      "enabled": true,
+      "status": null
+    }
+  ],
+  "navAudit": [
+    {
+      "nav": "home",
+      "hash": "#/home?from=1798646440797&to=1798650040797",
+      "ms": 377,
+      "markerOk": true,
+      "notfound": false,
+      "denied": false,
+      "heading": "运维工作台",
+      "text": "运维工作台 优先呈现需处理的任务、延迟与容量异常；所有卡片与告警按时间范围下钻，返回保留筛选上下文。 刷新 全部告警 事件检索 最近 15 分钟 最近 1 小时 最近 24 小时 最近 7 天 全部时间 时间范围：2026/12/31 00:00:40 至 2026/12/31 01:00:40（事件与失败作业按发生/"
+    },
+    {
+      "nav": "alerts",
+      "hash": "#/alerts?from=1798646440797&to=1798650040797",
+      "ms": 198,
+      "markerOk": true,
+      "notfound": false,
+      "denied": false,
+      "heading": "告警与异常",
+      "text": "告警与异常 由真实节点目录/宿主采样、调度作业、同步记录、共享暂存与审计推导；状态类告警反映当前问题，失败作业按时间窗筛选。 刷新 事件检索 工作台 最近 15 分钟 最近 1 小时 最近 24 小时 最近 7 天 全部时间 严重 0 警告 2 提示 0 共 2 项 · 第 1 页 严重级别 全部级别 严重 警告 提示"
+    },
+    {
+      "nav": "events",
+      "hash": "#/events?from=1798646440797&to=1798650040797",
+      "ms": 255,
+      "markerOk": true,
+      "notfound": false,
+      "denied": false,
+      "heading": "事件检索",
+      "text": "事件检索 按操作人、对象、结果、操作、请求号与时间范围检索管理审计事件；按最新优先分页，并显示当前可检索的保留范围。 刷新 告警与异常 工作台 最近 15 分钟 最近 1 小时 最近 24 小时 最近 7 天 全部时间 匹配 157 条 · 第 1 页 · 扫描 218 条 可检索保留范围 可检索 保留范围：最早 20"
+    },
+    {
+      "nav": "builder",
+      "hash": "#/builder",
+      "ms": 168,
+      "markerOk": true,
+      "notfound": false,
+      "denied": false,
+      "heading": "创建工作流",
+      "text": "创建工作流 草稿是尚未发布的工作流编辑版本；插件已安装到目录不等于 Worker 运行时已加载。 新建草稿 数据源 Source 2 处理插件 Transform 1 行动插件 Action 0 写入目标 Sink 1 最近编辑 全部草稿 未命名草稿 2026/12/31 01:00:27 节点库 按目标找 将订单发到"
+    },
+    {
+      "nav": "drafts",
+      "hash": "#/drafts",
+      "ms": 201,
+      "markerOk": true,
+      "notfound": false,
+      "denied": false,
+      "heading": "草稿",
+      "text": "草稿 草稿保存节点配置与修订；搜索和分页保存在地址中。 刷新 新建草稿 共 1 个草稿 未命名草稿 修订 4 2 个节点 最近更新：2026/12/31 01:00:27 删除 打开草稿"
+    },
+    {
+      "nav": "syncs",
+      "hash": "#/syncs",
+      "ms": 194,
+      "markerOk": true,
+      "notfound": false,
+      "denied": false,
+      "heading": "同步任务",
+      "text": "同步任务 持续把源表变更写入目标；单表同步与多表同步（同步组）分开管理，筛选、搜索和分页保存在地址中。 多表同步 新建单表同步 全部 2 运行中 1 草稿 1 任务名称 状态 执行节点 本批确认耗时 阶段与进度 T09 待确认同步 orders · 全量 + 实时增量 运行中 worker-a 空闲（没有新事件） 读取"
+    },
+    {
+      "nav": "queue",
+      "hash": "#/queue",
+      "ms": 159,
+      "markerOk": true,
+      "notfound": false,
+      "denied": false,
+      "heading": "调度队列",
+      "text": "调度队列 按实际尝试顺序查看等待调度的运行任务（作业）；分页位置保存在地址中。 刷新 0 个等待作业 · 2026/12/31 01:00:48 暂无等待作业"
+    },
+    {
+      "nav": "nodes",
+      "hash": "#/nodes",
+      "ms": 167,
+      "markerOk": true,
+      "notfound": false,
+      "denied": false,
+      "heading": "集群节点",
+      "text": "集群节点 Worker（工作节点）注册状态与资源快照；已注册不等于运行时已加载。搜索、状态筛选和分页保存在地址中。 刷新节点 全部 2 在线 2 包含离线 共 2 个 Worker worker-a 在线 最后更新 2026/12/31 01:00:48 槽位 2 CPU 2000m 内存 2048 MiB 资源池 d"
+    },
+    {
+      "nav": "connections",
+      "hash": "#/connections",
+      "ms": 194,
+      "markerOk": true,
+      "notfound": false,
+      "denied": false,
+      "heading": "数据连接",
+      "text": "数据连接 复用连接配置、受控密钥引用与任务参数分开管理：连接保存非敏感配置与凭证引用；表、映射与调度属于任务参数。 新建连接 T09 订单目标（Worker 别名） conn-aa27149e 写入目标 测试通过 org.flowra.test.t05-sink@0.1.0 · 测试夹具 · Worker 私有别名 w"
+    }
+  ],
+  "keyboardOrderHome": [
+    {
+      "tag": "BUTTON",
+      "id": "skip-main",
+      "testid": "",
+      "nav": "",
+      "name": "跳到主内容"
+    },
+    {
+      "tag": "A",
+      "id": "",
+      "testid": "",
+      "nav": "",
+      "name": "Flowra Studio 首页"
+    },
+    {
+      "tag": "A",
+      "id": "",
+      "testid": "",
+      "nav": "home",
+      "name": "首页"
+    },
+    {
+      "tag": "A",
+      "id": "",
+      "testid": "",
+      "nav": "alerts",
+      "name": "告警"
+    },
+    {
+      "tag": "A",
+      "id": "",
+      "testid": "",
+      "nav": "events",
+      "name": "事件"
+    },
+    {
+      "tag": "A",
+      "id": "",
+      "testid": "",
+      "nav": "builder",
+      "name": "创建工作流"
+    },
+    {
+      "tag": "A",
+      "id": "",
+      "testid": "",
+      "nav": "drafts",
+      "name": "草稿"
+    },
+    {
+      "tag": "A",
+      "id": "",
+      "testid": "",
+      "nav": "syncs",
+      "name": "同步任务"
+    },
+    {
+      "tag": "A",
+      "id": "",
+      "testid": "",
+      "nav": "queue",
+      "name": "调度队列"
+    },
+    {
+      "tag": "A",
+      "id": "",
+      "testid": "",
+      "nav": "connections",
+      "name": "数据连接"
+    }
+  ],
+  "a11yAudit": [
+    {
+      "page": "home",
+      "controls": 31,
+      "unnamed": [],
+      "iconButtons": 0,
+      "images": 0
+    },
+    {
+      "page": "connections",
+      "controls": 6,
+      "unnamed": [],
+      "iconButtons": 1,
+      "images": 0
+    },
+    {
+      "page": "syncs",
+      "controls": 9,
+      "unnamed": [],
+      "iconButtons": 1,
+      "images": 0
+    },
+    {
+      "page": "builder",
+      "controls": 46,
+      "unnamed": [],
+      "iconButtons": 19,
+      "images": 0
+    },
+    {
+      "page": "events",
+      "controls": 50,
+      "unnamed": [],
+      "iconButtons": 0,
+      "images": 0
+    }
+  ],
+  "generatedAt": "2026-12-30T17:01:16.188Z"
+}
