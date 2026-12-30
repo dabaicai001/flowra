@@ -1,0 +1,10 @@
+{
+  "fields": [
+    {"key": "schema_policy", "label": "结构策略", "component": "text", "default": "block"},
+    {"key": "table_map", "label": "同步 ID 到表映射（id=table，逗号分隔）", "component": "text", "default": ""},
+    {"key": "default_table", "label": "默认目标表", "component": "text", "default": ""},
+    {"key": "fail_syncs", "label": "首次 apply 失败的同步 ID（逗号分隔）", "component": "text", "default": ""},
+    {"key": "state_dir", "label": "测试标记目录（Worker 可写）", "component": "text", "default": ""},
+    {"key": "rows", "label": "基线行数", "component": "number", "default": 4}
+  ]
+}

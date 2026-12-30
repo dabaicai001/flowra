@@ -8,6 +8,7 @@ use super::store::{
     Confirmation, EventRecord, NewConfirmation, OperationRecord, RequestIndex, Store,
 };
 use super::sync as sync_tasks;
+use super::trace;
 use crate::Role;
 use crate::console::{Command, Submit};
 use crate::control::{MAX_NODE_SAMPLES, NodeView};
@@ -401,13 +402,24 @@ struct TokenEntry {
 }
 
 #[derive(Clone)]
-struct Caller {
+pub(super) struct Caller {
     identity: String,
     role: CallerRole,
     credential: Option<[u8; 32]>,
 }
 
 impl Caller {
+    pub(super) fn can_read(&self, kind: &str) -> bool {
+        self.readable(kind)
+    }
+
+    /// Mirrors the T04 node audit gate: administrators and unrestricted
+    /// read-only identities may read audit records; designers, operators and
+    /// certificate-restricted viewers may not.
+    pub(super) fn can_read_audit(&self) -> bool {
+        !self.restricted() && !matches!(self.role, CallerRole::Designer | CallerRole::Operator)
+    }
+
     fn restricted(&self) -> bool {
         self.credential.is_some() && self.role == CallerRole::Viewer
     }
@@ -2465,6 +2477,16 @@ fn handle_resources_list(
         "job" => {
             if runtime.role != Role::Coordinator {
                 Err(ApiError::failed("resource_not_found"))
+            } else if params.filter.keys().any(|key| {
+                matches!(
+                    key.as_str(),
+                    "status" | "sync" | "group" | "from" | "to" | "q"
+                )
+            }) || (params.filter.contains_key("page")
+                && !(params.filter.contains_key("worker") && params.filter.contains_key("scope")))
+            {
+                trace::list(runtime, store, caller, &params.filter, limit)
+                    .map(|value| ("items".into(), value))
             } else if let Some(worker) = params.filter.get("worker").map(String::as_str) {
                 if !crate::config::valid_id(worker) {
                     let error = ApiError::invalid("invalid_worker").path("/filter/worker");
@@ -2750,16 +2772,23 @@ fn handle_resources_get(
                 if runtime.role != Role::Coordinator {
                     Err(ApiError::failed("resource_not_found"))
                 } else {
-                    match runtime.execute(Command::Status(params.id.clone())) {
-                        Ok(mut value) if value["event"] == "job" => {
-                            value
-                                .as_object_mut()
-                                .map(|object| object.entry("run_id").or_insert(Value::Null));
-                            Ok(value)
-                        }
-                        Ok(_) => Err(ApiError::failed("resource_not_found")),
-                        Err(_) => Err(ApiError::failed("job_store_error")),
-                    }
+                    let job = match runtime.execute(Command::Status(params.id.clone())) {
+                        Ok(value) if value["event"] == "job" => Some(value),
+                        Ok(_) => None,
+                        Err(_) => None,
+                    };
+                    let job = match job {
+                        Some(job) => job,
+                        None => match runtime.find_run(&params.id) {
+                            Ok(Some(job)) => job,
+                            Ok(None) => return Err(ApiError::failed("resource_not_found")),
+                            Err(reason) => return Err(job_failure(reason)),
+                        },
+                    };
+                    let mut job = job;
+                    job.as_object_mut()
+                        .map(|object| object.entry("run_id").or_insert(Value::Null));
+                    trace::attach(runtime, store, caller, job)
                 }
             }
             "plugin" => {
@@ -3476,7 +3505,7 @@ fn handle_invoke_request(
             }
         };
         let made_at = unix_ms();
-        match execute_read(runtime, &*store, spec, &params.input, metrics) {
+        match execute_read(runtime, &*store, caller, spec, &params.input, metrics) {
             Ok(result) => {
                 let operation = OperationRecord {
                     id: op_id.clone(),
@@ -4097,6 +4126,7 @@ fn validate_job_request(runtime: &Runtime, input: &Value) -> Result<Value, ApiEr
 fn execute_read(
     runtime: &Runtime,
     store: &Store,
+    caller: &Caller,
     spec: &OperationSpec,
     input: &Value,
     metrics: &ServerMetrics,
@@ -4143,7 +4173,7 @@ fn execute_read(
                 return Err(ApiError::invalid("invalid_run_id").path("/runId"));
             }
             match runtime.find_run(&params.run_id) {
-                Ok(Some(job)) => Ok(job),
+                Ok(Some(job)) => trace::attach(runtime, store, caller, job),
                 Ok(None) => Err(ApiError::failed("run_not_found")),
                 Err(reason) => Err(job_failure(reason)),
             }

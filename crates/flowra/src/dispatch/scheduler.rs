@@ -697,6 +697,9 @@ impl Job {
             event["plugin"] = json!(run.plugin);
             event["operation"] = json!(run.operation);
         }
+        if let Some(sync_id) = &self.sync_id {
+            event["sync_id"] = json!(sync_id);
+        }
         if let Some(result) = &self.result {
             event["result"] = result.clone();
         }

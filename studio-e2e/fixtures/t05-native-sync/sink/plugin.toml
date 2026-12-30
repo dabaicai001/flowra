@@ -1,0 +1,10 @@
+[plugin]
+id = "org.flowra.test.t05-sink"
+name = "T05 测试目标（仅隔离测试）"
+version = "0.1.0"
+type = "sink"
+category = "测试夹具"
+description = "仅用于 T05 隔离浏览器回归的确定性托管同步目标。校验同步代次/尝试栅栏与批次句柄，按同步 ID 首次失败以制造待确认输出；不写数据库，仅声明至少一次。"
+sdk_version = 1
+permissions = ["rust-sink-v1"]
+output_level = "at_least_once"

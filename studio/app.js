@@ -7,7 +7,7 @@ const bannerEl = document.getElementById("banner");
 const toastEl = document.getElementById("toast");
 // The frontend SQL plan entry is deferred for this candidate; keep the implementation for later.
 const SQL_ENTRY_ENABLED = false;
-const KNOWN_VIEWS = ["builder", "drafts", "queue", "nodes", "node", "syncs", "sync"];
+const KNOWN_VIEWS = ["builder", "drafts", "queue", "nodes", "node", "syncs", "sync", "job"];
 
 const state = {
   boot: null,
@@ -86,6 +86,34 @@ const state = {
   syncDiagnosis: null,
   syncPollTimer: null,
   syncPluginLoading: false,
+  job: null,
+  jobId: null,
+  jobError: null,
+  jobLoading: false,
+  jobSkeletonVisible: false,
+  jobSkeletonTimer: null,
+  jobLoadToken: 0,
+  jobPollTimer: null,
+  jobPollError: null,
+  jobRenderedSignature: null,
+  jobAction: null,
+  jobActionUnknown: null,
+  jobActionError: null,
+  jobs: [],
+  jobsError: null,
+  jobsLoading: false,
+  jobsLoaded: false,
+  jobsPage: 1,
+  jobsTotal: 0,
+  jobsScanLimited: false,
+  jobsSnapshotAtMs: null,
+  jobsSkeletonVisible: false,
+  jobsSkeletonTimer: null,
+  jobsLoadToken: 0,
+  jobsSyncOptions: null,
+  jobsSyncsError: null,
+  jobFilters: { status: "all", sync: "", worker: "", from: "", to: "", q: "" },
+  pins: [],
 };
 let accountMenu = null;
 
@@ -276,6 +304,7 @@ const api = {
   nodeTasks: (id, scope, page = 1, limit = 8) => apiRequest("GET", `/api/v1/jobs?worker=${encodeURIComponent(id)}&scope=${encodeURIComponent(scope)}&limit=${limit}&page=${page}`),
   nodeEvents: (id, cursor = null, limit = 10) => apiRequest("GET", `/api/v1/nodes/${encodeURIComponent(id)}/events?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   job: (id) => apiRequest("GET", `/api/v1/jobs/${encodeURIComponent(id)}`),
+  jobs: (query = "") => apiRequest("GET", "/api/v1/jobs" + (query ? `?${query}` : "")),
   drafts: () => apiRequest("GET", "/api/v1/drafts?limit=200"),
   draft: (id) => apiRequest("GET", `/api/v1/drafts/${encodeURIComponent(id)}`),
   createDraft: (payload) => apiRequest("POST", "/api/v1/drafts", payload),
@@ -304,22 +333,35 @@ function parseRoute() {
   const pageNumber = pageText && /^[1-9][0-9]{0,5}$/.test(pageText) ? Number(pageText) : 1;
   const workerId = params.get("id");
   const tabText = params.get("tab");
-  const tab = ["overview", "resources", "plugins", "tasks", "events", "config", "maintenance"].includes(tabText) ? tabText : "overview";
+  const nodeTabs = ["overview", "resources", "plugins", "tasks", "events", "config", "maintenance"];
+  const syncTabs = ["overview", "attempts", "operations", "checkpoint", "diagnostics", "config"];
+  const tab = view === "node"
+    ? (nodeTabs.includes(tabText) ? tabText : "overview")
+    : (view === "sync" && syncTabs.includes(tabText) ? tabText : null);
   const backText = params.get("back");
-  const back = backText && backText.startsWith("#/nodes") ? backText : null;
+  const back = backText && backText.startsWith("#/") && backText.length <= 2048 ? backText : null;
   const atText = params.get("at");
   const atMs = atText && /^[0-9]{1,16}$/.test(atText) ? Number(atText) : null;
+  const fromText = params.get("from");
+  const toText = params.get("to");
   return { view, rawPath: path, draftId: params.get("draft"), nodeId: params.get("node"),
-    syncId: params.get("syncId"), newGroup: params.get("newGroup") === "1", step: stepNumber,
+    syncId: params.get("syncId") || params.get("id"), newGroup: params.get("newGroup") === "1", step: stepNumber,
     status: params.get("status") || null, q: params.get("q") || "", page: pageNumber,
     cursor: params.get("cursor") || null, workerId, tab, back,
     plugin: params.get("plugin") || null, jobId: params.get("job") || null, atMs,
+    runId: params.get("run") || null,
+    syncFilter: params.get("sync") || null,
+    groupFilter: params.get("group") || null,
+    workerFilter: params.get("worker") || null,
+    from: fromText && /^[0-9]{1,16}$/.test(fromText) ? fromText : null,
+    to: toText && /^[0-9]{1,16}$/.test(toText) ? toText : null,
     includeOffline: params.get("includeOffline") === "1" };
 }
 
 function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = null, newGroup = false,
   status = null, q = "", page = 1, cursor = null, workerId = null, tab = null, back = null,
-  plugin = null, jobId = null, atMs = null, includeOffline = false } = {}) {
+  plugin = null, jobId = null, atMs = null, includeOffline = false, runId = null,
+  syncFilter = null, groupFilter = null, workerFilter = null, from = null, to = null } = {}) {
   const params = new URLSearchParams();
   if (draftId) params.set("draft", draftId);
   if (nodeId) params.set("node", nodeId);
@@ -337,6 +379,12 @@ function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = 
   if (jobId) params.set("job", jobId);
   if (atMs) params.set("at", String(atMs));
   if (includeOffline) params.set("includeOffline", "1");
+  if (runId) params.set("run", runId);
+  if (syncFilter) params.set("sync", syncFilter);
+  if (groupFilter) params.set("group", groupFilter);
+  if (workerFilter) params.set("worker", workerFilter);
+  if (from) params.set("from", String(from));
+  if (to) params.set("to", String(to));
   const query = params.toString();
   return `#/${view}${query ? `?${query}` : ""}`;
 }
@@ -579,6 +627,7 @@ function restoreScrollFor(hash) {
 function resetUserState() {
   stopSyncPolling();
   stopNodePoll();
+  stopJobPolling();
   state.boot = null;
   state.bootError = null;
   state.drafts = [];
@@ -619,6 +668,32 @@ function resetUserState() {
   state.syncFormDirty = false;
   state.syncDiagnosis = null;
   state.syncCalibration = null;
+  state.job = null;
+  state.jobId = null;
+  state.jobError = null;
+  state.jobLoading = false;
+  state.jobSkeletonVisible = false;
+  state.jobLoadToken++;
+  if (state.jobSkeletonTimer) { clearTimeout(state.jobSkeletonTimer); state.jobSkeletonTimer = null; }
+  state.jobPollError = null;
+  state.jobRenderedSignature = null;
+  state.jobAction = null;
+  state.jobActionUnknown = null;
+  state.jobActionError = null;
+  state.jobs = [];
+  state.jobsError = null;
+  state.jobsLoading = false;
+  state.jobsLoaded = false;
+  state.jobsPage = 1;
+  state.jobsTotal = 0;
+  state.jobsScanLimited = false;
+  state.jobsSnapshotAtMs = null;
+  state.jobsSkeletonVisible = false;
+  state.jobsLoadToken++;
+  if (state.jobsSkeletonTimer) { clearTimeout(state.jobsSkeletonTimer); state.jobsSkeletonTimer = null; }
+  state.jobsSyncOptions = null;
+  state.jobsSyncsError = null;
+  state.jobFilters = { status: "all", sync: "", worker: "", from: "", to: "", q: "" };
   state.versionPrompt = null;
   state.dirty = false;
   state.leavingDialogOpen = false;
@@ -1179,6 +1254,7 @@ function permitted(action) {
 }
 
 function canWrite() {
+  if (state.route.view === "job") return permitted("syncs.save") || permitted("jobs.cancel");
   return permitted(["sync","syncs"].includes(state.route.view) ? "syncs.save" : "drafts.save");
 }
 
@@ -1589,11 +1665,11 @@ function updateSession() {
 }
 
 function updateNav() {
-  const navSections = { builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", nodes: "集群", node: "集群" };
+  const navSections = { builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", job: "运行任务", nodes: "集群", node: "集群" };
   let found = false;
   document.querySelectorAll("[data-nav]").forEach((link) => {
     const active = link.dataset.nav === state.route.view
-      || (link.dataset.nav === "syncs" && state.route.view === "sync")
+      || (link.dataset.nav === "syncs" && ["sync", "job"].includes(state.route.view))
       || (link.dataset.nav === "nodes" && state.route.view === "node");
     if (link.dataset.nav === "builder") link.href = routeHash("builder", { draftId: state.draft?.id, nodeId: state.selectedNodeId });
     link.classList.toggle("active", active);
@@ -1601,7 +1677,11 @@ function updateNav() {
       found = true;
       link.setAttribute("aria-current", "page");
       document.getElementById("nav-section").textContent = navSections[link.dataset.nav] || "工作流";
-      document.getElementById("nav-page").textContent = state.route.view === "node" ? "Worker 详情" : link.textContent.trim();
+      document.getElementById("nav-page").textContent = state.route.view === "node"
+        ? "Worker 详情"
+        : state.route.view === "job"
+          ? (state.route.jobId || state.route.runId ? "作业详情" : "运行记录")
+          : link.textContent.trim();
     }
     else link.removeAttribute("aria-current");
   });
@@ -1639,7 +1719,7 @@ async function retryBoot() {
 let bootPromise = null;
 function viewAllowed(view) {
   if (!KNOWN_VIEWS.includes(view)) return true;
-  const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",queue:"job",nodes:"node",node:"node"}[view];
+  const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",job:"job",queue:"job",nodes:"node",node:"node"}[view];
   return !state.boot?.readable || state.boot.readable.includes(resource);
 }
 
@@ -1673,6 +1753,17 @@ function seedRouteState(route) {
     const page = route.page || 1;
     const cursor = route.cursor && /^[0-9]+$/.test(route.cursor) ? Number(route.cursor) : 0;
     state.queueCursors[page] = cursor;
+  } else if (route.view === "job") {
+    const statuses = ["all", "active", "terminal", "pending", "reserving", "starting", "running", "recovering", "cancelling", "cancelled", "completed", "failed"];
+    state.jobFilters = {
+      status: statuses.includes(route.status) ? route.status : "all",
+      sync: route.syncFilter || route.groupFilter || "",
+      worker: route.workerFilter || "",
+      from: route.from || "",
+      to: route.to || "",
+      q: route.q || "",
+    };
+    state.jobsPage = route.page || 1;
   }
 }
 
@@ -1707,6 +1798,7 @@ async function onRoute() {
   if (state.expired) return;
   stopSyncPolling();
   stopNodePoll();
+  stopJobPolling();
   const targetHash = location.hash || "#/";
   const nextRoute = parseRoute();
   const previousHash = state.currentHash || targetHash;
@@ -1814,6 +1906,18 @@ async function onRoute() {
       if (generation !== routeGeneration || state.expired) return;
       render();
       scheduleNodePoll();
+    } else if (state.route.view === "job") {
+      if (state.route.jobId || state.route.runId) {
+        if (!state.job || state.jobId !== (state.route.jobId || state.route.runId)) render();
+        await loadJobRoute(generation);
+        if (generation !== routeGeneration || state.expired) return;
+        render();
+        if (state.job && !state.jobError) scheduleJobPoll();
+      } else {
+        await loadJobsRoute(generation);
+        if (generation !== routeGeneration || state.expired) return;
+        render();
+      }
     } else if (state.route.view === "syncs") {
       if (!state.syncsLoaded) {
         await loadSyncsInitial(generation);
@@ -1823,10 +1927,14 @@ async function onRoute() {
         scheduleSyncsPoll();
         refreshSyncsInPlace();
       }
+    } else if (state.route.view === "sync" && state.route.tab === "attempts" && state.route.syncId) {
+      location.hash = routeHash("job", { syncFilter: state.route.syncId, back: routeHash("sync", { syncId: state.route.syncId }) });
+      return;
     } else if (state.route.view === "sync") {
       await loadSyncRoute();
       render();
       scheduleSyncPoll();
+      if (state.route.tab) scrollToSyncTab(state.route.tab);
     }
   } catch (error) {
     if (state.expired) return;
@@ -1891,6 +1999,7 @@ function render() {
   else if (state.route.view === "queue") renderQueue();
   else if (state.route.view === "nodes") renderNodes();
   else if (state.route.view === "node") renderNodeDetail();
+  else if (state.route.view === "job") renderJob();
   else if (state.route.view === "syncs") renderSyncs();
   else renderSyncDetail();
   if (!canWrite()) {
@@ -1911,7 +2020,7 @@ function renderNotFound() {
 }
 
 function renderDenied() {
-  const labels = { builder: "工作流", drafts: "草稿", sync: "同步任务详情", syncs: "同步任务", queue: "调度队列", nodes: "集群节点", node: "Worker 详情" };
+  const labels = { builder: "工作流", drafts: "草稿", sync: "同步任务详情", syncs: "同步任务", job: "作业与运行详情", queue: "调度队列", nodes: "集群节点", node: "Worker 详情" };
   const landing = viewAllowed("builder") ? "builder" : viewAllowed("syncs") ? "syncs" : viewAllowed("drafts") ? "drafts" : "nodes";
   viewEl.appendChild(h("section", { class: "card card-pad stack notfound-card", "data-testid": "permission-denied", role: "alert" },
     h("div", { class: "row" }, icon("warning", 22), h("h1", { text: "无权访问该页面" })),
@@ -3914,7 +4023,10 @@ function formatRelative(ms) {
 }
 function nodeIsOnlineDetail(detail) { return Boolean(detail) && detail.online !== false && detail.status !== "offline"; }
 function nodeBackHref() {
-  return state.route.back && state.route.back.startsWith("#/nodes") ? state.route.back : routeHash("nodes");
+  return state.route.back && (state.route.back.startsWith("#/nodes") || state.route.back.startsWith("#/job")) ? state.route.back : routeHash("nodes");
+}
+function nodeBackLabel() {
+  return state.route.back && state.route.back.startsWith("#/job") ? "返回作业详情" : "返回集群节点";
 }
 function nodeTabHref(tab, extras = {}) {
   const route = state.route;
@@ -4255,7 +4367,7 @@ function renderNodeError() {
   const error = state.nodeError;
   const notFound = error?.code === "resource_not_found";
   return h("div", { class: "stack" },
-    backLink(nodeBackHref(), "node-back", "返回集群节点"),
+    backLink(nodeBackHref(), "node-back", nodeBackLabel()),
     errorNotice(error || { code: "resource_not_found" }, {
       title: notFound ? "Worker 不存在或已从目录移除" : "读取 Worker 详情失败",
       testId: "node-error",
@@ -4655,7 +4767,8 @@ function renderNodeTaskRow(job) {
     h("div", { class: "node-task-head" },
       h("div", { class: "row" },
         h("a", { class: "mono node-task-id", href: jobFocusHref(job.job_id), "data-testid": `job-link-${job.job_id}`, text: job.job_id }),
-        nodeJobStateBadge(job.state)),
+        nodeJobStateBadge(job.state),
+        h("a", { class: "btn ghost small", href: routeHash("job", { jobId: job.job_id, back: nodeTabHref("tasks", { page: state.route.page || 1 }) }), "data-testid": `job-detail-link-${job.job_id}` }, icon("activity", 14), "查看作业详情")),
       h("div", { class: "row" },
         h("span", { class: "badge muted", text: job.capability || "—" }),
         h("span", { class: "small muted", text: `${job.units ?? 1} 单元` }))),
@@ -4667,7 +4780,7 @@ function renderNodeTaskRow(job) {
         ? h("a", { class: "mono", href: nodeTabHref("plugins", { plugin: nodePluginKey(job.plugin) }), "data-testid": `job-plugin-${job.job_id}`, text: nodePluginKey(job.plugin) })
         : "无插件（探测/交换作业）"],
       ["关联同步任务", job.sync_id
-        ? h("a", { class: "mono", href: `#/sync?id=${encodeURIComponent(job.sync_id)}`, "data-testid": `job-sync-${job.job_id}`, text: job.sync_id })
+        ? h("a", { class: "mono", href: routeHash("sync", { syncId: job.sync_id, back: nodeTabHref("tasks", { page: state.route.page || 1 }) }), "data-testid": `job-sync-${job.job_id}`, text: job.sync_id })
         : "无"],
     ]));
 }
@@ -4685,19 +4798,23 @@ function renderNodeTasksTab(detail) {
   if (state.route.jobId) {
     const job = findNodeTaskJob(state.route.jobId);
     if (job) {
-      parts.push(notice("info", "已定位作业", `作业 ${job.job_id}（${(NODE_JOB_STATES[job.state] || [job.state])[0]}）位于当前页；独立作业/同步任务详情页由 T05 交付，可先查看本页摘要、关联插件版本，或前往调度队列。`, {
+      parts.push(notice("info", "已定位作业", `作业 ${job.job_id}（${(NODE_JOB_STATES[job.state] || [job.state])[0]}）位于当前页；T05 已交付独立作业/同步任务详情页，可打开 #/job 查看拓扑、尝试、检查点与恢复入口，或继续查看本页摘要。`, {
         testId: "job-focus-notice",
-        action: h("a", { class: "btn small", href: nodeTabHref("tasks", { jobId: null, page }), text: "清除作业定位" }),
+        action: h("div", { class: "row" },
+          h("a", { class: "btn small primary", href: routeHash("job", { jobId: job.job_id, back: nodeTabHref("tasks", { page }) }), "data-testid": "job-focus-detail-link", text: "打开作业详情" }),
+          h("a", { class: "btn small", href: nodeTabHref("tasks", { jobId: null, page }), text: "清除作业定位" })),
       }));
     } else if (tasksState?.current && tasksState?.history) {
-      parts.push(notice("warn", "当前页未找到该作业", `作业 ${state.route.jobId} 不在本页的当前分配或历史页中。独立作业详情页由 T05 交付；当前可翻页查找或打开调度队列核对全量等待作业。`, {
+      parts.push(notice("warn", "当前页未找到该作业", `作业 ${state.route.jobId} 不在本页的当前分配或历史页中。T05 运行记录可跨 Worker 查找该作业；当前可翻页、打开运行记录，或到调度队列核对全量等待作业。`, {
         testId: "job-missing-notice",
-        action: h("a", { class: "btn small", href: nodeTabHref("tasks", { jobId: null, page }), text: "清除作业定位" }),
+        action: h("div", { class: "row" },
+          h("a", { class: "btn small", href: routeHash("job", { jobId: state.route.jobId, back: nodeTabHref("tasks", { page }) }), "data-testid": "job-missing-detail-link", text: "在运行记录中打开" }),
+          h("a", { class: "btn small", href: nodeTabHref("tasks", { jobId: null, page }), text: "清除作业定位" })),
       }));
     }
   }
   if (state.nodeFocusNotice?.kind === "task") {
-    parts.push(notice("info", "作业详情深链（T05 预留）", `独立作业/同步任务详情与跨 Worker 追溯由 T05 交付；当前已在本页定位到 ${state.nodeFocusNotice.key}。同步成员可跳转现有同步任务页，其他作业可查看本页摘要与调度队列。`, { testId: "task-reserved-notice" }));
+    parts.push(notice("info", "作业详情深链（T05 已交付）", `T05 已交付独立作业详情与跨 Worker 追溯；当前已在本页定位到 ${state.nodeFocusNotice.key}。行内“查看作业详情”进入 #/job，同步任务保留反向入口。`, { testId: "task-reserved-notice" }));
   }
   let currentBody;
   if (!tasksState?.current && !tasksState?.currentError) {
@@ -4746,7 +4863,7 @@ function renderNodeTasksTab(detail) {
       h("span", { class: "small muted", "data-testid": "node-history-page", text: `第 ${page} 页` }),
       h("div", { class: "row" }, prev, next)),
   ], { testId: "node-history-panel" }));
-  parts.push(notice("info", "任务深链边界", "独立作业与同步任务详情、跨 Worker 追溯由 T05 交付；当前同步成员可跳转现有同步任务页，其他作业在本页定位并显示摘要，插件版本跳转到本页插件分区。", { testId: "node-task-boundary" }));
+  parts.push(notice("info", "任务深链边界", "T05 已交付独立作业与同步任务详情、跨 Worker 追溯；行内“查看作业详情”进入 #/job，关联同步任务与插件版本仍可跳转；本页保留当前分配、历史分页与页内定位。", { testId: "node-task-boundary" }));
   return parts;
 }
 
@@ -5027,7 +5144,7 @@ function updateNodeLive() {
 
 function renderNodeDetail() {
   if (!state.route.workerId && !state.node) {
-    viewEl.appendChild(h("div", { class: "stack" }, h("div", { class: "row" }, backLink(nodeBackHref(), "node-back", "返回集群节点")), renderNodeMissingId()));
+      viewEl.appendChild(h("div", { class: "stack" }, h("div", { class: "row" }, backLink(nodeBackHref(), "node-back", nodeBackLabel())), renderNodeMissingId()));
     return;
   }
   if (state.nodeError && !state.node) {
@@ -5036,16 +5153,1414 @@ function renderNodeDetail() {
   }
   if (!state.node || state.nodeId !== state.route.workerId) {
     viewEl.appendChild(h("div", { class: "stack" },
-      h("div", { class: "row" }, backLink(nodeBackHref(), "node-back", "返回集群节点")),
+      h("div", { class: "row" }, backLink(nodeBackHref(), "node-back", nodeBackLabel())),
       state.nodeSkeletonVisible ? renderNodeSkeleton() : h("div", { class: "card card-pad muted", "data-testid": "node-loading", text: "正在读取 Worker 详情…" })));
     return;
   }
-  viewEl.appendChild(h("div", { class: "row node-back-row" }, backLink(nodeBackHref(), "node-back", "返回集群节点")));
+  viewEl.appendChild(h("div", { class: "row node-back-row" }, backLink(nodeBackHref(), "node-back", nodeBackLabel())));
   viewEl.appendChild(renderNodeHeader(state.node));
   viewEl.appendChild(renderNodeTabs());
   viewEl.appendChild(buildNodeTabBody());
   state.nodeRenderedSignature = nodeBodySignature();
   updateNodePollError();
+}
+
+/* ------------------------- Job detail & run list ------------------------- */
+
+const JOB_PAGE_SIZE = 20;
+const JOB_POLL_MS = 1600;
+const PIN_STORAGE_KEY = "flowra-studio-pins";
+const JOB_STATUS_FILTERS = [
+  ["all", "全部状态"], ["active", "进行中"], ["pending", "等待调度"], ["running", "运行中"],
+  ["failed", "失败"], ["cancelled", "已取消"], ["completed", "已完成"], ["terminal", "已结束"],
+];
+
+function jobStateLabel(stateName) {
+  return (NODE_JOB_STATES[stateName] || [stateName || "未知"])[0];
+}
+
+function jobStateBadge(stateName, attrs = {}) {
+  const [label, tone] = NODE_JOB_STATES[stateName] || [stateName || "未知", "muted"];
+  return h("span", { class: `badge ${tone}`, ...attrs, text: label });
+}
+
+function jobTerminal(stateName) {
+  return ["Completed", "Failed", "Cancelled"].includes(stateName);
+}
+
+function jobTime(value) {
+  return value === null || value === undefined || value === "" ? "暂无数据" : formatTime(Number(value));
+}
+
+function jobDuration(value) {
+  return value === null || value === undefined ? "暂无数据" : formatDuration(Number(value));
+}
+
+function jobCount(value) {
+  return value === null || value === undefined ? "暂无数据" : String(value);
+}
+
+function jobListQuery(page = 1) {
+  const filters = state.jobFilters || {};
+  const params = new URLSearchParams();
+  params.set("page", String(page));
+  params.set("limit", String(JOB_PAGE_SIZE));
+  if (filters.status && filters.status !== "all") params.set("status", filters.status);
+  if (filters.sync) params.set("sync", filters.sync);
+  if (filters.worker && filters.worker.trim()) params.set("worker", filters.worker.trim());
+  if (filters.from) params.set("from", String(filters.from));
+  if (filters.to) params.set("to", String(filters.to));
+  if (filters.q && filters.q.trim()) params.set("q", filters.q.trim());
+  return params.toString();
+}
+
+function jobFilterCount() {
+  const f = state.jobFilters || {};
+  return [f.status && f.status !== "all", Boolean(f.sync), Boolean(f.worker && f.worker.trim()), Boolean(f.from), Boolean(f.to), Boolean(f.q && f.q.trim())]
+    .filter(Boolean).length;
+}
+
+function jobListUrl(page = 1) {
+  const f = state.jobFilters || {};
+  return routeHash("job", {
+    status: f.status && f.status !== "all" ? f.status : null,
+    q: f.q && f.q.trim() ? f.q.trim() : "",
+    page,
+    syncFilter: f.sync || null,
+    workerFilter: f.worker && f.worker.trim() ? f.worker.trim() : null,
+    from: f.from || null,
+    to: f.to || null,
+  });
+}
+
+function jobListReturnHref() {
+  if (state.route.view === "job" && state.route.jobId === null && state.route.runId === null && state.route.back?.startsWith("#/job")) {
+    return state.route.back;
+  }
+  return jobListUrl(state.jobsPage || 1);
+}
+
+function jobListUrlWithContext(page = 1) {
+  const href = jobListUrl(page);
+  if (state.route.view === "job" && !state.route.jobId && !state.route.runId && state.route.back?.startsWith("#/")) {
+    const separator = href.includes("?") ? "&" : "?";
+    return `${href}${separator}back=${encodeURIComponent(state.route.back)}`;
+  }
+  return href;
+}
+
+function jobDetailHref(jobId, { back = null } = {}) {
+  return routeHash("job", { jobId, back: back || jobListReturnHref() });
+}
+
+function jobSyncHref(syncId, { back = null } = {}) {
+  return routeHash("sync", { syncId, back });
+}
+
+function toLocalDateTime(ms) {
+  if (!ms) return "";
+  const date = new Date(Number(ms));
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function fromLocalDateTime(value) {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) && ms >= 0 ? String(Math.trunc(ms)) : null;
+}
+
+function loadPins() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || "[]");
+    state.pins = Array.isArray(parsed)
+      ? parsed.filter((item) => item && typeof item === "object"
+        && ["job", "sync"].includes(item.kind)
+        && typeof item.id === "string" && typeof item.identity === "string"
+        && typeof item.href === "string" && item.href.startsWith("#/"))
+        .slice(0, 40)
+      : [];
+  } catch {
+    state.pins = [];
+  }
+}
+
+function persistPins() {
+  try {
+    localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(state.pins.slice(0, 40)));
+  } catch { /* storage unavailable: pins stay for this page only */ }
+}
+
+function pinIdentity() {
+  return state.boot?.caller?.identity || "unknown";
+}
+
+function visiblePins() {
+  const identity = pinIdentity();
+  return state.pins
+    .filter((pin) => pin.identity === identity)
+    .sort((left, right) => (right.atMs || 0) - (left.atMs || 0));
+}
+
+function isPinned(kind, id) {
+  const identity = pinIdentity();
+  return state.pins.some((pin) => pin.identity === identity && pin.kind === kind && pin.id === id);
+}
+
+function togglePin(entry) {
+  const identity = pinIdentity();
+  const index = state.pins.findIndex((pin) => pin.identity === identity && pin.kind === entry.kind && pin.id === entry.id);
+  if (index >= 0) {
+    state.pins.splice(index, 1);
+    persistPins();
+    return false;
+  }
+  state.pins = [
+    { identity, kind: entry.kind, id: entry.id, jobId: entry.jobId || null, label: entry.label, href: entry.href, atMs: Date.now() },
+    ...state.pins.filter((pin) => !(pin.identity === identity && pin.kind === entry.kind && pin.id === entry.id)),
+  ].slice(0, 40);
+  persistPins();
+  return true;
+}
+
+function jobPinEntry(job) {
+  const trace = job?.trace || {};
+  const table = trace.sync?.table;
+  return {
+    kind: "job",
+    id: job.job_id,
+    jobId: job.job_id,
+    label: `作业 ${job.job_id}${table ? ` · ${table}` : ""}`,
+    href: routeHash("job", { jobId: job.job_id }),
+  };
+}
+
+function syncPinEntry(sync) {
+  return {
+    kind: "sync",
+    id: sync.id,
+    label: sync.name || sync.id,
+    href: routeHash("sync", { syncId: sync.id }),
+  };
+}
+
+function pinToggleButton(entry, { testId = "job-pin", small = false } = {}) {
+  const pinned = isPinned(entry.kind, entry.id);
+  return h("button", {
+    class: `btn${small ? " small" : ""} ${pinned ? "outlined" : ""}`.trim(),
+    type: "button",
+    "data-testid": testId,
+    "aria-pressed": String(pinned),
+    title: pinned ? "取消固定这组深链" : "在当前浏览器固定这组深链",
+    onClick: (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const nowPinned = togglePin(entry);
+      setToast(nowPinned ? "已固定深链（保存在当前浏览器）" : "已取消固定", nowPinned ? "ok" : "");
+      renderJobPreservingFocus();
+    },
+  }, icon("pin", 14), pinned ? "取消固定" : "固定深链");
+}
+
+function pinsBar({ testId = "job-pins" } = {}) {
+  const pins = visiblePins();
+  if (!pins.length) return null;
+  return h("div", { class: "job-pins", "data-testid": testId },
+    h("span", { class: "job-pins-label" }, icon("pin", 14), "固定深链"),
+    h("div", { class: "job-pins-list" },
+      ...pins.map((pin) => h("span", { class: "job-pin", "data-testid": `pinned-${pin.kind}-${pin.id}` },
+        h("a", { href: pin.href, text: pin.label, title: "打开固定深链" }),
+        h("button", {
+          type: "button", class: "icon-button job-pin-remove", "aria-label": `取消固定 ${pin.label}`, title: "取消固定",
+          onClick: () => {
+            const index = state.pins.findIndex((item) => item.identity === pin.identity && item.kind === pin.kind && item.id === pin.id);
+            if (index >= 0) { state.pins.splice(index, 1); persistPins(); }
+            renderJobPreservingFocus();
+          },
+        }, icon("close", 12))))));
+}
+
+function stopJobPolling() {
+  if (state.jobPollTimer) { clearTimeout(state.jobPollTimer); state.jobPollTimer = null; }
+}
+
+function jobSignature(job) {
+  return JSON.stringify(job || {}, (key, value) => {
+    if (key === "generatedAtMs" || key === "waitedMs" || key === "operationsScanned" || key === "operationsTruncated") return undefined;
+    return value;
+  });
+}
+
+function renderJobPreservingFocus() {
+  if (state.route.view !== "job") return;
+  const active = document.activeElement;
+  const id = active?.id || null;
+  const testid = active?.dataset?.testid || null;
+  const selectionStart = typeof active?.selectionStart === "number" ? active.selectionStart : null;
+  const selectionEnd = typeof active?.selectionEnd === "number" ? active.selectionEnd : null;
+  const scrollY = window.scrollY;
+  render();
+  const target = (id && document.getElementById(id)) || (testid && viewEl.querySelector(`[data-testid="${CSS.escape(testid)}"]`));
+  if (target) {
+    target.focus({ preventScroll: true });
+    if (selectionStart != null && typeof target.setSelectionRange === "function") target.setSelectionRange(selectionStart, selectionEnd ?? selectionStart);
+  }
+  window.scrollTo(0, scrollY);
+}
+
+async function loadJobSyncOptions() {
+  if (state.jobsSyncOptions) return;
+  try {
+    const { result } = await api.syncs();
+    state.jobsSyncOptions = (result.items || []).map((item) => ({ id: item.id, name: item.name || item.id, group: Boolean(item.group), tables: item.group?.total || 0 }));
+    state.jobsSyncsError = null;
+  } catch (error) {
+    state.jobsSyncOptions = [];
+    state.jobsSyncsError = error;
+  }
+}
+
+async function loadJobsRoute(generation = routeGeneration) {
+  const token = ++state.jobsLoadToken;
+  if (state.jobsSkeletonTimer) { clearTimeout(state.jobsSkeletonTimer); state.jobsSkeletonTimer = null; }
+  state.jobsLoading = true;
+  state.jobsError = null;
+  state.jobsSkeletonVisible = false;
+  state.jobsSkeletonTimer = setTimeout(() => {
+    state.jobsSkeletonTimer = null;
+    if (token !== state.jobsLoadToken || state.expired || state.route.view !== "job" || state.route.jobId || state.route.runId) return;
+    if (!state.jobsLoading) return;
+    state.jobsSkeletonVisible = true;
+    render();
+  }, SKELETON_DELAY_MS);
+  const query = jobListQuery(state.jobsPage || 1);
+  try {
+    const [, jobsResponse] = await Promise.all([loadJobSyncOptions(), api.jobs(query)]);
+    if (token !== state.jobsLoadToken || generation !== routeGeneration || state.route.view !== "job") return;
+    const result = jobsResponse.result || {};
+    state.jobs = result.items || [];
+    state.jobsTotal = Number(result.total ?? state.jobs.length);
+    state.jobsPage = Number(result.page ?? state.jobsPage ?? 1);
+    state.jobsScanLimited = Boolean(result.scanLimited);
+    state.jobsSnapshotAtMs = result.snapshotAtMs || null;
+    state.jobsLoaded = true;
+    state.jobsError = null;
+  } catch (error) {
+    if (token !== state.jobsLoadToken || generation !== routeGeneration || state.route.view !== "job") return;
+    if (state.expired) return;
+    state.jobsError = error;
+    state.jobs = [];
+    state.jobsTotal = 0;
+    state.jobsLoaded = false;
+  } finally {
+    if (token === state.jobsLoadToken) {
+      state.jobsLoading = false;
+      state.jobsSkeletonVisible = false;
+      if (state.jobsSkeletonTimer) { clearTimeout(state.jobsSkeletonTimer); state.jobsSkeletonTimer = null; }
+    }
+  }
+}
+
+async function loadJobRoute(generation = routeGeneration) {
+  const key = state.route.jobId || state.route.runId;
+  if (!key) return;
+  if (!/^[A-Za-z0-9_.:/-]{1,160}$/.test(key)) {
+    state.jobId = key;
+    state.job = null;
+    state.jobError = new ApiError({ code: "invalid_job_id", kind: "invalid", message: "作业或运行 ID 格式无效。" });
+    state.jobLoading = false;
+    state.jobSkeletonVisible = false;
+    return;
+  }
+  const same = state.job && state.jobId === key && !state.jobError;
+  if (!same) {
+    state.jobId = key;
+    state.job = null;
+    state.jobError = null;
+    state.jobPollError = null;
+    state.jobRenderedSignature = null;
+    state.jobAction = null;
+    state.jobActionUnknown = null;
+    state.jobActionError = null;
+    state.jobLoading = true;
+    const token = ++state.jobLoadToken;
+    if (state.jobSkeletonTimer) { clearTimeout(state.jobSkeletonTimer); state.jobSkeletonTimer = null; }
+    state.jobSkeletonVisible = false;
+    state.jobSkeletonTimer = setTimeout(() => {
+      state.jobSkeletonTimer = null;
+      if (token === state.jobLoadToken && state.jobLoading && !state.job && state.route.view === "job" && (state.route.jobId || state.route.runId) === key) {
+        state.jobSkeletonVisible = true;
+        render();
+      }
+    }, SKELETON_DELAY_MS);
+    try {
+      const { result } = await api.job(key);
+      if (token !== state.jobLoadToken || generation !== routeGeneration || state.route.view !== "job") return;
+      state.job = result.resource || result;
+      state.jobError = null;
+      state.jobPollError = null;
+      state.jobRenderedSignature = null;
+    } catch (error) {
+      if (state.expired) return;
+      if (token !== state.jobLoadToken || generation !== routeGeneration || state.route.view !== "job") return;
+      state.jobError = error;
+      state.job = null;
+    } finally {
+      if (token === state.jobLoadToken) {
+        state.jobLoading = false;
+        state.jobSkeletonVisible = false;
+        if (state.jobSkeletonTimer) { clearTimeout(state.jobSkeletonTimer); state.jobSkeletonTimer = null; }
+      }
+    }
+    return;
+  }
+  state.jobLoading = false;
+  state.jobSkeletonVisible = false;
+}
+
+async function reloadJobState(key = null) {
+  const target = key || state.job?.job_id || state.route.jobId || state.route.runId;
+  if (!target) return;
+  const { result } = await api.job(target);
+  state.job = result.resource || result;
+  state.jobError = null;
+  state.jobPollError = null;
+  state.jobId = target;
+  state.jobRenderedSignature = null;
+}
+
+function updateJobPollErrorDom() {
+  const slot = document.getElementById("job-poll-slot");
+  if (!slot) return;
+  slot.replaceChildren();
+  if (!state.jobPollError) return;
+  slot.appendChild(errorNotice(state.jobPollError, {
+    title: "作业状态自动刷新失败",
+    testId: "job-poll-error",
+    object: `作业 ${state.job?.job_id || state.route.jobId || "—"}`,
+    impact: "页面继续显示上次读取的状态；不会自动执行任何写操作，也不会回退筛选或定位。",
+    next: "确认会话与 Coordinator 可用后重试；若刚提交过操作，请以“核对当前状态”的结果为准。",
+    retry: () => { pollJobLive(); },
+  }));
+}
+
+async function pollJobLive() {
+  const key = state.route.jobId || state.route.runId;
+  if (state.route.view !== "job" || !key || state.expired || state.bootError) return;
+  if (state.jobAction) return;
+  const generation = routeGeneration;
+  try {
+    const { result } = await api.job(key);
+    if (generation !== routeGeneration || state.route.view !== "job" || (state.route.jobId || state.route.runId) !== key) return;
+    const job = result.resource || result;
+    state.job = job;
+    state.jobPollError = null;
+    if (jobSignature(job) !== state.jobRenderedSignature) {
+      renderJobPreservingFocus();
+    } else {
+      updateJobPollErrorDom();
+    }
+  } catch (error) {
+    if (generation !== routeGeneration || state.route.view !== "job" || state.expired) return;
+    state.jobPollError = error;
+    updateJobPollErrorDom();
+  }
+}
+
+function scheduleJobPoll() {
+  stopJobPolling();
+  if (state.route.view !== "job" || !(state.route.jobId || state.route.runId) || state.expired || !state.job) return;
+  state.jobPollTimer = setTimeout(async () => {
+    state.jobPollTimer = null;
+    await pollJobLive();
+    if (state.route.view === "job" && (state.route.jobId || state.route.runId) && !state.expired && state.job) scheduleJobPoll();
+  }, JOB_POLL_MS);
+}
+
+function jobSyncLabel(job) {
+  const sync = job?.trace?.sync;
+  if (!sync) return null;
+  return sync.name || sync.id;
+}
+
+function jobBackInfo(job) {
+  const back = state.route.back;
+  if (back && back.startsWith("#/")) {
+    if (back.startsWith("#/sync")) return { href: back, label: "返回同步任务" };
+    if (back.startsWith("#/node")) return { href: back, label: "返回 Worker" };
+    if (back.startsWith("#/job")) return { href: back, label: "返回运行记录" };
+    return { href: back, label: "返回上一页" };
+  }
+  const syncId = job?.trace?.syncId || job?.trace?.sync?.id;
+  if (syncId) return { href: routeHash("sync", { syncId }), label: "返回同步任务" };
+  return { href: "#/job", label: "返回运行记录" };
+}
+
+function jobAttemptLabel(attempt) {
+  if (!attempt) return "—";
+  const parts = [];
+  if (attempt.generation) parts.push(`代次 ${attempt.generation}`);
+  if (attempt.attempt) parts.push(`尝试 ${attempt.attempt}`);
+  if (attempt.step) parts.push(attempt.stepLabel || attempt.step);
+  return parts.length ? parts.join(" · ") : "非同步作业";
+}
+
+function jobPluginLabel(plugin) {
+  if (!plugin || !plugin.id) return "无插件";
+  return `${plugin.id}@${plugin.version || "—"}`;
+}
+
+function jobWorkersText(job, trace = job?.trace) {
+  const actual = trace?.topology?.actual;
+  const current = actual?.workers || [];
+  if (current.length) return current.join("、");
+  const previous = actual?.previousWorkers || [];
+  if (previous.length) return `曾于 ${previous.join("、")}`;
+  return jobTerminal(job?.state) ? "未记录分配" : "尚未分配";
+}
+
+function jobPlacementText(placement) {
+  if (!placement || typeof placement !== "object") return "暂无数据";
+  const mode = placement.mode || "auto";
+  const label = { auto: "自动选择", preferred: "优先指定", required: "严格指定" }[mode] || mode;
+  const workers = Array.isArray(placement.workerIds) && placement.workerIds.length ? ` · ${placement.workerIds.join("、")}` : "";
+  const labels = placement.labels && Object.keys(placement.labels).length
+    ? ` · 标签 ${Object.entries(placement.labels).map(([key, value]) => `${key}=${value}`).join("、")}`
+    : "";
+  return `${label}${workers}${labels}`;
+}
+
+function jobPerUnitText(perUnit) {
+  if (!perUnit || typeof perUnit !== "object") return "暂无数据";
+  return `${perUnit.slots ?? "—"} 槽 · ${perUnit.cpuMillis ?? "—"} mCPU · ${perUnit.memoryMiB ?? "—"} MiB`;
+}
+
+function jobAssignmentText(binding) {
+  const stages = { Requested: "已请求", Reserved: "已预留", Running: "运行中" };
+  return `单元 ${binding.unit ?? "—"} · ${binding.worker || "—"} · ${stages[binding.stage] || binding.stage || "—"}${binding.session ? ` · 会话 ${shortId(binding.session, 10)}` : ""}${binding.fallback ? ` · 备用 ${binding.fallback}` : ""}`;
+}
+
+function jobActionTarget(action) {
+  if (action.id === "cancel_job") return null;
+  return action.targetSyncId || state.job?.trace?.sync?.id || null;
+}
+
+function jobActionAvailable(action) {
+  if (!action) return { ok: false, reason: "未知操作。" };
+  if (state.job?.trace?.attempt?.readOnly) return { ok: false, reason: "旧代次/旧尝试只读；请在当前同步任务或最新尝试上操作。" };
+  if (!action.allowed) return { ok: false, reason: action.reason || "当前状态不满足前提。" };
+  if (!permitted(action.requires)) return { ok: false, reason: `当前身份没有 ${action.requires} 权限。` };
+  if (action.id === "cancel_job" && !state.job?.run_id) return { ok: false, reason: "该作业没有运行 ID，无法按运行取消。" };
+  return { ok: true, reason: "" };
+}
+
+function jobActionButton(action, { primary = false, small = false, testId = null } = {}) {
+  const availability = jobActionAvailable(action);
+  const busy = Boolean(state.jobAction);
+  return h("button", {
+    class: `btn${primary ? " primary" : ""}${small ? " small" : ""} ${action.id === "stop" ? "outlined" : ""}`.trim(),
+    type: "button",
+    "data-testid": testId || `job-action-${action.id}`,
+    disabled: busy || !availability.ok,
+    title: availability.reason || action.effect,
+    onClick: () => runJobAction(action),
+  }, icon(actionIcon(action.id), 15), busy && state.jobAction?.id === action.id ? "处理中…" : action.label);
+}
+
+function actionIcon(id) {
+  return { pause: "pause", resume: "play", stop: "wrench", cancel_job: "close" }[id] || "play";
+}
+
+function jobActionCard(action) {
+  const availability = jobActionAvailable(action);
+  return h("div", { class: `job-action-card${availability.ok ? "" : " unavailable"}`, "data-testid": `job-action-card-${action.id}` },
+    h("div", { class: "job-action-head" },
+      h("div", { class: "row" }, icon(actionIcon(action.id), 16), h("strong", { text: action.label })),
+      state.jobAction?.id === action.id
+        ? h("span", { class: "badge info", text: state.jobAction.phase === "confirming" ? "等待确认" : "提交中" })
+        : availability.ok ? h("span", { class: "badge ok", text: "可执行" }) : h("span", { class: "badge muted", text: "不可用" })),
+    h("dl", { class: "job-action-facts" },
+      h("dt", { text: "前提" }), h("dd", { text: action.precondition || "—" }),
+      h("dt", { text: "影响" }), h("dd", { text: action.effect || "—" }),
+      !availability.ok ? [h("dt", { text: "当前不可用" }), h("dd", { class: "job-action-reason", text: availability.reason })] : null),
+    h("div", { class: "job-action-foot" },
+      h("span", { class: "small muted", text: `权限 ${action.requires} · ${action.confirmation === "confirm_token" ? "先预览范围再确认令牌" : "确认后提交"}` }),
+      jobActionButton(action, { small: true, primary: action.id === "resume" })));
+}
+
+function jobFailureRecoveryAction() {
+  const trace = state.job?.trace || {};
+  const recovery = trace.failure?.recovery;
+  if (!["retry", "resume"].includes(recovery)) return null;
+  const resume = (trace.actions || []).find((action) => action.id === "resume");
+  return resume || null;
+}
+
+function jobActionDialog(action) {
+  const job = state.job || {};
+  const trace = job.trace || {};
+  return openModal({
+    title: `确认${action.label}？`,
+    testId: "job-action-dialog",
+    trigger: document.activeElement,
+    body: h("div", { class: "stack job-confirm" },
+      h("dl", { class: "kv job-confirm-facts" },
+        h("dt", { text: "对象" }), h("dd", { class: "mono", text: `${action.targetSyncId || job.job_id}${trace.sync?.table ? ` · 表 ${trace.sync.table}` : ""}` }),
+        h("dt", { text: "前提" }), h("dd", { text: action.precondition }),
+        h("dt", { text: "影响" }), h("dd", { text: action.effect })),
+      notice("warn", "重复提交与结果未知", action.id === "stop"
+        ? "确认后还会先读取排空范围与一次性确认令牌；只有确认后的请求才会真正停止任务。重复点击会被禁用，结果未知时请先核对状态。"
+        : "确认后只发送一次请求；提交期间按钮禁用，同一个操作请求带有幂等键。若结果未知，页面会先重新读取当前状态，不会自动重发请求。", { testId: "job-action-dialog-note" })),
+    actions: [
+      { label: "取消", value: false, className: "btn ghost", testId: "job-action-cancel", initial: true },
+      { label: `确认${action.label}`, value: true, className: "btn primary", testId: "job-action-confirm" },
+    ],
+  }).then((value) => value === true);
+}
+
+async function runJobAction(action) {
+  if (!action || state.jobAction) return;
+  const availability = jobActionAvailable(action);
+  if (!availability.ok) {
+    setToast(availability.reason || "当前不可执行该操作", "error");
+    return;
+  }
+  if (action.id === "stop") {
+    await performJobAction(action);
+    return;
+  }
+  state.jobAction = { id: action.id, phase: "confirming", requestId: null };
+  const confirmed = await jobActionDialog(action);
+  state.jobAction = null;
+  if (!confirmed) return;
+  await performJobAction(action);
+}
+
+async function performJobAction(action, confirmation = null) {
+  if (state.jobAction) return;
+  const key = state.job?.job_id || state.route.jobId || state.route.runId;
+  const requestId = syncRequestId(`job-${action.id}`);
+  if (action.id === "stop" && !confirmation) {
+    state.jobAction = { id: "stop", phase: "preview", requestId };
+    state.jobActionError = null;
+    state.jobActionUnknown = null;
+    render();
+    let preview;
+    let token;
+    let scopeDigest;
+    let expiresAt = null;
+    try {
+      const response = await api.syncAction(action.targetSyncId, "stop", { dryRun: true, scopeDigest: action.scopeDigest });
+      const result = response.result || {};
+      preview = result.preview || result;
+      token = result.confirmation?.token || result.token;
+      expiresAt = result.confirmation?.expiresAtMs || null;
+      scopeDigest = preview?.scopeDigest || action.scopeDigest;
+    } catch (error) {
+      state.jobAction = null;
+      state.jobActionError = { id: "stop", code: error.code, message: error.message, path: error.path, status: error.status };
+      try { await reloadJobState(key); } catch { /* keep last known */ }
+      render();
+      return;
+    }
+    state.jobAction = null;
+    const ok = await openModal({
+      title: "确认排空并停止？",
+      testId: "job-stop-confirm-dialog",
+      trigger: document.activeElement,
+      body: h("div", { class: "stack" },
+        notice("warn", "破坏性范围已冻结", "以下范围来自服务端 dry-run；确认后只提交一次。重复点击已禁用。", { testId: "job-stop-preview-note" }),
+        h("dl", { class: "kv job-confirm-facts" },
+          h("dt", { text: "任务范围" }), h("dd", { class: "mono", text: action.targetSyncId }),
+          h("dt", { text: "受影响对象" }), h("dd", { text: (preview?.affected || []).map((item) => `${item.id}${item.table ? `（${item.table}）` : ""}`).join("、") || "—" }),
+          h("dt", { text: "保留内容" }), h("dd", { text: (preview?.preserved || []).map((item) => ({ target: "目标数据", ledger: "目标账本", fence: "写入栅栏", checkpoints: "检查点", audit: "审计记录" }[item] || item)).join("、") || "—" }),
+          h("dt", { text: "前提" }), h("dd", { text: action.precondition }),
+          h("dt", { text: "影响" }), h("dd", { text: action.effect }),
+          h("dt", { text: "确认令牌有效期" }), h("dd", { text: expiresAt ? formatTime(expiresAt) : "以服务端确认令牌为准" })),
+        notice("info", "结果未知时", "确认后若未收到确定结果，页面会先重新读取任务与作业状态；不会自动重新提交，也不会重复使用一次性确认令牌。", { testId: "job-stop-unknown-note" })),
+      actions: [
+        { label: "取消", value: false, className: "btn ghost", testId: "job-stop-cancel", initial: true },
+        { label: "确认排空并停止", value: true, className: "btn danger-solid", testId: "job-stop-confirm" },
+      ],
+    });
+    if (!ok) return;
+    confirmation = { token, scopeDigest };
+  }
+  state.jobAction = { id: action.id, phase: "submitting", requestId };
+  state.jobActionError = null;
+  state.jobActionUnknown = null;
+  render();
+  try {
+    if (action.id === "cancel_job") {
+      await api.cancelRun(state.job.run_id, requestId);
+    } else if (action.id === "stop") {
+      await api.syncAction(action.targetSyncId, "stop", { requestId, confirm: confirmation.token, scopeDigest: confirmation.scopeDigest });
+    } else {
+      await api.syncAction(action.targetSyncId, action.id, { requestId });
+    }
+    state.jobAction = null;
+    try {
+      await reloadJobState(key);
+      state.jobRenderedSignature = null;
+      setToast(`${action.label}请求已受理，已重新读取当前状态`, "ok");
+    } catch (refreshError) {
+      state.jobActionUnknown = {
+        operation: action.id,
+        requestId,
+        message: "操作已提交，但重新读取当前状态失败；请先核对状态，不要盲目重复提交。",
+        detail: refreshError.message || "状态读取失败",
+      };
+    }
+  } catch (error) {
+    state.jobAction = null;
+    const unknown = !error.status || error.status >= 500 || error.kind === "unavailable";
+    if (unknown) {
+      state.jobActionUnknown = {
+        operation: action.id,
+        requestId,
+        message: "提交后未收到确定结果。页面不会自动重发，正在先核对当前状态。",
+        detail: error.message || "请求中断或超时",
+      };
+      await reconcileJobAfterUnknown();
+      return;
+    }
+    state.jobActionError = { id: action.id, code: error.code || "request_failed", message: error.message || "", path: error.path, status: error.status };
+    try { await reloadJobState(key); } catch { /* keep last known */ }
+  }
+  state.jobActionUnknown = null;
+  state.jobRenderedSignature = null;
+  renderJobPreservingFocus();
+}
+
+async function reconcileJobAfterUnknown() {
+  const key = state.job?.job_id || state.route.jobId || state.route.runId;
+  const unknown = state.jobActionUnknown;
+  if (!key) return;
+  render();
+  try {
+    await reloadJobState(key);
+    state.jobAction = null;
+    state.jobActionUnknown = null;
+    state.jobRenderedSignature = null;
+    setToast("已重新读取当前状态，未自动重发请求", "ok");
+  } catch (error) {
+    state.jobActionUnknown = {
+      ...(unknown || {}),
+      message: "结果仍未知，且重新读取当前状态失败；请继续核对状态，不要重复提交同一操作。",
+      detail: error.message || "状态读取失败",
+    };
+  }
+  render();
+}
+
+function renderJobActionNotices() {
+  const nodes = [];
+  if (state.jobActionUnknown) {
+    nodes.push(notice("warn", "结果未知，已停止盲目重试", state.jobActionUnknown.message, {
+      testId: "job-action-unknown",
+      action: h("button", { class: "btn small", type: "button", "data-testid": "job-action-reconcile", onClick: () => reconcileJobAfterUnknown() }, icon("refresh", 14), "核对当前状态"),
+    }));
+  }
+  if (state.jobActionError) {
+    const error = state.jobActionError;
+    nodes.push(errorNotice(error, {
+      title: "操作被拒绝或未执行",
+      testId: "job-action-error",
+      object: `作业 ${state.job?.job_id || "—"}`,
+      impact: "服务端返回了明确错误，页面已重新读取当前状态；不会自动重试。",
+      next: "根据错误码修复前提后再操作；旧代次/旧尝试不能执行恢复。",
+      retry: null,
+    }));
+  }
+  if (state.jobAction?.phase === "submitting") {
+    nodes.push(notice("info", "正在提交一次操作请求", `请求号 ${state.jobAction.requestId}；按钮已禁用，结果未知时先核对当前状态。`, { testId: "job-action-submitting" }));
+  }
+  return nodes;
+}
+
+function renderJobSkeleton() {
+  const line = (width, small = false) => h("span", { class: `skeleton-block ${small ? "skeleton-line-sm" : "skeleton-line"} ${width}`, "aria-hidden": "true" });
+  const panel = (widths, tall = false) => h("div", { class: `card card-pad job-skeleton-panel${tall ? " tall" : ""}`, "aria-hidden": "true" },
+    h("div", { class: "skeleton-row row" }, h("span", { class: "skeleton-block skeleton-icon", "aria-hidden": "true" }), line("sk-w-30")),
+    ...widths.map((width) => line(width, true)));
+  return h("div", { class: "stack job-detail job-detail-skeleton", "data-testid": "job-detail-skeleton", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载作业详情" }),
+    h("div", { class: "job-skeleton-back", "aria-hidden": "true" }, line("sk-w-15", true)),
+    h("div", { class: "detail-head job-detail-head", "aria-hidden": "true" },
+      h("div", { class: "stack job-skeleton-title" },
+        h("div", { class: "row" }, line("sk-w-40"), h("span", { class: "skeleton-block skeleton-chip", "aria-hidden": "true" })),
+        line("sk-w-70", true)),
+      h("div", { class: "row" }, h("span", { class: "skeleton-block skeleton-page-btn", "aria-hidden": "true" }), h("span", { class: "skeleton-block skeleton-page-btn", "aria-hidden": "true" }))),
+    h("div", { class: "job-stat-strip", "data-testid": "job-skeleton-stats", "aria-hidden": "true" },
+      ...Array.from({ length: 4 }, () => h("div", { class: "job-stat" }, line("sk-w-40", true), line("sk-w-70")))),
+    h("div", { class: "job-grid" },
+      panel(["sk-w-80", "sk-w-65", "sk-w-75"]),
+      panel(["sk-w-70", "sk-w-85", "sk-w-55"], true),
+      panel(["sk-w-60", "sk-w-75", "sk-w-80"]),
+      panel(["sk-w-70", "sk-w-55", "sk-w-65"], true),
+      panel(["sk-w-85", "sk-w-70", "sk-w-60", "sk-w-75"], true),
+      panel(["sk-w-65", "sk-w-80", "sk-w-70"], true)));
+}
+
+function renderJobMissing() {
+  const key = state.route.jobId || state.route.runId || "—";
+  const back = state.route.back && state.route.back.startsWith("#/") ? state.route.back : "#/job";
+  return h("section", { class: "card card-pad stack", "data-testid": "job-missing" },
+    h("h1", { text: "无法打开作业详情" }),
+    errorNotice(state.jobError || { code: "resource_not_found", message: "未找到该作业。" }, {
+      title: "作业读取失败",
+      testId: "job-missing-error",
+      object: `作业/运行 ${key}`,
+      impact: "没有修改调度状态、同步任务或目标数据。",
+      next: ["resource_not_found", "run_not_found"].includes(state.jobError?.code)
+        ? "核对作业或运行 ID，或返回运行记录按同步、Worker、状态与时间筛选。旧作业可能已按保留策略清理。"
+        : "确认会话与 Coordinator 可用后重试，或返回运行记录。",
+    }),
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", type: "button", "data-testid": "job-missing-retry", onClick: async () => { await loadJobRoute(routeGeneration); render(); } }, icon("refresh", 14), "重试"),
+      h("a", { class: "btn", href: back, "data-testid": "job-missing-back", text: "返回上一页" }),
+      h("a", { class: "btn ghost", href: "#/job", text: "打开运行记录" })));
+}
+
+function renderJobsSkeleton() {
+  const line = (width) => h("span", { class: `skeleton-block skeleton-line-sm ${width}`, "aria-hidden": "true" });
+  const rows = Array.from({ length: 6 }, () => h("tr", { "aria-hidden": "true" },
+    h("td", {}, line("sk-w-85")),
+    h("td", {}, line("sk-w-45")),
+    h("td", {}, line("sk-w-70")),
+    h("td", {}, line("sk-w-55")),
+    h("td", {}, line("sk-w-65")),
+    h("td", {}, line("sk-w-55")),
+    h("td", {}, line("sk-w-70")),
+    h("td", {}, line("sk-w-30"))));
+  return h("div", { class: "job-runs-skeleton", "data-testid": "jobs-skeleton", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载运行记录" }),
+    h("div", { class: "data-table-wrap", "aria-hidden": "true" },
+      h("table", { class: "data-table job-runs-table" },
+        h("thead", {}, h("tr", {}, ...["作业", "状态", "同步任务 / 表", "尝试", "执行节点", "入队时间", "插件", "固定"].map((label) => h("th", { text: label })))),
+        h("tbody", {}, ...rows))),
+    h("div", { class: "row between job-runs-skeleton-foot", "aria-hidden": "true" }, line("sk-w-20"), line("sk-w-25")));
+}
+
+function jobRunsRow(job, { back } = {}) {
+  const trace = job.trace || {};
+  const sync = job.sync || trace.sync || null;
+  const jobId = job.job_id;
+  const attempt = job.attempt || trace.attempt || null;
+  const stateName = job.state || "Unknown";
+  const href = jobDetailHref(jobId, { back: back || location.hash || "#/job" });
+  const syncHref = sync?.id ? jobSyncHref(sync.id, { back: location.hash || "#/job" }) : null;
+  const error = job.error || trace.failure;
+  const pending = Boolean(sync?.pendingOutput);
+  const workers = jobWorkersText(job, { topology: { actual: { workers: (job.assignments || []).map((item) => item.worker).filter(Boolean), previousWorkers: (job.previous || []).map((item) => item.worker).filter(Boolean) } } });
+  const plugin = job.plugin;
+  return h("tr", { "data-testid": `job-row-${jobId}`, "data-job-id": jobId, class: stateName === "Failed" || stateName === "Cancelled" ? "job-row-failed" : "" },
+    h("td", {}, h("a", { class: "mono job-id-link", href, "data-testid": `job-open-${jobId}`, text: jobId }), sync?.id ? h("div", { class: "small muted mono", text: job.run_id ? `运行 ${shortId(job.run_id, 12)}` : "无运行 ID" }) : null),
+    h("td", {}, h("div", { class: "row job-state-cell" }, jobStateBadge(stateName, { "data-testid": `job-row-state-${jobId}` }), pending ? h("span", { class: "badge warn", "data-testid": `job-row-pending-${jobId}`, text: "输出待确认" }) : null)),
+    h("td", {}, sync?.id
+      ? h("div", { class: "stack job-sync-cell" },
+          h("a", { class: "job-sync-link", href: syncHref, "data-testid": `job-row-sync-${jobId}`, text: sync.name || sync.id }),
+          h("span", { class: "small muted", text: [sync.table || "未选表", sync.groupParent ? `组 ${sync.groupName || sync.groupParent}` : (sync.isGroup ? "同步组" : "单表")].join(" · ") }))
+      : h("span", { class: "small muted", text: trace.syncUnavailableReason || "非托管同步作业" })),
+    h("td", {}, h("div", { class: "small" }, jobAttemptLabel(attempt)),
+      attempt?.stale ? h("span", { class: "badge muted", text: "旧尝试只读" }) : attempt?.current ? h("span", { class: "badge accent", text: "当前" }) : null),
+    h("td", { class: "mono small", text: workers }),
+    h("td", { class: "small mono", text: jobTime(job.enqueuedAtMs) }),
+    h("td", { class: "small mono", title: plugin ? jobPluginLabel(plugin) : "", text: plugin ? `${plugin.id}@${plugin.version || "—"}` : "—" }),
+    h("td", {}, h("div", { class: "row" },
+      error && (error.code || job.error) ? h("span", { class: "badge danger", "data-testid": `job-row-error-${jobId}`, text: job.error?.code || error.code || "失败" }) : null,
+      pinToggleButton({ kind: "job", id: jobId, jobId, label: `作业 ${jobId}${sync?.table ? ` · ${sync.table}` : ""}`, href: routeHash("job", { jobId }) }, { testId: `job-row-pin-${jobId}`, small: true }))));
+}
+
+function jobFilterOptions(selected) {
+  const options = (state.jobsSyncOptions || []).map((item) => h("option", {
+    value: item.id, selected: item.id === selected,
+    text: `${item.name || item.id}${item.group ? ` · ${item.tables} 张表` : " · 单表"}`,
+  }));
+  if (selected && !(state.jobsSyncOptions || []).some((item) => item.id === selected)) {
+    options.unshift(h("option", { value: selected, selected: true, text: `${selected}（当前链接）` }));
+  }
+  return [h("option", { value: "", selected: !selected, text: "全部同步任务 / 同步组" }), ...options];
+}
+
+function renderJobsList() {
+  const filters = state.jobFilters;
+  const syncBack = filters.sync || null;
+  const pages = Math.max(1, Math.ceil((state.jobsTotal || 0) / JOB_PAGE_SIZE));
+  const page = Math.min(Math.max(1, state.jobsPage || 1), pages);
+  const activeCount = jobFilterCount();
+  const selectedSync = (state.jobsSyncOptions || []).find((item) => item.id === filters.sync);
+  const header = h("div", { class: "page-head" },
+    h("div", {},
+      h("div", { class: "row" },
+        h("h1", { text: "运行记录" }),
+        h("span", { class: "badge muted", "data-testid": "jobs-total-badge", text: `${state.jobsTotal || 0} 条` })),
+      h("p", { class: "page-subtitle", text: "按入队时间倒序展示调度作业与执行尝试；状态、同步/同步组、Worker、入队时间筛选与分页由服务端执行，链接可直接分享。" })),
+    h("div", { class: "head-actions" },
+      h("button", { class: "btn", type: "button", "data-testid": "jobs-refresh", disabled: state.jobsLoading, onClick: async () => { await loadJobsRoute(routeGeneration); renderJobPreservingFocus(); } }, icon("refresh", 16), state.jobsLoading ? "刷新中…" : "刷新"),
+      h("a", { class: "btn ghost", href: "#/syncs", "data-testid": "jobs-syncs-link" }, icon("sync", 16), "同步任务")));
+  viewEl.appendChild(header);
+  const pins = pinsBar({ testId: "jobs-pins" });
+  if (pins) viewEl.appendChild(pins);
+  if (filters.sync) {
+    const contextLabel = selectedSync ? `${selectedSync.name || selectedSync.id}${selectedSync.group ? `（同步组 · ${selectedSync.tables} 张表）` : "（单表）"}` : filters.sync;
+    viewEl.appendChild(notice("info", "已按同步任务筛选", `当前仅显示 ${contextLabel} 的调度作业与尝试；筛选保留在地址中，刷新或分享后仍会生效。`, {
+      testId: "jobs-sync-context",
+      action: h("div", { class: "row" },
+        h("a", { class: "btn small", href: routeHash("sync", { syncId: filters.sync }), "data-testid": "jobs-open-sync", text: "打开同步任务" }),
+        h("button", { class: "btn small ghost", type: "button", "data-testid": "jobs-clear-sync", onClick: () => applyJobFilters({ sync: "" }) }, "清除同步筛选")),
+    }));
+  }
+  if (state.jobsSyncsError) {
+    viewEl.appendChild(notice("warn", "同步任务筛选选项读取失败", "仍可按状态、Worker、时间与关键词筛选；同步下拉选项暂不可用。", { testId: "jobs-sync-options-error" }));
+  }
+  const searchButton = h("button", { class: "btn", type: "submit", "data-testid": "job-filter-submit" }, icon("search", 14), "应用筛选");
+  const form = h("form", { class: "card card-pad job-filter-form", "data-testid": "job-filter-form", onSubmit: (event) => { event.preventDefault(); applyJobFilters(); } },
+    h("div", { class: "job-filter-grid" },
+      h("label", { class: "field" }, h("span", { text: "状态" }),
+        h("select", { class: "input", "data-testid": "job-filter-status", value: filters.status || "all",
+          onChange: (event) => applyJobFilters({ status: event.target.value }) },
+          ...JOB_STATUS_FILTERS.map(([value, label]) => h("option", { value, selected: (filters.status || "all") === value, text: label })))),
+      h("label", { class: "field" }, h("span", { text: "同步任务 / 同步组" }),
+        h("select", { class: "input", "data-testid": "job-filter-sync", value: filters.sync || "",
+          onChange: (event) => applyJobFilters({ sync: event.target.value }) }, ...jobFilterOptions(filters.sync))),
+      h("label", { class: "field" }, h("span", { text: "Worker" }),
+        h("input", { class: "input mono", type: "text", placeholder: "全部 Worker，如 worker-a", value: filters.worker || "", "data-testid": "job-filter-worker", maxlength: 64,
+          onInput: (event) => { state.jobFilters.worker = event.target.value; } })),
+      h("label", { class: "field" }, h("span", { text: "入队时间从" }),
+        h("input", { class: "input", type: "datetime-local", value: toLocalDateTime(filters.from), "data-testid": "job-filter-from",
+          onChange: (event) => applyJobFilters({ from: fromLocalDateTime(event.target.value) || "" }) })),
+      h("label", { class: "field" }, h("span", { text: "入队时间至" }),
+        h("input", { class: "input", type: "datetime-local", value: toLocalDateTime(filters.to), "data-testid": "job-filter-to",
+          onChange: (event) => applyJobFilters({ to: fromLocalDateTime(event.target.value) || "" }) })),
+      h("label", { class: "field job-filter-query" }, h("span", { text: "搜索" }),
+        h("input", { class: "input", type: "search", placeholder: "作业 ID、运行 ID、同步名称、表名、插件或 Worker", value: filters.q || "", "data-testid": "job-filter-q", maxlength: 80,
+          onInput: (event) => { state.jobFilters.q = event.target.value; } }))),
+    h("div", { class: "row between job-filter-actions" },
+      h("div", { class: "row" },
+        searchButton,
+        h("button", { class: "btn ghost", type: "button", "data-testid": "job-filter-reset", disabled: !activeCount, onClick: () => applyJobFilters({ status: "all", sync: "", worker: "", from: "", to: "", q: "" }) }, "清除筛选")),
+      h("span", { class: "small muted", text: "筛选与分页由服务端执行 · 单次最多扫描 4096 条作业" })));
+  viewEl.appendChild(form);
+  if (state.route.back && state.route.back.startsWith("#/sync")) {
+    viewEl.appendChild(backLink(state.route.back, "job-list-back", "返回同步任务"));
+  }
+  const loading = state.jobsLoading;
+  const region = h("div", { class: "job-runs-region", "data-testid": "jobs-region", "aria-busy": loading ? "true" : "false" });
+  viewEl.appendChild(region);
+  if (loading && state.jobsSkeletonVisible) {
+    region.appendChild(renderJobsSkeleton());
+    return;
+  }
+  if (state.jobsError) {
+    region.appendChild(errorNotice(state.jobsError, {
+      title: "读取运行记录失败",
+      testId: "jobs-error",
+      object: "作业运行记录",
+      impact: "未显示筛选结果，未修改任何调度或同步状态；已保留当前地址中的筛选条件。",
+      next: "确认会话与 Coordinator 可用后重试；若筛选值非法，请清除筛选。",
+      retry: () => { loadJobsRoute(routeGeneration).then(() => renderJobPreservingFocus()); },
+    }));
+    return;
+  }
+  if (!state.jobs.length) {
+    const filtered = activeCount > 0;
+    region.appendChild(h("div", { class: "card empty-state job-empty", "data-testid": filtered ? "jobs-empty-filtered" : "jobs-empty" },
+      h("div", { class: "empty-icon" }, icon("activity")),
+      h("h2", { text: filtered ? "没有符合条件的运行记录" : "还没有运行记录" }),
+      h("p", { text: filtered ? "当前筛选条件没有匹配的调度作业；可放宽时间范围、清除同步或 Worker 筛选后重试。" : "同步任务启动或提交插件作业后，调度作业与执行尝试会按入队时间出现在这里。" }),
+      h("div", { class: "actions" },
+        filtered ? h("button", { class: "btn primary", type: "button", "data-testid": "jobs-empty-clear", onClick: () => applyJobFilters({ status: "all", sync: "", worker: "", from: "", to: "", q: "" }) }, "清除筛选") : h("a", { class: "btn primary", href: "#/syncs", text: "前往同步任务" }))));
+    return;
+  }
+  const rows = state.jobs.map((job) => jobRunsRow(job, { back: jobListUrlWithContext(page) }));
+  region.appendChild(h("div", { class: "stack" },
+    h("div", { class: "data-table-wrap" },
+      h("table", { class: "data-table job-runs-table", "data-testid": "jobs-table" },
+        h("thead", {}, h("tr", {}, ...["作业", "状态", "同步任务 / 表", "尝试", "执行节点", "入队时间", "插件", "固定"].map((label) => h("th", { text: label })))),
+        h("tbody", {}, ...rows))),
+    h("div", { class: "row between job-runs-foot" },
+      h("span", { class: "small muted", "data-testid": "jobs-summary", text: `第 ${page} / ${pages} 页 · 共 ${state.jobsTotal} 条${state.jobsScanLimited ? " · 扫描达到上限，结果可能不完整" : ""}${state.jobsSnapshotAtMs ? ` · 快照 ${formatTime(state.jobsSnapshotAtMs)}` : ""}` }),
+      h("div", { id: "job-pager", "data-testid": "job-pager" },
+        h("nav", { class: "pager", "aria-label": "运行记录分页" },
+          h("span", { class: "sr-only", text: `第 ${page} / ${pages} 页，共 ${state.jobsTotal} 项` }),
+          h("div", { class: "pager-controls" },
+            h("button", { class: "btn small", type: "button", "data-testid": "job-pager-prev", disabled: page <= 1 || loading, onClick: () => goJobPage(page - 1) }, "上一页"),
+            h("button", { class: "btn small", type: "button", "data-testid": "job-pager-next", disabled: page >= pages || loading, onClick: () => goJobPage(page + 1) }, "下一页"))))),
+    h("p", { class: "small muted", text: "旧代次/旧尝试以“旧尝试只读”标记；行内“固定”把脱敏深链保存在当前浏览器，不写入服务端。单表失败可打开对应同步成员或运行记录定位到表、批次与恢复入口。" })));
+}
+
+async function applyJobFilters(patch = {}) {
+  state.jobFilters = { ...state.jobFilters, ...patch };
+  state.jobsPage = 1;
+  state.currentHash = jobListUrlWithContext(1);
+  replaceHash(state.currentHash);
+  state.route = parseRoute();
+  updateNav();
+  await loadJobsRoute(routeGeneration);
+  renderJobPreservingFocus();
+}
+
+async function goJobPage(page) {
+  const target = Math.max(1, Number(page) || 1);
+  state.jobsPage = target;
+  state.currentHash = jobListUrlWithContext(target);
+  replaceHash(state.currentHash);
+  state.route = parseRoute();
+  updateNav();
+  await loadJobsRoute(routeGeneration);
+  renderJobPreservingFocus();
+}
+
+function renderJob() {
+  if (!state.route.jobId && !state.route.runId) {
+    renderJobsList();
+    return;
+  }
+  if (!state.job) {
+    if (state.jobError) {
+      viewEl.appendChild(renderJobMissing());
+      return;
+    }
+    viewEl.appendChild(h("div", { class: "stack job-detail" },
+      h("div", { class: "row" }, backLink(state.route.back && state.route.back.startsWith("#/") ? state.route.back : "#/job", "job-loading-back", "返回")),
+      state.jobSkeletonVisible ? renderJobSkeleton() : h("div", { class: "card card-pad muted", "data-testid": "job-loading", text: "正在读取作业与运行尝试…" })));
+    return;
+  }
+  renderJobDetail(state.job);
+}
+
+const JOB_EVENT_LABELS = {
+  created: "创建同步任务", connection_test_started: "开始连接检查", group_discovery_started: "开始整库发现",
+  job_submitted: "提交子作业", source_batch_ready: "源批次就绪", base_applied: "基线已应用",
+  incremental_applied: "增量已应用", sync_failed: "同步失败", pause_requested: "请求暂停",
+  paused: "已暂停", resumed: "已恢复", completed: "已完成", job_enqueued: "进入调度队列",
+  failure_recorded: "记录失败", "syncs.save": "保存同步", "syncs.test": "连接检查",
+  "syncs.start": "启动同步", "syncs.pause": "暂停同步", "syncs.resume": "恢复/重试同步",
+  "syncs.stop": "排空并停止", "syncs.calibrate": "校准", "syncs.diagnose": "诊断",
+  "jobs.cancel": "取消作业", "jobs.submit": "提交作业", "jobs.preview": "预览",
+};
+
+function jobEventLabel(event) {
+  return JOB_EVENT_LABELS[event] || event || "事件";
+}
+
+function jobPanel(title, iconName, children, { testId = null, wide = false, actions = null } = {}) {
+  return h("section", { class: `card card-pad stack job-panel${wide ? " wide" : ""}`, ...(testId ? { "data-testid": testId } : {}) },
+    h("div", { class: "job-panel-head" }, h("h2", {}, icon(iconName, 18), title), actions),
+    children);
+}
+
+function jobPluginRef(plugin, workerId = null) {
+  if (!plugin || !plugin.id) return h("span", { class: "small muted", text: "无插件（探测/交换作业）" });
+  const key = `${plugin.id}@${plugin.version || "—"}`;
+  const content = h("span", { class: "stack job-plugin-ref" },
+    h("span", { class: "mono small", text: key }),
+    h("span", { class: "mono small muted", title: plugin.digest || "", text: plugin.digest ? `摘要 ${plugin.digest.slice(0, 16)}…` : "摘要未记录" }));
+  if (!workerId) return content;
+  return h("a", { class: "job-plugin-link", href: routeHash("node", { workerId, tab: "plugins", plugin: key }), title: "在 Worker 插件分区查看注册版本", "data-testid": "job-plugin-link" }, content);
+}
+
+function jobWorkerHref(worker, jobId) {
+  return routeHash("node", { workerId: worker, tab: "tasks", jobId, back: routeHash("job", { jobId }) });
+}
+
+function jobWorkerLinks(workers = [], jobId = null) {
+  if (!workers.length) return h("span", { class: "small muted", text: "未记录实际分配" });
+  return h("div", { class: "row job-worker-links" }, ...workers.map((worker) => h("a", {
+    class: "mono small", "data-testid": `job-worker-${worker}`,
+    href: jobWorkerHref(worker, jobId),
+    text: worker,
+  })));
+}
+
+function jobTopologyPanel(job, trace) {
+  const topology = trace.topology || {};
+  const nodes = topology.nodes || [];
+  const planned = topology.planned || {};
+  const actual = topology.actual || {};
+  const workers = actual.workers || [];
+  const nodeCards = [];
+  nodes.forEach((node, index) => {
+    const pluginWorker = (node.actualWorkers || [])[0] || workers[0] || null;
+    nodeCards.push(h("article", { class: `job-node-card${node.executedHere ? " executed" : ""}`, "data-testid": `job-node-${node.role}` },
+      h("div", { class: "row between" },
+        h("div", { class: "row" },
+          h("span", { class: "job-node-icon" }, icon(node.role === "source" ? "database" : node.role === "target" ? "server" : "cpu", 18)),
+          h("div", {}, h("strong", { text: node.label || node.role }), h("div", { class: "small muted", text: node.role === "source" ? "读取源表" : node.role === "target" ? "写入目标" : "独立执行" }))),
+        node.executedHere ? h("span", { class: "badge accent", text: "本尝试执行" }) : h("span", { class: "badge muted", text: "计划路径" })),
+      h("div", { class: "job-node-meta" },
+        h("div", {}, h("span", { class: "small muted", text: "插件版本 " }), jobPluginRef(node.plugin, pluginWorker)),
+        node.table ? h("div", { class: "small muted" }, "表 ", h("span", { class: "mono", text: node.table })) : null,
+        h("div", { class: "small muted" }, "实际节点 ", node.executedHere
+          ? jobWorkerLinks(node.actualWorkers || workers, job.job_id)
+          : (node.actualWorkers || []).length ? jobWorkerLinks(node.actualWorkers, job.job_id) : h("span", { text: "本步骤未执行" })))));
+    if (index < nodes.length - 1) {
+      nodeCards.push(h("span", { class: "job-node-arrow", "aria-hidden": "true" }, icon("arrow-right", 20)));
+    }
+  });
+  const assignments = actual.assignments || [];
+  const previous = actual.previous || [];
+  const rejected = actual.rejected || [];
+  return jobPanel("运行拓扑与计划节点", "workflow", [
+    h("p", { class: "small muted", text: "运行路径固定为源 → 目标或作业单元；计划节点来自发布/保存的调度策略，实际节点来自调度分配与历史绑定。两者不合并、不推断。" }),
+    h("div", { class: "job-topology-flow", "data-testid": "job-topology-flow" }, ...nodeCards),
+    h("div", { class: "job-two-col" },
+      h("div", { class: "job-subpanel" },
+        h("h3", { text: "计划" }),
+        nodeKv([
+          ["资源池", planned.pool || "—"],
+          ["放置策略", jobPlacementText(planned.placement)],
+          ["单元资源", jobPerUnitText(planned.perUnit)],
+          ["优先级 / 生效", `${planned.priority || "—"} / ${planned.effectivePriority || "—"}`],
+          ["调度算法", planned.algorithm ? `${planned.algorithm.id || "—"}@${planned.algorithm.version || "—"}` : "—"],
+          ["单次插件时限", `${planned.timeoutMs ?? "—"} ms`],
+        ])),
+      h("div", { class: "job-subpanel" },
+        h("h3", { text: "实际" }),
+        nodeKv([
+          ["当前分配", assignments.length ? assignments.map(jobAssignmentText).join("；") : "尚无分配"],
+          ["历史绑定", previous.length ? previous.map(jobAssignmentText).join("；") : "无"],
+          ["调度拒绝", rejected.length ? rejected.map((item) => Array.isArray(item) ? `${item[0]}：${item[1]}` : String(item)).join("；") : "无"],
+          ["执行节点", workers.length ? jobWorkerLinks(workers, job.job_id) : "未记录分配"],
+        ]))),
+  ], { testId: "job-topology-panel", wide: true });
+}
+
+function jobTablesPanel(job, trace) {
+  const tables = trace.tables || [];
+  const group = trace.group || {};
+  const body = [];
+  if (!tables.length) {
+    body.push(notice("info", "没有表级进度", "普通插件作业或独立预览不属于托管同步任务，因此没有每表检查点与表级进度。", { testId: "job-tables-empty" }));
+  } else {
+    const rows = tables.map((table) => {
+      const current = Boolean(table.current);
+      return h("tr", { class: current ? "focused-row" : "", "data-testid": `job-table-row-${table.id}`, "data-current": current ? "true" : null },
+        h("td", {}, h("a", { class: "mono job-table-link", href: jobSyncHref(table.id, { back: `#/job?job=${encodeURIComponent(job.job_id)}` }), "data-testid": `job-table-link-${table.id}`, text: table.table || table.id }),
+          current ? h("span", { class: "badge accent", text: "当前作业表" }) : null),
+        h("td", {}, syncStatusBadgeFor(table.status), h("div", { class: "small muted", text: syncPhaseLabel(table.phase) })),
+        h("td", { class: "mono small", text: `#${table.appliedSeq ?? 0}` }),
+        h("td", {}, table.pendingOutput ? h("span", { class: "badge warn", text: "输出待确认" }) : h("span", { class: "small muted", text: "无" })),
+        h("td", { class: "mono small", text: table.checkpointId ? `#${table.checkpointId}` : "—" }),
+        h("td", { class: "mono small", text: table.workerId || "动态调度" }),
+        h("td", {}, table.lastError?.code ? h("span", { class: "badge danger", text: table.lastError.code }) : h("span", { class: "small muted", text: "—" }),
+          h("a", { class: "small job-table-attempts", href: routeHash("job", { syncFilter: table.id, back: routeHash("sync", { syncId: table.id }) }), "data-testid": `job-table-attempts-${table.id}`, text: "尝试" })));
+    });
+    body.push(h("div", { class: "table-wrap job-table-wrap" },
+      h("table", { class: "data-table job-tables-table", "data-testid": "job-tables-table" },
+        h("thead", {}, h("tr", {}, ...["表", "状态 / 阶段", "已应用序号", "待确认输出", "检查点", "Worker", "失败 / 尝试"].map((label) => h("th", { text: label })))),
+        h("tbody", {}, ...rows))));
+    body.push(h("p", { class: "small muted", text: group.available
+      ? `同步组 ${group.name || group.id} · 共 ${group.total ?? tables.length} 张表。各表独立提交与推进；单表失败不会跳过该表的未确认批次。`
+      : "单表同步：仅该表自己的目标批次、检查点与目标账本决定确认。" }));
+  }
+  return jobPanel("每表进度", "table", body, { testId: "job-tables-panel", wide: true });
+}
+
+function syncStatusBadgeFor(status) {
+  return h("span", { class: `badge ${syncStatusTone(status)}`, text: syncStatusLabel(status) });
+}
+
+function jobLatencyMissingLabel(key) {
+  return {
+    sourceCommitAtMs: "源提交时间", sourceBatchFinishedAtMs: "源批次完成", targetConfirmedAtMs: "目标确认",
+    sourceCommitToBatchMs: "源提交→批次完成", batchToConfirmMs: "批次→目标确认", sourceToAckMs: "源提交→目标确认",
+  }[key] || key;
+}
+
+function jobLatencyPanel(job, trace) {
+  const lag = trace.latency || {};
+  const missing = (lag.missing || []).map(jobLatencyMissingLabel);
+  const metric = (label, value, testId) => syncMetric(label, value, testId);
+  return jobPanel("延迟分项", "gauge", [
+    h("div", { class: "row between" },
+      h("p", { class: "small muted", text: "缺失测值显示“暂无数据”，时钟倒退显示“时钟异常”；不填 0、不以当前时间顶替。" }),
+      h("span", { class: `badge ${syncLagTone(lag.state)}`, "data-testid": "job-latency-state", text: syncLagLabel(lag.state) })),
+    h("div", { class: "sync-metric-grid job-latency-grid" },
+      metric("源提交时间", jobTime(lag.sourceCommitAtMs), "job-latency-source-commit"),
+      metric("源批次完成", jobTime(lag.sourceBatchFinishedAtMs), "job-latency-batch-finished"),
+      metric("目标确认", jobTime(lag.targetConfirmedAtMs), "job-latency-confirmed"),
+      metric("源提交→批次完成", jobDuration(lag.sourceCommitToBatchMs), "job-latency-commit-batch"),
+      metric("批次→目标确认", lag.clockInvalid ? "时钟异常" : jobDuration(lag.batchToConfirmMs), "job-latency-batch-ack"),
+      metric("源提交→目标确认", lag.clockInvalid ? "时钟异常" : jobDuration(lag.sourceToAckMs), "job-latency-source-ack"),
+      metric("最近非空批次耗时", jobDuration(lag.lastBatchToConfirmMs), "job-latency-last"),
+      metric("待应用批次 / 变更", `${lag.backlogBatches ?? 0} 批 / ${lag.backlogChanges ?? 0} 条`, "job-latency-backlog"),
+      metric("日志位点差", lag.sourceGapBytes == null ? "暂无数据" : `${Number(lag.sourceGapBytes).toLocaleString()} B`, "job-latency-gap")),
+    missing.length
+      ? h("p", { class: "small muted", "data-testid": "job-latency-missing", text: `暂无数据项：${missing.join("、")}。` })
+      : h("p", { class: "small success-text", "data-testid": "job-latency-missing", text: "所有延迟分项均有测值。" }),
+    h("p", { class: "small muted", "data-testid": "job-latency-note", text: lag.note || "延迟分项来自同步运行时测量。" }),
+    h("dl", { class: "kv job-latency-kv" },
+      h("dt", { text: "测量状态" }), h("dd", { text: syncLagLabel(lag.state) }),
+      h("dt", { text: "测量方法" }), h("dd", { class: "mono small", text: lag.method || "—" }),
+      h("dt", { text: "最近采样" }), h("dd", { text: jobTime(lag.measuredAtMs) }),
+      h("dt", { text: "作业入队" }), h("dd", { text: jobTime(lag.jobWait?.enqueuedAtMs ?? job.enqueuedAtMs) }),
+      h("dt", { text: "调度等待" }), h("dd", { text: jobDuration(lag.jobWait?.waitedMs) }),
+      h("dt", { text: "等待说明" }), h("dd", { class: "small muted", text: lag.jobWait?.note || "—" })),
+  ], { testId: "job-latency-panel" });
+}
+
+function jobCheckpointStateLabel(state) {
+  return { pending_output: "输出待确认", committed: "已提交决议", no_decision: "尚无决议", not_enabled: "未启用" }[state] || "未知";
+}
+
+function jobCheckpointTone(state) {
+  return { pending_output: "warn", committed: "ok", no_decision: "info", not_enabled: "muted" }[state] || "muted";
+}
+
+function jobBatchKindLabel(kind) {
+  return { base: "全量基线", incremental: "增量批次", rebase: "校准对账" }[kind] || kind || "批次";
+}
+
+function jobCheckpointPanel(job, trace) {
+  const checkpoint = trace.checkpoint || {};
+  const pending = trace.pendingOutput || {};
+  const batch = pending.batch || null;
+  const children = [];
+  children.push(h("div", { class: "row between" },
+    h("p", { class: "small muted", text: checkpoint.note || "共享检查点决议来自持久检查点目录；旧代次/旧尝试句柄保持失效。" }),
+    h("span", { class: `badge ${jobCheckpointTone(checkpoint.state)}`, "data-testid": "job-checkpoint-state-badge", text: jobCheckpointStateLabel(checkpoint.state) })));
+  if (checkpoint.enabled) {
+    children.push(h("dl", { class: "kv job-checkpoint-kv" },
+      h("dt", { text: "检查点运行 ID" }), h("dd", { class: "mono small", "data-testid": "job-checkpoint-run", text: checkpoint.runId || "—" }),
+      h("dt", { text: "检查点编号" }), h("dd", { class: "mono", "data-testid": "job-checkpoint-id", text: checkpoint.checkpointId ? `#${checkpoint.checkpointId}` : "#0（尚无决议）" }),
+      h("dt", { text: "计划摘要" }), h("dd", { class: "mono small", "data-testid": "job-checkpoint-plan", text: checkpoint.planDigest || "—" }),
+      h("dt", { text: "结果清单摘要" }), h("dd", { class: "mono small", "data-testid": "job-checkpoint-manifest", text: checkpoint.manifestDigest || "—" })));
+  } else {
+    children.push(notice("info", "当前任务未启用共享检查点", checkpoint.note || "旧版进程插件或尚未启动的任务不会记录共享提交决议；没有持久化的待确认输出。", { testId: "job-checkpoint-unsupported" }));
+  }
+  if (pending.pending) {
+    children.push(h("div", { class: "notice warn", "data-testid": "job-pending-output" },
+      icon("warning", 18),
+      h("div", { class: "stack" },
+        h("strong", { text: "存在待确认输出" }),
+        h("div", { text: pending.note || "原提交决议已持久化，目标确认尚未完成。" }),
+        batch ? h("dl", { class: "kv job-pending-kv" },
+          h("dt", { text: "批次类型" }), h("dd", { text: jobBatchKindLabel(batch.kind) }),
+          h("dt", { text: "批次句柄" }), h("dd", { class: "mono small", "data-testid": "job-pending-handle", text: batch.handle || "—" }),
+          h("dt", { text: "父句柄" }), h("dd", { class: "mono small", text: batch.parent || "无（基线）" }),
+          h("dt", { text: "源批次变更 / 行" }), h("dd", { text: `${batch.changes ?? 0} 条变更 · ${batch.rows ?? 0} 行 · ${batch.transactions ?? 0} 个事务` }),
+          h("dt", { text: "源位置" }), h("dd", { class: "mono small", text: formatPosition(batch.position) }),
+          h("dt", { text: "源批次完成时间" }), h("dd", { text: jobTime(batch.sourceFinishedAtMs) })) : null)));
+  } else if (pending.state === "batch_in_progress") {
+    children.push(notice("info", "已有批次待目标提交", pending.note || "该批次尚未形成待确认输出；等待目标确认后可继续推进。", { testId: "job-batch-in-progress" }));
+  } else if (pending.supported) {
+    children.push(notice("ok", "当前没有待确认输出", pending.note || "输出确认与检查点决议一致；可继续增量或按前提排空停止。", { testId: "job-no-pending-output" }));
+  }
+  if (batch && !pending.pending) {
+    children.push(h("dl", { class: "kv job-pending-kv" },
+      h("dt", { text: "当前批次" }), h("dd", { text: `${jobBatchKindLabel(batch.kind)} · ${batch.handle || "—"}` }),
+      h("dt", { text: "源批次完成" }), h("dd", { text: jobTime(batch.sourceFinishedAtMs) })));
+  }
+  return jobPanel("检查点与待确认输出", "shield", children, { testId: "job-checkpoint-panel" });
+}
+
+function jobFailurePanel(job, trace) {
+  const failure = trace.failure || {};
+  const syncId = trace.syncId || trace.sync?.id;
+  const stale = Boolean(trace.attempt?.readOnly);
+  const nodes = [];
+  if (failure.failed) {
+    nodes.push(errorNotice({ code: failure.code || "job_failed", message: failure.message || "", path: failure.path }, {
+      title: stale ? "旧尝试的失败记录（只读）" : "本次执行失败",
+      testId: "job-failure",
+      object: `作业 ${job.job_id}${trace.sync?.table ? ` · 表 ${trace.sync.table}` : ""}`,
+      impact: "受影响批次未被确认完成；后续批次不会越过该批；目标数据、去重账本与已持久化检查点保持原样。",
+      next: failure.note || "核对失败原因后按同步任务提示恢复。",
+    }));
+    nodes.push(h("dl", { class: "kv job-failure-kv" },
+      h("dt", { text: "失败阶段" }), h("dd", { text: failure.step ? stepLabelFor(failure.step) : "—" }),
+      h("dt", { text: "失败时间" }), h("dd", { text: jobTime(failure.atMs) }),
+      h("dt", { text: "作业 / 运行" }), h("dd", { class: "mono small", text: `${failure.jobId || job.job_id}${job.run_id ? ` · ${job.run_id}` : ""}` }),
+      h("dt", { text: "恢复路径" }), h("dd", { "data-testid": "job-failure-recovery", text: failure.recoveryLabel || "—" }),
+      h("dt", { text: "当前/历史" }), h("dd", { text: failure.isCurrent ? "当前尝试" : "历史尝试（只读）" })));
+    const recoveryRow = h("div", { class: "row job-recovery-row" });
+    if (stale) {
+      if (trace.links?.currentAttempt) {
+        recoveryRow.appendChild(h("a", { class: "btn small primary", href: trace.links.currentAttempt, "data-testid": "job-current-attempt-link" }, icon("arrow-right", 14), "打开当前尝试"));
+      }
+      if (syncId) recoveryRow.appendChild(h("a", { class: "btn small", href: jobSyncHref(syncId, { back: routeHash("job", { jobId: job.job_id }) }), "data-testid": "job-open-sync", text: "打开同步任务" }));
+    } else {
+      const recoveryAction = jobFailureRecoveryAction();
+      if (recoveryAction) {
+        const availability = jobActionAvailable(recoveryAction);
+        if (availability.ok) recoveryRow.appendChild(jobActionButton(recoveryAction, { primary: true, small: true, testId: "job-recovery-resume" }));
+        else recoveryRow.appendChild(h("span", { class: "small muted", "data-testid": "job-recovery-blocked", text: availability.reason }));
+      } else if (syncId) {
+        recoveryRow.appendChild(h("a", { class: "btn small primary", href: jobSyncHref(syncId, { back: routeHash("job", { jobId: job.job_id }) }), "data-testid": "job-recovery-link" }, icon("heal", 14), "打开同步任务诊断并按需校准"));
+      }
+      if (syncId) recoveryRow.appendChild(h("a", { class: "btn small ghost", href: jobSyncHref(syncId, { back: routeHash("job", { jobId: job.job_id }) }), "data-testid": "job-open-sync", text: "查看同步任务与完整诊断" }));
+    }
+    if (recoveryRow.childNodes.length) nodes.push(recoveryRow);
+  } else {
+    nodes.push(notice("ok", "当前没有失败记录", "作业与同步状态未报告失败；失败原因与恢复入口会在失败时显示在这里。", { testId: "job-no-failure" }));
+    if (syncId) nodes.push(h("div", { class: "row" }, h("a", { class: "btn small", href: jobSyncHref(syncId, { back: routeHash("job", { jobId: job.job_id }) }), "data-testid": "job-open-sync" }, icon("sync", 14), "打开同步任务")));
+  }
+  return jobPanel("失败与恢复", "bug", nodes, { testId: "job-failure-panel" });
+}
+
+function stepLabelFor(step) {
+  return { srcbase: "源全量读取", srcinc: "源增量读取", sinkbase: "目标基线写入", sinkinc: "目标增量写入", sinkreb: "目标校准对账" }[step] || step || "—";
+}
+
+function jobActionsPanel(job, trace) {
+  const actions = trace.actions || [];
+  const children = [
+    h("p", { class: "small muted", text: "操作以当前作业/同步状态为前提；旧代次/旧尝试只读。点击后先显示前提与影响并确认，提交期间禁用按钮；结果未知时会先重新读取当前状态，不自动重发。" }),
+  ];
+  if (!actions.length) {
+    children.push(notice("info", "没有可用操作", "当前身份或作业状态没有提供操作入口；仍可查看拓扑、进度、检查点与失败原因。", { testId: "job-actions-empty" }));
+  } else {
+    children.push(h("div", { class: "job-actions" }, ...actions.map((action) => jobActionCard(action))));
+  }
+  if (trace.attempt?.readOnly) {
+    children.unshift(notice("warn", "旧代次/旧尝试只读", trace.attempt.note || "旧尝试的句柄已失效；请打开当前尝试或同步任务执行恢复。", { testId: "job-stale-actions-note" }));
+  }
+  children.push(drainHelpDetails({ testId: "job-drain-help" }));
+  return jobPanel("操作与前提", "tune", children, { testId: "job-actions-panel", wide: true });
+}
+
+function jobAttemptsPanel(job, trace, backHref) {
+  const attempts = trace.attempts || [];
+  const total = trace.attemptsTotal ?? attempts.length;
+  const rows = attempts.map((attempt) => h("tr", {
+    class: attempt.current ? "focused-row" : "",
+    "data-testid": `job-attempt-${attempt.jobId}`,
+    "data-stale": attempt.stale ? "true" : null,
+  },
+    h("td", {}, h("a", { class: "mono small", href: jobDetailHref(attempt.jobId, { back: backHref }), "data-testid": `job-attempt-link-${attempt.jobId}`, text: attempt.jobId })),
+    h("td", {}, jobStateBadge(attempt.state)),
+    h("td", {}, h("div", { class: "small", text: jobAttemptLabel(attempt) }),
+      attempt.stale ? h("span", { class: "badge muted", text: "旧尝试只读" }) : attempt.current ? h("span", { class: "badge accent", text: "当前" }) : null),
+    h("td", { class: "small mono", text: jobTime(attempt.submittedAtMs) }),
+    h("td", { class: "mono small", text: (attempt.workers || []).join("、") || "—" }),
+    h("td", {}, attempt.error?.code ? h("span", { class: "badge danger", text: attempt.error.code }) : h("span", { class: "small muted", text: "—" }))));
+  return jobPanel("执行尝试", "list", [
+    h("p", { class: "small muted", text: `按同步历史记录列出子作业尝试（最多显示最近 ${MAX_ATTEMPTS_DISPLAY} 条，共 ${total} 条）。每次尝试对应一个源或目标步骤；代次与尝试由作业 ID 解析，旧代次/旧尝试只读。` }),
+    rows.length
+      ? h("div", { class: "table-wrap job-attempts-wrap" },
+          h("table", { class: "data-table job-attempts-table", "data-testid": "job-attempts-table" },
+            h("thead", {}, h("tr", {}, ...["作业", "状态", "代次 / 尝试 / 步骤", "提交时间", "执行节点", "结果"].map((label) => h("th", { text: label })))),
+            h("tbody", {}, ...rows)))
+      : notice("info", "暂无执行尝试记录", "该作业尚未产生同步子作业尝试；普通插件作业只显示本次执行。", { testId: "job-attempts-empty" }),
+  ], { testId: "job-attempts-panel", wide: true });
+}
+
+const MAX_ATTEMPTS_DISPLAY = 12;
+
+function jobTimelinePanel(job, trace, backHref) {
+  const timeline = trace.timeline || [];
+  const items = timeline.map((item) => h("li", { class: `job-timeline-item severity-${item.severity || "info"}`, "data-testid": `job-timeline-${item.kind}-${item.seq ?? item.atMs}` },
+    h("span", { class: "job-timeline-dot", "aria-hidden": "true" }),
+    h("div", { class: "job-timeline-body" },
+      h("div", { class: "row between job-timeline-head" },
+        h("div", { class: "row" },
+          h("span", { class: "mono small muted", text: jobTime(item.atMs) }),
+          h("span", { class: `badge ${item.severity === "error" ? "danger" : "muted"}`, text: jobEventLabel(item.event) }),
+          h("span", { class: "badge muted", text: item.kind === "audit" ? "操作" : item.kind === "job" ? "调度" : "同步" })),
+        item.jobId ? h("a", { class: "mono small", href: jobDetailHref(item.jobId, { back: backHref }), text: item.jobId }) : null),
+      item.message ? h("div", { class: "small", text: item.message }) : null,
+      item.kind === "audit"
+        ? h("div", { class: "small muted", text: `${item.identity || "—"} · ${item.outcome || "—"}${item.requestId ? ` · 请求 ${item.requestId}` : ""}${item.resourceType ? ` · ${item.resourceType}/${item.resourceId || "—"}` : ""}` })
+        : null)));
+  return jobPanel("失败与操作时间线", "clock", [
+    h("p", { class: "small muted", text: "按时间升序合并同步历史、调度入队、失败记录与可读操作审计；读取操作不进入时间线，避免轮询本身制造噪声。失败事件以红色标记，时间来自各自持久记录。" }),
+    items.length
+      ? h("ol", { class: "job-timeline", "data-testid": "job-timeline" }, ...items)
+      : notice("info", "暂无时间线记录", "调度入队、同步转换或操作记录出现后会显示在这里。", { testId: "job-timeline-empty" }),
+  ], { testId: "job-timeline-panel", wide: true });
+}
+
+function outcomeTone(outcome) {
+  return ["ok", "replayed"].includes(outcome) ? "ok" : outcome === "dry_run" ? "info" : "danger";
+}
+
+function jobOperationsPanel(trace) {
+  const operations = trace.operations || {};
+  const children = [];
+  if (!operations.available) {
+    children.push(notice("warn", "当前身份无权读取操作与审计记录", operations.note || "操作记录仅管理员或未受限只读身份可见。", { testId: "job-operations-restricted" }));
+    return jobPanel("操作记录", "file-text", children, { testId: "job-operations-panel", wide: true });
+  }
+  const items = operations.items || [];
+  children.push(h("p", { class: "small muted", "data-testid": "job-operations-note", text: operations.note || "操作记录来自管理审计流，仅显示相关对象的最近操作。" }));
+  if (operations.truncated) children.push(notice("warn", "操作记录扫描达到上限", "较早记录可能未包含；完整历史请到审计中心核对。", { testId: "job-operations-truncated" }));
+  if (!items.length) {
+    children.push(notice("info", "暂无相关操作记录", "尚未对该作业或同步任务执行写入类管理操作；连接测试、启动、暂停、恢复、排空停止与校准会记录在这里。", { testId: "job-operations-empty" }));
+  } else {
+    const operationRows = items.map((item) => h("tr", { "data-testid": `job-operation-${item.seq}` },
+      h("td", { class: "mono small", text: jobTime(item.timestampMs) }),
+      h("td", {}, h("div", { class: "small", text: jobEventLabel(item.operation) }), h("span", { class: "mono small muted", text: item.operation || "—" })),
+      h("td", {}, h("span", { class: `badge ${outcomeTone(item.outcome)}`, text: item.outcome || "—" })),
+      h("td", { class: "small", text: item.identity || "—" }),
+      h("td", { class: "mono small", text: `${item.resourceType || "—"}/${item.resourceId || "—"}` }),
+      h("td", { class: "mono small", text: item.requestId || "—" }),
+      h("td", { class: "small", text: item.detail || "—" })));
+    children.push(h("div", { class: "table-wrap job-operations-wrap" },
+      h("table", { class: "data-table job-operations-table", "data-testid": "job-operations-table" },
+        h("thead", {}, h("tr", {}, ...["时间", "操作", "结果", "身份", "对象", "请求号", "详情"].map((label) => h("th", { text: label })))),
+        h("tbody", {}, ...operationRows))));
+  }
+  return jobPanel("操作记录", "file-text", children, { testId: "job-operations-panel", wide: true });
+}
+
+function renderJobDetail(job) {
+  const trace = job.trace || {};
+  const sync = trace.sync || null;
+  const group = trace.group || {};
+  const attempt = trace.attempt || {};
+  const topology = trace.topology || {};
+  const workers = topology.actual?.workers || [];
+  const backInfo = jobBackInfo(job);
+  const currentHash = location.hash || routeHash("job", { jobId: job.job_id });
+  const backHref = routeHash("job", { jobId: job.job_id, back: currentHash });
+  const stale = Boolean(attempt.readOnly);
+  const pinnedEntry = jobPinEntry(job);
+  viewEl.appendChild(h("div", { class: "stack job-detail", "data-testid": "job-detail" },
+    h("div", { class: "row job-back-row" }, backLink(backInfo.href, "job-back", backInfo.label)),
+    h("div", { class: "detail-head job-detail-head" },
+      h("div", { class: "stack job-title-stack" },
+        h("div", { class: "job-title-row" },
+          h("h1", { class: "mono", "data-testid": "job-title", text: job.job_id }),
+          jobStateBadge(job.state, { "data-testid": "job-state" }),
+          attempt.stale ? h("span", { class: "badge muted", "data-testid": "job-stale-badge", text: "旧尝试只读" }) : attempt.current ? h("span", { class: "badge accent", text: "当前尝试" }) : null,
+          sync?.pendingOutput ? h("span", { class: "badge warn", "data-testid": "job-pending-badge", text: "输出待确认" }) : null),
+        h("p", { class: "page-subtitle", "data-testid": "job-subtitle", text: [sync ? `${sync.name || sync.id}${sync.table ? ` · 表 ${sync.table}` : ""}` : "普通插件作业", `运行 ${shortId(job.run_id || "—", 16)}`, `${job.units ?? 1} 单元 · ${job.capability || "—"}`].filter(Boolean).join(" · ") })),
+      h("div", { class: "head-actions" },
+        pinToggleButton(pinnedEntry, { testId: "job-pin" }),
+        h("button", { class: "btn", type: "button", "data-testid": "job-refresh", disabled: state.jobLoading || Boolean(state.jobAction), onClick: async () => { try { await reloadJobState(); state.jobRenderedSignature = null; } catch (error) { state.jobPollError = error; } renderJobPreservingFocus(); } }, icon("refresh", 16), "刷新"))),
+    h("div", { class: "row job-link-row", "data-testid": "job-links" },
+      sync?.id ? h("a", { class: "btn small", href: jobSyncHref(sync.id, { back: currentHash }), "data-testid": "job-link-sync", "aria-label": `打开同步任务 ${sync.name || sync.id}` }, icon("sync", 14), `同步任务 · ${sync.name || sync.id}`) : null,
+      group.available && group.id ? h("a", { class: "btn small ghost", href: jobSyncHref(group.id, { back: currentHash }), "data-testid": "job-link-group" }, icon("table", 14), `同步组 · ${group.name || group.id}`) : null,
+      workers.map((worker) => h("a", { class: "btn small ghost", href: jobWorkerHref(worker, job.job_id), "data-testid": `job-link-worker-${worker}` }, icon("server", 14), `Worker · ${worker}`)),
+      h("span", { class: "small muted", text: "旧链接兼容：同步任务同时接受 syncId 与 id；作业详情按 job 或 run 定位。" })),
+    h("div", { id: "job-poll-slot" }),
+    stale ? notice("warn", "旧代次/旧尝试仅只读", attempt.note || "该尝试的句柄已失效，不能从此页执行暂停、恢复或重排空。请打开当前尝试或同步任务处理；读模型保留用于追溯。", {
+      testId: "job-stale-notice",
+      action: h("div", { class: "row job-notice-actions" },
+        trace.links?.currentAttempt ? h("a", { class: "btn small", href: trace.links.currentAttempt, "data-testid": "job-stale-current-link", text: "打开当前尝试" }) : null,
+        sync?.id ? h("a", { class: "btn small", href: jobSyncHref(sync.id, { back: currentHash }), text: "打开同步任务" }) : null),
+    }) : null,
+    trace.syncUnavailableReason ? notice("info", "同步与检查点信息不可读", trace.syncUnavailableReason, { testId: "job-sync-unavailable" }) : null,
+    ...renderJobActionNotices(),
+    h("div", { class: "job-stat-strip", "data-testid": "job-stat-strip" },
+      h("div", { class: "job-stat" }, h("span", { class: "node-stat-label", text: "状态" }), h("strong", {}, h("span", { "data-testid": "job-stat-state", text: `${jobStateLabel(job.state)} · ${job.capability || "—"}` }))),
+      h("div", { class: "job-stat" }, h("span", { class: "node-stat-label", text: "尝试 / 代次" }), h("strong", { "data-testid": "job-stat-attempt", text: jobAttemptLabel(attempt) })),
+      h("div", { class: "job-stat" }, h("span", { class: "node-stat-label", text: "执行节点" }), h("strong", { "data-testid": "job-stat-workers", text: jobWorkersText(job, trace) })),
+      h("div", { class: "job-stat" }, h("span", { class: "node-stat-label", text: "入队时间" }), h("strong", { "data-testid": "job-stat-enqueued", text: `${jobTime(job.enqueuedAtMs)}${job.state === "Pending" && job.waitedMs !== undefined ? ` · 已等待 ${formatDuration(job.waitedMs)}` : ""}` }))),
+    h("div", { class: "job-grid" },
+      jobTopologyPanel(job, trace),
+      jobCheckpointPanel(job, trace),
+      jobTablesPanel(job, trace),
+      jobLatencyPanel(job, trace),
+      jobFailurePanel(job, trace),
+      jobActionsPanel(job, trace),
+      jobAttemptsPanel(job, trace, backHref),
+      jobTimelinePanel(job, trace, backHref),
+      jobOperationsPanel(trace))));
+  state.jobRenderedSignature = jobSignature(job);
 }
 
 /* ------------------------------- Sync ------------------------------- */
@@ -7011,8 +8526,9 @@ function renderGroupDashboard(record) {
       h("h1", { text: record.name }),
       h("p", { class: "small muted", text: [record.id, record.group.total + " 张表", syncModeLabel(record.mode)].join(" · ") })),
     actions));
+  viewEl.append(renderSyncTabs(record));
   retirementPanel(record);
-  const dashboard = h("section", { class: "stack", "data-testid": "group-progress", "aria-label": "各表进度" });
+  const dashboard = h("section", { class: "stack", "data-testid": "group-progress", "aria-label": "各表进度", id: "sync-progress-section" });
   viewEl.append(dashboard);
   for (const error of [state.syncError, record.progress?.lastError].filter(Boolean)) {
     dashboard.append(errorNotice(error, {
@@ -7037,6 +8553,7 @@ function renderGroupDashboard(record) {
       return h("article", { class: "group-row", "data-testid": "group-member-" + member.table },
         h("div", {},
           h("a", { class: "mono", href: routeHash("sync", { syncId: member.id }), text: member.table }),
+          member.progress?.lastError?.jobId ? h("a", { class: "small sync-member-job-link", href: routeHash("job", { jobId: member.progress.lastError.jobId, back: location.hash || routeHash("sync", { syncId: record.id }) }), "data-testid": `group-member-job-${member.id}`, text: "失败作业与恢复" }) : null,
           h("div", { class: "small muted", "data-testid": prefix + "phase" })),
         h("div", { class: "group-state" }, h("span", { "data-testid": prefix + "status" }),
           h("div", { class: "small muted", "data-testid": prefix + "worker" })),
@@ -7132,6 +8649,7 @@ function renderSyncDashboard(record) {
       h("h1", { text: record.name || record.id }),
       h("p", { class: "muted small mono", "data-testid": "sync-summary-line", text: `${record.id} · ${syncModeLabel(record.mode)} · ${record.table || "未选表"} · Worker ${record.workerId || "—"} · 代次 ${progress.generation ?? "—"}` })),
     headerActions));
+  viewEl.appendChild(renderSyncTabs(record));
   const errors = [];
   if (state.syncError) errors.push({ code: state.syncError.code, path: state.syncError.path, message: state.syncError.message });
   if (record.status === "failed" && record.progress?.lastError) {
@@ -7147,6 +8665,10 @@ function renderSyncDashboard(record) {
       impact: "当前批次未确认完成，后续批次不会越过该批；已提交的目标数据、目标账本与检查点保持原样。",
       next: hint || "打开诊断核对源端、目标端与 Worker，修复后按页面提供的操作重试或恢复。",
     }));
+  }
+  if (record.progress?.lastError?.jobId) {
+    viewEl.appendChild(h("div", { class: "row sync-failure-job-row" },
+      h("a", { class: "btn small primary", href: routeHash("job", { jobId: record.progress.lastError.jobId, back: location.hash || routeHash("sync", { syncId: record.id }) }), "data-testid": "sync-failure-job-link" }, icon("activity", 14), "查看失败作业、批次与恢复入口")));
   }
   if (record.status === "paused" && !record.retirement) {
     viewEl.appendChild(h("div", { class: "notice info", "data-testid": "sync-paused-notice" },
@@ -7164,7 +8686,7 @@ function renderSyncDashboard(record) {
   else if (state.syncCalibration) viewEl.appendChild(renderCalibrationPanel());
   const dashboard = h("div", { class: "sync-dashboard" });
   const checkpointTone = !checkpoint ? "muted" : pendingOutput ? "warn" : checkpoint.checkpointId ? "ok" : "info";
-  const checkpointCard = h("section", { class: "card card-pad stack sync-checkpoint", "data-testid": "sync-checkpoint" });
+  const checkpointCard = h("section", { class: "card card-pad stack sync-checkpoint", "data-testid": "sync-checkpoint", id: "sync-checkpoint-section" });
   checkpointCard.appendChild(h("div", { class: "row between" },
     h("h2", {}, icon("check", 22), "检查点决议"),
     h("span", { class: `badge ${checkpointTone}`, "data-testid": "sync-checkpoint-pending", text: syncCheckpointLabel(checkpoint) })));
@@ -7184,7 +8706,7 @@ function renderSyncDashboard(record) {
     checkpointCard.appendChild(h("p", { class: "small muted", text: "当前任务未启用共享检查点：仅 Rust 原生插件配对并启用共享存储时记录决议与输出确认。" }));
   }
   dashboard.appendChild(checkpointCard);
-  const progressCard = h("section", { class: "card card-pad stack", "data-testid": "sync-progress" });
+  const progressCard = h("section", { class: "card card-pad stack", "data-testid": "sync-progress", id: "sync-progress-section" });
   progressCard.appendChild(h("div", { class: "row between" },
     h("h2", {}, icon("sync", 22), "进度与延迟"),
     h("span", { class: "badge info", "data-testid": "sync-phase", text: syncPhaseLabel(progress.phase) })));
@@ -7231,7 +8753,7 @@ function renderSyncDashboard(record) {
   dashboard.appendChild(progressCard);
 
   const diagnostics = state.syncDiagnosis || record.diagnostics || {};
-  const diagnosticsCard = h("section", { class: "card card-pad stack", "data-testid": "sync-diagnostics" });
+  const diagnosticsCard = h("section", { class: "card card-pad stack", "data-testid": "sync-diagnostics", id: "sync-diagnostics-section" });
   diagnosticsCard.appendChild(h("div", { class: "row between" },
     h("h2", {}, icon("bug", 22), "诊断"),
     h("span", { class: `badge ${syncDiagnosticTone(diagnostics.status)}`, "data-testid": "sync-diagnostic-status", text: diagnostics.status || "—" })));
@@ -7261,6 +8783,42 @@ function renderSyncDashboard(record) {
   viewEl.appendChild(dashboard);
 }
 
+const SYNC_DETAIL_TABS = [
+  ["overview", "概览"],
+  ["checkpoint", "检查点"],
+  ["progress", "进度与延迟"],
+  ["diagnostics", "诊断"],
+  ["attempts", "运行尝试"],
+];
+
+function renderSyncTabs(record) {
+  const current = state.route.tab || "overview";
+  const back = state.route.back && state.route.back.startsWith("#/") ? state.route.back : null;
+  return h("nav", { class: "sync-detail-tabs", role: "tablist", "aria-label": "同步任务详情分区", "data-testid": "sync-detail-tabs" },
+    ...SYNC_DETAIL_TABS.map(([id, label]) => {
+      const active = id === current;
+      const href = id === "attempts"
+        ? routeHash("job", { syncFilter: record.id, back: routeHash("sync", { syncId: record.id, back }) })
+        : routeHash("sync", { syncId: record.id, tab: id === "overview" ? null : id, back });
+      return h("a", {
+        class: `node-tab sync-detail-tab${active ? " active" : ""}`,
+        href,
+        role: "tab",
+        "aria-selected": String(active),
+        "aria-current": active ? "page" : null,
+        "data-testid": `sync-tab-${id}`,
+      }, icon(id === "attempts" ? "activity" : id === "checkpoint" ? "shield" : id === "progress" ? "gauge" : id === "diagnostics" ? "bug" : "sync", 14), h("span", { text: label }));
+    }));
+}
+
+function scrollToSyncTab(tab) {
+  const target = { checkpoint: "sync-checkpoint-section", progress: "sync-progress-section", diagnostics: "sync-diagnostics-section", config: "sync-config-section" }[tab];
+  if (!target) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.getElementById(target)?.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+  }));
+}
+
 function renderSyncDetail() {
   if (!state.sync) {
     if (state.syncLoading) {
@@ -7286,6 +8844,10 @@ function renderSyncDetail() {
     return;
   }
   const record = state.sync;
+  if (state.route.back && state.route.back.startsWith("#/") && !state.route.back.startsWith("#/syncs")) {
+    const label = state.route.back.startsWith("#/job") ? "返回作业详情" : state.route.back.startsWith("#/node") ? "返回 Worker 任务" : "返回上一页";
+    viewEl.append(h("div", { class: "row sync-context-back" }, backLink(state.route.back, "sync-context-back", label)));
+  }
   if (record.groupParent) {
     viewEl.append(backLink(routeHash("sync", { syncId: record.groupParent }), "group-parent",
       "返回群组 " + record.groupParent));
@@ -7328,6 +8890,7 @@ document.getElementById("skip-main")?.addEventListener("click", () => {
 });
 loadScrollMemory();
 loadQueueCursors();
+loadPins();
 initAppearance();
 
 init();

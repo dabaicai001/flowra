@@ -1,0 +1,19 @@
+[package]
+name = "flowra-t05-native-sync"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "flowra-t05-source"
+path = "src/source.rs"
+
+[[bin]]
+name = "flowra-t05-sink"
+path = "src/sink.rs"
+
+[dependencies]
+flowra-native-sdk = { path = "../../../crates/flowra-native-sdk" }
+serde_json = "1"

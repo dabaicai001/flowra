@@ -23,7 +23,7 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05"
   ],
   "readables": [
     {
@@ -783,6 +783,34 @@
         "resourceId"
       ],
       "test": "studio-e2e/t04-worker.mjs, control::api::worker_detail_reports_identity_leases_samples_and_redacted_config"
+    },
+    {
+      "id": "job.trace",
+      "tasks": [
+        "T05"
+      ],
+      "surface": "flowra resources get job <jobId|runId>; flowra runs status; GET /api/v1/jobs/{id}; Studio #/job?job=… / #/job?run=…",
+      "resourceType": "job",
+      "fields": [
+        "trace",
+        "sync_id"
+      ],
+      "test": "studio-e2e/t05-detail.mjs, management::trace::tests"
+    },
+    {
+      "id": "job.runs-list",
+      "tasks": [
+        "T05"
+      ],
+      "surface": "flowra resources list job --filter status|sync|group|worker|from|to|q|page; GET /api/v1/jobs?…; Studio #/job 运行记录",
+      "resourceType": "job",
+      "fields": [
+        "sync",
+        "attempt",
+        "sync_id",
+        "enqueuedAtMs"
+      ],
+      "test": "studio-e2e/t05-detail.mjs"
     },
     {
       "id": "jobs.queue",
@@ -1573,14 +1601,15 @@
       "id": "jobs.cancel",
       "tasks": [
         "F03",
-        "F06"
+        "F06",
+        "T05"
       ],
       "surface": "invoke jobs.cancel; cli runs cancel",
       "operation": "jobs.cancel",
       "resourceType": "job",
       "mutating": true,
       "confirmation": false,
-      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart"
+      "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart, studio-e2e/t05-detail.mjs"
     },
     {
       "id": "plugins.install",
@@ -1940,14 +1969,15 @@
         "K02",
         "F13",
         "P06a",
-        "P06c"
+        "P06c",
+        "T05"
       ],
       "surface": "flowra invoke syncs.pause; POST /api/v1/syncs/{id}/pause; Studio 暂停；Kafka 事件流在批次边界暂停",
       "operation": "syncs.pause",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py, scripts/test_kafka_export_cluster.py, studio-e2e/kafka-wizard.mjs"
+      "test": "scripts/test_mysql_sync.py, scripts/test_kafka_export_cluster.py, studio-e2e/kafka-wizard.mjs, studio-e2e/t05-detail.mjs"
     },
     {
       "id": "syncs.resume",
@@ -1957,24 +1987,25 @@
         "F13",
         "P06a",
         "P06c",
-        "P06d"
+        "P06d",
+        "T05"
       ],
       "surface": "flowra invoke syncs.resume; POST /api/v1/syncs/{id}/resume; Studio 恢复暂停任务与失败后按原决议重试；P06d 旧代次拒写后重试见 scripts/test_p06_sync.py",
       "operation": "syncs.resume",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": false,
-      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py, scripts/test_kafka_export_cluster.py"
+      "test": "scripts/test_mysql_sync.py, scripts/test_p06_sync.py, scripts/test_kafka_export_cluster.py, studio-e2e/t05-detail.mjs"
     },
     {
       "id": "syncs.stop",
-      "tasks": ["P10"],
+      "tasks": ["P10", "T05"],
       "surface": "flowra invoke syncs.stop --dry-run/--confirm; POST /api/v1/syncs/{id}/stop; Studio 停止",
       "operation": "syncs.stop",
       "resourceType": "sync",
       "mutating": true,
       "confirmation": true,
-      "test": "scripts/test_p10_cluster.py"
+      "test": "scripts/test_p10_cluster.py, studio-e2e/t05-detail.mjs"
     },
     {
       "id": "syncs.delete",

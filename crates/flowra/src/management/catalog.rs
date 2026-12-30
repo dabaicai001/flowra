@@ -42,8 +42,10 @@ pub(crate) const RESOURCES: &[ResourceSpec] = &[
     ResourceSpec {
         kind: "job",
         title: "调度作业",
-        description: "Coordinator 持久保存的作业、等待原因、分配、插件固定摘要与最终结果。--filter worker=<id> 按 Worker 查询（--filter scope=current|history|all，默认 all；history 仅含已结束作业）；游标为作业存储偏移，或 --filter page=N 使用页码分页，每次扫描有界。",
-        filters: &["worker", "scope", "page"],
+        description: "Coordinator 持久保存的作业、等待原因、分配、插件固定摘要与最终结果；resources.get job 附 T05 trace（关联同步、计划/实际节点、每表进度、延迟分项、检查点、待确认输出、失败时间线、尝试列表与操作记录，旧代次/旧尝试只读）。--filter worker=<id> 按 Worker 查询（--filter scope=current|history|all，默认 all；history 仅含已结束作业）；作业运行记录支持服务端 --filter status=<状态|active|terminal>、worker、sync、group、from、to、q 与 page，按入队时间倒序分页，单次最多扫描 4096 条。",
+        filters: &[
+            "worker", "scope", "page", "status", "sync", "group", "from", "to", "q",
+        ],
         schema: job_schema,
     },
     ResourceSpec {
@@ -842,6 +844,9 @@ fn job_schema() -> Value {
             "plugin":{"type":"object","description":"固定插件的 id、version、digest。"},
             "operation":{"type":"string"},
             "sync_id":{"type":["string","null"],"description":"托管同步任务 ID；预览、探测与独立插件作业为 null 或省略。"},
+            "sync":{"type":["object","null"],"description":"仅作业运行记录列表返回：关联同步/同步组摘要；当前身份不能读取同步时为 null。"},
+            "attempt":{"type":["object","null"],"description":"仅作业运行记录列表返回：从作业 ID 解析的代次、尝试序号、步骤与是否旧代次/旧尝试。"},
+            "trace":{"type":"object","description":"仅 resources get job / runs.status 返回的 T05 只读追溯：schema、attempt、sync/group、topology(preplanned/actual)、tables、latency、checkpoint、pendingOutput、failure、attempts、timeline、operations、actions、links。"},
             "result":{"type":"object","description":"插件作业成功结果。"},
             "error":{"type":"object","description":"插件作业失败的稳定错误。"}
         }

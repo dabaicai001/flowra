@@ -781,8 +781,8 @@ impl Store {
                     if identity.is_none_or(|v| value["identity"] == v)
                         && operation.is_none_or(|v| value["operation"] == v)
                         && outcome.is_none_or(|v| value["outcome"] == v)
-                        && resource_type.is_none_or(|v| value["resource_type"] == v)
-                        && resource_id.is_none_or(|v| value["resource_id"] == v)
+                        && resource_type.is_none_or(|v| value["resourceType"] == v)
+                        && resource_id.is_none_or(|v| value["resourceId"] == v)
                     {
                         if items.len() == limit {
                             return Ok((items, true));

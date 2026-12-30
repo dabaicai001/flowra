@@ -1,0 +1,9 @@
+[plugin]
+id = "org.flowra.test.t05-source"
+name = "T05 测试源（仅隔离测试）"
+version = "0.1.0"
+type = "source"
+category = "测试夹具"
+description = "仅用于 T05 隔离浏览器回归的确定性托管同步源。支持基线与一条增量、空闲轮询和按表首次失败；不连接数据库，不是生产连接器。"
+sdk_version = 1
+permissions = ["rust-source-v1"]

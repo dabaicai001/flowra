@@ -1353,6 +1353,7 @@ fn progress_view(record: &SyncRecord) -> Value {
         "activeStep": run.active_step,
         "ranges": record.ranges,
         "activeJobId": run.active_job_id,
+        "pending": run.pending,
         "generation": run.generation,
         "base": {
             "state": run.base.state,
@@ -1875,6 +1876,54 @@ pub(super) fn observation(store: &Store, id: &str) -> Result<Value, ApiError> {
     }
     Ok(json!({"revision":record.revision, "status":record.status,
         "progress":progress_view(&record), "lifecycle":store.lifecycle(id).map_err(|_| store_error())?}))
+}
+
+/// Bounded metadata used by the job trace and job list. Never includes
+/// endpoint configuration or credentials.
+pub(super) fn lookup(store: &Store) -> Result<BTreeMap<String, Value>, &'static str> {
+    let records = load_all(store)?;
+    let parents: BTreeMap<&str, &SyncRecord> = records
+        .iter()
+        .filter(|record| record.group_tables.is_some())
+        .map(|record| (record.id.as_str(), record))
+        .collect();
+    let mut map = BTreeMap::new();
+    for record in &records {
+        let parent = record
+            .group_parent
+            .as_deref()
+            .and_then(|id| parents.get(id).copied());
+        let progress = progress_view(record);
+        map.insert(
+            record.id.clone(),
+            json!({
+                "id": record.id.as_str(),
+                "name": record.name.as_str(),
+                "table": record.table.as_deref(),
+                "mode": record.mode,
+                "status": record.status,
+                "revision": record.revision,
+                "generation": record.runtime.generation,
+                "attempt": record.runtime.attempt,
+                "activeJobId": record.runtime.active_job_id.as_deref(),
+                "activeStep": record.runtime.active_step.map(ActiveStep::code),
+                "lastJobId": record.history.iter().rev().find_map(|entry| entry.job_id.as_deref()),
+                "lastErrorJobId": record.runtime.last_error.as_ref().and_then(|error| error.job_id.as_ref()),
+                "lastErrorCode": record.runtime.last_error.as_ref().map(|error| error.code.as_str()),
+                "checkpointId": progress["checkpoint"]["checkpointId"].as_u64().filter(|id| *id > 0),
+                "pendingOutput": progress["checkpoint"]["pendingOutput"].as_bool().unwrap_or(false),
+                "retired": record.retirement.is_some(),
+                "isGroup": record.group_tables.is_some(),
+                "groupParent": record.group_parent.as_deref(),
+                "groupName": parent.map(|parent| parent.name.as_str()),
+                "groupTotal": parent
+                    .map(|parent| parent.group_tables.as_ref().map_or(0, Vec::len))
+                    .unwrap_or_else(|| record.group_tables.as_ref().map_or(0, Vec::len)),
+                "updatedAtMs": record.updated_at_ms,
+            }),
+        );
+    }
+    Ok(map)
 }
 
 pub(crate) fn detail(runtime: &Runtime, store: &Store, id: &str) -> Result<Value, ApiError> {

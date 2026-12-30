@@ -1,0 +1,12 @@
+{
+  "fields": [
+    {"key": "rows", "label": "每表行数", "component": "number", "default": 4, "required": true},
+    {"key": "prefix", "label": "行前缀", "component": "text", "default": "row"},
+    {"key": "behavior", "label": "测试行为", "component": "text", "default": "normal"},
+    {"key": "fail_tables", "label": "首次失败的源表（逗号分隔）", "component": "text", "default": ""},
+    {"key": "state_dir", "label": "测试标记目录（Worker 可写）", "component": "text", "default": ""},
+    {"key": "table", "label": "源表（同步控制器管理）", "component": "text", "default": ""},
+    {"key": "cdc", "label": "增量游标（同步控制器管理）", "component": "text", "default": ""},
+    {"key": "follow_seconds", "label": "追平秒数（固定 0）", "component": "number", "default": 0}
+  ]
+}

@@ -812,14 +812,12 @@ fn serve_api(
         ),
         ("GET", ["api", "v1", "jobs"]) => {
             let mut filter = serde_json::Map::new();
-            if let Some(worker) = query_string("worker") {
-                filter.insert("worker".into(), json!(worker));
-            }
-            if let Some(scope) = query_string("scope") {
-                filter.insert("scope".into(), json!(scope));
-            }
-            if let Some(page) = query_string("page") {
-                filter.insert("page".into(), json!(page));
+            for key in [
+                "worker", "scope", "page", "status", "sync", "group", "from", "to", "q",
+            ] {
+                if let Some(value) = query_string(key) {
+                    filter.insert(key.into(), json!(value));
+                }
             }
             call_with(
                 &client,
