@@ -1,0 +1,843 @@
+{
+  "ok": true,
+  "scope": "T01 isolated baseline Studio walkthrough; local dev_cluster + four test accounts only",
+  "environment": {
+    "platform": "win32",
+    "node": "v24.22.0",
+    "binaries": "target/debug",
+    "browser": "148.0.7778.96",
+    "base": "http://127.0.0.1:<临时回环端口>",
+    "note": "临时目录与一次性账号不写入报告；脚本结束时默认清理临时集群"
+  },
+  "roles": {
+    "admin": {
+      "attempted": true,
+      "wrongPasswordChecked": true,
+      "loginFills": [
+        "账号",
+        "密码"
+      ],
+      "loginClicks": 1,
+      "wrongPasswordStatus": 401,
+      "boot": {
+        "identity": "admin",
+        "role": "admin",
+        "readable": [
+          "process",
+          "node",
+          "job",
+          "plugin",
+          "operation",
+          "event",
+          "algorithm",
+          "draft",
+          "operator",
+          "plan",
+          "checkpointRun",
+          "checkpoint",
+          "snapshot",
+          "sync",
+          "security"
+        ],
+        "access": [
+          "process.observe",
+          "process.health",
+          "jobs.queue",
+          "jobs.validate",
+          "runs.status",
+          "jobs.submit",
+          "jobs.cancel",
+          "jobs.preview",
+          "drafts.delete",
+          "drafts.save",
+          "plugins.install",
+          "plugins.enable",
+          "plugins.disable",
+          "process.reload",
+          "process.shutdown",
+          "plans.validate",
+          "plans.publish",
+          "plans.shards",
+          "checkpoints.open",
+          "checkpoints.start",
+          "checkpoints.snapshot",
+          "checkpoints.prepare",
+          "checkpoints.resolve",
+          "checkpoints.recover",
+          "checkpoints.migrate",
+          "checkpoints.ackOutput",
+          "syncs.save",
+          "syncs.test",
+          "syncs.start",
+          "syncs.pause",
+          "syncs.resume",
+          "syncs.stop",
+          "syncs.delete",
+          "syncs.takeover",
+          "syncs.calibrate",
+          "syncs.diagnose",
+          "security.status"
+        ],
+        "loginEnabled": true
+      },
+      "nav": [
+        {
+          "id": "builder",
+          "text": "创建工作流",
+          "visible": true
+        },
+        {
+          "id": "drafts",
+          "text": "草稿",
+          "visible": true
+        },
+        {
+          "id": "syncs",
+          "text": "同步任务",
+          "visible": true
+        },
+        {
+          "id": "queue",
+          "text": "调度队列",
+          "visible": true
+        },
+        {
+          "id": "nodes",
+          "text": "集群节点",
+          "visible": true
+        }
+      ],
+      "logout": "signed out to login page"
+    },
+    "operator": {
+      "attempted": true,
+      "wrongPasswordChecked": false,
+      "loginFills": [
+        "账号",
+        "密码"
+      ],
+      "loginClicks": 1,
+      "boot": {
+        "identity": "operator",
+        "role": "operator",
+        "readable": [
+          "process",
+          "node",
+          "job",
+          "plugin",
+          "algorithm",
+          "sync"
+        ],
+        "access": [
+          "process.observe",
+          "process.health",
+          "jobs.queue",
+          "jobs.validate",
+          "runs.status",
+          "jobs.cancel",
+          "syncs.save",
+          "syncs.test",
+          "syncs.start",
+          "syncs.pause",
+          "syncs.resume",
+          "syncs.stop",
+          "syncs.diagnose"
+        ],
+        "loginEnabled": true
+      },
+      "nav": [
+        {
+          "id": "builder",
+          "text": "创建工作流",
+          "visible": false
+        },
+        {
+          "id": "drafts",
+          "text": "草稿",
+          "visible": false
+        },
+        {
+          "id": "syncs",
+          "text": "同步任务",
+          "visible": true
+        },
+        {
+          "id": "queue",
+          "text": "调度队列",
+          "visible": true
+        },
+        {
+          "id": "nodes",
+          "text": "集群节点",
+          "visible": true
+        }
+      ],
+      "logout": "signed out to login page"
+    },
+    "designer": {
+      "attempted": true,
+      "wrongPasswordChecked": false,
+      "loginFills": [
+        "账号",
+        "密码"
+      ],
+      "loginClicks": 1,
+      "boot": {
+        "identity": "designer",
+        "role": "designer",
+        "readable": [
+          "node",
+          "job",
+          "plugin",
+          "algorithm",
+          "draft",
+          "operator",
+          "plan"
+        ],
+        "access": [
+          "jobs.queue",
+          "jobs.validate",
+          "runs.status",
+          "jobs.preview",
+          "drafts.delete",
+          "drafts.save",
+          "plans.validate",
+          "plans.shards"
+        ],
+        "loginEnabled": true
+      },
+      "nav": [
+        {
+          "id": "builder",
+          "text": "创建工作流",
+          "visible": true
+        },
+        {
+          "id": "drafts",
+          "text": "草稿",
+          "visible": true
+        },
+        {
+          "id": "syncs",
+          "text": "同步任务",
+          "visible": false
+        },
+        {
+          "id": "queue",
+          "text": "调度队列",
+          "visible": true
+        },
+        {
+          "id": "nodes",
+          "text": "集群节点",
+          "visible": true
+        }
+      ],
+      "logout": "signed out to login page"
+    },
+    "viewer": {
+      "attempted": true,
+      "wrongPasswordChecked": false,
+      "loginFills": [
+        "账号",
+        "密码"
+      ],
+      "loginClicks": 1,
+      "boot": {
+        "identity": "viewer",
+        "role": "viewer",
+        "readable": [
+          "process",
+          "node",
+          "job",
+          "plugin",
+          "operation",
+          "event",
+          "algorithm",
+          "draft",
+          "operator",
+          "plan",
+          "checkpointRun",
+          "checkpoint",
+          "snapshot",
+          "sync",
+          "security"
+        ],
+        "access": [
+          "process.observe",
+          "process.health",
+          "jobs.queue",
+          "jobs.validate",
+          "runs.status",
+          "plans.validate",
+          "plans.shards",
+          "syncs.diagnose",
+          "security.status"
+        ],
+        "loginEnabled": true
+      },
+      "nav": [
+        {
+          "id": "builder",
+          "text": "创建工作流",
+          "visible": true
+        },
+        {
+          "id": "drafts",
+          "text": "草稿",
+          "visible": true
+        },
+        {
+          "id": "syncs",
+          "text": "同步任务",
+          "visible": true
+        },
+        {
+          "id": "queue",
+          "text": "调度队列",
+          "visible": true
+        },
+        {
+          "id": "nodes",
+          "text": "集群节点",
+          "visible": true
+        }
+      ],
+      "logout": "signed out to login page"
+    },
+    "adminSecond": {
+      "attempted": true,
+      "wrongPasswordChecked": false,
+      "loginFills": [
+        "账号",
+        "密码"
+      ],
+      "loginClicks": 1,
+      "boot": {
+        "identity": "admin",
+        "role": "admin",
+        "readable": [
+          "process",
+          "node",
+          "job",
+          "plugin",
+          "operation",
+          "event",
+          "algorithm",
+          "draft",
+          "operator",
+          "plan",
+          "checkpointRun",
+          "checkpoint",
+          "snapshot",
+          "sync",
+          "security"
+        ],
+        "access": [
+          "process.observe",
+          "process.health",
+          "jobs.queue",
+          "jobs.validate",
+          "runs.status",
+          "jobs.submit",
+          "jobs.cancel",
+          "jobs.preview",
+          "drafts.delete",
+          "drafts.save",
+          "plugins.install",
+          "plugins.enable",
+          "plugins.disable",
+          "process.reload",
+          "process.shutdown",
+          "plans.validate",
+          "plans.publish",
+          "plans.shards",
+          "checkpoints.open",
+          "checkpoints.start",
+          "checkpoints.snapshot",
+          "checkpoints.prepare",
+          "checkpoints.resolve",
+          "checkpoints.recover",
+          "checkpoints.migrate",
+          "checkpoints.ackOutput",
+          "syncs.save",
+          "syncs.test",
+          "syncs.start",
+          "syncs.pause",
+          "syncs.resume",
+          "syncs.stop",
+          "syncs.delete",
+          "syncs.takeover",
+          "syncs.calibrate",
+          "syncs.diagnose",
+          "security.status"
+        ],
+        "loginEnabled": true
+      },
+      "nav": [
+        {
+          "id": "builder",
+          "text": "创建工作流",
+          "visible": true
+        },
+        {
+          "id": "drafts",
+          "text": "草稿",
+          "visible": true
+        },
+        {
+          "id": "syncs",
+          "text": "同步任务",
+          "visible": true
+        },
+        {
+          "id": "queue",
+          "text": "调度队列",
+          "visible": true
+        },
+        {
+          "id": "nodes",
+          "text": "集群节点",
+          "visible": true
+        }
+      ]
+    }
+  },
+  "paths": {
+    "adminSubaccount": {
+      "clicks": [
+        "返回创建工作流",
+        "打开“我的权限”对话框"
+      ],
+      "fills": [],
+      "backNavigations": 0,
+      "steps": [
+        "返回创建工作流",
+        "打开“我的权限”对话框",
+        "检查导航与页面是否有账号/角色/授权入口",
+        "打开并关闭“我的权限”对话框"
+      ],
+      "interruptions": [
+        "无创建子账号/编辑角色/项目授权页面与入口；仅只读“我的权限”对话框，管理员无法在页面开子账号（T14/T15 承接）"
+      ],
+      "observations": {
+        "accountManagementCandidates": [],
+        "navItems": [
+          "创建工作流",
+          "草稿",
+          "同步任务",
+          "调度队列",
+          "集群节点"
+        ],
+        "dialogLabel": "我的权限",
+        "permissionRows": [
+          "编辑草稿 允许",
+          "删除草稿 允许",
+          "运行预览 允许",
+          "发布计划 允许",
+          "执行原生作业 允许",
+          "取消运行 允许",
+          "配置同步 允许",
+          "启动同步 允许",
+          "暂停同步 允许",
+          "校准同步 允许",
+          "回收同步 允许",
+          "接管同步 允许",
+          "安装插件 允许",
+          "关闭服务 允许"
+        ],
+        "focusAfterDialogClose": "我的权限"
+      },
+      "screenshots": [],
+      "clickCount": 2,
+      "repeatedFills": []
+    },
+    "newSync": {
+      "clicks": [
+        "新建同步",
+        "返回同步任务列表",
+        "筛选“草稿”"
+      ],
+      "fills": [],
+      "backNavigations": 1,
+      "steps": [
+        "运维员登录后已落在同步任务页（未再点击导航）",
+        "新建同步",
+        "返回同步任务列表",
+        "筛选“草稿”"
+      ],
+      "interruptions": [
+        "第 1 步缺少可用同步插件/连接（来源可选 无，目标可选 无）；无法继续连接测试、选表、同步方式、映射与启动。隔离环境未预置 MySQL 同步插件与真实连接（由 T06/T26/T27 承接）。"
+      ],
+      "observations": {
+        "landingHeading": "同步任务",
+        "landingHash": "",
+        "wizardStep": "第 1 步 / 共 5 步 · 修订 1",
+        "sourcePluginOptions": [
+          {
+            "value": "",
+            "text": "没有可用的已启用源插件"
+          }
+        ],
+        "targetPluginOptions": [
+          {
+            "value": "",
+            "text": "没有与来源运行时匹配的已启用目标插件"
+          }
+        ],
+        "workerOptions": [
+          {
+            "value": "worker-a",
+            "text": "worker-a · 3 个插件"
+          },
+          {
+            "value": "worker-b",
+            "text": "worker-b · 3 个插件"
+          }
+        ],
+        "testButtonDisabled": false,
+        "nextButtonDisabled": true,
+        "wizardBackLinks": 0,
+        "syncListCount": 1,
+        "draftFilterPressed": "true",
+        "filterAllPressedAfterReload": "true",
+        "filterDraftPressedAfterReload": "false"
+      },
+      "screenshots": [],
+      "clickCount": 3,
+      "repeatedFills": []
+    },
+    "alertToWorker": {
+      "clicks": [
+        "进入同步任务列表",
+        "进入集群节点"
+      ],
+      "fills": [],
+      "backNavigations": 0,
+      "steps": [
+        "查找告警/事件入口",
+        "进入同步任务列表",
+        "进入集群节点"
+      ],
+      "interruptions": [
+        "无告警/事件首页或待处理事项入口；值班员无法从告警直接下钻（T02/T08 承接）",
+        "隔离环境没有真实失败的同步任务，无法通过失败筛选打开诊断详情与问题列表（需 MySQL 同步夹具；T05 承接）",
+        "节点卡无 Worker 详情、运行任务、插件版本或日志下钻链接；仅显示“已注册插件”，未区分运行时已加载（T04/T05/T12 承接）"
+      ],
+      "observations": {
+        "alertOrEventNav": [],
+        "syncListHasFailedFilter": 1,
+        "syncListFailedCount": "0",
+        "syncCards": [
+          {
+            "text": "同步 990a 未选表 · 全量 + 实时增量 草稿 未选 Worker 尚未测得 等待完成向导",
+            "links": [
+              "同步 990a"
+            ]
+          }
+        ],
+        "nodeCards": [
+          {
+            "id": "node-card-worker-a",
+            "text": "worker-a 在线 槽位 2 CPU 2000m 内存 2048 MiB 资源池 default 标签 tier:dev zone:east 能力 probe alpha exchange plugin 已注册插件 3 / 256 org.flowra.example.normalize@0.1.0 org.flowra.example.normalize@0.2.0 org.flowra.example.synthetic@0.1.0 会话详情",
+            "links": 0,
+            "buttons": 0,
+            "summaries": 1,
+            "hasRegisteredPlugins": true,
+            "distinguishesLoaded": false
+          },
+          {
+            "id": "node-card-worker-b",
+            "text": "worker-b 在线 槽位 2 CPU 2000m 内存 2048 MiB 资源池 default 标签 tier:dev zone:west 能力 probe beta exchange plugin 已注册插件 3 / 256 org.flowra.example.normalize@0.1.0 org.flowra.example.normalize@0.2.0 org.flowra.example.synthetic@0.1.0 会话详情",
+            "links": 0,
+            "buttons": 0,
+            "summaries": 1,
+            "hasRegisteredPlugins": true,
+            "distinguishesLoaded": false
+          }
+        ],
+        "hasNormalizeRegistered": true,
+        "nodeDrilldownLinks": 0
+      },
+      "screenshots": [],
+      "clickCount": 2,
+      "repeatedFills": []
+    },
+    "editMapping": {
+      "clicks": [
+        "进入创建工作流",
+        "新建草稿",
+        "添加“字段规范化”节点",
+        "校验配置（错误样例）",
+        "校验配置（修正后）",
+        "运行真实 Worker 预览",
+        "保存草稿"
+      ],
+      "fills": [
+        "输出字段",
+        "示例输入",
+        "示例输入"
+      ],
+      "backNavigations": 0,
+      "steps": [
+        "设计者同步任务导航隐藏；通过直链验证权限回退",
+        "进入创建工作流",
+        "新建草稿",
+        "添加“字段规范化”节点",
+        "选择输入字段 name",
+        "填写 输出字段",
+        "填写 示例输入",
+        "校验配置（错误样例）",
+        "填写 示例输入",
+        "校验配置（修正后）",
+        "运行真实 Worker 预览",
+        "保存草稿"
+      ],
+      "interruptions": [
+        "设计者没有同步读取权限：同步任务导航隐藏；直链 #/syncs 回退到节点页且不解释原因（T02/T18 承接）",
+        "画布只有节点动态表单，没有独立字段映射编辑器/映射修订；同步第 4 步在当前隔离环境无法到达（缺同步插件），只读同名列矩阵为源码核对项"
+      ],
+      "observations": {
+        "syncsNavVisible": false,
+        "directSyncsHash": "#/syncs",
+        "directSyncsHeading": "集群节点",
+        "fieldErrorText": "unknown_column · /input/records/0/name — unknown_column",
+        "validationSummary": "unknown_column /input/records/0/name unknown_column",
+        "previewDisabledOnError": true,
+        "previewResult": "clean_name id name Ada 1 Ada",
+        "previewPanelText": "输出 只读 · 无目标写入 已完成 worker-a 1 槽 · 1000 mCPU · 1024 MiB 运行详情 clean_name id name Ada 1 Ada 显示 1 条。 查看原始结果 JSON",
+        "columnAfterReload": "name",
+        "outputAfterReload": "clean_name"
+      },
+      "screenshots": [],
+      "clickCount": 7,
+      "repeatedFills": [
+        {
+          "label": "示例输入",
+          "count": 2
+        }
+      ]
+    }
+  },
+  "scenarios": {
+    "emptyState": {
+      "syncEmptyVisible": true,
+      "nodeCardCount": 2
+    },
+    "viewerReadOnly": {
+      "steps": [
+        "只读身份进入同步任务"
+      ],
+      "clicks": [
+        "只读身份进入同步任务"
+      ],
+      "builderAddNodeCount": 1,
+      "builderAddNodeDisabled": true,
+      "landedHash": "#/syncs",
+      "viewHeading": "同步任务",
+      "readonlyNoticeVisible": true,
+      "readonlyNoticeText": "当前身份为只读，可以查看同步进度、延迟与诊断。",
+      "newSyncExists": true,
+      "newSyncDisabled": true
+    },
+    "narrowDark": {
+      "viewport": "390x844",
+      "mode": "dark",
+      "overflowChecks": [
+        {
+          "label": "18-390-dark-builder.png",
+          "scrollWidth": 390,
+          "innerWidth": 390,
+          "overflow": false
+        },
+        {
+          "label": "19-390-dark-syncs.png",
+          "scrollWidth": 390,
+          "innerWidth": 390,
+          "overflow": false
+        },
+        {
+          "label": "20-390-dark-nodes.png",
+          "scrollWidth": 390,
+          "innerWidth": 390,
+          "overflow": false
+        }
+      ]
+    },
+    "loadFailure": {
+      "errorText": "internal_error T01 隔离走查：同步列表加载失败",
+      "refreshedRecovered": true
+    },
+    "offline": {
+      "attemptsBeforeOfflinePage": 4,
+      "attemptsTotalUntilRecoveredLogin": 5,
+      "offlineText": "Studio 暂时无法连接 Coordinator server_busy T01 隔离走查：演示离线/拥塞 请确认 Coordinator 已启动、配置文件路径正确，且 management 配置与令牌文件有效。 重新连接",
+      "reconnectReachedLogin": true
+    }
+  },
+  "observedIssues": [
+    {
+      "id": "no-account-page-observed",
+      "title": "管理员无子账号管理入口",
+      "observed": "导航与页面没有账号/用户/角色/授权/系统设置入口；仅“我的权限”只读对话框",
+      "task": "T14/T15",
+      "evidence": "screenshots/walkthrough/05-admin-my-permissions.png"
+    },
+    {
+      "id": "sync-filter-reset-after-reload",
+      "title": "同步筛选刷新后丢失",
+      "observed": "草稿筛选在刷新后回到“全部”（筛选仅在内存态，未进入 URL）",
+      "task": "T02",
+      "evidence": "walkthrough-report.json paths.newSync.observations"
+    },
+    {
+      "id": "sync-wizard-blocked-no-plugins",
+      "title": "新人建同步被同步插件/连接挡住",
+      "observed": "第 1 步缺少可用同步插件/连接（来源可选 无，目标可选 无）；无法继续连接测试、选表、同步方式、映射与启动。隔离环境未预置 MySQL 同步插件与真实连接（由 T06/T26/T27 承接）。",
+      "task": "T06/T26/T27",
+      "evidence": "screenshots/walkthrough/07-operator-sync-wizard-step1.png"
+    },
+    {
+      "id": "sync-wizard-no-back-link",
+      "title": "同步向导无返回列表按钮",
+      "observed": "向导内返回“同步任务”的链接/按钮数量：0",
+      "task": "T02",
+      "evidence": "运行时 DOM 观察"
+    },
+    {
+      "id": "no-alert-center-observed",
+      "title": "值班员无告警入口",
+      "observed": "导航无告警/事件/首页；值班员只能手动看同步列表和节点",
+      "task": "T02/T08",
+      "evidence": "screenshots/walkthrough/09-operator-nodes.png"
+    },
+    {
+      "id": "node-card-no-drilldown-observed",
+      "title": "节点卡无下钻与加载态区分",
+      "observed": "节点卡链接数合计 0，只显示“已注册插件”，未区分运行时已加载",
+      "task": "T04/T05/T12",
+      "evidence": "walkthrough-report.json paths.alertToWorker.observations"
+    },
+    {
+      "id": "designer-sync-route-fallback",
+      "title": "设计者同步入口隐藏且直链回退无解释",
+      "observed": "同步导航可见=false；直链 #/syncs 实际落到 集群节点，URL hash 仍为 #/syncs",
+      "task": "T02/T18",
+      "evidence": "walkthrough-report.json paths.editMapping.observations"
+    },
+    {
+      "id": "no-mapping-editor-observed",
+      "title": "开发者改映射只能改节点字段值",
+      "observed": "工作流动态表单可改字段并得到字段级错误定位与真实预览；未找到映射编辑器/映射表（源码确认同步映射只读，待同步夹具实测）",
+      "task": "T07/T21/T22",
+      "evidence": "screenshots/walkthrough/12-designer-editor.png, 13-designer-validation-error.png"
+    },
+    {
+      "id": "viewer-readonly-hints-observed",
+      "title": "只读身份写入口与提示",
+      "observed": "同步列表显示只读提示并禁用“新建同步”；但无专门无权限页/申请入口，无权限路由会回退或隐藏",
+      "task": "T02/T18",
+      "evidence": "screenshots/walkthrough/17-viewer-syncs-readonly.png"
+    }
+  ],
+  "sourceOnlyGaps": [
+    {
+      "id": "no-mapping-editor",
+      "detail": "同步向导第 4 步只显示自动同名列映射矩阵，不能改目标列名/脱敏/显式映射。",
+      "source": "studio/app.js:3467-3510",
+      "task": "T07/T21/T22",
+      "verified": "source-only（当前隔离环境无可用的同步插件，未能进入向导第 4 步）"
+    },
+    {
+      "id": "readonly-sync-filter-memory",
+      "detail": "同步列表筛选 state.syncFilter 仅内存态；刷新或深链不保留筛选。",
+      "source": "studio/app.js:35-36,2945-2976",
+      "task": "T02",
+      "verified": "source-only；另见运行时刷新观察"
+    },
+    {
+      "id": "no-alert-center",
+      "detail": "没有告警/事件首页、全局搜索或待处理事项总览；登录后默认落在 builder。",
+      "source": "studio/app.js:213-232,549-620",
+      "task": "T02/T08",
+      "verified": "source-only + 运行时导航观察"
+    },
+    {
+      "id": "no-worker-task-plugin-drilldown",
+      "detail": "节点卡没有 Worker 详情、运行任务、插件版本或日志入口；只显示“已注册插件”。",
+      "source": "studio/app.js:2161-2223",
+      "task": "T04/T05/T12",
+      "verified": "source-only + 运行时节点页观察"
+    },
+    {
+      "id": "no-account-management-page",
+      "detail": "只有固定角色会话与只读“我的权限”对话框；没有账号/角色/项目授权/系统设置/审计页面。",
+      "source": "studio/app.js:418-432,470-483",
+      "task": "T14–T18",
+      "verified": "source-only + 运行时页面入口观察"
+    },
+    {
+      "id": "no-plugin-center",
+      "detail": "插件仅以节点库目录与摘要展示；无离线导入、版本管理、依赖/签名、加载态页面。",
+      "source": "studio/app.js:672-764",
+      "task": "T10–T13",
+      "verified": "source-only"
+    },
+    {
+      "id": "no-connection-management",
+      "detail": "数据连接只能同步向导第 1 步动态表单里填写，无独立管理、测试、引用、轮换入口。",
+      "source": "studio/app.js:2620-2666,3300-3346",
+      "task": "T06/T26/T27",
+      "verified": "source-only"
+    },
+    {
+      "id": "no-canvas-efficiency",
+      "detail": "画布无撤销/重做、复制粘贴、缩放定位与保存冲突比较；仅有单击选择、拖动/方向键移动。",
+      "source": "studio/app.js:938-1033,837-870",
+      "task": "T07",
+      "verified": "source-only"
+    },
+    {
+      "id": "no-404-or-context-url",
+      "detail": "未知 hash 回退 builder；无权限视图回退 syncs/nodes；同步筛选与队列分页不进入 URL。",
+      "source": "studio/app.js:213-232,524-527,2945-2969",
+      "task": "T02",
+      "verified": "source-only"
+    }
+  ],
+  "screenshots": [
+    "docs/v02/design/screenshots/walkthrough/00-login.png",
+    "docs/v02/design/screenshots/walkthrough/01-admin-builder.png",
+    "docs/v02/design/screenshots/walkthrough/02-admin-syncs-empty.png",
+    "docs/v02/design/screenshots/walkthrough/03-admin-nodes.png",
+    "docs/v02/design/screenshots/walkthrough/04-admin-queue.png",
+    "docs/v02/design/screenshots/walkthrough/05-admin-my-permissions.png",
+    "docs/v02/design/screenshots/walkthrough/06-operator-landing.png",
+    "docs/v02/design/screenshots/walkthrough/07-operator-sync-wizard-step1.png",
+    "docs/v02/design/screenshots/walkthrough/08-operator-syncs-draft.png",
+    "docs/v02/design/screenshots/walkthrough/09-operator-nodes.png",
+    "docs/v02/design/screenshots/walkthrough/10-designer-builder.png",
+    "docs/v02/design/screenshots/walkthrough/11-designer-syncs-permission.png",
+    "docs/v02/design/screenshots/walkthrough/12-designer-editor.png",
+    "docs/v02/design/screenshots/walkthrough/13-designer-validation-error.png",
+    "docs/v02/design/screenshots/walkthrough/14-designer-preview-result.png",
+    "docs/v02/design/screenshots/walkthrough/15-designer-reopened.png",
+    "docs/v02/design/screenshots/walkthrough/16-viewer-landing.png",
+    "docs/v02/design/screenshots/walkthrough/17-viewer-syncs-readonly.png",
+    "docs/v02/design/screenshots/walkthrough/18-390-dark-builder.png",
+    "docs/v02/design/screenshots/walkthrough/19-390-dark-syncs.png",
+    "docs/v02/design/screenshots/walkthrough/20-390-dark-nodes.png",
+    "docs/v02/design/screenshots/walkthrough/21-load-failure-syncs.png",
+    "docs/v02/design/screenshots/walkthrough/22-offline-busy.png"
+  ],
+  "pageErrors": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ]
+}

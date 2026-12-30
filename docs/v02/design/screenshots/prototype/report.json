@@ -1,0 +1,159 @@
+{
+  "ok": true,
+  "scope": "T01 isolated clickable prototype; local static files only",
+  "base": "http://127.0.0.1:60275/",
+  "browser": "148.0.7778.96",
+  "prototype": "docs/v02/design/prototype",
+  "screenshots": [
+    "docs/v02/design/screenshots/prototype/01-cluster-light-1440.png",
+    "docs/v02/design/screenshots/prototype/02-worker-detail.png",
+    "docs/v02/design/screenshots/prototype/03-task-detail.png",
+    "docs/v02/design/screenshots/prototype/04-plugin-version.png",
+    "docs/v02/design/screenshots/prototype/05-cluster-returned-filters.png",
+    "docs/v02/design/screenshots/prototype/06-mapping-errors.png",
+    "docs/v02/design/screenshots/prototype/07-error-field-focused.png",
+    "docs/v02/design/screenshots/prototype/08-preview-result.png",
+    "docs/v02/design/screenshots/prototype/09-permission-denied-designer.png",
+    "docs/v02/design/screenshots/prototype/10-access-create-user.png",
+    "docs/v02/design/screenshots/prototype/11-empty-state.png",
+    "docs/v02/design/screenshots/prototype/12-offline.png",
+    "docs/v02/design/screenshots/prototype/13-load-error.png",
+    "docs/v02/design/screenshots/prototype/14-cluster-390-dark.png",
+    "docs/v02/design/screenshots/prototype/15-preview-390-dark.png"
+  ],
+  "paths": {
+    "workerToTaskToPluginBack": {
+      "clicks": [
+        "打开 Worker worker-a",
+        "打开运行任务 sync-orders",
+        "打开插件版本 source@1.3.1",
+        "返回 Worker 列表（保留原筛选）"
+      ],
+      "clickCount": 4,
+      "returnedHash": "#/cluster?status=online&pool=default&q=worker",
+      "returnedFilters": {
+        "status": "online",
+        "pool": "default",
+        "q": "worker"
+      },
+      "filteredWorkerCount": 1
+    },
+    "newSyncMappingPreview": {
+      "clicks": [
+        "进入同步任务（保留筛选上下文）",
+        "新建同步",
+        "第 1 步 → 选表",
+        "第 2 步 → 方式",
+        "第 3 步 → 映射",
+        "校验映射并预览（首次，存在错误）",
+        "定位到错误字段 order_id",
+        "修正后重新校验并预览",
+        "保存草稿（隔离演示）",
+        "返回修改映射",
+        "再次校验并预览"
+      ],
+      "clickCount": 11,
+      "errorsFound": 2,
+      "focusedField": "map-order_id",
+      "previewRows": 2,
+      "previewLabel": "只读预览 · 不写入目标",
+      "persistedAfterBack": true,
+      "demoDraftSaved": true
+    }
+  },
+  "scenarios": {
+    "permissionDenied": {
+      "designerOnSyncWizard": true,
+      "viewerOnAccess": true,
+      "note": "原型仅验证页面交互与说明，不代表服务端授权实现"
+    },
+    "adminCreateSubaccount": {
+      "emptyValidation": true,
+      "createdUserRow": true,
+      "scope": "原型演示，不创建真实账号"
+    },
+    "emptyState": {
+      "workerCardCount": 0,
+      "emptyStateVisible": true
+    },
+    "offline": {
+      "reconnectRestoredView": true
+    },
+    "loadError": {
+      "retryRestoredView": true
+    },
+    "responsive": {
+      "widths": [
+        1440,
+        390
+      ],
+      "modes": [
+        "light",
+        "dark"
+      ],
+      "overflowChecks": [
+        "cluster-1440-light",
+        "cluster-390-dark",
+        "worker-detail-390-dark",
+        "task-detail-390-dark",
+        "plugin-detail-390-dark",
+        "wizard-step1-390-dark",
+        "wizard-step2-390-dark",
+        "wizard-step3-390-dark",
+        "wizard-step4-390-dark",
+        "mapping-errors-390-dark",
+        "preview-390-dark"
+      ]
+    },
+    "keyboard": {
+      "skipLinkFirstTab": true,
+      "skipLinkFocusesMain": true,
+      "skipLinkPreservesRoute": true,
+      "secondTabFocus": "role-select",
+      "ariaLabelsChecked": [
+        "状态",
+        "搜索 Worker",
+        "角色",
+        "目标列：order_id",
+        "目标类型：amount"
+      ]
+    }
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "clicks": {
+    "workerChain": [
+      "打开 Worker worker-a",
+      "打开运行任务 sync-orders",
+      "打开插件版本 source@1.3.1",
+      "返回 Worker 列表（保留原筛选）"
+    ],
+    "mappingChain": [
+      "进入同步任务（保留筛选上下文）",
+      "新建同步",
+      "第 1 步 → 选表",
+      "第 2 步 → 方式",
+      "第 3 步 → 映射",
+      "校验映射并预览（首次，存在错误）",
+      "定位到错误字段 order_id",
+      "修正后重新校验并预览",
+      "保存草稿（隔离演示）",
+      "返回修改映射",
+      "再次校验并预览"
+    ],
+    "permissions": [
+      "只读身份打开账号与权限",
+      "创建子账号（空账号名校验）",
+      "创建子账号 carol（operator）"
+    ],
+    "states": [
+      "返回集群与 Worker",
+      "离线后重新连接",
+      "加载失败后重试"
+    ],
+    "responsive": [
+      "390 暗色下进入同步任务"
+    ],
+    "keyboard": []
+  }
+}

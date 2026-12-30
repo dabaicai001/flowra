@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="light" data-theme="indigo">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Flowra Studio 可点击原型（T01 隔离评审）</title>
+  <link rel="stylesheet" href="./app.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <!-- 本地 Lucide 图标子集，取自仓库 studio/index.html（ISC License，见该文件头部）。原型不加载任何外部资源。 -->
+  <svg class="icon-library" aria-hidden="true" width="0" height="0">
+    <symbol id="i-builder" viewBox="0 0 24 24">
+      <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+      <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />
+    </symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24">
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+      <path d="M8 16H3v5" />
+    </symbol>
+    <symbol id="i-database" viewBox="0 0 24 24">
+      <ellipse cx="12" cy="5" rx="9" ry="3" />
+      <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+      <path d="M3 12a9 3 0 0 0 18 0" />
+    </symbol>
+    <symbol id="i-dns" viewBox="0 0 24 24">
+      <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+      <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+      <line x1="6" x2="6.01" y1="6" y2="6" />
+      <line x1="6" x2="6.01" y1="18" y2="18" />
+    </symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24">
+      <path d="M12 22v-5" />
+      <path d="M9 8V2" />
+      <path d="M15 8V2" />
+      <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+    </symbol>
+    <symbol id="i-users" viewBox="0 0 24 24">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </symbol>
+    <symbol id="i-add" viewBox="0 0 24 24">
+      <path d="M5 12h14" />
+      <path d="M12 5v14" />
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24">
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+      <path d="M8 16H3v5" />
+    </symbol>
+    <symbol id="i-search" viewBox="0 0 24 24">
+      <path d="m21 21-4.34-4.34" />
+      <circle cx="11" cy="11" r="8" />
+    </symbol>
+    <symbol id="i-warning" viewBox="0 0 24 24">
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10" />
+      <path d="m16 9-5.5 5.5L8 12" />
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24">
+      <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />
+    </symbol>
+    <symbol id="i-back" viewBox="0 0 24 24">
+      <path d="m12 19-7-7 7-7" />
+      <path d="M19 12H5" />
+    </symbol>
+    <symbol id="i-next" viewBox="0 0 24 24">
+      <path d="m9 18 6-6-6-6" />
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24">
+      <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+    </symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2" />
+      <path d="M12 20v2" />
+      <path d="m4.93 4.93 1.41 1.41" />
+      <path d="m17.66 17.66 1.41 1.41" />
+      <path d="M2 12h2" />
+      <path d="M20 12h2" />
+      <path d="m6.34 17.66-1.41 1.41" />
+      <path d="m19.07 4.93-1.41 1.41" />
+    </symbol>
+    <symbol id="i-queue" viewBox="0 0 24 24">
+      <path d="M11 5h10" />
+      <path d="M11 12h10" />
+      <path d="M11 19h10" />
+      <path d="M4 4h1v5" />
+      <path d="M4 9h2" />
+      <path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02" />
+    </symbol>
+  </svg>
+  <a class="skip-link" href="#main-view" data-action="skip-main">跳到主内容</a>
+  <div id="app">
+    <div class="proto-bar" role="region" aria-label="隔离原型评审工具">
+      <span class="proto-tag">隔离原型 · 仅评审 · 非正式前端</span>
+      <label class="proto-control">角色
+        <select id="role-select" data-testid="role-select">
+          <option value="admin">管理员 admin</option>
+          <option value="operator">运维员 operator</option>
+          <option value="designer">设计者 designer</option>
+          <option value="viewer">只读 viewer</option>
+        </select>
+      </label>
+      <label class="proto-control">演示状态
+        <select id="scene-select" data-testid="scene-select">
+          <option value="normal">正常</option>
+          <option value="empty">空集</option>
+          <option value="offline">离线</option>
+          <option value="load-error">加载失败</option>
+        </select>
+      </label>
+      <button id="proto-mode-toggle" class="btn small" type="button" data-testid="proto-mode-toggle">切换明暗</button>
+      <button id="reset-demo" class="btn small" type="button" data-testid="reset-demo">重置演示</button>
+    </div>
+    <div class="shell">
+      <aside class="sidebar" id="sidebar">
+        <a class="brand" href="#/cluster" aria-label="Flowra Studio 原型首页">
+          <svg class="brand-mark" aria-hidden="true" viewBox="0 0 40 40">
+            <path fill="currentColor" d="M3 20Q3 3 20 3H37Q37 18 20 18H14V36H3Z" />
+            <path class="leaf" d="M17 32Q17 21 28 21H34Q34 32 23 32Z" />
+          </svg>
+          <span>Flowra Studio</span>
+        </a>
+        <nav class="tabs" aria-label="主导航">
+          <span class="nav-group">工作流</span>
+          <a href="#/workflows" data-nav="workflows"><svg class="icon" aria-hidden="true"><use href="#i-builder" /></svg><span>工作流</span></a>
+          <a href="#/syncs" data-nav="syncs"><svg class="icon" aria-hidden="true"><use href="#i-sync" /></svg><span>同步任务</span></a>
+          <a href="#/connections" data-nav="connections"><svg class="icon" aria-hidden="true"><use href="#i-database" /></svg><span>数据连接</span></a>
+          <span class="nav-group">运行与治理</span>
+          <a href="#/cluster" data-nav="cluster"><svg class="icon" aria-hidden="true"><use href="#i-dns" /></svg><span>集群与 Worker</span></a>
+          <a href="#/plugins" data-nav="plugins"><svg class="icon" aria-hidden="true"><use href="#i-plug" /></svg><span>插件中心</span></a>
+          <a href="#/access" data-nav="access"><svg class="icon" aria-hidden="true"><use href="#i-users" /></svg><span>账号与权限</span></a>
+        </nav>
+        <div class="session" id="session" aria-live="polite"></div>
+      </aside>
+      <div class="content">
+        <header class="topbar">
+          <div class="breadcrumb" id="breadcrumb" aria-label="面包屑"></div>
+          <div class="topbar-note">目标页面结构（T02 承接）· 演示数据仅在隔离原型中使用</div>
+        </header>
+        <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
+        <main id="main-view" class="view" tabindex="-1"></main>
+      </div>
+    </div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="live-region" class="sr-only" aria-live="polite"></div>
+  </div>
+</body>
+</html>
