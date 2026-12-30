@@ -269,6 +269,26 @@ try {
   await page.goto("/");
   await fillLogin("admin");
   await page.getByTestId("plugin-card-org.flowra.example.normalize@0.1.0").waitFor({ state: "visible" });
+  const accountAvatar = await page.evaluate(() => {
+    const trigger = document.querySelector('[data-testid="session-account"]');
+    const avatar = trigger?.querySelector(".avatar");
+    const svg = avatar?.querySelector("svg");
+    return {
+      triggerLabel: trigger?.getAttribute("aria-label") || "",
+      avatarText: (avatar?.textContent || "").trim(),
+      href: avatar?.querySelector("svg use")?.getAttribute("href") || "",
+      avatarHidden: avatar?.getAttribute("aria-hidden") || "",
+      svgHidden: svg?.getAttribute("aria-hidden") || "",
+      focusable: svg?.getAttribute("focusable") || "",
+      avatarBox: (() => { const r = avatar?.getBoundingClientRect(); return r ? { width: Math.round(r.width), height: Math.round(r.height) } : null; })(),
+    };
+  });
+  ok("icons.account-avatar-svg",
+    accountAvatar.href === "#i-user" && accountAvatar.avatarText === ""
+    && accountAvatar.avatarHidden === "true" && accountAvatar.svgHidden === "true"
+    && accountAvatar.focusable === "false" && accountAvatar.triggerLabel.includes("admin")
+    && accountAvatar.avatarBox?.width >= 20 && accountAvatar.avatarBox?.height >= 20,
+    JSON.stringify(accountAvatar));
   const catalog = await api("GET", "plugins?limit=200");
   const catalogItems = catalog.result.items || [];
   const rawNames = Object.fromEntries(catalogItems.map((item) => [`${item.id}@${item.version}`, item.name]));
@@ -294,6 +314,16 @@ try {
     limits: document.querySelector('[data-testid="plugin-limits-org.flowra.kafka.sink@0.1.0"]')?.textContent || "",
     guidance: document.querySelector('[data-testid="intent-guidance"]')?.innerText || "",
     summary: document.querySelector('[data-testid="intent-summary"]')?.innerText || "",
+    badge: (() => {
+      const el = document.querySelector('[data-testid="intent-flow-badge"]');
+      return {
+        text: (el?.innerText || "").replace(/\s+/g, " ").trim(),
+        raw: el?.textContent || "",
+        label: el?.getAttribute("aria-label") || "",
+        href: el?.querySelector("svg use")?.getAttribute("href") || "",
+        iconHidden: el?.querySelector("svg")?.getAttribute("aria-hidden") || "",
+      };
+    })(),
     catalogVisible: document.querySelector("#catalog-scroll")?.innerText || "",
   }));
   ok("catalog.intent-to-kafka-selection",
@@ -303,9 +333,15 @@ try {
     && toKafka.direction.includes("数据库变更 → Kafka 主题")
     && toKafka.limits.includes("至少一次") && toKafka.limits.includes("按事件 ID 去重") && toKafka.limits.includes("不写回数据库")
     && toKafka.summary.includes("数据库数据源") && toKafka.summary.includes("下方结果")
-    && toKafka.summary.includes("+ 添加写入目标")
-    && toKafka.guidance.includes("目标：将订单发到 Kafka") && toKafka.guidance.includes("数据库变更 → Kafka"),
+    && toKafka.summary.includes("添加节点") && !toKafka.summary.includes("点 +") && !toKafka.summary.includes("+")
+    && toKafka.guidance.includes("目标：将订单发到 Kafka") && !toKafka.guidance.includes("→"),
     JSON.stringify(toKafka));
+  ok("icons.intent-flow-badge-svg",
+    toKafka.badge.href === "#i-arrow-right" && toKafka.badge.iconHidden === "true"
+    && toKafka.badge.text.includes("数据库变更") && toKafka.badge.text.includes("Kafka")
+    && toKafka.badge.label.includes("数据库变更") && toKafka.badge.label.includes("Kafka")
+    && !toKafka.badge.raw.includes("→") && toKafka.badge.raw.trim().length > 0,
+    JSON.stringify(toKafka.badge));
   ok("dedup.to-kafka-visible-once",
     countText(toKafka.catalogVisible, "不写回数据库") === 1
     && countText(toKafka.catalogVisible, "至少一次") === 1
@@ -319,6 +355,21 @@ try {
     JSON.stringify({ catalogVisible: toKafka.catalogVisible, guidance: toKafka.guidance }));
   await page.getByTestId("plugin-meta-org.flowra.kafka.sink@0.1.0").locator("summary").click();
   const sinkMeta = await page.getByTestId("plugin-meta-org.flowra.kafka.sink@0.1.0").innerText();
+  const disclosureInfo = await page.evaluate(() => {
+    const summaries = [...document.querySelectorAll("summary")];
+    const openIcon = document.querySelector('[data-testid="plugin-meta-org.flowra.kafka.sink@0.1.0"] summary .disclosure-icon');
+    return {
+      count: summaries.length,
+      missingIcon: summaries.filter((summary) => summary.querySelector(".disclosure-icon svg use")?.getAttribute("href") !== "#i-chevron-down").length,
+      glyphs: summaries.filter((summary) => /[▸▾▶▼△▽]/.test(summary.textContent || "")).length,
+      openRotate: openIcon ? getComputedStyle(openIcon).transform : "",
+      marker: summaries[0] ? getComputedStyle(summaries[0]).listStyleType : "",
+    };
+  });
+  ok("icons.disclosure-svg-indicators",
+    disclosureInfo.count >= 2 && disclosureInfo.missingIcon === 0 && disclosureInfo.glyphs === 0
+    && disclosureInfo.marker === "none" && disclosureInfo.openRotate.includes("-1"),
+    JSON.stringify(disclosureInfo));
   ok("catalog.to-kafka-format-and-id-on-demand",
     sinkMeta.includes("格式：Flowra JSON v1 / Canal JSON / Debezium JSON")
     && sinkMeta.includes("协议/运行时：Rust 原生")
@@ -344,6 +395,16 @@ try {
     mirrorLimits: document.querySelector('[data-testid="plugin-limits-org.flowra.kafka.mirror@0.1.0"]')?.textContent || "",
     guidance: document.querySelector('[data-testid="intent-guidance"]')?.innerText || "",
     summary: document.querySelector('[data-testid="intent-summary"]')?.innerText || "",
+    badge: (() => {
+      const el = document.querySelector('[data-testid="intent-flow-badge"]');
+      return {
+        text: (el?.innerText || "").replace(/\s+/g, " ").trim(),
+        raw: el?.textContent || "",
+        label: el?.getAttribute("aria-label") || "",
+        href: el?.querySelector("svg use")?.getAttribute("href") || "",
+        iconHidden: el?.querySelector("svg")?.getAttribute("aria-hidden") || "",
+      };
+    })(),
     catalogVisible: document.querySelector("#catalog-scroll")?.innerText || "",
   }));
   ok("catalog.intent-consume-db-selection",
@@ -358,9 +419,17 @@ try {
     && consumeDb.mirrorDirection.includes("按主键写入专用镜像表") && consumeDb.mirrorDirection.includes("仅保留最新值")
     && consumeDb.mirrorLimits.includes("不是任意业务表复制")
     && consumeDb.mirrorLimits.includes("不是完整审计日志")
-    && consumeDb.summary.includes("分别用于读取与写入") && consumeDb.summary.includes("+ 添加数据源") && consumeDb.summary.includes("+ 添加镜像表")
-    && consumeDb.guidance.includes("目标：消费后写回数据库") && consumeDb.guidance.includes("读取 Kafka → 专用镜像表"),
+    && consumeDb.summary.includes("分别用于读取与写入") && consumeDb.summary.includes("添加节点")
+    && consumeDb.summary.includes("读取插件") && consumeDb.summary.includes("镜像表插件")
+    && !consumeDb.summary.includes("点 +") && !consumeDb.summary.includes("+")
+    && consumeDb.guidance.includes("目标：消费后写回数据库") && !consumeDb.guidance.includes("→"),
     JSON.stringify(consumeDb));
+  ok("icons.intent-flow-badge-consume-svg",
+    consumeDb.badge.href === "#i-arrow-right" && consumeDb.badge.iconHidden === "true"
+    && consumeDb.badge.text.includes("读取 Kafka") && consumeDb.badge.text.includes("专用镜像表")
+    && consumeDb.badge.label.includes("读取 Kafka") && consumeDb.badge.label.includes("专用镜像表")
+    && !consumeDb.badge.raw.includes("→") && consumeDb.badge.raw.trim().length > 0,
+    JSON.stringify(consumeDb.badge));
   ok("dedup.consume-db-guidance-concise",
     !consumeDb.guidance.includes("限制") && !consumeDb.guidance.includes("仅独立作业")
     && !consumeDb.guidance.includes("托管同步") && !consumeDb.guidance.includes("不是任意业务表")
@@ -495,6 +564,53 @@ try {
       && o.text.includes("Kafka → 数据库专用镜像表") && o.text.includes("v0.1.0") && o.text.includes("Rust 原生"))
     && [...initialOptions.source, ...initialOptions.target].every((o) => !o.text.includes("org.flowra.") && !o.text.includes("@")),
     JSON.stringify(initialOptions));
+
+  const draftDetail = await api("GET", "syncs/t03-draft");
+  const draftRecord = draftDetail.result.resource || draftDetail.result;
+  await page.route("**/api/v1/syncs/t03-group-child", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({
+      status: 200, contentType: "application/json",
+      body: JSON.stringify({ ok: true, result: { resource: {
+        ...draftRecord, id: "t03-group-child", name: "T03 群组子任务", groupParent: "t03-draft",
+      } } }),
+    });
+  });
+  await page.goto(`${base}/?case=group-parent#/sync?syncId=t03-group-child`);
+  await page.getByTestId("group-parent").waitFor({ state: "visible" });
+  const groupParentInfo = await page.evaluate(() => {
+    const link = document.querySelector('[data-testid="group-parent"]');
+    return {
+      text: (link?.innerText || "").replace(/\s+/g, " ").trim(),
+      href: link?.querySelector("svg use")?.getAttribute("href") || "",
+      raw: link?.textContent || "",
+      svgHidden: link?.querySelector("svg")?.getAttribute("aria-hidden") || "",
+    };
+  });
+  ok("icons.group-parent-back-svg",
+    groupParentInfo.href === "#i-arrow-left" && groupParentInfo.text.includes("返回群组 t03-draft")
+    && groupParentInfo.svgHidden === "true"
+    && !groupParentInfo.raw.includes("←") && !groupParentInfo.raw.includes("→"),
+    JSON.stringify(groupParentInfo));
+  await page.unroute("**/api/v1/syncs/t03-group-child");
+  await page.goto(`${base}/?case=wizard-back#/sync?syncId=t03-draft&step=1`);
+  await page.getByTestId("sync-wizard").waitFor({ state: "visible" });
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="sync-target-plugin"] option')]
+    .some((option) => option.value === "org.flowra.kafka.sink@0.1.0"));
+  const wizardBackInfo = await page.evaluate(() => {
+    const link = document.querySelector('[data-testid="sync-wizard-back"]');
+    return {
+      text: (link?.innerText || "").replace(/\s+/g, " ").trim(),
+      href: link?.querySelector("svg use")?.getAttribute("href") || "",
+      raw: link?.textContent || "",
+      svgHidden: link?.querySelector("svg")?.getAttribute("aria-hidden") || "",
+    };
+  });
+  ok("icons.wizard-back-svg",
+    wizardBackInfo.href === "#i-arrow-left" && wizardBackInfo.text.includes("返回同步任务")
+    && wizardBackInfo.svgHidden === "true"
+    && !wizardBackInfo.raw.includes("←") && !wizardBackInfo.raw.includes("→"),
+    JSON.stringify(wizardBackInfo));
 
   await page.getByTestId("sync-source-plugin").selectOption("org.flowra.mysql.source@1.3.1");
   await page.waitForFunction(() => document.querySelector('[data-testid="sync-source-guidance"]')?.innerText.includes("流向：MySQL 数据库"));
@@ -728,6 +844,77 @@ try {
   await page.locator("html[data-mode=light]").waitFor();
   await page.setViewportSize({ width: 1440, height: 960 });
 
+  /* 9b. Account menu/drawer icons, keyboard focus and current desktop screenshots. */
+  await page.goto(`${base}/?case=account-menu#/builder`);
+  await page.getByTestId("plugin-card-org.flowra.example.normalize@0.1.0").waitFor({ state: "visible" });
+  await setMode("light");
+  await page.getByTestId("session-account").click();
+  await page.getByTestId("session-menu").waitFor({ state: "visible" });
+  const accountMenuInfo = await page.evaluate(() => {
+    const trigger = document.querySelector('[data-testid="session-account"]');
+    const menu = document.querySelector('[data-testid="session-menu"]');
+    const summaryAvatar = menu?.querySelector(".account-summary .avatar");
+    const items = [...(menu?.querySelectorAll('[role="menuitem"]') || [])];
+    return {
+      role: menu?.getAttribute("role") || "",
+      expanded: trigger?.getAttribute("aria-expanded") || "",
+      triggerHref: trigger?.querySelector(".avatar svg use")?.getAttribute("href") || "",
+      summaryText: (summaryAvatar?.textContent || "").trim(),
+      summaryHref: summaryAvatar?.querySelector("svg use")?.getAttribute("href") || "",
+      summaryHidden: summaryAvatar?.getAttribute("aria-hidden") || "",
+      itemIcons: items.map((item) => item.querySelector("svg use")?.getAttribute("href") || ""),
+      itemLabels: items.map((item) => (item.innerText || "").trim()),
+      focused: document.activeElement?.dataset?.testid || "",
+    };
+  });
+  await shotViewport("13-account-menu-light.png");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("session-menu").waitFor({ state: "hidden" });
+  const focusRestored = await page.evaluate(() => document.activeElement?.dataset?.testid || "");
+  ok("icons.account-menu-svg-and-focus",
+    accountMenuInfo.role === "menu" && accountMenuInfo.expanded === "true"
+    && accountMenuInfo.triggerHref === "#i-user" && accountMenuInfo.summaryHref === "#i-user"
+    && accountMenuInfo.summaryText === "" && accountMenuInfo.summaryHidden === "true"
+    && accountMenuInfo.itemIcons.includes("#i-info") && accountMenuInfo.itemIcons.includes("#i-log-out")
+    && accountMenuInfo.itemLabels.includes("我的权限") && accountMenuInfo.itemLabels.includes("退出登录")
+    && accountMenuInfo.focused === "session-access" && focusRestored === "session-account",
+    JSON.stringify({ ...accountMenuInfo, focusRestored }));
+  await setMode("dark");
+  await page.getByTestId("session-account").click();
+  await page.getByTestId("session-menu").waitFor({ state: "visible" });
+  await shotViewport("14-account-menu-dark.png");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("session-menu").waitFor({ state: "hidden" });
+  await setMode("light");
+  await page.locator("#panel-toggle").click();
+  await page.locator("html.collapsed").waitFor();
+  const collapsedInfo = await page.evaluate(() => {
+    const trigger = document.querySelector('[data-testid="session-account"]');
+    const avatar = trigger?.querySelector(".avatar");
+    const sidebar = document.querySelector(".sidebar");
+    const ar = avatar?.getBoundingClientRect();
+    return {
+      collapsed: document.documentElement.classList.contains("collapsed"),
+      href: avatar?.querySelector("svg use")?.getAttribute("href") || "",
+      avatarText: (avatar?.textContent || "").trim(),
+      avatarVisible: Boolean(ar && ar.width > 0 && ar.height > 0),
+      sidebarWidth: Math.round(sidebar?.getBoundingClientRect().width || 0),
+      triggerWidth: Math.round(trigger?.getBoundingClientRect().width || 0),
+      label: trigger?.getAttribute("aria-label") || "",
+    };
+  });
+  ok("icons.collapsed-sidebar-avatar-svg",
+    collapsedInfo.collapsed && collapsedInfo.href === "#i-user" && collapsedInfo.avatarText === ""
+    && collapsedInfo.avatarVisible && collapsedInfo.sidebarWidth <= 66
+    && collapsedInfo.triggerWidth > 0 && collapsedInfo.label.includes("admin"),
+    JSON.stringify(collapsedInfo));
+  await shotViewport("15-sidebar-collapsed-light.png");
+  await setMode("dark");
+  await shotViewport("16-sidebar-collapsed-dark.png");
+  await page.locator("#panel-toggle").click();
+  await page.waitForFunction(() => !document.documentElement.classList.contains("collapsed"));
+  await setMode("light");
+
   /* 10. Static dictionary/doc sync and CLI wording checks. */
   const readRepo = (rel) => fs.readFileSync(path.join(repoRoot, rel), "utf8");
   const glossary = readRepo("docs/v02/design/glossary.md");
@@ -740,6 +927,12 @@ try {
   ok("docs.studio-t03-section",
     studioDoc.includes("### T03 全站命名与引导") && studioDoc.includes("NAMING")
     && studioDoc.includes("排空并停止") && studioDoc.includes("对象 / 影响 / 下一步"), "studio.md missing T03");
+  ok("docs.studio-icon-policy",
+    studioDoc.includes("图标规范") && studioDoc.includes("#i-user")
+    && studioDoc.includes("#i-arrow-left") && studioDoc.includes("#i-chevron-down")
+    && studioDoc.includes("#i-arrow-right") && studioDoc.includes('icon("add")')
+    && studioDoc.includes("添加节点") && !studioDoc.includes("在哪个结果点 + 添加")
+    && glossary.includes("添加节点") && !glossary.includes("点 + 添加"), "studio.md 与 glossary 图标规范已同步");
   const aiDoc = readRepo("docs/ai-cli.md");
   ok("docs.ai-cli-terminology",
     aiDoc.includes("[T03]") && aiDoc.includes("output pending") && aiDoc.includes("drain / stop")

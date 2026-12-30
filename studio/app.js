@@ -120,6 +120,37 @@ function icon(name, size = 16) {
   return svg;
 }
 
+function disclosureIcon() {
+  return h("span", { class: "disclosure-icon", "aria-hidden": "true" }, icon("chevron-down", 14));
+}
+
+function disclosureSummary(attrs, ...children) {
+  const attributes = attrs && typeof attrs === "object" && !(attrs instanceof Node) ? { ...attrs } : {};
+  const label = attributes.text;
+  delete attributes.text;
+  const content = attrs && typeof attrs === "object" && !(attrs instanceof Node) ? children : [attrs, ...children];
+  return h("summary", attributes, disclosureIcon(),
+    label ? h("span", { class: "summary-label", text: label }) : null, ...content);
+}
+
+function flowBadge(text) {
+  const parts = String(text || "").split("→").map((part) => part.trim()).filter(Boolean);
+  const from = parts[0] || "";
+  const to = parts.slice(1).join(" → ");
+  return h("span", {
+    class: "badge info flow-badge", role: "img", "data-testid": "intent-flow-badge",
+    "aria-label": parts.length > 1 ? `流向：${from} 到 ${to}` : String(text || ""),
+  },
+    h("span", { text: from }),
+    parts.length > 1 ? icon("arrow-right", 13) : null,
+    parts.length > 1 ? h("span", { text: to }) : null);
+}
+
+function backLink(href, testId, label, extra = {}) {
+  return h("a", { class: "btn ghost small back-link", href, "data-testid": testId, ...extra },
+    icon("arrow-left", 14), h("span", { text: label }));
+}
+
 const themes = { indigo: "靛蓝", iris: "鸢尾", amber: "琥珀", teal: "青瓷" };
 const reducedMotionQuery = matchMedia("(prefers-reduced-motion: reduce)");
 const SKELETON_DELAY_MS = 140;
@@ -437,7 +468,7 @@ function errorNotice(error, {
         h("dt", { text: "下一步" }), h("dd", { "data-testid": `${base}-next`, text: g.next })),
       hint ? h("div", { class: "small error-hint", ...(hintTestId ? { "data-testid": hintTestId } : {}), text: hint }) : null,
       h("details", { class: "error-details" },
-        h("summary", { text: "错误详情（可复制编码）" }),
+        disclosureSummary({ text: "错误详情（可复制编码）" }),
         h("pre", { text: JSON.stringify(detail, null, 2) }))),
     retry ? h("button", { type: "button", class: "btn small", onClick: retry }, icon("refresh"), "重试") : null);
 }
@@ -588,7 +619,7 @@ const NAMING = {
       phrase: "将订单发到 Kafka",
       testId: "intent-to-kafka",
       badge: "数据库变更 → Kafka",
-      summary: "来源先选数据库数据源（如 MySQL 数据源），再到下方结果点 + 添加写入目标。",
+      summary: "来源先选数据库数据源（如 MySQL 数据源），再到下方结果选“添加节点”把目标插件加入草稿。",
       alt: "要找从 Kafka 读取并写回数据库的目标？改用上方“消费后写回数据库”。",
       pluginIds: ["org.flowra.kafka.sink"],
       aliases: ["把订单发到 Kafka", "订单发到 Kafka", "写入 Kafka"],
@@ -598,7 +629,7 @@ const NAMING = {
       phrase: "消费后写回数据库",
       testId: "intent-consume-db",
       badge: "读取 Kafka → 专用镜像表",
-      summary: "下方结果分别用于读取与写入：来源点 + 添加数据源，写入目标点 + 添加镜像表。",
+      summary: "下方结果分别用于读取与写入：来源选“添加节点”加入读取插件，写入目标选“添加节点”加入镜像表插件。",
       alt: "",
       pluginIds: ["org.flowra.kafka.source", "org.flowra.kafka.mirror"],
       aliases: ["Kafka 写回数据库", "写回数据库", "消费 Kafka 写回"],
@@ -881,14 +912,14 @@ function intentGuidanceNode() {
   return h("section", { class: "intent-guidance card", "data-testid": "intent-guidance", "aria-label": "目标选型指引" },
     h("div", { class: "row between" },
       h("strong", { text: `目标：${intent.phrase}` }),
-      h("span", { class: "badge info", text: intent.badge })),
+      flowBadge(intent.badge)),
     h("p", { class: "small", "data-testid": "intent-summary", text: intent.summary }),
     intent.alt ? h("p", { class: "small muted", "data-testid": "intent-alt", text: intent.alt }) : null);
 }
 
 function namingHelpDetails() {
   return h("details", { class: "catalog-help", "data-testid": "naming-help" },
-    h("summary", { text: "术语与流向说明（帮助）" }),
+    disclosureSummary({ text: "术语与流向说明（帮助）" }),
     h("div", { class: "catalog-help-body small" },
       h("p", {}, h("strong", { text: "三种 Kafka 方向不要混用： " }),
         "“读取 Kafka”是数据源（Kafka 分区 → 共享变更批次）；“写入 Kafka”是写入目标（数据库变更 → Kafka 主题）；“Kafka → 数据库专用镜像表”是按键合并、只保留最新值的专用表写入，不是任意业务表复制或完整审计日志。"),
@@ -1295,17 +1326,16 @@ function buildAccountMenu(key) {
   const caller = state.boot.caller || {};
   const identity = caller.identity || target.identity || "";
   const roleLabel = roleNames[caller.role] || caller.role || target.role || "";
-  const initial = Array.from(identity)[0]?.toUpperCase() || "?";
   const trigger = h("button", {
     type: "button", id: "session-account", class: "account-trigger", "data-testid": "session-account",
     "aria-haspopup": "menu", "aria-controls": "session-menu", "aria-expanded": "false",
     "aria-label": `账号菜单：${identity}（${roleLabel}）`, title: "",
   },
-    h("span", { class: "avatar", "aria-hidden": "true", text: initial }),
+    h("span", { class: "avatar", "aria-hidden": "true" }, icon("user", 16)),
     h("span", { class: "identity", text: identity }),
     h("span", { class: "account-chevron", "aria-hidden": "true" }, icon("chevron-down", 15)));
   const summary = h("div", { class: "account-summary", role: "presentation" },
-    h("span", { class: "avatar avatar-lg", "aria-hidden": "true", text: initial }),
+    h("span", { class: "avatar avatar-lg", "aria-hidden": "true" }, icon("user", 18)),
     h("div", { class: "account-summary-text" },
       h("strong", { class: "account-summary-name", title: identity, text: identity }),
       h("span", { class: "account-summary-role", text: roleLabel })));
@@ -1875,7 +1905,7 @@ function renderBuilder() {
     const editor = h("section", { class: "editor-column", "aria-label": "草稿编辑" },
       renderNodeStrip(), renderNodePanel());
     const picker = h("details", { class: "picker", open: !compact.matches || !state.draft.nodes.length },
-      h("summary", {}, icon("add"), "添加节点"), catalog);
+      h("summary", {}, icon("add"), "添加节点", disclosureIcon()), catalog);
     viewEl.append(renderDraftBar(), h("div", { class: "builder-grid" }, picker, editor));
   }
   renderCatalogList();
@@ -1933,7 +1963,7 @@ function renderCatalogList() {
           pres.direction ? [h("dt", { text: "流向" }), h("dd", { "data-testid": `plugin-direction-${ref}`, text: pres.direction })] : null,
           pres.limits ? [h("dt", { text: "限制" }), h("dd", { "data-testid": `plugin-limits-${ref}`, text: pres.limits })] : null),
         h("details", { class: "plugin-meta", "data-testid": `plugin-meta-${ref}` },
-          h("summary", { text: "查看格式、协议与引用" }),
+          disclosureSummary({ text: "查看格式、协议与引用" }),
           h("div", { class: "plugin-meta-body" },
             pres.formats ? h("div", {}, h("span", { class: "muted", text: "格式：" }), pres.formats) : null,
             pres.protocol ? h("div", {}, h("span", { class: "muted", text: "协议/运行时：" }), pres.protocol) : null,
@@ -2106,7 +2136,7 @@ function renderSqlEditor() {
       const { result: plan } = await apiRequest("POST", "/api/v1/plans/" + action, body);
       result.replaceChildren(h("strong", { text: plan.planId ? "已发布 " + plan.planId : "校验通过" }),
         h("p", { class: "mono", text: plan.nodes.map(n => n.id + " · " + n.operator.id).join("  /  ") }),
-        h("details", {}, h("summary", { text: "查看计划与摘要" }), h("pre", { text: JSON.stringify(plan, null, 2) })));
+        h("details", {}, disclosureSummary({ text: "查看计划与摘要" }), h("pre", { text: JSON.stringify(plan, null, 2) })));
       if (action === "validate") {
         requestId = "studio-" + randomHex(12);
         publish.disabled = !permitted("plans.publish");
@@ -2123,7 +2153,7 @@ function renderSqlEditor() {
       for (const el of [task, key, sql, check]) el.disabled = false;
     }
   }
-  return h("details", { class: "card card-pad" }, h("summary", { text: "用 SQL 创建聚合计划" }),
+  return h("details", { class: "card card-pad" }, disclosureSummary({ text: "用 SQL 创建聚合计划" }),
     h("p", { class: "muted", text: "支持按单列分组求和。追加流可在 GROUP BY 后添加 , TUMBLE(ts, 60000)。发布仅保存版本，不启动任务。" }),
     h("div", { class: "form-grid" }, h("label", { class: "field" }, "任务 ID", task),
       h("label", { class: "field" }, "撤回流主键", key), h("label", { class: "field wide" }, "聚合 SQL", sql)),
@@ -2305,7 +2335,7 @@ function renderNodePanel() {
       ...unknownKeys.map((key) => h("div", { class: "mono", text: `${key}: ${JSON.stringify(node.config[key])}` }))));
   }
 
-  panel.append(h("details", { class: "metadata" }, h("summary", { text: "节点详情" }),
+  panel.append(h("details", { class: "metadata" }, disclosureSummary({ text: "节点详情" }),
     h("div", { class: "mono" }, state.draft.id, " / ", node.id),
     h("div", { class: "mono" }, `${node.plugin.id}@${node.plugin.version}`),
     fields.map((field) => h("div", { class: "small" }, `${field.label} · ${field.key} · ${field.component}`))));
@@ -2412,7 +2442,7 @@ function nativeJobPanel(node, detail, summary) {
     h("label", { class: "row" }, approve, source ? "确认执行并写入共享状态" : "确认写入目标"),
     submit, output);
   return h("details", { class: "card card-pad", "data-testid": "native-job" },
-    h("summary", { text: source ? "运行原生快照作业" : "执行原生写入作业" }),
+    disclosureSummary({ text: source ? "运行原生快照作业" : "执行原生写入作业" }),
     h("p", { class: "small muted", text: detail.description || summary?.description || "使用上方配置和调度策略执行作业。" }),
     form, history);
 }
@@ -2516,7 +2546,7 @@ function renderSettings(groupForm = null) {
   form.addEventListener("input", () => sync(true));
   sync(false);
   return h("details", { class: "card settings", open: owner.settingsOpen, onToggle: (e) => { if (e.target.isConnected) owner.settingsOpen = e.target.open; } },
-    h("summary", { "data-testid": "settings-toggle" }, icon("tune"), h("span", {}, h("h3", { text: "运行设置" }), summary, resources)),
+    h("summary", { "data-testid": "settings-toggle" }, icon("tune"), h("span", {}, h("h3", { text: "运行设置" }), summary, resources), disclosureIcon()),
     form);
 }
 
@@ -2535,7 +2565,7 @@ function candidatesView(result, expanded) {
       c.free && h("div", { class: "small muted", text: "剩余 " + amount(c.free) }));
   });
   return h("details", { open: expanded, "data-testid": "candidates" },
-    h("summary", { text: `候选节点 ${rows.length} · ${formatTime(result.snapshotAtMs)}` }), rows);
+    disclosureSummary({ text: `候选节点 ${rows.length} · ${formatTime(result.snapshotAtMs)}` }), rows);
 }
 
 function blockedView(job) {
@@ -2596,7 +2626,7 @@ async function renderQueue() {
         h("td", {},
           h("div", { class: "muted" }, policyText(job), ` · 当前优先级 ${priorities[job.effectivePriority]} · ${job.units} × ${amount(job.perUnit)}`),
           h("details", { class: "queue-detail" },
-            h("summary", { text: "运行详情" }),
+            disclosureSummary({ text: "运行详情" }),
             h("pre", { text: JSON.stringify(job, null, 2) })))));
     }
     body.append(h("div", { class: "data-table-wrap" },
@@ -3118,7 +3148,7 @@ function updatePreviewDom(nodeId) {
       }
       body.append(h("span", { class: "small muted", text: amount(job.perUnit) }),
         assigned?.fallback ? h("div", { class: "small", text: waitReasonText(assigned.fallback) }) : "",
-        h("details", { class: "job-details" }, h("summary", { text: "运行详情" }),
+        h("details", { class: "job-details" }, disclosureSummary({ text: "运行详情" }),
           preview.estimate && candidatesView(preview.estimate, false),
           h("p", {}, policyText(job)),
           h("div", { class: "mono" }, job.job_id, " / ", job.run_id, " · 代次 ", job.generation)));
@@ -3147,7 +3177,7 @@ function updatePreviewDom(nodeId) {
       body.appendChild(h("div", { class: "actions-row" }, h("button", { class: "btn small primary", type: "button", onClick: () => startPreview(nodeId), text: "再次预览" })));
     }
     if (job.result && stateName === "Completed") {
-      body.appendChild(h("details", {}, h("summary", { text: "查看原始结果 JSON" }), h("pre", { text: JSON.stringify(job.result, null, 2) })));
+      body.appendChild(h("details", {}, disclosureSummary({ text: "查看原始结果 JSON" }), h("pre", { text: JSON.stringify(job.result, null, 2) })));
     }
   }
   const wasOpen = container.querySelector(".job-details")?.open;
@@ -3640,7 +3670,7 @@ function renderNodesBody(container) {
         h("span", { class: "node-plugins-label", title: "已注册表示目录版本可调度，不等于 Worker 运行时已加载；运行时加载与卸载由后续插件中心验证。",
           text: "已注册插件 " + plugins.length + " / " + (state.boot.limits.maxWorkerPlugins ?? 16) }),
         h("div", { class: "chip-list" }, ...(plugins.length ? plugins.map((plugin) => h("span", { class: "badge info mono", title: `摘要 ${plugin.digest}`, text: `${plugin.id}@${plugin.version}` })) : [h("span", { class: "muted", text: "尚未注册插件" })]))),
-      h("details", {}, h("summary", { text: "会话详情" }),
+      h("details", {}, disclosureSummary({ text: "会话详情" }),
         h("div", { class: "mono", text: `${node.session} · seq ${node.seq}` }))
     ));
   }
@@ -3848,7 +3878,7 @@ function syncEndpointGuidance(side, key) {
     pres.direction ? h("div", { class: "small", text: `流向：${pres.direction}` }) : null,
     pres.limits ? h("div", { class: "small muted", text: `限制：${pres.limits}` }) : null,
     h("details", { class: "endpoint-meta", "data-testid": `sync-${side}-meta` },
-      h("summary", { text: "查看格式、协议与引用" }),
+      disclosureSummary({ text: "查看格式、协议与引用" }),
       h("div", { class: "endpoint-meta-body" },
         pres.formats ? h("div", {}, h("span", { class: "muted", text: "格式：" }), pres.formats) : null,
         pres.protocol ? h("div", {}, h("span", { class: "muted", text: "协议/运行时：" }), pres.protocol) : null,
@@ -3873,7 +3903,7 @@ function syncFlowWarning() {
 
 function drainHelpDetails({ testId = "drain-help", open = false } = {}) {
   return h("details", { class: "help-details", "data-testid": testId, open },
-    h("summary", { text: "暂停、排空与停止的区别（哪些批次还会提交）" }),
+    disclosureSummary({ text: "暂停、排空与停止的区别（哪些批次还会提交）" }),
     h("div", { class: "small help-body" },
       h("p", {}, h("strong", { text: "暂停： " }),
         "请求暂停后不再读取新批次；已读取并在途的源批次仍会继续写入目标，目标确认提交后才进入“已暂停”，不会丢弃该批次或源句柄。"),
@@ -4228,7 +4258,7 @@ function syncCheckNotice(side, check) {
       h("div", { class: "notice ok", "data-testid": `sync-${side}-check` },
         icon("check", 18), h("div", {}, h("strong", { text: summary }))),
       h("details", { class: "sync-check-detail" },
-        h("summary", { text: "查看只读测试原始结果" }),
+        disclosureSummary({ text: "查看只读测试原始结果" }),
         h("pre", { class: "sync-json", text: JSON.stringify(result, null, 2) })));
   }
   const error = check.error || {};
@@ -4708,7 +4738,7 @@ function syncListRow(item) {
       h("span", { "data-testid": key + "-lag-badge" }),
       h("span", { class: "badge warn", "data-testid": key + "-backlog" })),
     h("details", { class: "sync-more" },
-      h("summary", { "data-testid": key + "-phase" }),
+      disclosureSummary({}, h("span", { "data-testid": key + "-phase" })),
       h("p", { class: "small muted", "data-testid": key + "-summary" }),
       h("p", { class: "small muted", "data-testid": key + "-updated" })),
     icon("next"));
@@ -5059,7 +5089,7 @@ function groupMemberChecks(record, mapping) {
     const match = member.mapping?.status === "matched";
     const ready = ok && match && !blockers.length;
     const details = h("details", { class: "group-member", open: !ready && !pending, "data-testid": "group-check-" + member.table },
-      h("summary", {}, h("strong", { class: "mono", text: member.table }),
+      disclosureSummary({}, h("strong", { class: "mono", text: member.table }),
         h("span", { class: "badge " + (ready ? "ok" : "warn"),
           text: ready ? "映射一致 · " + member.mapping.columns.length + " 列" : pending ? "正在检查" : ok ? "请核对" : "等待检查" })));
     if (blockers.length) details.append(syncBlockerList(blockers));
@@ -5671,7 +5701,7 @@ function renderGroupDashboard(record) {
   viewEl.append(h("div", { class: "page-head sync-head detail-head" },
     h("div", {},
       h("div", { class: "row" },
-        h("a", { class: "btn ghost small", href: syncListReturnHash(), "data-testid": "sync-back", text: "← 同步任务" }),
+        backLink(syncListReturnHash(), "sync-back", "返回同步任务"),
         h("span", { class: "badge " + syncStatusTone(record.status), "data-testid": "sync-status", text: syncStatusLabel(record.retirement || record.status) })),
       h("h1", { text: record.name }),
       h("p", { class: "small muted", text: [record.id, record.group.total + " 张表", syncModeLabel(record.mode)].join(" · ") })),
@@ -5713,7 +5743,7 @@ function renderGroupDashboard(record) {
         h("div", { class: "notice error", hidden: true, "data-testid": prefix + "error" }));
     }))),
   h("details", { class: "card card-pad sync-detail" },
-    h("summary", { text: "调度与同步范围" }), h("p", { class: "small", text: groupPolicyText(record) }),
+    disclosureSummary({ text: "调度与同步范围" }), h("p", { class: "small", text: groupPolicyText(record) }),
     h("pre", { text: JSON.stringify({ source: record.source, target: record.target, scheduling: record.scheduling }, null, 2) })));
   updateGroupDashboard(record);
 }
@@ -5790,7 +5820,7 @@ function renderSyncDashboard(record) {
   viewEl.appendChild(h("div", { class: "page-head sync-head detail-head" },
     h("div", {},
       h("div", { class: "row sync-title-row" },
-        h("a", { class: "btn ghost small", href: syncListReturnHash(), "data-testid": "sync-back", text: "← 同步任务" }),
+        backLink(syncListReturnHash(), "sync-back", "返回同步任务"),
         h("span", { class: `badge ${syncStatusTone(record.status)}`, "data-testid": "sync-status" },
           icon(record.status === "running" ? "sync" : record.status === "completed" ? "check" : record.status === "failed" ? "warning" : "pause", 14),
           h("span", { text: syncStatusLabel(record.retirement || record.status) }))),
@@ -5908,15 +5938,15 @@ function renderSyncDashboard(record) {
   diagnosticsCard.appendChild(h("div", { class: `small muted ${liveText ? "" : "hidden"}`, "data-testid": "sync-diagnostic-live", text: liveText }));
   const lastValid = diagnostics.lastValid || {};
   diagnosticsCard.appendChild(h("details", { class: "sync-detail" },
-    h("summary", { text: "最后有效位点与句柄" }),
+    disclosureSummary({ text: "最后有效位点与句柄" }),
     h("pre", { class: "sync-json", "data-testid": "sync-last-valid-json", text: JSON.stringify(lastValid, null, 2) })));
   const historyList = h("ul", { class: "sync-history", "data-testid": "sync-history" });
   renderSyncHistoryInto(historyList, record);
   diagnosticsCard.appendChild(h("details", { class: "sync-detail" },
-    h("summary", { text: "最近历史（最多 8 条）" }),
+    disclosureSummary({ text: "最近历史（最多 8 条）" }),
     historyList));
   diagnosticsCard.appendChild(h("details", { class: "sync-detail" },
-    h("summary", { text: "同步配置与调度" }),
+    disclosureSummary({ text: "同步配置与调度" }),
     h("pre", { class: "sync-json", text: JSON.stringify({
       id: record.id, name: record.name, revision: record.revision, workerId: record.workerId,
       source: record.source, target: record.target, table: record.table, mode: record.mode,
@@ -5952,14 +5982,14 @@ function renderSyncDetail() {
   }
   const record = state.sync;
   if (record.groupParent) {
-    viewEl.append(h("a", { class: "btn ghost small", href: routeHash("sync", { syncId: record.groupParent }),
-      "data-testid": "group-parent", text: "← 返回群组 " + record.groupParent }));
+    viewEl.append(backLink(routeHash("sync", { syncId: record.groupParent }), "group-parent",
+      "返回群组 " + record.groupParent));
   }
   if (record.status === "draft") {
     viewEl.append(h("div", { class: "page-head" },
       h("div", {}, h("h1", { text: record.group ? "多表同步" : (record.name || "同步草稿") }),
         h("p", { class: "page-subtitle", text: "五步向导；未保存的表单离开前会提示，返回列表保留筛选与分页。" })),
-      h("a", { class: "btn ghost small", href: syncListReturnHash(), "data-testid": "sync-wizard-back", text: "← 返回同步任务" })));
+      backLink(syncListReturnHash(), "sync-wizard-back", "返回同步任务")));
     renderSyncWizard(record);
   } else if (record.group) {
     renderGroupDashboard(record);

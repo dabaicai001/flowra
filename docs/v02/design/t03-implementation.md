@@ -3,6 +3,7 @@
 [展示字典](glossary.md) · [T03 交接记录](../records/T03.md) · [Studio 设计规范](../../studio.md#t03-全站命名与引导2026-12-30) · [AI CLI](../../ai-cli.md) · [进度表](../progress.md)
 
 > 2026-12-30 返工：Codex 只读复核 REVISE 指出最新实拍中目标说明/指南/结果重复限制、向导下拉与下方指引重复完整插件名和机器 ID、流向警告远离选择控件，以及交接未展示 `unknown_column` 具体下一步。本轮在既有命名与错误框架上重做上述桌面呈现并补充去重断言与同视角明暗实拍；上一轮实现提交 `47ecf70` 与 39 断言证据保留为历史。
+> 2026-12-30 第二轮返工：Codex 只读复核 REVISE 指出最新图标要求未落实（01–08 左下角仍为字母 A 头像、01–04 引导仍有“点 +”与文字方向徽标、05–07 返回同步任务仍使用文本箭头、多处展开控件仍显示三角，缺少 SVG 实现核验与账号菜单/折叠侧栏实拍）。本轮在既有 T03 成果上复用本地 `icon()` SVG 替换上述图形、改写引导操作名、补充图标/焦点/折叠侧栏断言与实拍；前两轮实现、证据与失败历史保留。
 
 ## 1. 范围与边界
 
@@ -22,9 +23,9 @@
 ### 2.2 按目标搜索与选型指引
 
 - 节点库新增“按目标找”快捷短语：`将订单发到 Kafka`、`消费后写回数据库`，以及“术语与流向说明（帮助）”折叠说明。
-- 搜索时若命中目标短语，显示简短的 `intent-guidance` 选型卡：目标标题、流向标签与一句方向/操作步骤（来源先选什么、到下方结果点 `+` 添加哪个目标），并保留切换到另一目标短语的提示；不再嵌套展示插件流向/限制，也不再在说明底部重复限制。同步过滤插件卡。
-  - “将订单发到 Kafka”：匹配 `org.flowra.kafka.sink@0.1.0`；指引只说“来源先选数据库数据源（如 MySQL 数据源），再到下方结果点 + 添加写入目标”，并提示“消费后写回数据库”改用另一短语。
-  - “消费后写回数据库”：匹配 `org.flowra.kafka.source@0.1.0` 与 `org.flowra.kafka.mirror@0.1.0`；指引只说下方两个结果分别用于读取与写入（来源点 + 添加数据源，写入目标点 + 添加镜像表）。
+- 搜索时若命中目标短语，显示简短的 `intent-guidance` 选型卡：目标标题、流向徽标与一句方向/操作步骤（来源先选什么、到下方结果选“添加节点”把哪个插件加入草稿），并保留切换到另一目标短语的提示；不再嵌套展示插件流向/限制，也不再在说明底部重复限制。语义上仍以 `NAMING.intents` 的 `badge` 原文（含 `→`）参与检索与兼容；显示时由 `flowBadge()` 渲染为本地 `#i-arrow-right` SVG，提供可访问流向名称，不显示字符箭头；同步过滤插件卡。
+  - “将订单发到 Kafka”：匹配 `org.flowra.kafka.sink@0.1.0`；指引只说“来源先选数据库数据源（如 MySQL 数据源），再到下方结果选‘添加节点’把目标插件加入草稿”，并提示“消费后写回数据库”改用另一短语。
+  - “消费后写回数据库”：匹配 `org.flowra.kafka.source@0.1.0` 与 `org.flowra.kafka.mirror@0.1.0`；指引只说下方两个结果分别用于读取与写入（来源选“添加节点”加入读取插件，写入目标选“添加节点”加入镜像表插件）。
 - 每个插件结果卡只保留一处“流向”与一处“限制”：主限制含关键边界和去重保证（写入 Kafka：不写回数据库、单表单分区、至少一次按事件 ID 去重；读取 Kafka：仅独立作业尚未接入托管同步、必须指定分区与序号、跨分区不保证全局顺序、不写回数据库；镜像表：仅独立作业尚未接入托管同步、不是任意业务表复制也不是完整审计日志、至少一次按事件 ID/主键去重）。格式、协议/运行时、机器 ID、摘要与原清单名收在新增的“查看格式、协议与引用” `details` 中按需展开（写入 Kafka：Flowra JSON v1 / Canal JSON / Debezium JSON；镜像表：仅 Flowra JSON v1）；`pluginSearchText()` 仍检索格式/协议/旧别名，保留版本 `v0.1.0` 可辨性与兼容检索。
 - 卡片高度随内容收敛，保持桌面全宽行布局与无横向溢出（1280/1366/1440/1920 矩阵验证，暗色 1366 复核）；新增 `dedup.to-kafka-visible-once`、`dedup.consume-db-guidance-concise`、`dedup.consume-db-visible-once` 与按需展开断言。
 
@@ -49,15 +50,24 @@
 - `docs/studio.md` 增加 T03 章节；`docs/ai-cli.md` 增加 T03 术语、排空/账本、Kafka 镜像与错误码说明；`README.md` / `README.en.md` 增加三条 Kafka 链路与排空/账本说明。
 - `crates/flowra/src/cli.rs` 的 `--help` 增加英文 Terminology 段（`sync`、`output pending`、`pause`、`drain / stop`、`shared staging`、`target ledger`、`Kafka write/read/mirror`、原错误码保留在 `error.code`）；`catalog.rs` 同步资源与 `syncs.save/test/start/pause/resume/stop/delete/takeover/calibrate` 说明（保留机器 ID 与 schema 不变）。
 
+### 2.6 图标与展开控件规范（第二轮返工）
+
+- 本地图标库 `studio/index.html` 新增 Lucide 风格 `#i-user`、`#i-arrow-left`、`#i-arrow-right` SVG symbol；所有图标仍由 `icon(name, size)` 生成 `<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-…"/></svg>`，不引入外链、字体图标或新框架。
+- 账号入口与账号菜单身份摘要头像改为 `icon("user")` 用户轮廓 SVG，移除首字母占位；保留 `aria-label="账号菜单：<用户名>（<角色>）"`、menuitem 角色、方向键/Home/End/Esc/Tab 与焦点回归，菜单项继续使用 `icon("info")`、`icon("log-out")`，装饰头像/图标 `aria-hidden="true"` 不重复朗读。
+- 新增 `backLink()`：同步向导“返回同步任务”、群组仪表盘/单任务详情“返回同步任务”、子任务“返回群组 <id>”统一使用 `icon("arrow-left", 14)` + 文本，不再含 `←` 字符；可访问名称由 SVG（隐藏）+ 可见文本组成。
+- 新增 `disclosureIcon()` / `disclosureSummary()`：统一为所有 `details` 的 `summary` 注入 `#i-chevron-down` SVG，移除浏览器原生三角（`list-style: none` + `::-webkit-details-marker { display: none; }`）与 `.settings > summary::after` 手写 CSS 边框箭头；展开时指示旋转 180°，沿用 `--motion-fast` 且受 `prefers-reduced-motion` 禁用。同步列表“阶段”摘要仍由 `setSyncText` 原地更新内部 `.summary-label` 文本，不替换指示图标。
+- 方向徽标 `flowBadge()` 将 `NAMING.intents[].badge` 拆为起点/终点文本 + `#i-arrow-right` SVG，使用 `role="img"` 与“流向：… 到 …”可访问名称；业务方向说明、术语名、历史别名中的 `→` 作为语义文本保留，不改机器数据或检索兼容。
+- 引导“点 +”改为实际按钮名称“添加节点”，插件卡添加按钮继续复用 `icon("add")` SVG；`docs/studio.md` 图标规范与展示字典同步。
+
 ## 3. 验证与证据
 
 ### 3.1 新增 T03 隔离浏览器用例
 
 - 脚本：`studio-e2e/t03-guidance.mjs`（`npm --prefix studio-e2e run t03`）。
 - 环境：Windows，Node `v24.22.0`，Playwright `1.60.0` / Chromium `148.0.7778.96` 无头；隔离 `dev_cluster`（1 Coordinator + 2 Worker + 临时 admin 账号）与本地已构建插件包（`normalize` WASM + `flowra-kafka-sink`、`flowra-kafka-source`、`flowra-kafka-mirror`、`flowra-mysql-source` 真实二进制拷贝为 `plugin.bin` 后经 `plugins.install` 安装；清单 `plugin.toml`/`schema.json` 未改）；测试结束停止进程并删除临时目录。
-- 事实（返工后重跑）：`docs/v02/design/screenshots/t03/report.json` `ok:true`、48 条断言、12 张桌面截图（含 01–08 同视角明暗配对与具体错误/向导证据）、`pageErrors=[]`、`seriousConsoleErrors=[]`；唯一控制台资源错误为匿名启动 401 及测试注入的 404/503/400。当前开发集群未配置原生插件签名/授权，Worker 仅注册示例 WASM 插件（`workerRegisteredPlugins=false`），因此插件卡显示“Worker 尚未注册”；T03 只核对目录展示、搜索/选型与错误/帮助，不执行原生 Kafka 插件，不把目录存在写成运行时已加载。
-- 关键断言：`catalog.raw-machine-names-unchanged`（原始清单名保持）、`catalog.intent-to-kafka-selection`、`catalog.intent-consume-db-selection`、旧清单名/旧术语“转换算子”兼容检索；新增 `dedup.to-kafka-visible-once`（可见区域“不写回数据库/至少一次/按事件 ID 去重/单分区/展示名”各 1 次，“Flowra JSON”与机器 ID 0 次）、`catalog.to-kafka-format-and-id-on-demand`、`dedup.consume-db-guidance-concise`、`dedup.consume-db-visible-once`（共享“仅独立作业”按两张结果卡各 1 次，去重/镜像限制/最新值各 1 次，格式与机器 ID 可见 0 次）、`catalog.mirror-format-on-demand`；向导 `wizard.option-display-names`（含 `v版本` 与运行时、无 `org.flowra.`/`@`）、`wizard.db-to-kafka-flow-consistent`（指引无重复名称/ID/格式）、`wizard.flow-format-and-id-on-demand`、`wizard.mirror-source-mismatch-warning`（`warningInTarget=true`、`distanceFromSelect=124px`、`warningBeforeFields=true`）、`wizard.kafka-to-mirror-flow-consistent`（无重复流向警告）、`wizard.mirror-format-on-demand`、`wizard.kafka-source-to-sink-mismatch-warning`（`distanceFromSelect=124px`）；`error.sync-not-found-structured`、`error.copy-original-code-clipboard`（剪贴板等于 `resource_not_found`）、`error.list-structured-and-actionable`（`shared_storage_required` 含 `storage.metadata`/`storage.objects`）、`error.list-copy-code`、`error.list-retry-recovers-and-terms`、`error.validation-structured`（`unknown_column`/`/config/column`/对象/影响/下一步）、`error.unknown-column-concrete-next`（“按路径 /config/... 找到列名字段，从上游列清单中重新选择或填写实际存在的列名（核对拼写、大小写和上游别名），再点‘重新校验’。”，不等于错误消息且不再是通用模板）、`error.validation-copy-code`、`help.flows-drain-and-staging`、`help.drain-explains-inflight-batches`、1280/1366/1440/1920 布局矩阵与暗色 1366、文档/CLI 语法与 `flowra --help`、`capabilities describe syncs.stop/syncs.save` 实际输出。
-- 截图（当前版本）：`01-kafka-write-search-light.png`/`02-kafka-write-search-dark.png`（1440 同视角）、`03-kafka-mirror-search-light.png`/`04-kafka-mirror-search-dark.png`（1440 同视角）、`05-sync-wizard-flow-light.png`/`06-sync-wizard-flow-dark.png`（1440 同视角）、`07-sync-wizard-mirror-warning-light.png`（提示贴近目标选择控件）、`08-error-unknown-column-light.png`（具体下一步可见）；额外 `09-error-resource-not-found-light.png`、`10-naming-help-light.png`、`11-drain-help-light.png`、`12-kafka-mirror-search-dark-1366.png`。
+- 事实（第二轮返工后重跑）：`docs/v02/design/screenshots/t03/report.json` `ok:true`、57 条断言、16 张桌面截图（含 01–08 同视角明暗配对与具体错误/向导证据，新增 13–16 账号菜单/折叠侧栏明暗实拍）、`pageErrors=[]`、`seriousConsoleErrors=[]`；唯一控制台资源错误为匿名启动 401 及测试注入的 404/503/400。当前开发集群未配置原生插件签名/授权，Worker 仅注册示例 WASM 插件（`workerRegisteredPlugins=false`），因此插件卡显示“Worker 尚未注册”；T03 只核对目录展示、搜索/选型与错误/帮助，不执行原生 Kafka 插件，不把目录存在写成运行时已加载。
+- 关键断言：`catalog.raw-machine-names-unchanged`（原始清单名保持）、`catalog.intent-to-kafka-selection`、`catalog.intent-consume-db-selection`、旧清单名/旧术语“转换算子”兼容检索；去重 `dedup.to-kafka-visible-once`（可见区域“不写回数据库/至少一次/按事件 ID 去重/单分区/展示名”各 1 次，“Flowra JSON”与机器 ID 0 次）、`catalog.to-kafka-format-and-id-on-demand`、`dedup.consume-db-guidance-concise`、`dedup.consume-db-visible-once`（共享“仅独立作业”按两张结果卡各 1 次，去重/镜像限制/最新值各 1 次，格式与机器 ID 可见 0 次）、`catalog.mirror-format-on-demand`；向导 `wizard.option-display-names`（含 `v版本` 与运行时、无 `org.flowra.`/`@`）、`wizard.db-to-kafka-flow-consistent`（指引无重复名称/ID/格式）、`wizard.flow-format-and-id-on-demand`、`wizard.mirror-source-mismatch-warning`（`warningInTarget=true`、`distanceFromSelect=124px`、`warningBeforeFields=true`）、`wizard.kafka-to-mirror-flow-consistent`（无重复流向警告）、`wizard.mirror-format-on-demand`、`wizard.kafka-source-to-sink-mismatch-warning`（`distanceFromSelect=124px`）；`error.sync-not-found-structured`、`error.copy-original-code-clipboard`（剪贴板等于 `resource_not_found`）、`error.list-structured-and-actionable`（`shared_storage_required` 含 `storage.metadata`/`storage.objects`）、`error.list-copy-code`、`error.list-retry-recovers-and-terms`、`error.validation-structured`（`unknown_column`/`/config/column`/对象/影响/下一步）、`error.unknown-column-concrete-next`、`error.validation-copy-code`、`help.flows-drain-and-staging`、`help.drain-explains-inflight-batches`、1280/1366/1440/1920 布局矩阵与暗色 1366、文档/CLI 语法与 `flowra --help`、`capabilities describe syncs.stop/syncs.save` 实际输出；第二轮新增 `icons.account-avatar-svg`（`#i-user`、无字母文本、`aria-hidden`/`focusable=false`）、`icons.intent-flow-badge-svg`/`icons.intent-flow-badge-consume-svg`（`#i-arrow-right`、无字符 `→`、可访问名称）、`icons.disclosure-svg-indicators`（全部 summary 含 `#i-chevron-down` SVG、无三角字符、原生 marker `none`、展开旋转）、`icons.group-parent-back-svg`/`icons.wizard-back-svg`（`#i-arrow-left`、无文字箭头）、`icons.account-menu-svg-and-focus`（头像/菜单项 SVG、菜单 role、首项焦点、Esc 焦点回归）、`icons.collapsed-sidebar-avatar-svg`（折叠侧栏 64px 内可见用户图标）与 `docs.studio-icon-policy`。
+- 截图（当前版本）：`01-kafka-write-search-light.png`/`02-kafka-write-search-dark.png`（1440 同视角）、`03-kafka-mirror-search-light.png`/`04-kafka-mirror-search-dark.png`（1440 同视角）、`05-sync-wizard-flow-light.png`/`06-sync-wizard-flow-dark.png`（1440 同视角，含 SVG 返回控件与选型）、`07-sync-wizard-mirror-warning-light.png`（提示贴近目标选择控件）、`08-error-unknown-column-light.png`（具体下一步可见）；额外 `09-error-resource-not-found-light.png`、`10-naming-help-light.png`、`11-drain-help-light.png`、`12-kafka-mirror-search-dark-1366.png`；第二轮新增 `13-account-menu-light.png`/`14-account-menu-dark.png`（账号菜单展开）、`15-sidebar-collapsed-light.png`/`16-sidebar-collapsed-dark.png`（折叠侧栏）。
 
 ### 3.2 回归
 
@@ -82,6 +92,7 @@
 9. 视觉复核发现错误详情重复显示错误码、截图残留 toast、镜像警告截图未包含流向提示；已抑制与错误码相同的消息、测试等待 toast 隐藏并将第 5 张改为整页拍摄，重拍通过。
 10. 返工第一次运行仍看到旧说明与旧下拉文本：根因是 `flowra-studio` 通过 `include_str!` 嵌入 `studio/app.js`/`app.css`，仅改源文件未重编译；按上述构建命令重编译后页面呈现新版本。
 11. 返工第二次运行 `error.validation-structured` 失败：校验摘要与字段错误仍用上下文通用影响/下一步覆盖 `ERROR_GUIDANCE.unknown_column`；改为优先使用错误码专属对象外的影响/下一步，字段级用较短 `fieldNext`，重跑 48 条断言通过。
+12. 第二轮图标返工首次 T03 运行即 56 条断言通过（后补充 `docs.studio-icon-policy` 一条并重跑为 57 条）；此前已构建 `flowra-studio` 嵌入资产，未出现旧资产回退。未删除任何旧断言；保留上述全部历史失败。
 
 ## 4. 未做与边界
 
