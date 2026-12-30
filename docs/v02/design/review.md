@@ -1,6 +1,6 @@
 # T01 设计与原型评审记录（实现者自评，已实测回填）
 
-> 评审身份：**实现者自评（DSH）**，非独立评审；状态：**已由 DSH 在隔离环境完成真实浏览器实测并回填**。基线 `32cfeee`，分支 `codex/v02-t01`。证据：[截图索引](screenshots.md)、[原型报告](screenshots/prototype/report.json)（`ok:true`）、[真实走查报告](screenshots/walkthrough/walkthrough-report.json)（`ok:true`）。返回 [T01 记录](../records/T01.md) · [设计说明](README.md)。
+> 评审身份：**实现者自评（DSH）**，非独立评审；状态：**已由 DSH 在隔离环境完成真实浏览器实测并回填，同版 CI 通过**。基线 `32cfeee`，分支 `codex/v02-t01`，实现提交 `da3eb70`。证据：[截图索引](screenshots.md)、[原型报告](screenshots/prototype/report.json)（`ok:true`）、[真实走查报告](screenshots/walkthrough/walkthrough-report.json)（`ok:true`）；CI 见 [T01 记录](../records/T01.md#提交远端与-ci-绑定)。返回 [T01 记录](../records/T01.md) · [设计说明](README.md)。
 
 ## 1. 评审范围与输入
 
@@ -77,5 +77,5 @@
 ## 7. 自评结论
 
 - **设计产物与原型：自评通过**。页面树、入口缺口、角色动作表、术语表、可点击原型、截图索引、评审记录与两个 Playwright 脚本均已落盘并完成真实浏览器实测。
-- **T01 验收：实现者自评通过（待同版 CI 与 Codex 最终验收）**。本地证据：`t01-prototype.mjs` `ok:true`（15 张截图）、`t01-walkthrough.mjs` `ok:true`（23 张截图）、语法与 `npm run check` 通过；无失败重跑。
+- **T01 验收：实现者自评通过（同版 CI 通过，待 Codex 最终验收）**。本地证据：`t01-prototype.mjs` `ok:true`（15 张截图）、`t01-walkthrough.mjs` `ok:true`（23 张截图）、语法与 `npm run check` 通过；实现提交 `da3eb70` 的 Rust（10 作业成功）与 Production evidence（replay 成功）CI 均通过；无失败重跑。
 - 评审身份声明：以上为**实现者自评**，不是独立评审，也不构成生产就绪或发布授权。未修改正式 `studio/` 或运行时。
