@@ -547,11 +547,86 @@ pub(crate) fn plugin_summary(record: &PluginRecord) -> Value {
         "placement": record.placement(),
         "enabled": record.enabled,
         "installedAtMs": record.installed_at_ms,
+        "io": plugin_io(record),
     });
     if let Some(level) = record.manifest.output_level {
         summary["outputLevel"] = json!(level);
     }
     summary
+}
+
+/// T07 node-library metadata: describe what a plugin consumes and produces,
+/// whether a bounded Worker preview can execute it, and whether it can be a
+/// logical plan node today. Derived from the static manifest/form only; no
+/// plugin code is executed and no instance is loaded.
+fn plugin_io(record: &PluginRecord) -> Value {
+    let (
+        inputs,
+        outputs,
+        input_description,
+        output_description,
+        previewable,
+        plan_node,
+        compatibility,
+    ) = match record.manifest.kind {
+        crate::plugin::PluginKind::Source => (
+            Vec::<&str>::new(),
+            vec!["records"],
+            "无（数据源作为流程起点，不接收上游连线）",
+            "记录流（discover 返回字段模式；read 返回一页记录，受 Worker 预览结果上限约束）",
+            true,
+            true,
+            "可作为起点，连接到处理插件或写入目标；上游输入、悬空检查与前端连线会按方向校验。",
+        ),
+        crate::plugin::PluginKind::Transform => (
+            vec!["records"],
+            vec!["records"],
+            "1 路记录流（records；仅接受 append 变更，缺少或多于 1 路输入会被诊断阻断）",
+            "记录流（records；append）",
+            true,
+            true,
+            "接收 1 路上游输入（数据源或处理插件），可连接到处理插件或写入目标；上游字段由处理插件表单按需选择。",
+        ),
+        crate::plugin::PluginKind::Sink => (
+            vec!["records"],
+            Vec::<&str>::new(),
+            "1 路记录流（records）",
+            "无（写入目标不产生输出流）",
+            false,
+            false,
+            "仅作为流程终点；预览不会实例化写入目标（目标端零写入）；逻辑计划发布暂不支持写入目标节点（T24/T29 范围）。",
+        ),
+    };
+    let fields: Vec<Value> = record
+        .form
+        .fields
+        .iter()
+        .map(|field| {
+            let mut value = json!({
+                "key": field.key,
+                "label": field.label,
+                "component": field.component,
+                "required": field.required,
+            });
+            if let Some(default) = &field.default {
+                value["default"] = default.clone();
+            }
+            value
+        })
+        .collect();
+    json!({
+        "inputs": inputs,
+        "outputs": outputs,
+        "inputDescription": input_description,
+        "outputDescription": output_description,
+        "previewable": previewable,
+        "planNode": plan_node,
+        "requiresUpstream": inputs == ["records"],
+        "acceptsChanges": if inputs.is_empty() { Vec::<&str>::new() } else { vec!["append"] },
+        "producesChanges": if outputs.is_empty() { Vec::<&str>::new() } else { vec!["append"] },
+        "compatibility": compatibility,
+        "fields": fields,
+    })
 }
 
 /// Maximum number of distinct sync record ids coalesced between controller

@@ -53,6 +53,26 @@ const state = {
   banner: null,
   versionPrompt: null,
   loadingDraft: false,
+  builderLoadError: null,
+  selectedNodeIds: new Set(),
+  selectedEdgeKey: null,
+  pendingConnect: null,
+  clipboard: null,
+  canvasView: { zoom: 1, panX: 24, panY: 24, fitted: false },
+  history: { undo: [], redo: [], lastKey: null, lastAt: 0 },
+  diagnostics: { status: "idle", issues: [], summary: null, plan: null, error: null, token: 0, timer: null },
+  workflowPreview: { status: "idle", steps: [], token: 0, error: null, cancelled: false, currentRunId: null, currentJobId: null },
+  publishState: { status: "idle", plan: null, error: null, planList: [], planListError: null, planListLoading: false },
+  autosave: { timer: null, localTimer: null, retryTimer: null, localSavedAt: null, offline: false, lastError: null, blocked: false, pending: false },
+  conflict: null,
+  conflictBusy: false,
+  recovery: null,
+  recoveryChecked: null,
+  savedSnapshot: null,
+  builderSkeletonVisible: false,
+  builderSkeletonTimer: null,
+  pendingFocus: null,
+  shortcutHelpOpen: false,
   syncs: [],
   syncFilter: "all",
   syncsError: null,
@@ -340,6 +360,11 @@ const api = {
   validate: (spec) => apiRequest("POST", "/api/v1/jobs/validate", spec),
   submit: (spec) => apiRequest("POST", "/api/v1/jobs/submit", spec),
   preview: (spec) => apiRequest("POST", "/api/v1/jobs/preview", spec),
+  diagnose: (payload) => apiRequest("POST", "/api/v1/plans/diagnose", payload),
+  validatePlan: (payload) => apiRequest("POST", "/api/v1/plans/validate", payload),
+  publishPlan: (payload) => apiRequest("POST", "/api/v1/plans/publish", payload),
+  plans: (taskId) => apiRequest("GET", "/api/v1/plans?limit=200" + (taskId ? `&taskId=${encodeURIComponent(taskId)}` : "")),
+  plan: (planId) => apiRequest("GET", `/api/v1/plans/${encodeURIComponent(planId)}`),
   cancelRun: (runId, requestId) => apiRequest("POST", `/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { requestId }),
   syncs: (cursor = null) => apiRequest("GET", `/api/v1/syncs?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   sync: (id) => apiRequest("GET", `/api/v1/syncs/${encodeURIComponent(id)}`),
@@ -377,6 +402,7 @@ function parseRoute() {
   const fromText = params.get("from");
   const toText = params.get("to");
   return { view, rawPath: path, draftId: params.get("draft"), nodeId: params.get("node"),
+    selectedIds: (params.get("sel") || "").split(",").map((id) => id.trim()).filter(Boolean).slice(0, 64),
     syncId: params.get("syncId") || params.get("id"), newGroup: params.get("newGroup") === "1", step: stepNumber,
     newSync: params.get("new") === "1", sourceConn: params.get("sourceConn") || null, targetConn: params.get("targetConn") || null,
     connectionId: params.get("id") || null, newConnection: params.get("new") === "1",
@@ -392,7 +418,7 @@ function parseRoute() {
     includeOffline: params.get("includeOffline") === "1" };
 }
 
-function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = null, newGroup = false,
+function routeHash(view, { draftId = null, nodeId = null, sel = null, syncId = null, step = null, newGroup = false,
   status = null, q = "", page = 1, cursor = null, workerId = null, tab = null, back = null,
   plugin = null, jobId = null, atMs = null, includeOffline = false, runId = null,
   syncFilter = null, groupFilter = null, workerFilter = null, from = null, to = null,
@@ -400,6 +426,7 @@ function routeHash(view, { draftId = null, nodeId = null, syncId = null, step = 
   const params = new URLSearchParams();
   if (draftId) params.set("draft", draftId);
   if (nodeId) params.set("node", nodeId);
+  if (sel) params.set("sel", sel);
   if (syncId) params.set("syncId", syncId);
   if (newGroup) params.set("newGroup", "1");
   if (step) params.set("step", String(step));
@@ -666,11 +693,28 @@ function resetUserState() {
   stopSyncPolling();
   stopNodePoll();
   stopJobPolling();
+  clearDraftTimers();
   state.boot = null;
   state.bootError = null;
   state.drafts = [];
   state.draft = null;
   state.selectedNodeId = null;
+  state.selectedNodeIds = new Set();
+  state.selectedEdgeKey = null;
+  state.pendingConnect = null;
+  state.pendingFocus = null;
+  state.clipboard = null;
+  state.history = { undo: [], redo: [], lastKey: null, lastAt: 0 };
+  state.diagnostics = { status: "idle", issues: [], summary: null, plan: null, error: null, token: (state.diagnostics?.token || 0) + 1, timer: null };
+  state.workflowPreview = { status: "idle", steps: [], token: (state.workflowPreview?.token || 0) + 1, error: null, cancelled: false, currentRunId: null, currentJobId: null };
+  state.publishState = { status: "idle", plan: null, error: null, planList: [], planListError: null, planListLoading: false };
+  state.autosave = { timer: null, localTimer: null, retryTimer: null, localSavedAt: null, offline: false, lastError: null, blocked: false, pending: false };
+  state.conflict = null;
+  state.recovery = null;
+  state.recoveryChecked = null;
+  state.builderLoadError = null;
+  state.builderSkeletonVisible = false;
+  state.savedSnapshot = null;
   state.nodes = [];
   state.nodesError = null;
   state.nodeId = null;
@@ -1164,6 +1208,7 @@ function pluginDisplayNameByKey(key) {
 
 function pluginSearchText(plugin) {
   const pres = pluginPresentation(plugin);
+  const io = pluginIo(plugin);
   const stageAliases = {
     source: ["数据源", "Source", "来源"],
     transform: ["处理插件", "转换算子", "Transform", "处理链"],
@@ -1172,7 +1217,8 @@ function pluginSearchText(plugin) {
   }[stageOf(plugin)] || [];
   return [plugin.name, plugin.id, plugin.version, plugin.category, plugin.description,
     pres.displayName, pres.description, pres.direction, pres.limits,
-    pres.formats, pres.protocol, pres.notes, ...pres.aliases, ...stageAliases]
+    pres.formats, pres.protocol, pres.notes, ...pres.aliases, ...stageAliases,
+    io.inputDescription, io.outputDescription, io.compatibility]
     .filter(Boolean).join(" ").toLowerCase();
 }
 
@@ -1737,11 +1783,30 @@ function expireSession() {
 }
 
 function openDraft(draft) {
+  clearDraftTimers();
   state.samples.clear();
   state.validations.clear();
   clearAllPreviews();
   state.settingsOpen = false;
   state.policyLabels = null;
+  state.selectedNodeIds = new Set();
+  state.selectedEdgeKey = null;
+  state.pendingConnect = null;
+  state.pendingFocus = null;
+  state.versionPrompt = null;
+  state.history = { undo: [], redo: [], lastKey: null, lastAt: 0 };
+  state.diagnostics = { status: "idle", issues: [], summary: null, plan: null, error: null, token: (state.diagnostics?.token || 0) + 1, timer: null };
+  state.workflowPreview = { status: "idle", steps: [], token: (state.workflowPreview?.token || 0) + 1, error: null, cancelled: false, currentRunId: null, currentJobId: null };
+  state.publishState = { status: "idle", plan: null, error: null, planList: [], planListError: null, planListLoading: false };
+  state.autosave = { timer: null, localTimer: null, retryTimer: null, localSavedAt: null, offline: false, lastError: null, blocked: false, pending: false };
+  state.conflict = null;
+  state.conflictBusy = false;
+  state.recovery = null;
+  state.recoveryChecked = null;
+  state.builderLoadError = null;
+  state.savedSnapshot = null;
+  state.dirty = false;
+  state.saving = false;
   const normalized = draft && typeof draft === "object" ? draft : {};
   state.draft = {
     ...normalized,
@@ -1757,6 +1822,8 @@ function openDraft(draft) {
       ? normalized.scheduling
       : structuredClone(state.boot.schedulingDefaults),
   };
+  state.savedSnapshot = draftCoreString(state.draft);
+  state.canvasView = loadCanvasView();
 }
 
 function selectedNode() {
@@ -1770,8 +1837,13 @@ async function reloadCurrentDraft() {
   if (!id) return;
   try {
     const response = await api.draft(id);
+    clearLocalBackup(id);
     openDraft(response.result.resource);
-    state.selectedNodeId = state.route.nodeId || state.draft.nodes[0]?.id || null;
+    const nodeIds = new Set(state.draft.nodes.map((node) => node.id));
+    const requested = state.route.selectedIds.filter((selected) => nodeIds.has(selected));
+    state.selectedNodeId = state.route.nodeId && nodeIds.has(state.route.nodeId) ? state.route.nodeId : (requested[0] || state.draft.nodes[0]?.id || null);
+    state.selectedNodeIds = new Set(requested);
+    if (state.selectedNodeId) state.selectedNodeIds.add(state.selectedNodeId);
     await loadDraftDetails(state.draft);
     state.dirty = false;
     state.validations.clear();
@@ -1779,7 +1851,10 @@ async function reloadCurrentDraft() {
     state.previews.clear();
     state.versionPrompt = null;
     setBanner(null);
+    syncRouteSelection();
     render();
+    runDiagnostics();
+    refreshPublishedPlans();
   } catch (error) {
     setBanner({ tone: "error", text: errorBannerText(error, {
       object: "当前草稿",
@@ -1962,6 +2037,7 @@ async function onRoute() {
     state.route = parseRoute();
     updateNav();
     state.leavingDialogOpen = true;
+    if (state.autosave.timer) { clearTimeout(state.autosave.timer); state.autosave.timer = null; }
     const leave = await confirmDialog({
       title: "离开当前页面？",
       description: "当前有未保存的修改。离开会丢失这些修改；选择“继续编辑”可返回并保留。",
@@ -1970,7 +2046,20 @@ async function onRoute() {
       testId: "unsaved-dialog",
     });
     state.leavingDialogOpen = false;
-    if (!leave) { updateNav(); return; }
+    if (!leave) {
+      updateNav();
+      if (state.dirty && state.route.view === "builder" && canWrite()) scheduleAutosave();
+      return;
+    }
+    if (state.route.view === "builder" && state.draft) {
+      const previousDraftId = state.draft.id;
+      leaveBuilderContext();
+      clearLocalBackup(previousDraftId);
+      state.conflict = null;
+      state.autosave.blocked = false;
+      state.autosave.offline = false;
+      state.pendingFocus = null;
+    }
     state.dirty = false;
     state.syncFormDirty = false;
     state.allowNavigation = true;
@@ -1985,6 +2074,10 @@ async function onRoute() {
     return;
   }
   const navigating = targetHash !== previousHash;
+  if (navigating && state.route.view === "builder" && state.draft
+      && !(nextRoute.view === "builder" && nextRoute.draftId === state.route.draftId)) {
+    leaveBuilderContext();
+  }
   if (navigating && state.route.view === "syncs") state.syncReturnHash = previousHash;
   if (state.route.view === "syncs" && previousHash.startsWith("#/syncs")) state.syncReturnHash = previousHash;
   state.currentHash = targetHash;
@@ -2014,38 +2107,66 @@ async function onRoute() {
         state.dirty = false;
         state.draft = null;
         state.selectedNodeId = null;
+        state.selectedNodeIds = new Set();
+        state.selectedEdgeKey = null;
         clearAllPreviews();
       }
       if (state.route.draftId) {
         if (!state.draft || state.draft.id !== state.route.draftId) {
           state.dirty = false;
           state.loadingDraft = true;
+          state.builderSkeletonVisible = false;
+          state.builderLoadError = null;
+          if (state.builderSkeletonTimer) clearTimeout(state.builderSkeletonTimer);
+          const requestedId = state.route.draftId;
+          state.builderSkeletonTimer = setTimeout(() => {
+            state.builderSkeletonTimer = null;
+            if (state.loadingDraft && state.route.draftId === requestedId) {
+              state.builderSkeletonVisible = true;
+              if (state.route.view === "builder" && state.route.draftId === requestedId) render();
+            }
+          }, SKELETON_DELAY_MS);
           render();
           try {
-            const requestedId = state.route.draftId;
             const response = await api.draft(requestedId);
             if (requestedId !== state.route.draftId || generation !== routeGeneration) return;
             openDraft(response.result.resource);
-            state.selectedNodeId = state.route.nodeId || state.draft.nodes[0]?.id || null;
+            const nodeIds = new Set(state.draft.nodes.map((node) => node.id));
+            const requestedSel = (state.route.selectedIds || []).filter((id) => nodeIds.has(id));
+            state.selectedNodeId = state.route.nodeId && nodeIds.has(state.route.nodeId) ? state.route.nodeId : (requestedSel[0] || state.draft.nodes[0]?.id || null);
+            state.selectedNodeIds = new Set(requestedSel);
+            if (state.selectedNodeId) state.selectedNodeIds.add(state.selectedNodeId);
             await loadDraftDetails(state.draft);
             state.dirty = false;
             state.versionPrompt = null;
           } catch (error) {
             if (state.expired) return;
             state.draft = null;
-            setBanner({ tone: "error", text: errorBannerText(error, {
-              object: `草稿 ${state.route.draftId || "—"}`,
-              impact: "草稿未打开，未编辑或覆盖任何内容。",
-              next: "返回草稿列表核对草稿是否存在，或重新打开草稿。",
-            }) });
+            state.builderLoadError = { draftId: requestedId, error };
+            setBanner(null);
           } finally {
             state.loadingDraft = false;
+            state.builderSkeletonVisible = false;
+            if (state.builderSkeletonTimer) { clearTimeout(state.builderSkeletonTimer); state.builderSkeletonTimer = null; }
           }
-        } else if (state.route.nodeId) {
-          state.selectedNodeId = state.route.nodeId;
+        } else if (state.route.nodeId || state.route.selectedIds.length) {
+          const nodeIds = new Set(state.draft.nodes.map((node) => node.id));
+          const requestedSel = (state.route.selectedIds || []).filter((id) => nodeIds.has(id));
+          if (state.route.nodeId && nodeIds.has(state.route.nodeId)) {
+            state.selectedNodeId = state.route.nodeId;
+            state.selectedNodeIds = new Set(requestedSel.includes(state.selectedNodeId) ? requestedSel : [state.selectedNodeId, ...requestedSel]);
+          } else if (requestedSel.length) {
+            state.selectedNodeId = requestedSel[0];
+            state.selectedNodeIds = new Set(requestedSel);
+          }
+          state.selectedEdgeKey = null;
         }
       }
       render();
+      if (state.draft && state.route.draftId && state.draft.id === state.route.draftId && !state.builderLoadError) {
+        await Promise.all([runDiagnostics(), refreshPublishedPlans()]);
+        if (generation === routeGeneration && state.route.view === "builder" && state.draft?.id === state.route.draftId) maybeOfferRecovery();
+      }
     } else if (state.route.view === "queue") {
       render();
     } else if (state.route.view === "drafts") {
@@ -2182,7 +2303,7 @@ function render() {
     if (target && typeof target.focus === "function" && !target.disabled) target.focus({ preventScroll: true });
   }
   if (!canWrite()) {
-    viewEl.querySelectorAll("#save-draft, #btn-preview, [data-testid=remove-node], [data-testid=new-draft], .draft-name-input, [data-testid=version-select], [data-testid=plugin-form] :is(input,select)").forEach((control) => {
+    viewEl.querySelectorAll("#save-draft, #btn-preview, #btn-validate, #btn-place, [data-testid=remove-node], [data-testid=new-draft], .draft-name-input, [data-testid=version-select], [data-testid=plugin-form] :is(input,select,textarea), [data-testid=publish-plan-button], [data-testid=workflow-preview-run], [data-testid=undo-button], [data-testid=copy-nodes-button], [data-testid=paste-nodes-button], [data-testid=delete-selection-button], [data-testid=connect-mode-button], [data-testid=upstream-select], .canvas-port").forEach((control) => {
       control.disabled = true;
       control.title = "当前身份只读";
     });
@@ -2211,28 +2332,2350 @@ function renderDenied() {
 
 /* ------------------------------ Builder ------------------------------ */
 
+/* ---------------------- T07 canvas editing helpers ---------------------- */
+
+const CANVAS_NODE_W = 208;
+const CANVAS_NODE_H = 96;
+const CANVAS_GRID = 8;
+const CANVAS_MIN_ZOOM = 0.5;
+const CANVAS_MAX_ZOOM = 1.75;
+const HISTORY_LIMIT = 60;
+const AUTOSAVE_DELAY_MS = 1600;
+const LOCAL_BACKUP_DELAY_MS = 160;
+const DIAGNOSE_DELAY_MS = 320;
+
+function cloneJson(value) { return value === undefined ? undefined : JSON.parse(JSON.stringify(value)); }
+function snapToGrid(value) { return Math.round(value / CANVAS_GRID) * CANVAS_GRID; }
+function clampNumber(value, min, max) { return Math.min(max, Math.max(min, value)); }
+function escapeAttr(value) { return String(value ?? "").replace(/["\\]/g, "\\$&"); }
+function nodeById(id) { return state.draft?.nodes?.find((node) => node.id === id) || null; }
+function parsePluginRef(ref) { return `${ref?.id || ""}@${ref?.version || ""}`; }
+function shortText(value, max = 120) {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+function pluginIo(plugin) {
+  if (plugin?.io && typeof plugin.io === "object") {
+    return {
+      inputs: Array.isArray(plugin.io.inputs) ? plugin.io.inputs : [],
+      outputs: Array.isArray(plugin.io.outputs) ? plugin.io.outputs : [],
+      inputDescription: plugin.io.inputDescription || "",
+      outputDescription: plugin.io.outputDescription || "",
+      previewable: plugin.io.previewable !== false,
+      planNode: plugin.io.planNode !== false,
+      requiresUpstream: Boolean(plugin.io.requiresUpstream),
+      compatibility: plugin.io.compatibility || "",
+      fields: Array.isArray(plugin.io.fields) ? plugin.io.fields : [],
+    };
+  }
+  const type = plugin?.type || "transform";
+  if (type === "source") return { inputs: [], outputs: ["records"], inputDescription: "无（数据源作为流程起点）", outputDescription: "记录流（discover 返回模式；read 返回一页记录）", previewable: true, planNode: true, requiresUpstream: false, compatibility: "可作为起点，连接到处理插件或写入目标。", fields: [] };
+  if (type === "sink") return { inputs: ["records"], outputs: [], inputDescription: "1 路记录流（records）", outputDescription: "无（写入目标不产生输出流）", previewable: false, planNode: false, requiresUpstream: true, compatibility: "仅作为流程终点；预览跳过写入目标（目标端零写入）；逻辑计划发布暂不支持（T24/T29 范围）。", fields: [] };
+  return { inputs: ["records"], outputs: ["records"], inputDescription: "1 路记录流（records）", outputDescription: "记录流（records）", previewable: true, planNode: true, requiresUpstream: true, compatibility: "接收 1 路上游输入，可连接到处理插件或写入目标。", fields: [] };
+}
+
+function nodeSummaryFor(node) {
+  if (!node?.plugin) return null;
+  return state.plugins.find((plugin) => plugin.id === node.plugin.id && plugin.version === node.plugin.version) || null;
+}
+function nodeMetaFor(node) {
+  return nodeSummaryFor(node) || state.pluginDetails.get(`${node.plugin?.id}@${node.plugin?.version}`) || null;
+}
+function nodePluginType(node) {
+  const meta = nodeMetaFor(node);
+  if (!meta) return null;
+  if (meta.type === "transform" && meta.category === "行动") return "action";
+  return meta.type || null;
+}
+function nodeIo(node) { return pluginIo(nodeMetaFor(node)); }
+function nodeDisplayName(node) {
+  const meta = nodeMetaFor(node);
+  return meta ? pluginPresentation(meta).displayName : (node?.plugin?.id || "未知插件");
+}
+function nodeTypeLabel(node) { return stages[nodePluginType(node)]?.[0] || "未安装插件"; }
+function nodeLabelText(node) {
+  const index = state.draft?.nodes?.indexOf(node) ?? -1;
+  return `${index >= 0 ? index + 1 : "?"} · ${nodeDisplayName(node)}`;
+}
+function edgeKey(edge) { return `${edge?.from}->${edge?.to}`; }
+function draftCore(draft) {
+  return cloneJson({ name: draft?.name || "", nodes: draft?.nodes || [], edges: draft?.edges || [], scheduling: draft?.scheduling || null });
+}
+function draftCoreString(draft) { return JSON.stringify(draftCore(draft)); }
+
+function nodePositionFor(node, index) {
+  const x = Number.isFinite(node?.position?.x) ? node.position.x : 40 + (index % 4) * 220;
+  const y = Number.isFinite(node?.position?.y) ? node.position.y : 40 + Math.floor(index / 4) * 130;
+  return { x, y };
+}
+function canvasStageDimensions() {
+  const nodes = state.draft?.nodes || [];
+  let maxX = 0, maxY = 0;
+  nodes.forEach((node, index) => {
+    const point = nodePositionFor(node, index);
+    maxX = Math.max(maxX, point.x + CANVAS_NODE_W);
+    maxY = Math.max(maxY, point.y + CANVAS_NODE_H);
+  });
+  return { width: Math.max(1080, maxX + 200), height: Math.max(480, maxY + 160) };
+}
+function canvasViewport() { return document.getElementById("canvas-viewport"); }
+function clampView(view) {
+  return {
+    zoom: clampNumber(Number(view.zoom) || 1, CANVAS_MIN_ZOOM, CANVAS_MAX_ZOOM),
+    panX: Number.isFinite(Number(view.panX)) ? Number(view.panX) : 24,
+    panY: Number.isFinite(Number(view.panY)) ? Number(view.panY) : 24,
+    fitted: Boolean(view.fitted),
+  };
+}
+function canvasViewStorageKey() {
+  const identity = state.boot?.caller?.identity || state.boot?.target?.identity || "anonymous";
+  return `flowra-studio-canvas:${identity}:${state.draft?.id || ""}`;
+}
+function loadCanvasView() {
+  try {
+    const raw = sessionStorage.getItem(canvasViewStorageKey());
+    if (raw) return clampView(JSON.parse(raw));
+  } catch { /* session only */ }
+  return { zoom: 1, panX: 24, panY: 24, fitted: false };
+}
+function persistCanvasView() {
+  try { sessionStorage.setItem(canvasViewStorageKey(), JSON.stringify(state.canvasView)); } catch { /* session only */ }
+}
+function setCanvasView(view, { persist = true } = {}) {
+  state.canvasView = clampView({ ...state.canvasView, ...view });
+  if (persist) persistCanvasView();
+  applyCanvasTransform();
+}
+function applyCanvasTransform() {
+  const stage = document.querySelector(".canvas-stage");
+  if (!stage) return;
+  const dims = canvasStageDimensions();
+  stage.style.width = `${dims.width}px`;
+  stage.style.height = `${dims.height}px`;
+  stage.style.transform = `translate(${Math.round(state.canvasView.panX)}px, ${Math.round(state.canvasView.panY)}px) scale(${Number(state.canvasView.zoom.toFixed(4))})`;
+  const label = document.getElementById("canvas-zoom");
+  if (label) label.textContent = `${Math.round(state.canvasView.zoom * 100)}%`;
+  const viewport = canvasViewport();
+  if (viewport) {
+    viewport.dataset.zoom = String(Number(state.canvasView.zoom.toFixed(3)));
+    viewport.dataset.panX = String(Math.round(state.canvasView.panX));
+    viewport.dataset.panY = String(Math.round(state.canvasView.panY));
+  }
+}
+function eventToStagePoint(clientX, clientY) {
+  const viewport = canvasViewport();
+  if (!viewport) return { x: 0, y: 0 };
+  const rect = viewport.getBoundingClientRect();
+  return {
+    x: (clientX - rect.left - state.canvasView.panX) / state.canvasView.zoom,
+    y: (clientY - rect.top - state.canvasView.panY) / state.canvasView.zoom,
+  };
+}
+function fitCanvas({ persist = true } = {}) {
+  const viewport = canvasViewport();
+  const nodes = state.draft?.nodes || [];
+  if (!viewport) return;
+  if (!nodes.length) {
+    state.canvasView = clampView({ zoom: 1, panX: 24, panY: 24, fitted: true });
+    if (persist) persistCanvasView();
+    applyCanvasTransform();
+    return;
+  }
+  const rect = viewport.getBoundingClientRect();
+  const width = Math.max(320, rect.width || 900);
+  const height = Math.max(240, rect.height || 420);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  nodes.forEach((node, index) => {
+    const point = nodePositionFor(node, index);
+    minX = Math.min(minX, point.x);
+    minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x + CANVAS_NODE_W);
+    maxY = Math.max(maxY, point.y + CANVAS_NODE_H);
+  });
+  const pad = 28;
+  const boxWidth = Math.max(1, maxX - minX);
+  const boxHeight = Math.max(1, maxY - minY);
+  const zoom = clampNumber(Math.min((width - pad * 2) / boxWidth, (height - pad * 2) / boxHeight), CANVAS_MIN_ZOOM, 1.15);
+  state.canvasView = clampView({
+    zoom,
+    panX: (width - boxWidth * zoom) / 2 - minX * zoom,
+    panY: (height - boxHeight * zoom) / 2 - minY * zoom,
+    fitted: true,
+  });
+  if (persist) persistCanvasView();
+  applyCanvasTransform();
+}
+function zoomCanvas(nextZoom) {
+  const viewport = canvasViewport();
+  const current = state.canvasView.zoom || 1;
+  const zoom = clampNumber(nextZoom, CANVAS_MIN_ZOOM, CANVAS_MAX_ZOOM);
+  if (!viewport || Math.abs(zoom - current) < 0.001) {
+    state.canvasView = clampView({ ...state.canvasView, zoom, fitted: true });
+    applyCanvasTransform();
+    return;
+  }
+  const rect = viewport.getBoundingClientRect();
+  const centerX = rect.width / 2, centerY = rect.height / 2;
+  state.canvasView = clampView({
+    ...state.canvasView,
+    zoom,
+    panX: centerX - (centerX - state.canvasView.panX) * (zoom / current),
+    panY: centerY - (centerY - state.canvasView.panY) * (zoom / current),
+    fitted: true,
+  });
+  persistCanvasView();
+  applyCanvasTransform();
+  updateCanvasToolbar();
+}
+function locateNodeOnCanvas(nodeId) {
+  const viewport = canvasViewport();
+  const index = state.draft?.nodes?.findIndex((node) => node.id === nodeId) ?? -1;
+  if (!viewport || index < 0) return;
+  const point = nodePositionFor(state.draft.nodes[index], index);
+  const rect = viewport.getBoundingClientRect();
+  const zoom = state.canvasView.zoom || 1;
+  state.canvasView = clampView({
+    ...state.canvasView,
+    zoom,
+    panX: rect.width / 2 - (point.x + CANVAS_NODE_W / 2) * zoom,
+    panY: rect.height / 2 - (point.y + CANVAS_NODE_H / 2) * zoom,
+    fitted: true,
+  });
+  persistCanvasView();
+  applyCanvasTransform();
+}
+
+function currentDraftSnapshot() {
+  return {
+    name: state.draft.name,
+    nodes: cloneJson(state.draft.nodes),
+    edges: cloneJson(state.draft.edges || []),
+    scheduling: cloneJson(state.draft.scheduling),
+    selectedNodeId: state.selectedNodeId,
+    selectedNodeIds: [...state.selectedNodeIds],
+    selectedEdgeKey: state.selectedEdgeKey,
+  };
+}
+function pushHistory(label, { coalesce = null } = {}) {
+  if (!state.draft) return;
+  const now = Date.now();
+  if (coalesce && state.history.lastKey === coalesce && now - state.history.lastAt < 900) {
+    state.history.lastAt = now;
+    state.history.redo = [];
+    updateCanvasToolbar();
+    return;
+  }
+  state.history.undo.push({ label, snapshot: currentDraftSnapshot() });
+  if (state.history.undo.length > HISTORY_LIMIT) state.history.undo.shift();
+  state.history.redo = [];
+  state.history.lastKey = coalesce;
+  state.history.lastAt = now;
+  updateCanvasToolbar();
+}
+function restoreDraftSnapshot(snapshot) {
+  if (!state.draft || !snapshot) return;
+  state.draft.name = snapshot.name;
+  state.draft.nodes = cloneJson(snapshot.nodes);
+  state.draft.edges = cloneJson(snapshot.edges);
+  state.draft.scheduling = cloneJson(snapshot.scheduling);
+  const ids = new Set(state.draft.nodes.map((node) => node.id));
+  state.selectedNodeIds = new Set((snapshot.selectedNodeIds || []).filter((id) => ids.has(id)));
+  state.selectedNodeId = snapshot.selectedNodeId && ids.has(snapshot.selectedNodeId)
+    ? snapshot.selectedNodeId
+    : ([...state.selectedNodeIds][0] || state.draft.nodes[0]?.id || null);
+  if (state.selectedNodeId) state.selectedNodeIds.add(state.selectedNodeId);
+  state.selectedEdgeKey = snapshot.selectedEdgeKey && (state.draft.edges || []).some((edge) => edgeKey(edge) === snapshot.selectedEdgeKey) ? snapshot.selectedEdgeKey : null;
+  state.samples.clear();
+  state.validations.clear();
+  clearAllPreviews();
+  state.pendingConnect = null;
+  state.versionPrompt = null;
+  state.workflowPreview = { ...state.workflowPreview, status: "idle", steps: [], token: state.workflowPreview.token + 1, error: null, cancelled: false, currentRunId: null, currentJobId: null };
+  syncRouteSelection();
+  markDirty({ diagnostics: false });
+  render();
+  runDiagnostics();
+}
+function undoDraft() {
+  if (!state.draft || !state.history.undo.length) { setToast("没有可撤销的操作", ""); return; }
+  const entry = state.history.undo.pop();
+  state.history.redo.push({ label: entry.label, snapshot: currentDraftSnapshot() });
+  state.history.lastKey = null;
+  restoreDraftSnapshot(entry.snapshot);
+  setToast(`已撤销：${entry.label}`, "ok");
+}
+function redoDraft() {
+  if (!state.draft || !state.history.redo.length) return;
+  const entry = state.history.redo.pop();
+  state.history.undo.push({ label: entry.label, snapshot: currentDraftSnapshot() });
+  state.history.lastKey = null;
+  restoreDraftSnapshot(entry.snapshot);
+  setToast(`已重做：${entry.label}`, "ok");
+}
+function syncRouteSelection() {
+  if (!state.draft || state.route.view !== "builder") return;
+  const ids = [...state.selectedNodeIds].filter((id) => state.draft.nodes.some((node) => node.id === id));
+  const target = routeHash("builder", {
+    draftId: state.draft.id,
+    nodeId: state.selectedNodeId || undefined,
+    sel: ids.length > 1 ? ids.join(",") : null,
+  });
+  if (location.hash !== target) history.replaceState(history.state, "", target);
+  state.route = parseRoute();
+  state.currentHash = location.hash || "#/";
+  updateNav();
+}
+
+function nodeIssueCount(nodeId) {
+  return (state.diagnostics.issues || []).filter((issue) => issue.nodeId === nodeId || (Array.isArray(issue.cycle) && issue.cycle.includes(nodeId))).length;
+}
+function edgeIssueReasons(index, from, to) {
+  return (state.diagnostics.issues || []).filter((issue) => issue.edgeIndex === index
+    || (issue.edge && issue.edge.from === from && issue.edge.to === to)
+    || (Array.isArray(issue.edgeIndexes) && issue.edgeIndexes.includes(index)));
+}
+function canvasNodeAria(node) {
+  const index = state.draft?.nodes?.indexOf(node) ?? -1;
+  const selected = state.selectedNodeIds.has(node.id);
+  const count = nodeIssueCount(node.id);
+  return `节点 ${index + 1} ${nodeDisplayName(node)}，版本 ${node.plugin.version}，${nodeTypeLabel(node)}${selected ? "，已选中" : ""}${count ? `，有 ${count} 个诊断问题` : ""}；按 Enter 选择，方向键移动（Shift 加速），Delete 删除`;
+}
+
+function connectionCompatibility(fromId, toId) {
+  const from = nodeById(fromId), to = nodeById(toId);
+  if (!from || !to) return { ok: false, blocking: true, reason: "连线节点不存在" };
+  if (fromId === toId) return { ok: false, blocking: true, reason: "节点不能连接到自身" };
+  if ((state.draft?.edges || []).some((edge) => edge.from === fromId && edge.to === toId)) return { ok: false, blocking: true, reason: "这两个节点之间已有连线" };
+  const fromType = nodePluginType(from), toType = nodePluginType(to);
+  if (fromType === "sink") return { ok: false, reason: "写入目标没有输出流，不能作为连线起点（不兼容方向）" };
+  if (toType === "source") return { ok: false, reason: "数据源不接受输入，不能作为连线终点（不兼容方向）" };
+  if (!fromType || !toType) return { ok: false, reason: "节点插件未安装，无法判断输入输出兼容性；保存后由服务端诊断继续校验" };
+  if (["transform", "action", "sink"].includes(toType)) {
+    const incoming = (state.draft?.edges || []).filter((edge) => edge.to === toId).length;
+    if (incoming >= 1) return { ok: false, reason: `目标节点已有 ${incoming} 路输入；处理插件与写入目标只接受 1 路输入（诊断会阻断）` };
+  }
+  return { ok: true, reason: "兼容：输出记录流（append）→ 输入记录流（append）" };
+}
+function connectNodes(fromId, toId, { announce = true } = {}) {
+  if (!state.draft || !canWrite()) return false;
+  const check = connectionCompatibility(fromId, toId);
+  if (check.blocking) { setToast(check.reason, "error"); return false; }
+  pushHistory("连线");
+  state.draft.edges = [...(state.draft.edges || []), { from: fromId, to: toId }];
+  state.selectedEdgeKey = edgeKey({ from: fromId, to: toId });
+  state.pendingConnect = null;
+  markDirty({ diagnostics: false });
+  render();
+  runDiagnostics();
+  if (!check.ok && announce) setToast(`已添加连线，但存在不兼容：${check.reason}。请查看诊断修复。`, "error");
+  else if (announce) setToast("已添加连线", "ok");
+  return true;
+}
+function setConnectMode(nodeId) {
+  if (!state.draft || !canWrite()) return;
+  if (state.pendingConnect?.from === nodeId && !state.pendingConnect.pointer) {
+    state.pendingConnect = null;
+    render();
+    setToast("已取消连线", "");
+    return;
+  }
+  const node = nodeById(nodeId);
+  if (!node) return;
+  if (nodePluginType(node) === "sink") { setToast("写入目标没有输出流，不能作为连线起点", "error"); return; }
+  state.pendingConnect = { from: nodeId };
+  setToast(`已进入连线模式：点击目标节点完成「${nodeDisplayName(node)}」的输出连线；Esc 取消`, "");
+  render();
+}
+function completePendingConnect(targetId) {
+  const pending = state.pendingConnect;
+  if (!pending) return false;
+  const fromId = pending.from || targetId;
+  const toId = pending.to || targetId;
+  state.pendingConnect = null;
+  return connectNodes(fromId, toId);
+}
+function cancelPendingConnect() {
+  if (!state.pendingConnect) return;
+  state.pendingConnect = null;
+  render();
+}
+function applyConnectHighlights() {
+  const pending = state.pendingConnect;
+  const hint = document.getElementById("canvas-connect-status");
+  if (hint) {
+    if (!pending) hint.textContent = "";
+    else if (pending.from) hint.textContent = `连线模式：起点「${nodeDisplayName(nodeById(pending.from) || { plugin: { id: "节点" } })}」→ 点击目标节点完成连线；不兼容连接会被允许添加并在诊断中阻断；按 Esc 取消。`;
+    else if (pending.to) hint.textContent = `连线模式：终点「${nodeDisplayName(nodeById(pending.to) || { plugin: { id: "节点" } })}」← 点击上游节点完成连线；按 Esc 取消。`;
+  }
+  const connecting = Boolean(pending && !pending.pointer);
+  document.querySelector(".canvas-card")?.classList.toggle("connecting", connecting);
+  document.querySelectorAll("[data-canvas-node]").forEach((el) => {
+    el.classList.remove("connect-ok", "connect-warn", "connect-bad", "connect-hover");
+    if (!connecting) return;
+    const id = el.dataset.nodeId;
+    if (!id || id === (pending.from || pending.to)) return;
+    const check = pending.from ? connectionCompatibility(pending.from, id) : connectionCompatibility(id, pending.to);
+    el.classList.add(check.ok ? "connect-ok" : check.blocking ? "connect-bad" : "connect-warn");
+  });
+  const toggle = document.querySelector('[data-testid="connect-mode-button"]');
+  if (toggle) {
+    toggle.setAttribute("aria-pressed", String(connecting));
+    toggle.classList.toggle("active", connecting);
+  }
+}
+function highlightConnectTargets(clientX, clientY, pending) {
+  const hovered = document.elementFromPoint(clientX, clientY)?.closest?.("[data-canvas-node]")?.dataset?.nodeId || null;
+  document.querySelectorAll("[data-canvas-node]").forEach((el) => {
+    el.classList.remove("connect-ok", "connect-warn", "connect-bad", "connect-hover");
+    const id = el.dataset.nodeId;
+    if (!id || id === (pending.from || pending.to)) return;
+    const check = pending.from ? connectionCompatibility(pending.from, id) : connectionCompatibility(id, pending.to);
+    el.classList.add(check.ok ? "connect-ok" : check.blocking ? "connect-bad" : "connect-warn");
+    if (id === hovered) el.classList.add("connect-hover");
+  });
+}
+function clearConnectHighlights() {
+  document.querySelectorAll("[data-canvas-node]").forEach((el) => el.classList.remove("connect-ok", "connect-warn", "connect-bad", "connect-hover"));
+}
+
+function updateCanvasPositionsInPlace() {
+  if (!state.draft) return;
+  for (const node of state.draft.nodes) {
+    const index = state.draft.nodes.indexOf(node);
+    const point = nodePositionFor(node, index);
+    const el = document.querySelector(`[data-canvas-node="${CSS.escape(node.id)}"]`);
+    if (el) {
+      el.style.left = `${point.x}px`;
+      el.style.top = `${point.y}px`;
+      el.setAttribute("aria-label", canvasNodeAria(node));
+    }
+  }
+  applyCanvasTransform();
+  renderCanvasEdges();
+}
+function updateSelectionInPlace() {
+  if (!state.draft) return;
+  document.querySelectorAll("[data-canvas-node]").forEach((el) => {
+    const id = el.dataset.nodeId;
+    const selected = state.selectedNodeIds.has(id);
+    el.classList.toggle("selected", selected);
+    el.setAttribute("aria-selected", String(selected));
+    const node = nodeById(id);
+    if (node) el.setAttribute("aria-label", canvasNodeAria(node));
+  });
+  document.querySelectorAll('[data-testid="node-strip"] .node-pill').forEach((el) => {
+    const selected = state.selectedNodeIds.has(el.dataset.nodeId);
+    el.classList.toggle("active", selected);
+    el.setAttribute("aria-pressed", String(selected));
+  });
+  updateCanvasToolbar();
+}
+function beginNodePointer(event, node) {
+  if (event.button !== 0 || event.target.closest("button")) return;
+  if (state.pendingConnect) {
+    event.preventDefault();
+    event.stopPropagation();
+    completePendingConnect(node.id);
+    return;
+  }
+  const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+  if (additive) {
+    event.preventDefault();
+    event.stopPropagation();
+    selectNode(node.id, { additive: true, focus: true });
+    return;
+  }
+  if (!canWrite()) {
+    event.preventDefault();
+    selectNode(node.id, { focus: true });
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const wasSelected = state.selectedNodeIds.has(node.id);
+  if (!wasSelected) {
+    state.selectedNodeIds = new Set([node.id]);
+    state.selectedNodeId = node.id;
+    state.selectedEdgeKey = null;
+    syncRouteSelection();
+    updateSelectionInPlace();
+  }
+  const selected = state.draft.nodes.filter((item) => state.selectedNodeIds.has(item.id));
+  const origins = new Map(selected.map((item) => {
+    const index = state.draft.nodes.indexOf(item);
+    return [item.id, nodePositionFor(item, index)];
+  }));
+  const startX = event.clientX, startY = event.clientY;
+  const el = event.currentTarget;
+  let dragging = false;
+  try { el.setPointerCapture(event.pointerId); } catch { /* pointer capture optional */ }
+  const onMove = (moveEvent) => {
+    if (moveEvent.pointerId !== event.pointerId) return;
+    const dxClient = moveEvent.clientX - startX, dyClient = moveEvent.clientY - startY;
+    if (!dragging && Math.hypot(dxClient, dyClient) <= 4) return;
+    if (!dragging) {
+      dragging = true;
+      pushHistory("移动节点", { coalesce: `move:${[...origins.keys()].sort().join(",")}` });
+      el.classList.add("dragging");
+    }
+    const dx = dxClient / state.canvasView.zoom, dy = dyClient / state.canvasView.zoom;
+    for (const item of selected) {
+      const origin = origins.get(item.id);
+      item.position = {
+        x: clampNumber(snapToGrid(origin.x + dx), 8, 4096),
+        y: clampNumber(snapToGrid(origin.y + dy), 8, 4096),
+      };
+    }
+    updateCanvasPositionsInPlace();
+    updateSelectionInPlace();
+  };
+  const finish = (upEvent) => {
+    if (upEvent.pointerId !== event.pointerId) return;
+    el.removeEventListener("pointermove", onMove);
+    el.removeEventListener("pointerup", finish);
+    el.removeEventListener("pointercancel", finish);
+    try { el.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+    el.classList.remove("dragging");
+    if (dragging) {
+      markDirty();
+      runDiagnostics();
+      render();
+      const nodeEl = document.querySelector(`[data-canvas-node="${CSS.escape(node.id)}"]`);
+      nodeEl?.focus({ preventScroll: true });
+    } else if (!wasSelected) {
+      selectNode(node.id, { focus: true });
+    } else {
+      selectNode(node.id, { focus: true });
+    }
+  };
+  el.addEventListener("pointermove", onMove);
+  el.addEventListener("pointerup", finish);
+  el.addEventListener("pointercancel", finish);
+}
+function beginPortInteraction(event, node, side) {
+  if (event.button > 0 || !canWrite()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const port = event.currentTarget;
+  const startX = event.clientX, startY = event.clientY;
+  let moved = false;
+  state.pendingConnect = side === "out" ? { from: node.id } : { to: node.id };
+  try { port.setPointerCapture(event.pointerId); } catch { /* pointer capture optional */ }
+  const onMove = (moveEvent) => {
+    if (moveEvent.pointerId !== event.pointerId) return;
+    if (!moved && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) <= 4) return;
+    moved = true;
+    state.pendingConnect = { ...(state.pendingConnect || {}), pointer: eventToStagePoint(moveEvent.clientX, moveEvent.clientY), dragging: true };
+    renderCanvasEdges();
+    highlightConnectTargets(moveEvent.clientX, moveEvent.clientY, state.pendingConnect);
+  };
+  const finish = (upEvent) => {
+    if (upEvent.pointerId !== event.pointerId) return;
+    port.removeEventListener("pointermove", onMove);
+    port.removeEventListener("pointerup", finish);
+    port.removeEventListener("pointercancel", cancel);
+    try { port.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+    clearConnectHighlights();
+    if (!moved) {
+      state.pendingConnect = side === "out" ? { from: node.id } : { to: node.id };
+      state.pendingFocus = `node-pill-${node.id}`;
+      render();
+      return;
+    }
+    const targetEl = document.elementFromPoint(upEvent.clientX, upEvent.clientY)?.closest?.("[data-canvas-node]");
+    const targetId = targetEl?.dataset?.nodeId || null;
+    state.pendingConnect = null;
+    state.pendingConnectDragging = false;
+    if (targetId && targetId !== node.id) {
+      if (side === "out") connectNodes(node.id, targetId);
+      else connectNodes(targetId, node.id);
+    } else {
+      render();
+      if (targetId === node.id) setToast("节点不能连接到自身", "error");
+    }
+  };
+  const cancel = () => {
+    port.removeEventListener("pointermove", onMove);
+    port.removeEventListener("pointerup", finish);
+    port.removeEventListener("pointercancel", cancel);
+    state.pendingConnect = null;
+    clearConnectHighlights();
+    render();
+  };
+  port.addEventListener("pointermove", onMove);
+  port.addEventListener("pointerup", finish);
+  port.addEventListener("pointercancel", cancel);
+}
+function handlePortKeydown(event, node, side) {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!canWrite()) return;
+  if (state.pendingConnect) { completePendingConnect(node.id); return; }
+  if (side === "out" && nodePluginType(node) === "sink") { setToast("写入目标没有输出流，不能作为连线起点", "error"); return; }
+  state.pendingConnect = side === "out" ? { from: node.id } : { to: node.id };
+  state.pendingFocus = `node-pill-${node.id}`;
+  render();
+}
+function moveSelectedByKeyboard(node, dx, dy) {
+  if (!canWrite() || !state.draft) return;
+  if (!state.selectedNodeIds.has(node.id)) {
+    state.selectedNodeIds = new Set([node.id]);
+    state.selectedNodeId = node.id;
+    syncRouteSelection();
+  }
+  pushHistory("移动节点", { coalesce: `move:${[...state.selectedNodeIds].sort().join(",")}` });
+  for (const id of state.selectedNodeIds) {
+    const item = nodeById(id);
+    if (!item) continue;
+    const index = state.draft.nodes.indexOf(item);
+    const point = nodePositionFor(item, index);
+    item.position = { x: clampNumber(point.x + dx, 8, 4096), y: clampNumber(point.y + dy, 8, 4096) };
+  }
+  updateCanvasPositionsInPlace();
+  updateSelectionInPlace();
+  markDirty();
+  runDiagnostics();
+  const el = document.querySelector(`[data-canvas-node="${CSS.escape(node.id)}"]`);
+  if (el) el.focus({ preventScroll: true });
+}
+function handleCanvasNodeKeydown(event, node) {
+  if (state.pendingConnect) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      event.stopPropagation();
+      completePendingConnect(node.id);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelPendingConnect();
+      return;
+    }
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const step = event.shiftKey ? 24 : 12;
+  const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
+  if (delta) {
+    event.preventDefault();
+    event.stopPropagation();
+    moveSelectedByKeyboard(node, delta[0], delta[1]);
+    return;
+  }
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    event.stopPropagation();
+    selectNode(node.id, { focus: true });
+    return;
+  }
+  if (event.key === "Delete" || event.key === "Backspace") {
+    event.preventDefault();
+    event.stopPropagation();
+    deleteSelection();
+    return;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    state.selectedEdgeKey = null;
+    selectNode(node.id, { focus: true });
+    return;
+  }
+  if (event.key === "c" || event.key === "C") { event.preventDefault(); setConnectMode(node.id); return; }
+  if (event.key === "f" || event.key === "F") { event.preventDefault(); fitCanvas(); return; }
+  if (event.key === "l" || event.key === "L") { event.preventDefault(); locateNodeOnCanvas(node.id); return; }
+  if (event.key === "+" || event.key === "=") { event.preventDefault(); zoomCanvas(state.canvasView.zoom * 1.15); return; }
+  if (event.key === "-") { event.preventDefault(); zoomCanvas(state.canvasView.zoom / 1.15); return; }
+  if (event.key === "0") { event.preventDefault(); zoomCanvas(1); return; }
+  if (event.key === "?") { event.preventDefault(); openShortcutHelp(); }
+}
+function bindCanvasViewportInteractions(viewport) {
+  if (!viewport) return;
+  let marquee = null;
+  viewport.addEventListener("pointerdown", (event) => {
+    if (event.target.closest("[data-canvas-node]") || event.target.closest(".canvas-edge") || event.target.closest("button")) return;
+    if (event.button === 1) {
+      event.preventDefault();
+      const start = { x: event.clientX, y: event.clientY, panX: state.canvasView.panX, panY: state.canvasView.panY };
+      const move = (moveEvent) => setCanvasView({ panX: start.panX + (moveEvent.clientX - start.x), panY: start.panY + (moveEvent.clientY - start.y), fitted: true });
+      const up = () => { viewport.removeEventListener("pointermove", move); viewport.removeEventListener("pointerup", up); };
+      viewport.addEventListener("pointermove", move);
+      viewport.addEventListener("pointerup", up);
+      return;
+    }
+    if (event.button !== 0) return;
+    if (state.pendingConnect) { cancelPendingConnect(); return; }
+    event.preventDefault();
+    const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+    const startPoint = eventToStagePoint(event.clientX, event.clientY);
+    const startClient = { x: event.clientX, y: event.clientY };
+    let moved = false;
+    const stage = viewport.querySelector(".canvas-stage");
+    let box = null;
+    const move = (moveEvent) => {
+      if (moveEvent.pointerId !== event.pointerId) return;
+      if (!moved && Math.hypot(moveEvent.clientX - startClient.x, moveEvent.clientY - startClient.y) <= 4) return;
+      moved = true;
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "canvas-marquee";
+        stage?.appendChild(box);
+      }
+      const point = eventToStagePoint(moveEvent.clientX, moveEvent.clientY);
+      const left = Math.min(startPoint.x, point.x), top = Math.min(startPoint.y, point.y);
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+      box.style.width = `${Math.abs(point.x - startPoint.x)}px`;
+      box.style.height = `${Math.abs(point.y - startPoint.y)}px`;
+    };
+    const finish = (upEvent) => {
+      if (upEvent.pointerId !== event.pointerId) return;
+      viewport.removeEventListener("pointermove", move);
+      viewport.removeEventListener("pointerup", finish);
+      viewport.removeEventListener("pointercancel", finish);
+      box?.remove();
+      if (moved) {
+        const end = eventToStagePoint(upEvent.clientX, upEvent.clientY);
+        const left = Math.min(startPoint.x, end.x), right = Math.max(startPoint.x, end.x);
+        const top = Math.min(startPoint.y, end.y), bottom = Math.max(startPoint.y, end.y);
+        const hits = new Set(additive ? state.selectedNodeIds : []);
+        state.draft.nodes.forEach((node, index) => {
+          const point = nodePositionFor(node, index);
+          if (point.x < right && point.x + CANVAS_NODE_W > left && point.y < bottom && point.y + CANVAS_NODE_H > top) hits.add(node.id);
+        });
+        state.selectedNodeIds = hits;
+        state.selectedNodeId = [...hits][0] || null;
+        state.selectedEdgeKey = null;
+        syncRouteSelection();
+        render();
+      } else if (state.selectedNodeIds.size || state.selectedEdgeKey) {
+        state.selectedNodeIds = new Set();
+        state.selectedNodeId = null;
+        state.selectedEdgeKey = null;
+        syncRouteSelection();
+        render();
+      }
+    };
+    viewport.addEventListener("pointermove", move);
+    viewport.addEventListener("pointerup", finish);
+    viewport.addEventListener("pointercancel", finish);
+  });
+  viewport.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    if (event.ctrlKey || event.metaKey) {
+      zoomCanvas(state.canvasView.zoom * (event.deltaY < 0 ? 1.1 : 0.9));
+    } else {
+      setCanvasView({ panX: state.canvasView.panX - event.deltaX, panY: state.canvasView.panY - event.deltaY, fitted: true });
+    }
+  }, { passive: false });
+  viewport.addEventListener("keydown", (event) => {
+    if (event.target !== viewport) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const pan = { ArrowLeft: [24, 0], ArrowRight: [-24, 0], ArrowUp: [0, 24], ArrowDown: [0, -24] }[event.key];
+    if (pan) { event.preventDefault(); setCanvasView({ panX: state.canvasView.panX + pan[0], panY: state.canvasView.panY + pan[1], fitted: true }); return; }
+    if (event.key === "f" || event.key === "F") { event.preventDefault(); fitCanvas(); return; }
+    if (event.key === "l" || event.key === "L") { event.preventDefault(); const node = selectedNode(); if (node) locateNodeOnCanvas(node.id); return; }
+    if (event.key === "+" || event.key === "=") { event.preventDefault(); zoomCanvas(state.canvasView.zoom * 1.15); return; }
+    if (event.key === "-") { event.preventDefault(); zoomCanvas(state.canvasView.zoom / 1.15); return; }
+    if (event.key === "0") { event.preventDefault(); zoomCanvas(1); return; }
+    if (event.key === "?") { event.preventDefault(); openShortcutHelp(); return; }
+    if (event.key === "Escape" && state.pendingConnect) { event.preventDefault(); cancelPendingConnect(); }
+  });
+}
+
+function updateCanvasToolbar() {
+  if (!state.draft) return;
+  const editable = canWrite();
+  const set = (testId, disabled, title) => {
+    const el = document.querySelector(`[data-testid="${testId}"]`);
+    if (!el) return;
+    el.disabled = Boolean(disabled);
+    if (title) { el.title = title; el.setAttribute("aria-label", title); }
+  };
+  const hasSelection = state.selectedNodeIds.size > 0;
+  const hasUndo = editable && state.history.undo.length > 0;
+  const hasRedo = editable && state.history.redo.length > 0;
+  set("undo-button", !hasUndo, `撤销${state.history.undo.length ? `（${state.history.undo[state.history.undo.length - 1].label}）` : "（暂无可撤销操作）"} · Ctrl+Z${editable ? "" : " · 当前身份只读"}`);
+  set("redo-button", !hasRedo, `重做${state.history.redo.length ? `（${state.history.redo[state.history.redo.length - 1].label}）` : "（暂无可重做操作）"} · Ctrl+Shift+Z / Ctrl+Y${editable ? "" : " · 当前身份只读"}`);
+  set("copy-nodes-button", !editable || !hasSelection, `复制所选节点（${state.selectedNodeIds.size}）· Ctrl+C${state.selectedNodeIds.size ? "" : " · 先选择节点"}`);
+  set("paste-nodes-button", !editable || !state.clipboard?.nodes?.length, state.clipboard?.nodes?.length ? `粘贴 ${state.clipboard.nodes.length} 个节点 · Ctrl+V` : "粘贴（剪贴板为空）· Ctrl+V");
+  set("delete-selection-button", !editable || (!hasSelection && !state.selectedEdgeKey), state.selectedEdgeKey ? "删除所选连线 · Delete" : hasSelection ? `删除所选 ${state.selectedNodeIds.size} 个节点 · Delete` : "删除（先选择节点或连线）· Delete");
+  set("connect-mode-button", !editable || !hasSelection, hasSelection ? `从所选节点连线 · C；点击目标节点完成，Esc 取消` : "连线（先选择起点节点）· C");
+  set("undo-button", !hasUndo, undefined);
+  const zoomLabel = document.getElementById("canvas-zoom");
+  if (zoomLabel) zoomLabel.textContent = `${Math.round(state.canvasView.zoom * 100)}%`;
+}
+
+function copySelection() {
+  if (!state.draft) return false;
+  const ids = new Set(state.selectedNodeIds);
+  if (!ids.size) { setToast("请先选择要复制的节点", ""); return false; }
+  const nodes = state.draft.nodes.filter((node) => ids.has(node.id)).map((node) => cloneJson(node));
+  const edges = (state.draft.edges || []).filter((edge) => ids.has(edge.from) && ids.has(edge.to)).map((edge) => cloneJson(edge));
+  state.clipboard = { nodes, edges };
+  setToast(`已复制 ${nodes.length} 个节点${edges.length ? `与 ${edges.length} 条连线` : ""}`, "ok");
+  updateCanvasToolbar();
+  return true;
+}
+function pasteClipboard() {
+  if (!state.draft || !state.clipboard?.nodes?.length || !canWrite()) return false;
+  pushHistory("粘贴节点");
+  const idMap = new Map();
+  const created = [];
+  const existing = new Set(state.draft.nodes.map((node) => node.id));
+  for (const source of state.clipboard.nodes) {
+    let id = nodeIdFor("node");
+    while (existing.has(id)) id = nodeIdFor("node");
+    existing.add(id);
+    idMap.set(source.id, id);
+    const index = state.draft.nodes.length;
+    const position = Number.isFinite(source.position?.x)
+      ? { x: source.position.x + 48, y: (source.position.y || 0) + 48 }
+      : { x: 40 + (index % 4) * 220 + 48, y: 40 + Math.floor(index / 4) * 130 + 48 };
+    state.draft.nodes.push({ id, plugin: { ...source.plugin }, config: cloneJson(source.config || {}), position });
+    created.push(id);
+  }
+  for (const edge of state.clipboard.edges || []) {
+    const from = idMap.get(edge.from), to = idMap.get(edge.to);
+    if (from && to) state.draft.edges = [...(state.draft.edges || []), { from, to }];
+  }
+  state.selectedNodeIds = new Set(created);
+  state.selectedNodeId = created[created.length - 1] || null;
+  state.selectedEdgeKey = null;
+  syncRouteSelection();
+  markDirty({ diagnostics: false });
+  render();
+  runDiagnostics();
+  setToast(`已粘贴 ${created.length} 个节点`, "ok");
+  return true;
+}
+function deleteSelection() {
+  if (!state.draft || !canWrite()) return false;
+  if (state.selectedEdgeKey) {
+    const edges = state.draft.edges || [];
+    const index = edges.findIndex((edge) => edgeKey(edge) === state.selectedEdgeKey);
+    if (index >= 0) {
+      pushHistory("删除连线");
+      state.draft.edges = edges.filter((_, itemIndex) => itemIndex !== index);
+      state.selectedEdgeKey = null;
+      markDirty({ diagnostics: false });
+      render();
+      runDiagnostics();
+      setToast("已删除连线", "ok");
+      return true;
+    }
+    state.selectedEdgeKey = null;
+  }
+  const ids = new Set(state.selectedNodeIds);
+  if (!ids.size) return false;
+  pushHistory("删除节点");
+  state.draft.nodes = state.draft.nodes.filter((node) => !ids.has(node.id));
+  state.draft.edges = (state.draft.edges || []).filter((edge) => !ids.has(edge.from) && !ids.has(edge.to));
+  for (const id of ids) {
+    state.samples.delete(id);
+    state.validations.delete(id);
+    resetPreview(id);
+  }
+  state.selectedNodeIds = new Set();
+  state.selectedEdgeKey = null;
+  state.pendingConnect = null;
+  state.selectedNodeId = state.draft.nodes[0]?.id || null;
+  if (state.selectedNodeId) state.selectedNodeIds.add(state.selectedNodeId);
+  syncRouteSelection();
+  markDirty({ diagnostics: false });
+  render();
+  runDiagnostics();
+  setToast(`已删除 ${ids.size} 个节点及其连线`, "ok");
+  return true;
+}
+function selectAllNodes() {
+  if (!state.draft?.nodes.length) return;
+  state.selectedNodeIds = new Set(state.draft.nodes.map((node) => node.id));
+  state.selectedNodeId = state.selectedNodeId && state.selectedNodeIds.has(state.selectedNodeId)
+    ? state.selectedNodeId
+    : state.draft.nodes[state.draft.nodes.length - 1].id;
+  state.selectedEdgeKey = null;
+  syncRouteSelection();
+  render();
+}
+function duplicateSelection() {
+  if (!state.draft || !canWrite() || !state.selectedNodeIds.size) return;
+  if (!copySelection()) return;
+  const previous = state.clipboard;
+  pasteClipboard();
+  if (previous) state.clipboard = previous;
+  setToast("已复制并粘贴所选节点", "ok");
+  updateCanvasToolbar();
+}
+
+/* ---------------------- T07 autosave, conflict & recovery ---------------------- */
+
+function backupStorageKey(id) {
+  const identity = state.boot?.caller?.identity || state.boot?.target?.identity || "anonymous";
+  return `flowra-studio-draft-backup:${identity}:${id}`;
+}
+function readLocalBackup(id) {
+  if (!id) return null;
+  try {
+    const raw = localStorage.getItem(backupStorageKey(id));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.draftId !== id || !parsed.draft || typeof parsed.draft !== "object") return null;
+    return parsed;
+  } catch { return null; }
+}
+function writeLocalBackup() {
+  if (!state.draft?.id || !state.dirty) return;
+  try {
+    const payload = {
+      draftId: state.draft.id,
+      baseRevision: Number(state.draft.revision) || 0,
+      savedAtMs: Date.now(),
+      draft: draftCore(state.draft),
+    };
+    localStorage.setItem(backupStorageKey(state.draft.id), JSON.stringify(payload));
+    state.autosave.localSavedAt = payload.savedAtMs;
+  } catch {
+    state.autosave.localSavedAt = null;
+  }
+  updateSaveState();
+}
+function clearLocalBackup(id) {
+  const target = id || state.draft?.id;
+  if (!target) return;
+  try { localStorage.removeItem(backupStorageKey(target)); } catch { /* storage unavailable */ }
+  if (!id || id === state.draft?.id) state.autosave.localSavedAt = null;
+}
+function scheduleLocalBackup() {
+  if (state.autosave.localTimer) clearTimeout(state.autosave.localTimer);
+  state.autosave.localTimer = setTimeout(() => {
+    state.autosave.localTimer = null;
+    if (state.draft) writeLocalBackup();
+  }, LOCAL_BACKUP_DELAY_MS);
+}
+function formatClock(ms) {
+  const date = new Date(ms);
+  return [date.getHours(), date.getMinutes(), date.getSeconds()].map((part) => String(part).padStart(2, "0")).join(":");
+}
+function saveStateLabel() {
+  if (!state.draft) return "";
+  if (state.saving) return "正在保存…";
+  if (state.conflict) return `保存冲突 · 本机修改未保存（服务器修订 ${state.conflict.serverRevision}）`;
+  if (state.dirty) {
+    const local = state.autosave.localSavedAt ? ` · 本机暂存 ${formatClock(state.autosave.localSavedAt)}` : "";
+    if (state.autosave.offline) return `离线 · 修改已暂存本机${state.autosave.localSavedAt ? `（${formatClock(state.autosave.localSavedAt)}）` : ""}，等待重连`;
+    if (state.autosave.pending) return `有未保存更改${local} · 等待自动保存`;
+    return `有未保存更改${local}`;
+  }
+  return "已保存";
+}
+function scheduleAutosave(delay = AUTOSAVE_DELAY_MS) {
+  if (!state.draft || !canWrite()) return;
+  if (state.autosave.timer) clearTimeout(state.autosave.timer);
+  if (state.autosave.blocked || state.conflict) return;
+  state.autosave.pending = true;
+  state.autosave.timer = setTimeout(async () => {
+    state.autosave.timer = null;
+    if (!state.draft || !state.dirty || !canWrite() || state.conflict || state.autosave.blocked) { updateSaveState(); return; }
+    if (state.saving) { scheduleAutosave(700); return; }
+    if (document.querySelector("dialog[open]") || state.leavingDialogOpen) { scheduleAutosave(900); return; }
+    await saveDraft({ manual: false, auto: true });
+  }, delay);
+  updateSaveState();
+}
+function clearDraftTimers() {
+  if (state.autosave.timer) { clearTimeout(state.autosave.timer); state.autosave.timer = null; }
+  if (state.autosave.localTimer) { clearTimeout(state.autosave.localTimer); state.autosave.localTimer = null; }
+  if (state.autosave.retryTimer) { clearTimeout(state.autosave.retryTimer); state.autosave.retryTimer = null; }
+  if (state.diagnostics.timer) { clearTimeout(state.diagnostics.timer); state.diagnostics.timer = null; }
+  if (state.builderSkeletonTimer) { clearTimeout(state.builderSkeletonTimer); state.builderSkeletonTimer = null; }
+  state.autosave.pending = false;
+}
+function leaveBuilderContext() {
+  clearDraftTimers();
+  state.diagnostics.token++;
+  state.workflowPreview.token++;
+  if (state.workflowPreview.status === "running") {
+    state.workflowPreview.cancelled = true;
+    state.workflowPreview.status = "cancelled";
+    const runId = state.workflowPreview.currentRunId;
+    if (runId) api.cancelRun(runId, `studio-abandon-${randomHex(8)}`).catch(() => {});
+    state.workflowPreview.currentRunId = null;
+    state.workflowPreview.currentJobId = null;
+  }
+  state.pendingConnect = null;
+}
+function scheduleAutosaveRetry() {
+  if (state.autosave.retryTimer) return;
+  state.autosave.retryTimer = setTimeout(() => {
+    state.autosave.retryTimer = null;
+    if (state.draft && state.dirty && !state.autosave.blocked && !state.conflict) scheduleAutosave(200);
+  }, 3000);
+}
+function draftDiff(local, server) {
+  const items = [];
+  if ((local.name || "") !== (server.name || "")) items.push({ kind: "name", label: "草稿名称", local: local.name || "", server: server.name || "" });
+  if (JSON.stringify(local.scheduling || null) !== JSON.stringify(server.scheduling || null)) items.push({ kind: "scheduling", label: "运行设置（资源池 / 执行范围 / 单元资源 / 优先级 / 算法 / 时限）", local: "本机已修改", server: "服务器当前值" });
+  const localNodes = new Map((local.nodes || []).map((node) => [node.id, node]));
+  const serverNodes = new Map((server.nodes || []).map((node) => [node.id, node]));
+  for (const [id, node] of localNodes) {
+    if (!serverNodes.has(id)) { items.push({ kind: "node-added", label: `节点 ${id}（仅本机）`, local: `${nodeDisplayName(node)} v${node.plugin?.version || "?"}`, server: "不存在" }); continue; }
+    const other = serverNodes.get(id);
+    if (parsePluginRef(node.plugin) !== parsePluginRef(other.plugin)) items.push({ kind: "node-plugin", label: `节点 ${id} 的插件版本`, local: parsePluginRef(node.plugin), server: parsePluginRef(other.plugin) });
+    const keys = new Set([...Object.keys(node.config || {}), ...Object.keys(other.config || {})]);
+    for (const key of keys) {
+      const left = node.config?.[key], right = other.config?.[key];
+      if (JSON.stringify(left) !== JSON.stringify(right)) items.push({ kind: "node-config", label: `节点 ${id} 字段 ${key}（${nodeDisplayName(node)}）`, local: left === undefined ? "未设置" : shortText(left, 90), server: right === undefined ? "未设置" : shortText(right, 90) });
+    }
+    if (JSON.stringify(node.position || null) !== JSON.stringify(other.position || null)) items.push({ kind: "node-position", label: `节点 ${id} 位置`, local: node.position ? `(${Math.round(node.position.x)}, ${Math.round(node.position.y)})` : "默认", server: other.position ? `(${Math.round(other.position.x)}, ${Math.round(other.position.y)})` : "默认" });
+  }
+  for (const [id, node] of serverNodes) if (!localNodes.has(id)) items.push({ kind: "node-removed", label: `节点 ${id}（仅服务器）`, local: "不存在", server: `${nodeDisplayName(node)} v${node.plugin?.version || "?"}` });
+  const localEdges = new Set((local.edges || []).map((edge) => edgeKey(edge)));
+  const serverEdges = new Set((server.edges || []).map((edge) => edgeKey(edge)));
+  for (const key of localEdges) if (!serverEdges.has(key)) items.push({ kind: "edge-added", label: `连线 ${key}（仅本机）`, local: "存在", server: "不存在" });
+  for (const key of serverEdges) if (!localEdges.has(key)) items.push({ kind: "edge-removed", label: `连线 ${key}（仅服务器）`, local: "不存在", server: "存在" });
+  return items;
+}
+function renderConflictBody(local, server, items, { recovery = null } = {}) {
+  const list = items.length
+    ? h("div", { class: "conflict-diff", "data-testid": recovery ? "recovery-diff" : "conflict-diff" },
+      ...items.map((item, index) => h("div", { class: "conflict-item", "data-kind": item.kind, "data-testid": `conflict-item-${index}` },
+        h("div", { class: "conflict-label", text: item.label }),
+        h("div", { class: "conflict-values" },
+          h("span", { class: "conflict-local" }, h("span", { class: "badge", text: "本机" }), h("code", { class: "mono", text: item.local })),
+          h("span", { class: "conflict-server" }, h("span", { class: "badge", text: "服务器" }), h("code", { class: "mono", text: item.server }))))))
+    : h("div", { class: "notice", text: "本机内容与服务器内容语义相同，没有字段级差异。" });
+  return h("div", { class: "conflict-body" },
+    h("div", { class: "conflict-versions" },
+      h("div", { class: "conflict-version local" },
+        h("strong", { "data-testid": "conflict-local-revision", text: `本机修改 · 基于修订 ${local.baseRevision}` }),
+        h("div", { class: "small muted", text: recovery ? `本机暂存于 ${formatTime(recovery.savedAtMs)}` : "尚未保存到服务端" })),
+      h("div", { class: "conflict-version server" },
+        h("strong", { "data-testid": "conflict-server-revision", text: `服务器当前 · 修订 ${server.revision}` }),
+        h("div", { class: "small muted", text: `最近更新 ${formatTime(server.updatedAtMs)}` }))),
+    server.revision !== local.baseRevision && h("div", { class: "notice warn", text: "服务器修订已前进：直接覆盖会丢失他人编辑。本流程不会自动改写服务器草稿；请选择另存为副本或加载服务器版本。" }),
+    list,
+    h("p", { class: "small muted", text: "差异列中“本机”为当前页面内容，“服务器”为服务端最新修订；左侧为缺失/未设置。动作不会自动合并或覆盖服务器草稿。" }));
+}
+async function createDraftCopyFromLocal(localDraft, items = []) {
+  const baseName = (localDraft.name || state.draft?.name || "未命名草稿").trim() || "未命名草稿";
+  const suffix = "（本机副本）";
+  const name = `${baseName.slice(0, Math.max(1, 120 - suffix.length))}${suffix}`;
+  const payload = { name, nodes: cloneJson(localDraft.nodes || []), edges: cloneJson(localDraft.edges || []), scheduling: cloneJson(localDraft.scheduling || state.draft?.scheduling), requestId: `studio-copy-${randomHex(12)}` };
+  const created = await api.createDraft(payload);
+  return created.result;
+}
+async function handleDraftConflict() {
+  if (!state.draft || state.conflictBusy) return;
+  state.conflictBusy = true;
+  state.autosave.blocked = true;
+  const localId = state.draft.id;
+  try {
+    const response = await api.draft(localId);
+    if (!state.draft || state.draft.id !== localId) return;
+    const server = response.result.resource;
+    const local = { name: state.draft.name, nodes: cloneJson(state.draft.nodes), edges: cloneJson(state.draft.edges || []), scheduling: cloneJson(state.draft.scheduling), baseRevision: state.draft.revision };
+    const items = draftDiff(local, server);
+    state.conflict = { local, server, serverRevision: server.revision, items, serverDraft: server };
+    updateSaveState();
+    updateCanvasToolbar();
+    const choice = await openModal({
+      title: "草稿保存冲突：比较本机与服务器版本",
+      description: `本机修改基于修订 ${local.baseRevision}，服务器已有修订 ${server.revision}。服务端较新版本未被覆盖；请选择处理方式。`,
+      testId: "draft-conflict-dialog",
+      className: "conflict-dialog",
+      body: renderConflictBody(local, server, items),
+      actions: [
+        { label: "稍后决定", value: "later", className: "btn ghost", testId: "conflict-later", initial: true },
+        { label: "加载服务器版本", value: "load-server", className: "btn", testId: "conflict-load-server" },
+        { label: "另存为副本", value: "save-copy", className: "btn primary", testId: "conflict-save-copy" },
+      ],
+    });
+    if (!state.draft || state.draft.id !== localId) return;
+    if (choice === "load-server") {
+      await loadServerDraftVersion(server);
+      setToast(`已加载服务器修订 ${server.revision}；本机修改已丢弃，服务器内容保持最新`, "ok");
+    } else if (choice === "save-copy") {
+      const copy = await createDraftCopyFromLocal(local);
+      clearLocalBackup(localId);
+      state.dirty = false;
+      state.conflict = null;
+      state.autosave.blocked = false;
+      state.allowNavigation = true;
+      location.hash = routeHash("builder", { draftId: copy.id, nodeId: copy.nodes?.[0]?.id });
+      setToast(`已另存为副本「${copy.name}」修订 ${copy.revision}；服务器草稿保持修订 ${server.revision} 不变`, "ok");
+    } else {
+      setToast("已保留本机修改；自动保存暂停，可随时再次点击保存进行版本比较", "");
+    }
+  } catch (error) {
+    setBanner({ tone: "error", text: errorBannerText(error, {
+      object: `草稿 ${localId} 的版本比较`,
+      impact: "未能读取服务器最新修订；本机修改仍在页面中且未覆盖服务器。",
+      next: "确认登录状态与网络后再次保存，或稍后重试版本比较；如持续失败先复制本机修改。",
+    }) });
+  } finally {
+    state.conflictBusy = false;
+    updateSaveState();
+    updateCanvasToolbar();
+  }
+}
+async function loadServerDraftVersion(serverDraft) {
+  const requestedId = serverDraft.id;
+  clearLocalBackup(requestedId);
+  openDraft(serverDraft);
+  state.selectedNodeId = state.route.nodeId && serverDraft.nodes.some((node) => node.id === state.route.nodeId) ? state.route.nodeId : (serverDraft.nodes[0]?.id || null);
+  state.selectedNodeIds = new Set(state.selectedNodeId ? [state.selectedNodeId] : []);
+  await loadDraftDetails(state.draft);
+  state.dirty = false;
+  state.conflict = null;
+  state.autosave.blocked = false;
+  state.autosave.pending = false;
+  state.savedSnapshot = draftCoreString(state.draft);
+  state.versionPrompt = null;
+  syncRouteSelection();
+  render();
+  runDiagnostics();
+}
+async function saveDraft({ manual = true, auto = false } = {}) {
+  if (!state.draft || state.saving) return false;
+  if (!state.draft.name || !state.draft.name.trim()) {
+    if (manual) setBanner({ tone: "error", text: "草稿名称不能为空。对象：草稿名称字段；影响：保存未执行；下一步：填写 1 至 120 个字符的名称后再保存。" });
+    return false;
+  }
+  if (!validPolicy()) return false;
+  if (manual && state.autosave.timer) { clearTimeout(state.autosave.timer); state.autosave.timer = null; }
+  const draft = state.draft;
+  const revision = state.editRevision;
+  state.saving = true;
+  state.autosave.pending = false;
+  updateSaveState();
+  updateCanvasToolbar();
+  try {
+    const payload = { scheduling: draft.scheduling, name: draft.name, nodes: draft.nodes, edges: draft.edges || [], expectedRevision: draft.revision };
+    const response = await api.updateDraft(draft.id, payload);
+    if (draft !== state.draft) return false;
+    draft.revision = response.result.revision;
+    state.dirty = revision !== state.editRevision;
+    state.savedSnapshot = draftCoreString(draft);
+    state.autosave.offline = false;
+    state.autosave.lastError = null;
+    state.conflict = null;
+    state.autosave.blocked = false;
+    setBanner(null);
+    await refreshDrafts();
+    if (!state.dirty) {
+      if (state.autosave.localTimer) { clearTimeout(state.autosave.localTimer); state.autosave.localTimer = null; }
+      clearLocalBackup(draft.id);
+      state.autosave.pending = false;
+    } else {
+      scheduleAutosave(700);
+    }
+    updateSaveState();
+    if (manual && !state.dirty) setToast("草稿已保存", "ok");
+    return true;
+  } catch (error) {
+    if (error.code === "draft_conflict") {
+      state.autosave.pending = false;
+      state.autosave.blocked = true;
+      state.saving = false;
+      updateSaveState();
+      await handleDraftConflict();
+    } else if (error.status === 0 || error.code === "studio_unreachable" || error.retryable) {
+      state.autosave.pending = false;
+      state.autosave.offline = true;
+      state.autosave.lastError = error.code || "studio_unreachable";
+      state.saving = false;
+      writeLocalBackup();
+      updateSaveState();
+      if (manual) {
+        setBanner({ tone: "error", text: errorBannerText(error, {
+          object: "当前草稿",
+          impact: "保存未完成；修改已写入本机暂存，不会丢失，服务器保持上一次修订。",
+          next: "恢复网络后自动重试，或点击“保存草稿”重试；如本机暂存恢复失败请先复制修改内容。",
+        }) });
+      }
+      scheduleAutosaveRetry();
+      return false;
+    } else {
+      state.autosave.pending = false;
+      const impact = "保存未完成，当前修改仍在页面中但尚未写入服务端。";
+      const next = "确认登录状态、修订号与网络后再次保存。";
+      if (manual) setBanner({ tone: "error", text: errorBannerText(error, { object: "当前草稿", impact, next }) });
+    }
+    return false;
+  } finally {
+    state.saving = false;
+    updateSaveState();
+    updateCanvasToolbar();
+  }
+}
+async function maybeOfferRecovery() {
+  if (!state.draft || !canWrite()) return;
+  const draft = state.draft;
+  const backup = readLocalBackup(draft.id);
+  if (!backup) return;
+  const key = `${draft.id}:${backup.savedAtMs}:${draft.revision}`;
+  if (state.recoveryChecked === key || state.recovery) return;
+  state.recoveryChecked = key;
+  const serverCore = draftCoreString({ name: draft.name || "", nodes: draft.nodes || [], edges: draft.edges || [], scheduling: draft.scheduling });
+  const backupCore = draftCoreString(backup.draft);
+  if (serverCore === backupCore) { clearLocalBackup(draft.id); return; }
+  const local = { name: backup.draft.name || "", nodes: backup.draft.nodes || [], edges: backup.draft.edges || [], scheduling: backup.draft.scheduling, baseRevision: backup.baseRevision };
+  const server = { name: draft.name || "", nodes: draft.nodes || [], edges: draft.edges || [], scheduling: draft.scheduling, revision: draft.revision, updatedAtMs: draft.updatedAtMs };
+  const items = draftDiff(local, server);
+  const sameBase = Number(backup.baseRevision) === Number(draft.revision);
+  state.recovery = { backup, sameBase, key };
+  const actions = [
+    { label: "稍后决定", value: "later", className: "btn ghost", testId: "recovery-later", initial: true },
+    { label: "丢弃本机暂存", value: "discard", className: "btn", testId: "recovery-discard" },
+  ];
+  if (sameBase) actions.push({ label: "恢复本机修改", value: "restore", className: "btn primary", testId: "recovery-restore" });
+  else actions.push({ label: "加载服务器版本", value: "load-server", className: "btn", testId: "recovery-load-server" }, { label: "另存为副本", value: "save-copy", className: "btn primary", testId: "recovery-save-copy" });
+  const choice = await openModal({
+    title: sameBase ? "发现本机未同步的修改" : "本机暂存与服务器版本不一致",
+    description: sameBase
+      ? `上次保存未完成时在本机暂存了修改（${formatTime(backup.savedAtMs)}，基于修订 ${backup.baseRevision}）。服务器仍是修订 ${draft.revision}；可恢复本机修改并同步。`
+      : `本机暂存基于修订 ${backup.baseRevision}（${formatTime(backup.savedAtMs)}），服务器已更新到修订 ${draft.revision}。为避免覆盖他人编辑，只提供另存副本或加载服务器版本。`,
+    testId: "recovery-dialog",
+    className: "conflict-dialog",
+    body: renderConflictBody(local, server, items, { recovery: { savedAtMs: backup.savedAtMs } }),
+    actions,
+  });
+  state.recovery = null;
+  if (!state.draft || state.draft.id !== draft.id) return;
+  if (choice === "discard") {
+    clearLocalBackup(draft.id);
+    setToast("已丢弃本机暂存", "");
+  } else if (choice === "load-server") {
+    clearLocalBackup(draft.id);
+    setToast(`已加载服务器修订 ${draft.revision}`, "ok");
+  } else if (choice === "restore") {
+    state.draft.name = backup.draft.name || state.draft.name;
+    state.draft.nodes = cloneJson(backup.draft.nodes || []);
+    state.draft.edges = cloneJson(backup.draft.edges || []);
+    state.draft.scheduling = cloneJson(backup.draft.scheduling || state.draft.scheduling);
+    state.history = { undo: [], redo: [], lastKey: null, lastAt: 0 };
+    state.samples.clear();
+    state.validations.clear();
+    clearAllPreviews();
+    state.selectedNodeId = state.draft.nodes[0]?.id || null;
+    state.selectedNodeIds = new Set(state.selectedNodeId ? [state.selectedNodeId] : []);
+    state.selectedEdgeKey = null;
+    syncRouteSelection();
+    state.dirty = true;
+    state.editRevision++;
+    state.autosave.blocked = false;
+    state.autosave.offline = false;
+    state.conflict = null;
+    state.savedSnapshot = serverCore;
+    markDirty({ diagnostics: false });
+    render();
+    runDiagnostics();
+    setToast("已恢复本机修改，正在同步到服务器…", "ok");
+    await saveDraft({ manual: false, auto: true });
+  } else if (choice === "save-copy") {
+    try {
+      const copy = await createDraftCopyFromLocal(local);
+      clearLocalBackup(draft.id);
+      state.dirty = false;
+      state.allowNavigation = true;
+      location.hash = routeHash("builder", { draftId: copy.id, nodeId: copy.nodes?.[0]?.id });
+      setToast(`已把本机暂存另存为副本「${copy.name}」；服务器原草稿保持修订 ${draft.revision}`, "ok");
+    } catch (error) {
+      setBanner({ tone: "error", text: errorBannerText(error, { object: "本机暂存副本", impact: "副本未创建；本机暂存仍保留。", next: "确认网络与写入权限后重试。" }) });
+    }
+  } else {
+    setToast("已保留本机暂存与当前页面内容；下次打开或恢复网络后可继续处理", "");
+  }
+}
+
+/* ---------------------- T07 diagnostics, preview, publish ---------------------- */
+
+function pluginSuggestionText(code) {
+  return {
+    plugin_not_found: "安装并启用该插件版本后刷新目录，或把节点切换到已安装版本；草稿保留原版本与配置。",
+    plugin_disabled: "由管理员启用该版本或切换到已启用版本；停用版本不会被预览、调度或发布。",
+    missing_input: "从数据源或上游处理节点连一条输入到该节点的输入端口，或删除该节点。",
+    too_many_inputs: "该节点只接受 1 路输入：删除多余连线或拆分为多个节点。",
+    cycle_detected: "删除回路中的一条连线，使流程成为有向无环图后再预览或发布。",
+    invalid_edge: "删除该连线；数据源只能作为起点，写入目标只能作为终点。",
+    unknown_node: "重新连接该端口到草稿中存在的节点；旧连线不会被静默丢弃。",
+    duplicate_edge: "删除重复的同一对节点连线。",
+  }[code] || "按错误路径修正配置或连线后重新校验；草稿不会被自动改写。";
+}
+function findClientCycle(nodes, edges) {
+  const adjacency = new Map(nodes.map((node) => [node.id, []]));
+  for (const edge of edges) {
+    if (edge.from === edge.to || !adjacency.has(edge.from) || !adjacency.has(edge.to)) continue;
+    adjacency.get(edge.from).push(edge.to);
+  }
+  const marks = new Map();
+  const stack = [];
+  const onStack = new Set();
+  let found = null;
+  const visit = (id) => {
+    marks.set(id, 1);
+    stack.push(id);
+    onStack.add(id);
+    for (const next of adjacency.get(id) || []) {
+      if (marks.get(next) === undefined) {
+        if (visit(next)) return true;
+      } else if (onStack.has(next)) {
+        found = stack.slice(stack.indexOf(next));
+        return true;
+      }
+    }
+    stack.pop();
+    onStack.delete(id);
+    marks.set(id, 2);
+    return false;
+  };
+  for (const node of nodes) if (marks.get(node.id) === undefined && visit(node.id)) break;
+  return found;
+}
+function computeClientDiagnostics() {
+  if (!state.draft) return [];
+  const nodes = state.draft.nodes || [], edges = state.draft.edges || [];
+  const issues = [];
+  const byId = new Map(nodes.map((node, index) => [node.id, { node, index }]));
+  for (const [index, node] of nodes.entries()) {
+    const meta = nodeSummaryFor(node) || state.pluginDetails.get(`${node.plugin.id}@${node.plugin.version}`);
+    if (!meta) issues.push({ severity: "error", code: "plugin_not_found", path: `/nodes/${index}/plugin`, message: `插件 ${node.plugin.id}@${node.plugin.version} 未安装或目录尚未刷新`, suggestion: pluginSuggestionText("plugin_not_found"), nodeId: node.id, nodeIndex: index, port: "plugin" });
+  }
+  const incoming = new Map(nodes.map((node) => [node.id, 0]));
+  const seen = new Set();
+  for (const [index, edge] of edges.entries()) {
+    const fromEntry = byId.get(edge.from), toEntry = byId.get(edge.to);
+    if (!fromEntry || !toEntry) {
+      issues.push({ severity: "error", code: "unknown_node", path: `/edges/${index}/${fromEntry ? "to" : "from"}`, message: `连线端点不在当前草稿中：${edge.from} 到 ${edge.to}`, suggestion: pluginSuggestionText("unknown_node"), edgeIndex: index, edge: { from: edge.from, to: edge.to }, port: "edge" });
+      continue;
+    }
+    if (edge.from === edge.to) {
+      issues.push({ severity: "error", code: "cycle_detected", path: `/edges/${index}`, message: `节点 ${edge.from} 不能连接到自身`, suggestion: "删除这条自环连线；节点不能既是自己的上游又是下游。", nodeId: edge.from, edgeIndex: index, edge: { from: edge.from, to: edge.to }, port: "edge", cycle: [edge.from] });
+      continue;
+    }
+    const key = `${edge.from}->${edge.to}`;
+    if (seen.has(key)) {
+      issues.push({ severity: "error", code: "duplicate_edge", path: `/edges/${index}`, message: `连线 ${edge.from} 到 ${edge.to} 被重复声明`, suggestion: pluginSuggestionText("duplicate_edge"), edgeIndex: index, edge: { from: edge.from, to: edge.to }, port: "edge" });
+      continue;
+    }
+    seen.add(key);
+    incoming.set(edge.to, (incoming.get(edge.to) || 0) + 1);
+    const fromType = nodePluginType(fromEntry.node), toType = nodePluginType(toEntry.node);
+    if (fromType === "sink") issues.push({ severity: "error", code: "invalid_edge", path: `/edges/${index}/from`, message: `写入目标 ${edge.from} 没有输出流，不能作为连线起点`, suggestion: pluginSuggestionText("invalid_edge"), nodeId: edge.from, edgeIndex: index, edge: { from: edge.from, to: edge.to }, port: "out" });
+    if (toType === "source") issues.push({ severity: "error", code: "invalid_edge", path: `/edges/${index}/to`, message: `数据源 ${edge.to} 不接受输入，不能作为连线终点`, suggestion: pluginSuggestionText("invalid_edge"), nodeId: edge.to, edgeIndex: index, edge: { from: edge.from, to: edge.to }, port: "in" });
+  }
+  for (const [index, node] of nodes.entries()) {
+    const type = nodePluginType(node);
+    if (!type || type === "source") continue;
+    const count = incoming.get(node.id) || 0;
+    if (count === 0) issues.push({ severity: "error", code: "missing_input", path: `/nodes/${index}`, message: `节点 ${node.id}（${nodeDisplayName(node)}）需要 1 路输入，但当前没有上游连线（悬空输入）`, suggestion: pluginSuggestionText("missing_input"), nodeId: node.id, nodeIndex: index, port: "in" });
+    else if (count > 1) issues.push({ severity: "error", code: "too_many_inputs", path: `/nodes/${index}`, message: `节点 ${node.id} 只接受 1 路输入，当前有 ${count} 条上游连线`, suggestion: pluginSuggestionText("too_many_inputs"), nodeId: node.id, nodeIndex: index, port: "in" });
+  }
+  const cycle = findClientCycle(nodes, edges);
+  if (cycle) issues.push({ severity: "error", code: "cycle_detected", path: "/edges", message: `逻辑图存在环路：${cycle.join(" → ")} → ${cycle[0]}`, suggestion: `删除回路中的一条连线（例如 ${cycle[cycle.length - 1]} → ${cycle[0]}）使流程成为有向无环图。`, nodeId: cycle[0], port: "edge", cycle });
+  return issues;
+}
+function diagnosticsPayload() {
+  return {
+    taskId: state.draft.id,
+    name: (state.draft.name || "").trim() || "未命名草稿",
+    nodes: state.draft.nodes,
+    edges: state.draft.edges || [],
+    scheduling: state.draft.scheduling,
+  };
+}
+function previewBlockingIssues() {
+  return (state.diagnostics.issues || []).filter((issue) => {
+    if (issue.code === "unsupported_plugin_kind") return false;
+    const node = issue.nodeId ? nodeById(issue.nodeId) : null;
+    if (node && nodePluginType(node) === "sink" && ["missing_input", "too_many_inputs"].includes(issue.code)) return false;
+    return true;
+  });
+}
+function scheduleDiagnostics() {
+  if (!state.draft || state.route.view !== "builder") return;
+  if (state.diagnostics.timer) clearTimeout(state.diagnostics.timer);
+  state.diagnostics.timer = setTimeout(() => {
+    state.diagnostics.timer = null;
+    runDiagnostics();
+  }, DIAGNOSE_DELAY_MS);
+}
+async function runDiagnosticsNow() {
+  if (state.diagnostics.timer) { clearTimeout(state.diagnostics.timer); state.diagnostics.timer = null; }
+  return runDiagnostics();
+}
+async function runDiagnostics() {
+  if (!state.draft || state.route.view !== "builder") return state.diagnostics;
+  const draftId = state.draft.id;
+  const token = ++state.diagnostics.token;
+  if (!canWrite()) {
+    const issues = computeClientDiagnostics();
+    state.diagnostics = {
+      status: "readonly",
+      issues,
+      summary: { nodes: state.draft.nodes.length, edges: (state.draft.edges || []).length, errors: issues.length, warnings: 0 },
+      plan: null,
+      error: null,
+      token,
+      timer: null,
+    };
+    updateDiagnosticsDom();
+    updateCanvasErrorMarks();
+    return state.diagnostics;
+  }
+  if (!state.diagnostics.issues.length) state.diagnostics.status = "checking";
+  updateDiagnosticsDom();
+  try {
+    const response = await api.diagnose(diagnosticsPayload());
+    if (token !== state.diagnostics.token || !state.draft || state.draft.id !== draftId) return state.diagnostics;
+    const result = response.result || {};
+    const issues = Array.isArray(result.issues) ? result.issues : [];
+    state.diagnostics = {
+      status: result.valid ? "ok" : "issues",
+      issues,
+      summary: result.summary || { nodes: state.draft.nodes.length, edges: (state.draft.edges || []).length, errors: issues.length, warnings: 0 },
+      plan: result.plan || null,
+      error: null,
+      token,
+      timer: null,
+    };
+  } catch (error) {
+    if (token !== state.diagnostics.token) return state.diagnostics;
+    if (error.code === "permission_denied") {
+      const issues = computeClientDiagnostics();
+      state.diagnostics = {
+        status: "readonly",
+        issues,
+        summary: { nodes: state.draft.nodes.length, edges: (state.draft.edges || []).length, errors: issues.length, warnings: 0 },
+        plan: null,
+        error: null,
+        token,
+        timer: null,
+      };
+    } else {
+      state.diagnostics = {
+        status: "error",
+        issues: [],
+        summary: null,
+        plan: null,
+        error: { code: error.code || "diagnose_failed", message: error.message || error.code || "诊断请求失败" },
+        token,
+        timer: null,
+      };
+    }
+  }
+  if (state.route.view === "builder" && state.draft?.id === draftId && token === state.diagnostics.token) {
+    updateDiagnosticsDom();
+    updateCanvasErrorMarks();
+    updateCanvasToolbar();
+  }
+  return state.diagnostics;
+}
+function diagnosticsSummaryInfo() {
+  const d = state.diagnostics;
+  if (d.status === "checking") return { tone: "info", text: "正在诊断…" };
+  if (d.status === "ok") return { tone: "ok", text: "未发现阻断问题，可发布" };
+  if (d.status === "issues") return { tone: "danger", text: `${d.issues.length} 个阻断问题` };
+  if (d.status === "readonly") return { tone: d.issues.length ? "warn" : "muted", text: d.issues.length ? `只读本地检查：${d.issues.length} 个问题` : "只读本地检查通过（未服务端校验）" };
+  if (d.status === "error") return { tone: "danger", text: "诊断失败" };
+  return { tone: "muted", text: "等待诊断" };
+}
+function diagnosticsIssueNodes() {
+  const d = state.diagnostics;
+  const nodes = [];
+  if (d.status === "checking") nodes.push(h("div", { class: "row small muted", "data-testid": "diagnostics-checking" }, h("span", { class: "spin", "aria-hidden": "true" }), "正在检查环路、悬空输入、插件、连线方向、字段与发布前提…"));
+  if (d.status === "error") {
+    nodes.push(errorNotice(d.error || { code: "diagnose_failed" }, {
+      title: "图诊断失败",
+      testId: "diagnostics-error",
+      object: `草稿 ${state.draft?.id || "—"}`,
+      impact: "未获得完整诊断结果；预览与发布前会再次校验，不会静默发布或截断草稿。",
+      next: "确认登录状态与 Coordinator 可用后点击重试；已保存草稿不受影响。",
+      retry: () => runDiagnosticsNow(),
+    }));
+  }
+  if (d.status === "readonly") {
+    nodes.push(h("div", { class: "small muted", "data-testid": "diagnostics-readonly", text: "当前身份只读：仅执行本地结构检查，未发起服务端诊断请求，不写入草稿；完整服务端诊断、预览与发布以可写身份运行。" }));
+  }
+  const issues = d.issues || [];
+  if (!issues.length && d.status === "ok") {
+    nodes.push(h("div", { class: "notice ok", "data-testid": "diagnostics-clean" }, icon("check", 18), h("div", { class: "grow" }, h("strong", { text: "未发现阻断问题" }), h("div", { class: "small", text: "环路、悬空输入、缺插件、连线方向、字段与发布前提均已通过服务端诊断（与校验/发布同一编译器）。" }))));
+  }
+  if (issues.length) {
+    nodes.push(h("p", { class: "small muted", text: `共 ${issues.length} 个阻断问题；预览与发布前需修复。点击“定位”会选中对应节点/字段或连线。` }));
+    const portLabels = { in: "输入端口", out: "输出端口", config: "配置字段", plugin: "插件引用", operator: "算子", node: "节点", edge: "连线", scheduling: "运行设置" };
+    const list = h("div", { class: "diag-list", "data-testid": "diagnostics-list" });
+    issues.forEach((issue, index) => {
+      const node = issue.nodeId ? nodeById(issue.nodeId) : null;
+      const bits = [];
+      if (node) bits.push(`节点 ${nodeLabelText(node)}（${node.id}）`);
+      else if (issue.nodeId) bits.push(`节点 ${issue.nodeId}`);
+      if (issue.edge) bits.push(`连线 ${issue.edge.from} 到 ${issue.edge.to}`);
+      if (issue.port) bits.push(portLabels[issue.port] || issue.port);
+      if (issue.field) bits.push(`字段 ${issue.field}`);
+      if (Array.isArray(issue.cycle) && issue.cycle.length) bits.push(`环路 ${issue.cycle.join(" → ")} → ${issue.cycle[0]}`);
+      list.append(h("article", {
+        class: "diag-issue", "data-testid": `diagnostic-issue-${index}`, "data-code": issue.code,
+        "data-node-id": issue.nodeId || "", "data-path": issue.path || "", "data-edge-index": issue.edgeIndex ?? "",
+      },
+        h("div", { class: "diag-head" },
+          h("span", { class: "badge danger", text: issue.code }),
+          h("code", { class: "mono", text: issue.path || "/" }),
+          h("span", { class: "small muted", text: bits.join(" · ") }),
+          h("button", { class: "btn small", type: "button", "data-testid": `diagnostic-locate-${index}`, onClick: () => focusDiagnosticIssue(issue) }, icon("locate", 14), "定位")),
+        h("div", { class: "diag-message", text: issue.message || "" }),
+        h("div", { class: "small muted", text: `修复建议：${issue.suggestion || "—"}` })));
+    });
+    nodes.push(list);
+  }
+  return nodes;
+}
+function fieldKeyForError(node, path) {
+  if (!node || !path) return null;
+  const configMatch = /^\/config\/([^/]+)/.exec(path);
+  if (configMatch) return decodePointer(configMatch[1]);
+  const detail = state.pluginDetails.get(`${node.plugin.id}@${node.plugin.version}`);
+  const recordMatch = /^\/input\/records\/\d+\/([^/]+)/.exec(path);
+  if (recordMatch) {
+    const column = decodePointer(recordMatch[1]);
+    const field = (detail?.form?.fields || []).find((item) => item.component === "column-select" && node.config?.[item.key] === column);
+    if (field) return field.key;
+  }
+  return null;
+}
+function focusDiagnosticIssue(issue) {
+  if (!state.draft || !issue) return;
+  let nodeId = issue.nodeId || null;
+  let edge = issue.edge ? edgeKey(issue.edge) : null;
+  if (!nodeId && issue.edgeIndex != null && state.draft.edges[issue.edgeIndex]) {
+    const item = state.draft.edges[issue.edgeIndex];
+    nodeId = item.from;
+    edge = edgeKey(item);
+  }
+  if (issue.code === "cycle_detected" && Array.isArray(issue.cycle) && issue.cycle.length) {
+    nodeId = issue.cycle[0];
+    edge = edgeKey({ from: issue.cycle[issue.cycle.length - 1], to: issue.cycle[0] });
+  }
+  if (nodeId && nodeById(nodeId)) {
+    state.selectedNodeIds = new Set([nodeId]);
+    state.selectedNodeId = nodeId;
+    state.selectedEdgeKey = edge && (state.draft.edges || []).some((item) => edgeKey(item) === edge) ? edge : null;
+    syncRouteSelection();
+    render();
+    const field = issue.field || fieldKeyForError(nodeById(nodeId), issue.path);
+    queueMicrotask(() => {
+      locateNodeOnCanvas(nodeId);
+      const nodeEl = document.querySelector(`[data-canvas-node="${CSS.escape(nodeId)}"]`);
+      nodeEl?.scrollIntoView({ block: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+      if (field) {
+        const target = viewEl.querySelector(`.field[data-field="${CSS.escape(field)}"] :is(input, select, textarea)`);
+        if (target) { target.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" }); target.focus({ preventScroll: true }); return; }
+      }
+      nodeEl?.focus({ preventScroll: true });
+    });
+    return;
+  }
+  if (issue.path?.startsWith("/scheduling") || issue.port === "scheduling") {
+    const details = viewEl.querySelector(".card.settings");
+    if (details) {
+      details.open = true;
+      details.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+      details.querySelector("input, select, button")?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  setToast("该问题没有可定位的节点或字段；请查看消息与路径后修复", "");
+}
+function focusPathIssue(path) {
+  if (!path || !state.draft) return;
+  const nodeMatch = /^\/nodes\/(\d+)/.exec(path);
+  const edgeMatch = /^\/edges\/(\d+)/.exec(path);
+  if (nodeMatch) {
+    const node = state.draft.nodes[Number(nodeMatch[1])];
+    if (node) { focusDiagnosticIssue({ nodeId: node.id, field: fieldKeyForError(node, path), path, code: "validation" }); return; }
+  }
+  if (edgeMatch) {
+    const edge = state.draft.edges[Number(edgeMatch[1])];
+    if (edge) {
+      state.selectedNodeIds = new Set([edge.from]);
+      state.selectedNodeId = edge.from;
+      state.selectedEdgeKey = edgeKey(edge);
+      syncRouteSelection();
+      render();
+      return;
+    }
+  }
+  if (path.startsWith("/scheduling")) focusDiagnosticIssue({ path, port: "scheduling", code: "scheduling" });
+}
+function updateCanvasErrorMarks() {
+  if (!state.draft) return;
+  document.querySelectorAll("[data-canvas-node]").forEach((el) => {
+    const id = el.dataset.nodeId;
+    const node = nodeById(id);
+    if (!node) return;
+    const count = nodeIssueCount(id);
+    el.classList.toggle("has-error", count > 0);
+    el.setAttribute("aria-label", canvasNodeAria(node));
+    const badge = el.querySelector("[data-node-issue]");
+    if (badge) { badge.hidden = count === 0; badge.textContent = `问题 ${count}`; }
+  });
+  document.querySelectorAll('[data-testid="node-strip"] .node-pill').forEach((el) => {
+    el.classList.toggle("has-error", nodeIssueCount(el.dataset.nodeId) > 0);
+  });
+  renderCanvasEdges();
+  applyConnectHighlights();
+}
+function publishFooterNodes() {
+  const ps = state.publishState;
+  const nodes = [];
+  if (ps.status === "published" && ps.plan) {
+    const plan = ps.plan;
+    nodes.push(h("div", { class: "notice ok", "data-testid": "publish-result", role: "status" }, icon("check", 18),
+      h("div", { class: "grow" },
+        h("strong", { text: plan.created === false ? `已幂等返回 ${plan.planId}` : `已发布 ${plan.planId}` }),
+        h("div", { class: "small", text: `版本 ${plan.version} · ${plan.nodes?.length ?? plan.nodeCount ?? "—"} 个节点 · 摘要 ${plan.digest || "—"} · ${plan.created === false ? "语义与最新版本一致，未创建新版本" : "新建不可变版本；未启动作业、未写入目标"}` }))));
+  }
+  if (ps.status === "blocked" && ps.error) {
+    nodes.push(h("div", { class: "notice error", "data-testid": "publish-result", role: "alert" }, icon("warning", 18),
+      h("div", { class: "grow" }, h("strong", { text: "发布已阻断，尚未创建任务版本" }), h("div", { class: "small", text: ps.error.message || "存在阻断问题，请先修复诊断问题。" }))));
+  }
+  if (ps.status === "error" && ps.error) {
+    nodes.push(errorNotice(ps.error, {
+      title: "发布未完成",
+      testId: "publish-error",
+      object: `草稿 ${state.draft?.id || "—"}`,
+      impact: "未创建或返回任务版本；草稿保持不变，已发布版本不受影响。",
+      next: "按错误码与路径修正后重新发布；发布结果未知时先刷新已发布版本核对。",
+    }));
+  }
+  nodes.push(h("h3", { class: "section-title", text: "已发布任务版本" }));
+  if (ps.planListLoading) nodes.push(h("div", { class: "small muted", text: "正在读取已发布版本…" }));
+  else if (ps.planListError) {
+    nodes.push(h("div", { class: "notice warn", "data-testid": "published-plans-error" }, icon("warning", 18),
+      h("div", { class: "grow" }, h("strong", { text: "读取已发布版本失败" }), h("div", { class: "small", text: `${ps.planListError.code || "error"}：${ps.planListError.message || "请求失败"}` }),
+        h("button", { class: "btn small", type: "button", onClick: () => refreshPublishedPlans() }, icon("refresh", 14), "重试"))));
+  } else if (!(ps.planList || []).length) {
+    nodes.push(h("div", { class: "small muted", "data-testid": "published-plans-empty", text: "尚未发布任务版本。发布只创建不可变版本，不启动任务；草稿后续修改不会改变已发布版本。" }));
+  } else {
+    nodes.push(h("div", { class: "published-plans", "data-testid": "published-plans" },
+      ...ps.planList.map((plan) => h("div", { class: "published-plan", "data-testid": `published-plan-${plan.taskId}@${plan.version}` },
+        h("div", { class: "row" }, h("strong", { class: "mono", text: plan.planId || `${plan.taskId}@${plan.version}` }), h("span", { class: "badge", text: `v${plan.version}` }), h("span", { class: "small muted", text: `${plan.nodeCount} 个节点 · ${formatTime(plan.publishedAtMs)}` })),
+        h("div", { class: "small mono muted", text: `摘要 ${plan.digest || "—"}` })))));
+  }
+  return nodes;
+}
+function updatePublishFooterDom() {
+  const host = document.getElementById("publish-footer");
+  if (host) host.replaceChildren(...publishFooterNodes());
+  updatePublishButtons();
+}
+function renderDiagnosticsCard() {
+  const info = diagnosticsSummaryInfo();
+  return h("section", { class: "card card-pad diagnostics-card", "data-testid": "diagnostics-card", "aria-label": "图诊断与发布前提" },
+    h("div", { class: "row between" },
+      h("div", { class: "row" }, h("h2", { text: "图诊断与发布前提" }), h("span", { class: `badge ${info.tone}`, "data-testid": "diagnostics-summary", role: "status", text: info.text })),
+      h("button", { class: "btn small", type: "button", "data-testid": "diagnostics-refresh", disabled: state.diagnostics.status === "checking", onClick: () => runDiagnosticsNow() }, icon("refresh", 14), "重新诊断")),
+    h("div", { id: "diagnostics-issues", "data-testid": "diagnostics-issues" }, ...diagnosticsIssueNodes()),
+    h("div", { id: "publish-footer", "data-testid": "publish-footer" }, ...publishFooterNodes()));
+}
+function updateDiagnosticsDom() {
+  if (state.route.view !== "builder" || !state.draft) return;
+  const card = document.querySelector('[data-testid="diagnostics-card"]');
+  if (!card) return;
+  const focusedTestId = card.contains(document.activeElement) ? document.activeElement?.dataset?.testid || null : null;
+  const summary = card.querySelector('[data-testid="diagnostics-summary"]');
+  const info = diagnosticsSummaryInfo();
+  if (summary) { summary.className = `badge ${info.tone}`; summary.textContent = info.text; }
+  const host = card.querySelector("#diagnostics-issues");
+  if (host) host.replaceChildren(...diagnosticsIssueNodes());
+  const refresh = card.querySelector('[data-testid="diagnostics-refresh"]');
+  if (refresh) refresh.disabled = state.diagnostics.status === "checking";
+  updatePublishFooterDom();
+  if (focusedTestId) card.querySelector(`[data-testid="${CSS.escape(focusedTestId)}"]`)?.focus({ preventScroll: true });
+}
+async function refreshPublishedPlans() {
+  if (!state.draft) return;
+  const draftId = state.draft.id;
+  state.publishState.planListLoading = true;
+  updatePublishFooterDom();
+  try {
+    const response = await api.plans(draftId);
+    if (!state.draft || state.draft.id !== draftId) return;
+    state.publishState.planList = response.result.items || [];
+    state.publishState.planListError = null;
+  } catch (error) {
+    if (!state.draft || state.draft.id !== draftId) return;
+    state.publishState.planList = [];
+    state.publishState.planListError = { code: error.code || "request_failed", message: error.message || "请求失败" };
+  } finally {
+    if (state.draft?.id === draftId) {
+      state.publishState.planListLoading = false;
+      updatePublishFooterDom();
+    }
+  }
+}
+function updatePublishButtons() {
+  const button = document.querySelector('[data-testid="publish-plan-button"]');
+  if (!button) return;
+  const ps = state.publishState;
+  const busy = ps.status === "checking" || ps.status === "publishing";
+  let disabled = false;
+  let title = "校验草稿并发布不可变任务版本；不启动作业、不写目标";
+  if (!state.draft) disabled = true;
+  else if (!canWrite()) { disabled = true; title = "当前身份只读，不能发布"; }
+  else if (!permitted("plans.publish")) { disabled = true; title = "发布计划需要管理员（plans.publish）；设计者可保存、诊断与预览"; }
+  else if (ps.status === "publishing") { disabled = true; title = "正在发布…"; }
+  else if (ps.status === "checking") { title = "正在校验可发布性…"; }
+  button.disabled = disabled;
+  const label = document.getElementById("publish-plan-label");
+  if (label) label.textContent = ps.status === "publishing" ? "发布中…" : ps.status === "checking" ? "校验中…" : "发布计划";
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.setAttribute("aria-busy", String(busy));
+}
+function buildPublishConfirmBody(plan) {
+  const nodes = Array.isArray(plan.nodes) ? plan.nodes : [];
+  const kv = (key, value) => [h("dt", { text: key }), h("dd", { text: value })];
+  return h("div", { class: "publish-preflight", "data-testid": "publish-preflight" },
+    h("dl", { class: "kv" },
+      ...kv("任务 ID", plan.taskId || "—"),
+      ...kv("名称", plan.name || "—"),
+      ...kv("节点 / 连线", `${nodes.length} / ${(plan.edges || []).length}`),
+      ...kv("规范化摘要", plan.digest || "—"),
+      ...kv("状态身份", plan.stateIdentity || "—")),
+    h("div", { class: "small muted", text: "固定插件版本与产物摘要（发布后不随草稿或插件目录升级改变）：" }),
+    h("ul", { class: "publish-pins" }, ...nodes.map((node) => h("li", {},
+      h("strong", { text: node.id }), " · ",
+      node.plugin ? `${node.plugin.id}@${node.plugin.version} · ${shortId(node.plugin.digest, 16)}` : `内置算子 ${node.operator?.id}@${node.operator?.version}`,
+      " · ", h("span", { class: "muted", text: `${node.kind} · 接受 ${(node.accepts || []).join("/") || "无"} → 产出 ${node.produces || "无"}` })))),
+    h("div", { class: "notice warn", "data-testid": "publish-impact" }, icon("warning", 18),
+      h("div", { class: "grow" },
+        h("strong", { text: "发布影响与前提" }),
+        h("div", { class: "small", text: "发布只创建不可变任务版本：不启动任何任务或作业，不执行插件，不写目标。后续修改或保存草稿不会改变已发布版本；语义未变化时再次发布幂等返回最新版本。若与最新版本语义不同，将创建下一个版本。" }))));
+}
+async function handlePublishClick() {
+  if (!state.draft || ["checking", "publishing"].includes(state.publishState.status)) return;
+  if (!permitted("plans.publish")) { setToast("发布计划需要管理员权限（plans.publish）", "error"); return; }
+  if (state.conflict) { await handleDraftConflict(); return; }
+  if (state.dirty) {
+    const saved = await saveDraft({ manual: true });
+    if (!saved) return;
+  }
+  state.publishState = { ...state.publishState, status: "checking", error: null, plan: null };
+  updatePublishButtons();
+  updatePublishFooterDom();
+  try {
+    const diag = await runDiagnosticsNow();
+    if (diag.status === "error") throw new ApiError(diag.error || { code: "diagnose_failed", message: "图诊断失败" });
+    const blocking = diag.issues || [];
+    if (blocking.length) {
+      state.publishState.status = "blocked";
+      state.publishState.error = { code: "diagnostics_blocked", message: `存在 ${blocking.length} 个阻断问题，未发布：${blocking[0].code}（${blocking[0].message || "见诊断"}）` };
+      updatePublishButtons();
+      updatePublishFooterDom();
+      focusDiagnosticIssue(blocking[0]);
+      setToast(`存在 ${blocking.length} 个阻断问题，尚未发布`, "error");
+      return;
+    }
+    const validation = await api.validatePlan({ draftId: state.draft.id });
+    const plan = validation.result || {};
+    const confirmed = await openModal({
+      title: "发布任务版本？",
+      description: "校验通过。发布将创建不可变任务版本（与最新版本语义一致时幂等返回）；不启动作业、不写目标，也不会改变当前草稿。",
+      testId: "publish-confirm-dialog",
+      className: "publish-dialog",
+      body: buildPublishConfirmBody(plan),
+      actions: [
+        { label: "取消", value: false, className: "btn ghost", testId: "publish-cancel", initial: true },
+        { label: "确认发布", value: true, className: "btn primary", testId: "publish-confirm" },
+      ],
+    });
+    if (confirmed !== true) {
+      state.publishState.status = "idle";
+      updatePublishButtons();
+      updatePublishFooterDom();
+      return;
+    }
+    state.publishState.status = "publishing";
+    updatePublishButtons();
+    updatePublishFooterDom();
+    const response = await api.publishPlan({ draftId: state.draft.id, requestId: `studio-publish-${randomHex(12)}` });
+    const published = response.result || {};
+    state.publishState.status = "published";
+    state.publishState.plan = published;
+    state.publishState.error = null;
+    setToast(published.created === false ? `已幂等返回 ${published.planId}（语义未变化）` : `已发布 ${published.planId}`, "ok");
+    updatePublishButtons();
+    updatePublishFooterDom();
+    await refreshPublishedPlans();
+  } catch (error) {
+    if (error.code === "draft_conflict") {
+      state.publishState.status = "idle";
+      state.publishState.error = null;
+      await handleDraftConflict();
+    } else {
+      state.publishState.status = "error";
+      state.publishState.error = { code: error.code || "publish_failed", message: error.message || "发布失败", path: error.path, status: error.status, kind: error.kind, retryable: error.retryable };
+      setToast(errorBannerText(error, { object: `草稿 ${state.draft?.id || "—"} 的发布`, impact: "未发布新版本，草稿保持不变。", next: "按错误路径修正阻断项后重新发布。" }), "error");
+      if (error.path) focusPathIssue(error.path);
+    }
+    updatePublishButtons();
+    updatePublishFooterDom();
+  }
+}
+
+function topologicalOrder(nodes, edges) {
+  const ids = new Set(nodes.map((node) => node.id));
+  const indegree = new Map(nodes.map((node) => [node.id, 0]));
+  const adjacency = new Map(nodes.map((node) => [node.id, []]));
+  for (const edge of edges) {
+    if (edge.from === edge.to || !ids.has(edge.from) || !ids.has(edge.to)) continue;
+    adjacency.get(edge.from).push(edge.to);
+    indegree.set(edge.to, (indegree.get(edge.to) || 0) + 1);
+  }
+  const queue = nodes.filter((node) => (indegree.get(node.id) || 0) === 0).map((node) => node.id);
+  const order = [];
+  while (queue.length) {
+    const id = queue.shift();
+    const node = nodes.find((item) => item.id === id);
+    if (node) order.push(node);
+    for (const next of adjacency.get(id) || []) {
+      const value = (indegree.get(next) || 0) - 1;
+      indegree.set(next, value);
+      if (value === 0) queue.push(next);
+    }
+  }
+  return order.length === nodes.length ? order : null;
+}
+function workflowStepFor(nodeId) {
+  return (state.workflowPreview.steps || []).find((step) => step.nodeId === nodeId) || null;
+}
+function workflowRecordsTable(records, nodeId, limit = 10) {
+  const shown = records.slice(0, limit);
+  if (!shown.length) return h("div", { class: "empty-result", text: "本步骤返回 0 条记录。" });
+  const columns = [];
+  for (const record of shown) {
+    if (record && typeof record === "object" && !Array.isArray(record)) {
+      for (const key of Object.keys(record)) if (!columns.includes(key)) columns.push(key);
+    }
+  }
+  if (!columns.length) return h("pre", { text: JSON.stringify(shown, null, 2) });
+  const tbody = h("tbody");
+  for (const record of shown) {
+    tbody.append(h("tr", {}, ...columns.map((column) => {
+      const value = record?.[column];
+      return h("td", { class: value !== null && typeof value === "object" ? "mono" : "", text: displayText(value) });
+    })));
+  }
+  return h("div", { class: "result-table-wrap" },
+    h("table", { "data-testid": `workflow-step-table-${nodeId}` },
+      h("thead", {}, h("tr", {}, ...columns.map((column) => h("th", { class: "mono", text: column })))),
+      tbody),
+    h("div", { class: "small muted", text: `显示 ${shown.length} 条${records.length > shown.length ? `，共 ${records.length} 条` : ""}。` }));
+}
+function workflowIoSummary(value) {
+  if (value == null) return "—";
+  if (Array.isArray(value.records)) return `${value.records.length} 条记录`;
+  if (Array.isArray(value.schema)) return `${value.schema.length} 个字段（discover 模式，无记录）`;
+  return shortText(value, 120);
+}
+function renderWorkflowStep(step, node) {
+  const name = node ? nodeDisplayName(node) : step.nodeId;
+  const statusLabels = { pending: "待执行", running: "执行中", completed: "已完成", skipped: "已跳过（目标零写入）", error: "失败", blocked: "已阻断", cancelled: "已取消" };
+  const tones = { pending: "muted", running: "warn", completed: "ok", skipped: "muted", error: "danger", blocked: "danger", cancelled: "muted" };
+  const article = h("article", { class: `workflow-step status-${step.status}`, "data-testid": `workflow-step-${step.nodeId}`, "data-status": step.status });
+  article.append(h("div", { class: "workflow-step-head" },
+    h("div", { class: "row" },
+      h("span", { class: `badge ${tones[step.status] || "muted"}`, "data-testid": `workflow-step-status-${step.nodeId}`, text: statusLabels[step.status] || step.status }),
+      h("strong", { text: `${step.index + 1} · ${name}` }),
+      h("span", { class: "small muted", text: `${nodeTypeLabel(node || { plugin: { id: step.plugin } })} · ${step.plugin}` })),
+    node ? h("button", { class: "btn small", type: "button", "data-testid": `workflow-step-edit-${step.nodeId}`, onClick: () => { selectNode(step.nodeId, { focus: true }); document.querySelector('[data-testid="node-panel"]')?.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" }); } }, icon("tune", 14), "编辑节点") : null));
+  if (step.worker || step.jobId) {
+    article.append(h("div", { class: "small muted", "data-testid": `workflow-step-worker-${step.nodeId}`, text: `${step.worker ? `Worker ${step.worker}` : "Worker 待分配"}${step.jobId ? ` · 预览作业 ${step.jobId}` : ""}${step.runId ? ` · 运行 ${step.runId}` : ""}` }));
+  }
+  if (step.input != null) {
+    article.append(h("div", { class: "workflow-io", "data-testid": `workflow-step-input-${step.nodeId}` },
+      h("h4", { text: "输入" }),
+      h("div", { class: "small", text: workflowIoSummary(step.input) }),
+      Array.isArray(step.input.records) && step.input.records.length
+        ? h("details", {}, disclosureSummary({ text: `输入记录（${step.input.records.length} 条）` }), h("pre", { text: shortText(step.input.records, 4000) }))
+        : h("details", {}, disclosureSummary({ text: "查看输入 JSON" }), h("pre", { text: shortText(step.input, 4000) }))));
+  } else if (step.status === "pending") {
+    article.append(h("div", { class: "small muted", "data-testid": `workflow-step-input-${step.nodeId}`, text: "输入：等待上游步骤完成" }));
+  }
+  if (step.status === "skipped") {
+    article.append(h("div", { class: "notice", "data-testid": `workflow-step-output-${step.nodeId}` }, icon("shield", 18),
+      h("div", { class: "grow" }, h("strong", { text: "写入目标未执行：目标端零写入" }), h("div", { class: "small", text: step.note || "预览不会实例化写入目标，也不会提交 apply/snapshot 作业；上游将写入的记录仅在本面板展示。" }))));
+  } else if (step.status === "completed") {
+    const output = step.output || {};
+    article.append(h("div", { class: "workflow-io", "data-testid": `workflow-step-output-${step.nodeId}` },
+      h("h4", { text: "输出" }),
+      h("div", { class: "small", text: workflowIoSummary(output) }),
+      Array.isArray(output.records) ? workflowRecordsTable(output.records, step.nodeId) : null,
+      Array.isArray(output.schema) ? h("div", { class: "small muted", text: `字段：${output.schema.map((column) => `${column.name}:${column.type}`).join("、")}` }) : null,
+      h("details", {}, disclosureSummary({ text: "查看输出 JSON" }), h("pre", { text: shortText(output, 4000) }))));
+  } else if (step.status === "error" && step.error) {
+    const error = step.error;
+    article.append(h("div", { class: "workflow-step-error", "data-testid": `workflow-step-error-${step.nodeId}` },
+      errorNotice(error, {
+        title: "步骤预览失败",
+        testId: `workflow-step-error-notice-${step.nodeId}`,
+        object: `节点 ${name}（${step.nodeId}）· 预览作业 ${step.jobId || "—"}`,
+        impact: "该步骤未产生输出，依赖它的下游步骤不会执行；预览不写入目标，已发布版本不受影响。",
+        next: ERROR_GUIDANCE[error.code]?.fieldNext || ERROR_GUIDANCE[error.code]?.next || (error.path ? `按路径 ${error.path} 修正字段后重新预览。` : "修正配置或输入后重新预览。"),
+      }),
+      node ? h("button", { class: "btn small", type: "button", "data-testid": `workflow-step-locate-${step.nodeId}`, onClick: () => { selectNode(step.nodeId); const field = fieldKeyForError(node, error.path); queueMicrotask(() => { const target = field ? viewEl.querySelector(`.field[data-field="${CSS.escape(field)}"] :is(input, select, textarea)`) : null; if (target) { target.scrollIntoView({ block: "center" }); target.focus({ preventScroll: true }); } else { document.querySelector(`[data-canvas-node="${CSS.escape(step.nodeId)}"]`)?.scrollIntoView({ block: "nearest" }); } }); } }, icon("locate", 14), "定位字段") : null));
+  } else if (step.status === "blocked" && step.error) {
+    article.append(h("div", { class: "notice warn", "data-testid": `workflow-step-error-${step.nodeId}` }, icon("warning", 18),
+      h("div", { class: "grow" }, h("strong", { text: step.error.code || "blocked" }), h("div", { class: "small", text: step.error.message || "上游步骤未成功完成，本步骤未执行。" }))));
+  } else if (step.status === "running") {
+    article.append(h("div", { class: "row small muted" }, h("span", { class: "spin", "aria-hidden": "true" }), "正在独立 Worker 上执行受限预览…"));
+  } else if (step.status === "cancelled") {
+    article.append(h("div", { class: "notice", text: step.note || "预览已取消，资源已释放。" }));
+  }
+  return article;
+}
+function renderWorkflowPreviewCard() {
+  const wf = state.workflowPreview;
+  const meta = {
+    idle: ["", "尚未运行"], running: ["warn", "预览中"], completed: ["ok", "已完成"],
+    failed: ["danger", "有步骤失败"], blocked: ["danger", "已阻断"], cancelled: ["muted", "已取消"],
+  }[wf.status] || ["", wf.status];
+  const running = wf.status === "running";
+  const buttons = [];
+  buttons.push(h("button", { class: "btn primary", type: "button", "data-testid": "workflow-preview-run", disabled: !canWrite() || running || !permitted("jobs.preview"), title: !canWrite() ? "当前身份只读" : !permitted("jobs.preview") ? "预览需要设计者或管理员权限（jobs.preview）" : "在独立 Worker 上逐个执行数据源与处理节点；写入目标跳过", onClick: startWorkflowPreview }, icon("play"), running ? "预览中…" : (wf.steps.length ? "重新预览流程" : "预览流程")));
+  if (running) buttons.push(h("button", { class: "btn small danger", type: "button", "data-testid": "workflow-preview-cancel", onClick: cancelWorkflowPreview }, "取消预览"));
+  const card = h("section", { class: "card card-pad workflow-preview", "data-testid": "workflow-preview-card", "aria-label": "流程预览" },
+    h("div", { class: "row between" },
+      h("div", { class: "row" }, h("h2", { text: "流程预览（逐步输入 / 输出）" }), meta[0] ? h("span", { class: `badge ${meta[0]}`, "data-testid": "workflow-preview-status", role: "status", text: meta[1] }) : h("span", { class: "badge muted", "data-testid": "workflow-preview-status", role: "status", text: meta[1] })),
+      h("div", { class: "row" }, ...buttons)),
+    h("p", { class: "small muted", text: "逐个节点提交受限预览作业到独立 Worker（jobs.preview）：数据源 read 返回的记录作为下游 transform 的输入；写入目标不实例化、不提交 apply/snapshot，目标端零写入。预览不改动草稿与已发布版本。" }));
+  const discoverSources = (state.draft?.nodes || []).filter((node) => nodePluginType(node) === "source" && (state.samples.get(node.id)?.operation || "discover") !== "read");
+  if (discoverSources.length && wf.status === "idle") {
+    card.append(h("div", { class: "notice", "data-testid": "workflow-preview-discover-hint" }, icon("info", 18), h("div", { class: "grow" }, h("strong", { text: "数据源当前为 discover 模式" }), h("div", { class: "small", text: `链式预览需要记录：${discoverSources.map((node) => nodeDisplayName(node)).join("、")} 可在右侧“数据源操作”切换为 read。discover 只返回字段模式，下游会如实标为阻断。` }))));
+  }
+  if (wf.status === "blocked" && wf.error) {
+    card.append(h("div", { class: "notice error", "data-testid": "workflow-preview-error", role: "alert" }, icon("warning", 18),
+      h("div", { class: "grow" }, h("strong", { text: wf.error.message || "流程预览已阻断" }), h("div", { class: "small", text: `阻断问题：${(wf.error.issues || []).map((issue) => issue.code).join("、") || wf.error.code}` }))));
+  } else if (wf.status === "failed" && wf.error) {
+    card.append(h("div", { class: "notice error", "data-testid": "workflow-preview-error", role: "alert" }, icon("warning", 18), h("div", { class: "grow" }, h("strong", { text: wf.error.message || "流程预览未完成" }), h("div", { class: "small", text: wf.error.code || "" }))));
+  }
+  if (!wf.steps.length) {
+    card.append(h("div", { class: "empty-result", "data-testid": "workflow-preview-empty" }, icon("play", 20), h("div", {}, h("strong", { text: wf.status === "blocked" ? "没有执行任何步骤" : "尚未运行流程预览" }), h("div", { class: "small muted", text: "运行后在此逐步查看每个节点的输入、输出、真实 Worker 与字段错误；写入目标会被明确跳过。" }))));
+  } else {
+    card.append(h("div", { class: "workflow-steps", "data-testid": "workflow-steps" }, ...wf.steps.map((step) => renderWorkflowStep(step, nodeById(step.nodeId)))));
+  }
+  return card;
+}
+function updateWorkflowPreviewDom() {
+  const existing = document.querySelector('[data-testid="workflow-preview-card"]');
+  if (!existing || !state.draft) return;
+  existing.replaceWith(renderWorkflowPreviewCard());
+}
+function refreshCanvasWorkflowMarks() {
+  if (!state.draft) return;
+  const labels = { pending: "待预览", running: "预览中", completed: "已预览", skipped: "跳过", error: "失败", blocked: "阻断", cancelled: "取消" };
+  const tones = { pending: "", running: "warn", completed: "ok", skipped: "muted", error: "danger", blocked: "danger", cancelled: "muted" };
+  document.querySelectorAll("[data-canvas-node]").forEach((el) => {
+    const id = el.dataset.nodeId;
+    const step = workflowStepFor(id);
+    const badge = el.querySelector("[data-step-badge]");
+    if (badge) {
+      if (step) { badge.hidden = false; badge.textContent = labels[step.status] || step.status; badge.className = `canvas-node-step badge ${tones[step.status] || ""}`; }
+      else { badge.hidden = true; badge.textContent = ""; }
+    }
+    const dot = el.querySelector(".state-dot");
+    if (dot) {
+      const failed = step && ["error", "blocked"].includes(step.status);
+      const validationError = state.validations.get(id)?.status === "error" || state.previews.get(id)?.status === "Failed";
+      const running = step && step.status === "running";
+      dot.classList.toggle("danger", Boolean(failed || validationError));
+      dot.classList.toggle("warn", Boolean(running && !failed && !validationError));
+    }
+    el.dataset.workflowStatus = step?.status || "";
+  });
+}
+function setWorkflowStepError(token, step, error) {
+  if (token !== state.workflowPreview.token) return;
+  step.status = "error";
+  step.error = { code: error.code || "preview_failed", path: error.path || null, message: error.message || "预览失败" };
+  step.output = null;
+  step.records = null;
+  state.validations.set(step.nodeId, { status: "error", error: { code: step.error.code, path: step.error.path, message: step.error.message } });
+  if (selectedNode()?.id === step.nodeId) { updateValidationDom(step.nodeId); updateEditorButtons(step.nodeId); }
+  updateWorkflowPreviewDom();
+  refreshCanvasWorkflowMarks();
+}
+function failWorkflowPreview(token, error) {
+  if (token !== state.workflowPreview.token) return;
+  state.workflowPreview.status = "failed";
+  state.workflowPreview.error = { code: error?.code || "diagnose_failed", message: error?.message || "预览前诊断失败" };
+  updateWorkflowPreviewDom();
+  refreshCanvasWorkflowMarks();
+}
+async function cancelWorkflowPreview() {
+  if (!state.draft || state.workflowPreview.status !== "running") return;
+  state.workflowPreview.cancelled = true;
+  const runId = state.workflowPreview.currentRunId;
+  if (runId) {
+    try { await api.cancelRun(runId, `studio-flow-cancel-${randomHex(10)}`); }
+    catch (error) { setToast(errorBannerText(error, { object: "流程预览作业", impact: "取消请求未完成，预览可能仍在等待或运行；未写目标。", next: "稍后重试取消或等待其结束。" }), "error"); }
+  } else {
+    state.workflowPreview.status = "cancelled";
+    state.workflowPreview.steps = state.workflowPreview.steps.map((step) => ["running", "pending"].includes(step.status) ? { ...step, status: "cancelled", note: "预览已取消，资源已释放。" } : step);
+    updateWorkflowPreviewDom();
+    refreshCanvasWorkflowMarks();
+  }
+}
+async function startWorkflowPreview() {
+  if (!state.draft || !canWrite() || !permitted("jobs.preview")) return;
+  if (state.workflowPreview.status === "running") return;
+  if (state.conflict) { await handleDraftConflict(); return; }
+  const token = ++state.workflowPreview.token;
+  state.workflowPreview = { status: "running", steps: [], token, error: null, cancelled: false, currentRunId: null, currentJobId: null };
+  state.validations.clear();
+  updateWorkflowPreviewDom();
+  refreshCanvasWorkflowMarks();
+  const diag = await runDiagnosticsNow();
+  if (token !== state.workflowPreview.token) return;
+  if (diag.status === "error") { failWorkflowPreview(token, diag.error || { code: "diagnose_failed" }); return; }
+  const blocking = previewBlockingIssues();
+  if (blocking.length) {
+    state.workflowPreview.status = "blocked";
+    state.workflowPreview.error = { code: "diagnostics_blocked", message: `存在 ${blocking.length} 个阻断问题，未执行流程预览`, issues: blocking };
+    updateWorkflowPreviewDom();
+    refreshCanvasWorkflowMarks();
+    focusDiagnosticIssue(blocking[0]);
+    setToast(`存在 ${blocking.length} 个阻断问题，未执行预览`, "error");
+    return;
+  }
+  const order = topologicalOrder(state.draft.nodes, state.draft.edges || []);
+  if (!order) {
+    state.workflowPreview.status = "blocked";
+    state.workflowPreview.error = { code: "cycle_detected", message: "图中存在环路，无法按步骤执行预览", issues: [] };
+    updateWorkflowPreviewDom();
+    return;
+  }
+  state.workflowPreview.steps = order.map((node, index) => ({
+    nodeId: node.id, index, status: "pending", input: null, output: null, records: null, error: null,
+    worker: null, jobId: null, runId: null, plugin: parsePluginRef(node.plugin), type: nodePluginType(node), note: null,
+  }));
+  const stepsById = new Map(state.workflowPreview.steps.map((step) => [step.nodeId, step]));
+  updateWorkflowPreviewDom();
+  refreshCanvasWorkflowMarks();
+  for (const node of order) {
+    if (token !== state.workflowPreview.token || state.workflowPreview.cancelled) break;
+    const step = stepsById.get(node.id);
+    const incoming = (state.draft.edges || []).filter((edge) => edge.to === node.id);
+    let detail = null;
+    try { detail = await getPluginDetail(node.plugin); } catch { detail = null; }
+    if (token !== state.workflowPreview.token) break;
+    if (!detail) { setWorkflowStepError(token, step, { code: "plugin_not_found", path: "/plugin", message: `目录中没有 ${parsePluginRef(node.plugin)}，请安装并启用后刷新目录。` }); continue; }
+    const type = detail.type === "transform" && detail.category === "行动" ? "action" : detail.type;
+    step.type = type;
+    if (type === "sink") {
+      const upstream = incoming.map((edge) => stepsById.get(edge.from)).filter(Boolean);
+      const upstreamWithRecords = upstream.find((item) => Array.isArray(item.output?.records));
+      step.status = "skipped";
+      step.input = upstreamWithRecords ? { records: cloneJson(upstreamWithRecords.output.records) } : null;
+      step.note = "写入目标不在预览中实例化；未提交任何 apply/snapshot 作业，目标端零写入。上游将写入的记录仅在本面板展示。";
+      updateWorkflowPreviewDom();
+      refreshCanvasWorkflowMarks();
+      continue;
+    }
+    let input = null;
+    if (incoming.length > 0) {
+      const upstream = stepsById.get(incoming[0].from);
+      if (!upstream || upstream.status !== "completed") {
+        step.status = "blocked";
+        step.error = { code: "upstream_unavailable", path: null, message: `上游节点未成功完成预览（状态：${upstream?.status || "不存在"}），本步骤未执行。` };
+        updateWorkflowPreviewDom();
+        refreshCanvasWorkflowMarks();
+        continue;
+      }
+      if (!Array.isArray(upstream.output?.records)) {
+        step.status = "blocked";
+        step.error = { code: "upstream_no_records", path: null, message: "上游仅返回字段模式（discover）或空结果，没有可传递的记录。请在右侧把数据源操作切换为 read 后重新运行流程预览。" };
+        updateWorkflowPreviewDom();
+        refreshCanvasWorkflowMarks();
+        continue;
+      }
+      if (upstream.output.records.length > 100) {
+        step.status = "blocked";
+        step.error = { code: "preview_limit_exceeded", path: "/input/records", message: `上游输出 ${upstream.output.records.length} 条记录，超过链式预览 100 条上限；请缩小数据源样本或分步预览。` };
+        updateWorkflowPreviewDom();
+        refreshCanvasWorkflowMarks();
+        continue;
+      }
+      input = { records: cloneJson(upstream.output.records) };
+    } else {
+      const sample = ensureSample(node, detail);
+      try { input = sampleValue(sample); }
+      catch {
+        setWorkflowStepError(token, step, { code: "invalid_input", path: "/input", message: "示例输入不是合法 JSON；请修正右侧“示例输入”。" });
+        continue;
+      }
+      if (type === "source" && !(sample.operation || "discover")) input = {};
+    }
+    step.input = cloneJson(input);
+    const operation = type === "source" ? (state.samples.get(node.id)?.operation || "discover") : "transform";
+    const spec = { ...cloneJson(state.draft.scheduling), plugin: { id: node.plugin.id, version: node.plugin.version }, config: cloneJson(node.config || {}), input, operation };
+    try {
+      await api.validate({ ...spec, jobId: `validate-${randomHex(12)}` });
+      if (token !== state.workflowPreview.token) break;
+    } catch (error) {
+      if (token !== state.workflowPreview.token) break;
+      setWorkflowStepError(token, step, { code: error.code || "validation_failed", path: error.path, message: error.message || "校验失败" });
+      continue;
+    }
+    step.status = "running";
+    updateWorkflowPreviewDom();
+    refreshCanvasWorkflowMarks();
+    try {
+      const response = await api.preview({ ...spec, requestId: `studio-flow-${randomHex(12)}` });
+      if (token !== state.workflowPreview.token || state.workflowPreview.cancelled) {
+        if (response.result?.run_id) api.cancelRun(response.result.run_id, `studio-flow-cancel-${randomHex(10)}`).catch(() => {});
+        break;
+      }
+      let job = response.result;
+      step.jobId = job.job_id || null;
+      step.runId = job.run_id || null;
+      step.worker = job.assignments?.[0]?.worker || null;
+      state.workflowPreview.currentRunId = job.run_id || null;
+      state.workflowPreview.currentJobId = job.job_id || null;
+      const deadline = Date.now() + 45000;
+      while (!isTerminal(job.state)) {
+        if (token !== state.workflowPreview.token || state.workflowPreview.cancelled) break;
+        if (Date.now() > deadline) {
+          await api.cancelRun(job.run_id, `studio-flow-cancel-${randomHex(10)}`).catch(() => {});
+          throw new ApiError({ code: "preview_timeout", message: "预览作业 45 秒内未完成，已请求取消；可稍后在调度队列/作业记录核对后重试。" });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 380));
+        if (token !== state.workflowPreview.token) break;
+        try {
+          const latest = await api.job(job.job_id);
+          job = latest.result.resource;
+          step.worker = job.assignments?.[0]?.worker || step.worker;
+        } catch (error) {
+          if (token !== state.workflowPreview.token) break;
+          throw error;
+        }
+      }
+      if (token !== state.workflowPreview.token || state.workflowPreview.cancelled) {
+        if (job?.run_id && job.state && !isTerminal(job.state)) api.cancelRun(job.run_id, `studio-flow-cancel-${randomHex(10)}`).catch(() => {});
+        step.status = "cancelled";
+        step.note = "预览已取消，资源已释放。";
+        updateWorkflowPreviewDom();
+        refreshCanvasWorkflowMarks();
+        break;
+      }
+      if (job.state === "Completed") {
+        step.status = "completed";
+        step.output = job.result || null;
+        step.records = Array.isArray(job.result?.records) ? job.result.records.length : null;
+        state.workflowPreview.currentRunId = null;
+        state.workflowPreview.currentJobId = null;
+        updateWorkflowPreviewDom();
+        refreshCanvasWorkflowMarks();
+      } else if (job.state === "Failed") {
+        state.workflowPreview.currentRunId = null;
+        state.workflowPreview.currentJobId = null;
+        setWorkflowStepError(token, step, job.error || { code: "plugin_failed", message: "预览作业失败" });
+      } else {
+        step.status = "cancelled";
+        step.note = "预览作业已取消，资源已释放。";
+        state.workflowPreview.currentRunId = null;
+        state.workflowPreview.currentJobId = null;
+        updateWorkflowPreviewDom();
+        refreshCanvasWorkflowMarks();
+      }
+    } catch (error) {
+      if (token !== state.workflowPreview.token) break;
+      state.workflowPreview.currentRunId = null;
+      state.workflowPreview.currentJobId = null;
+      setWorkflowStepError(token, step, { code: error.code || "preview_failed", path: error.path, message: error.message || "预览作业失败" });
+    }
+  }
+  if (token !== state.workflowPreview.token) return;
+  if (state.workflowPreview.status === "running") {
+    state.workflowPreview.currentRunId = null;
+    state.workflowPreview.currentJobId = null;
+    if (state.workflowPreview.cancelled) state.workflowPreview.status = "cancelled";
+    else if (state.workflowPreview.steps.some((step) => ["error", "blocked"].includes(step.status))) state.workflowPreview.status = "failed";
+    else state.workflowPreview.status = "completed";
+    updateWorkflowPreviewDom();
+    refreshCanvasWorkflowMarks();
+  }
+}
+
+function shortcutHelpRows() {
+  const editable = canWrite();
+  const hasSelection = state.selectedNodeIds.size > 0;
+  const hasUndo = state.history.undo.length > 0;
+  const hasRedo = state.history.redo.length > 0;
+  const hasEdge = Boolean(state.selectedEdgeKey);
+  const node = selectedNode();
+  return [
+    ["Ctrl+Z", "撤销上一次画布/配置修改", editable && hasUndo, !editable ? "当前身份只读" : hasUndo ? `可用：撤销“${state.history.undo[state.history.undo.length - 1].label}”` : "当前没有可撤销操作"],
+    ["Ctrl+Shift+Z / Ctrl+Y", "重做", editable && hasRedo, !editable ? "当前身份只读" : hasRedo ? `可用：重做“${state.history.redo[state.history.redo.length - 1].label}”` : "当前没有可重做操作"],
+    ["Ctrl+C", "复制所选节点（含它们之间的连线）", editable && hasSelection, !editable ? "当前身份只读" : hasSelection ? `可用：已选 ${state.selectedNodeIds.size} 个节点` : "先选择节点"],
+    ["Ctrl+V", "粘贴剪贴板节点（偏移 48px）", editable && state.clipboard?.nodes?.length > 0, !editable ? "当前身份只读" : state.clipboard?.nodes?.length ? `可用：剪贴板 ${state.clipboard.nodes.length} 个节点` : "剪贴板为空，先复制节点"],
+    ["Ctrl+D", "复制并粘贴所选节点", editable && hasSelection, !editable ? "当前身份只读" : hasSelection ? "可用" : "先选择节点"],
+    ["Ctrl+A", "全选节点", Boolean(state.draft?.nodes?.length), state.draft?.nodes?.length ? `可用：${state.draft.nodes.length} 个节点` : "画布为空"],
+    ["Delete / Backspace", "删除所选节点或连线", editable && (hasSelection || hasEdge), !editable ? "当前身份只读" : hasSelection || hasEdge ? (hasEdge ? "可用：删除所选连线" : `可用：删除 ${state.selectedNodeIds.size} 个节点`) : "先选择节点或连线"],
+    ["方向键", "移动所选节点 12px；Shift 加速 24px", editable && hasSelection, !editable ? "当前身份只读" : hasSelection ? "可用（焦点在画布节点上）" : "先选择节点"],
+    ["Enter / Space", "选中节点；连线模式下完成连线", hasSelection || Boolean(state.pendingConnect), "可用（焦点在节点或端口上）"],
+    ["C / 连线按钮", "从所选节点开始连线；点击/Esc 取消", editable && hasSelection, !editable ? "当前身份只读" : hasSelection ? "可用" : "先选择起点节点"],
+    ["Esc", "取消连线模式或清除连线选择", Boolean(state.pendingConnect) || hasEdge, state.pendingConnect ? "可用：取消当前连线模式" : hasEdge ? "可用：清除连线选择" : "当前没有待取消的连线操作"],
+    ["+ / - / 0", "放大 / 缩小 / 重置 100%", true, "可用：也可用工具栏按钮或 Ctrl+滚轮"],
+    ["F / 适配视图按钮", "缩放并平移以显示全部节点", Boolean(state.draft?.nodes?.length), state.draft?.nodes?.length ? "可用" : "画布为空"],
+    ["L / 定位按钮", "把所选节点移到画布中央", Boolean(node), node ? `可用：定位「${nodeDisplayName(node)}」` : "先选择节点"],
+    ["? / 快捷键按钮", "打开本帮助", true, "可用"],
+  ];
+}
+function openShortcutHelp() {
+  const rows = shortcutHelpRows();
+  const body = h("div", { class: "shortcut-help", "data-testid": "shortcut-help-body" },
+    h("p", { class: "small muted", text: "仅在焦点不位于输入框/下拉框时生效；Mac 上 Ctrl 可替换为 ⌘。每行标注当前可用性与原因，工具栏按钮的 title/aria-label 同步标注。" }),
+    h("div", { class: "shortcut-table" }, ...rows.map(([keys, action, available, note]) => h("div", { class: "shortcut-row", "data-testid": `shortcut-row-${keys}`, "data-available": String(Boolean(available)) },
+      h("kbd", { class: "shortcut-keys", text: keys }),
+      h("div", { class: "shortcut-action" }, h("strong", { text: action }), h("div", { class: "small muted", text: note || (available ? "可用" : "当前不可用") }))))));
+  openModal({
+    title: "画布快捷键与可用性",
+    description: "键盘可完成选择、移动、连线、复制删除、缩放定位与帮助；不可用项说明原因。",
+    testId: "shortcut-help-dialog",
+    className: "shortcut-dialog",
+    body,
+    actions: [{ label: "关闭", value: true, className: "btn primary", testId: "shortcut-help-close", initial: true }],
+  });
+}
+
+function isEditableShortcutTarget(target) {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  return ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+}
+function handleGlobalBuilderShortcuts(event) {
+  if (state.route.view !== "builder" || !state.draft) return;
+  if (event.defaultPrevented) return;
+  if (document.querySelector("dialog[open]")) return;
+  if (isEditableShortcutTarget(event.target)) return;
+  const active = document.activeElement;
+  const inCanvas = !active || active === document.body || active === viewEl
+    || Boolean(active.closest?.(".canvas-card"));
+  const mod = event.ctrlKey || event.metaKey;
+  const key = event.key.toLowerCase();
+  if (mod && key === "z") { event.preventDefault(); if (event.shiftKey) redoDraft(); else undoDraft(); return; }
+  if (mod && key === "y") { event.preventDefault(); redoDraft(); return; }
+  if (mod && key === "c") {
+    if (window.getSelection()?.toString()) return;
+    if (!state.selectedNodeIds.size) return;
+    event.preventDefault();
+    copySelection();
+    return;
+  }
+  if (mod && key === "v") { if (!state.clipboard?.nodes?.length) return; event.preventDefault(); pasteClipboard(); return; }
+  if (mod && key === "a") { event.preventDefault(); selectAllNodes(); return; }
+  if (mod && key === "d") { if (!state.selectedNodeIds.size) return; event.preventDefault(); duplicateSelection(); return; }
+  if (!inCanvas) return;
+  if (key === "delete" || key === "backspace") {
+    if (state.selectedNodeIds.size || state.selectedEdgeKey) { event.preventDefault(); deleteSelection(); }
+    return;
+  }
+  if (key === "escape") {
+    if (state.pendingConnect) { event.preventDefault(); cancelPendingConnect(); }
+    return;
+  }
+  if (key === "?") { event.preventDefault(); openShortcutHelp(); return; }
+  if (key === "c") { const node = selectedNode(); if (node && canWrite()) { event.preventDefault(); setConnectMode(node.id); } return; }
+  if (key === "f") { event.preventDefault(); fitCanvas(); return; }
+  if (key === "l") { const node = selectedNode(); if (node) { event.preventDefault(); locateNodeOnCanvas(node.id); } return; }
+  if (key === "+" || key === "=") { event.preventDefault(); zoomCanvas(state.canvasView.zoom * 1.15); return; }
+  if (key === "-") { event.preventDefault(); zoomCanvas(state.canvasView.zoom / 1.15); return; }
+  if (key === "0") { event.preventDefault(); zoomCanvas(1); }
+}
+
+function renderBuilderSkeleton() {
+  return h("div", { class: "builder-skeleton", "data-testid": "builder-skeleton", "aria-busy": "true", role: "status" },
+    h("span", { class: "sr-only", text: "正在加载草稿、节点库与画布" }),
+    h("div", { class: "skeleton-block skeleton-builder-bar", "aria-hidden": "true" }),
+    h("div", { class: "skeleton-builder-grid", "aria-hidden": "true" },
+      h("div", { class: "skeleton-block skeleton-builder-catalog", "aria-hidden": "true" }),
+      h("div", { class: "skeleton-builder-editor" },
+        h("div", { class: "skeleton-block skeleton-builder-canvas", "aria-hidden": "true" }),
+        h("div", { class: "skeleton-block skeleton-builder-panel", "aria-hidden": "true" }))));
+}
+function retryDraftLoad() {
+  state.builderLoadError = null;
+  state.draft = null;
+  state.loadingDraft = false;
+  onRoute();
+}
+
 const compact = matchMedia("(max-width: 1240px)");
 compact.addEventListener("change", () => {
   const picker = document.querySelector(".picker");
   if (picker) picker.open = !compact.matches || !state.draft?.nodes.length;
 });
 
+function catalogCategoryBar() {
+  const counts = {};
+  let total = 0;
+  for (const plugin of state.plugins) {
+    if (!state.includeDisabled && !plugin.enabled) continue;
+    const key = stageOf(plugin);
+    counts[key] = (counts[key] || 0) + 1;
+    total += 1;
+  }
+  return h("div", { class: "catalog-cats", role: "group", "aria-label": "按节点类型筛选节点库" },
+    h("button", { type: "button", class: "catalog-cat", "aria-pressed": String(!state.stage), "data-testid": "catalog-stage-all", onClick: () => { state.stage = null; renderCatalogList(); syncCatalogStageButtons(); } }, "全部", h("span", { text: String(total) })),
+    ...Object.entries(stages).map(([key, [title]]) => h("button", { type: "button", class: "catalog-cat", "aria-pressed": String(state.stage === key), "data-testid": `catalog-stage-${key}`, onClick: () => { state.stage = state.stage === key ? null : key; renderCatalogList(); syncCatalogStageButtons(); } }, title, h("span", { text: String(counts[key] || 0) }))));
+}
+function syncCatalogStageButtons() {
+  document.querySelectorAll(".stage-shortcuts .stage-choice").forEach((button) => {
+    button.setAttribute("aria-pressed", String(Boolean(state.stage) && button.classList.contains(state.stage)));
+  });
+  document.querySelectorAll('[data-testid^="catalog-stage-"]').forEach((button) => {
+    const key = (button.dataset.testid || "").replace("catalog-stage-", "");
+    button.setAttribute("aria-pressed", String(key === "all" ? !state.stage : state.stage === key));
+  });
+}
+
 function renderBuilder() {
   if (state.loadingDraft) {
-    viewEl.append(h("p", { text: "正在打开草稿…" }));
+    if (state.builderSkeletonVisible) viewEl.append(renderBuilderSkeleton());
+    else viewEl.append(h("section", { class: "card card-pad", "data-testid": "builder-loading" }, h("p", { class: "muted", text: "正在打开草稿…" })));
     return;
   }
   const search = h("label", { class: "search-field" }, icon("search"),
-    h("input", { class: "search-input", type: "search", placeholder: "搜索插件", "aria-label": "搜索插件目录", value: state.search,
+    h("input", { class: "search-input", type: "search", placeholder: "搜索节点名称、能力、流向或字段", "aria-label": "搜索插件目录", "data-testid": "catalog-search", value: state.search,
       onInput: (event) => { state.search = event.target.value; renderCatalogList(); } }));
   const refresh = h("button", { class: "icon-button", onClick: refreshCatalogAndRender, title: "刷新目录", "aria-label": "刷新目录", "data-testid": "refresh-catalog" }, icon("refresh"));
   const catalog = h("aside", { class: "catalog-panel", "aria-label": "插件目录" },
     h("div", { class: "catalog-head" }, h("h2", { text: "节点库" }), search, refresh),
+    state.draft ? catalogCategoryBar() : null,
     h("div", { class: "catalog-tools" }, intentSearchBar(), namingHelpDetails()),
     state.plugins.some(p=>!p.enabled) && h("label", {class:"row small muted catalog-disabled"},
       h("input",{type:"checkbox",checked:!!state.includeDisabled,onChange:e=>{state.includeDisabled=e.target.checked;renderCatalogList();}}),"显示停用版本"),
     h("div", { class: "catalog-scroll", id: "catalog-scroll" }));
   if (!state.draft) {
+    if (state.builderLoadError) {
+      viewEl.append(h("section", { class: "card card-pad stack", "data-testid": "builder-error" },
+        errorNotice(state.builderLoadError.error || { code: "draft_load_failed", message: "无法读取草稿" }, {
+          title: "无法打开草稿",
+          testId: "builder-error-notice",
+          object: `草稿 ${state.builderLoadError.draftId || "—"}`,
+          impact: "草稿未打开，未编辑或覆盖任何内容；本机暂存（如有）仍保留。",
+          next: "确认草稿仍然存在、当前身份可读且 Coordinator 可用后点击“重试打开草稿”。",
+          retry: retryDraftLoad,
+        }),
+        h("div", { class: "row" }, h("a", { class: "btn", href: "#/drafts", text: "返回草稿列表" }), h("button", { class: "btn primary", type: "button", "data-testid": "builder-retry", onClick: retryDraftLoad }, icon("refresh"), "重试打开草稿"))));
+      renderCatalogList();
+      return;
+    }
     const start = h("section", { class: "start", "data-testid": "no-draft" },
       h("div", { class: "page-head" }, h("div", {},
         h("h1", { text: "创建工作流" }),
@@ -2243,7 +4686,7 @@ function renderBuilder() {
       shortcuts.append(h("button", { class: "stage-choice " + key, type: "button",
         "aria-pressed": String(state.stage === key), onClick: () => {
           state.stage = state.stage === key ? null : key;
-          shortcuts.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.classList.contains(state.stage))));
+          syncCatalogStageButtons();
           renderCatalogList();
         } }, icon(symbol, 20), h("span", {}, h("strong", { text: title }), h("small", { text: subtitle })),
         h("span", { class: "badge", text: String(state.plugins.filter(p => p.enabled && stageOf(p) === key).length) })));
@@ -2262,12 +4705,33 @@ function renderBuilder() {
     viewEl.append(start);
   } else {
     const editor = h("section", { class: "editor-column", "aria-label": "草稿编辑" },
-      renderNodeStrip(), renderNodePanel());
+      renderGraph(),
+      renderDiagnosticsCard(),
+      renderWorkflowPreviewCard(),
+      renderNodePanel());
     const picker = h("details", { class: "picker", open: !compact.matches || !state.draft.nodes.length },
       h("summary", {}, icon("add"), "添加节点", disclosureIcon()), catalog);
     viewEl.append(renderDraftBar(), h("div", { class: "builder-grid" }, picker, editor));
   }
   renderCatalogList();
+  updateCanvasToolbar();
+  updatePublishButtons();
+  if (state.draft) {
+    queueMicrotask(() => {
+      if (state.route.view !== "builder" || !state.draft) return;
+      bindCanvasViewportInteractions(canvasViewport());
+      applyCanvasTransform();
+      applyConnectHighlights();
+      refreshCanvasWorkflowMarks();
+      updateCanvasErrorMarks();
+      if (!state.canvasView.fitted && state.draft.nodes.length) fitCanvas();
+      if (state.pendingFocus) {
+        const target = viewEl.querySelector(`[data-testid="${CSS.escape(state.pendingFocus)}"]`);
+        state.pendingFocus = null;
+        if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
+      }
+    });
+  }
 }
 
 function pluginSymbol(type) {
@@ -2292,7 +4756,7 @@ function renderCatalogList() {
   if (guidance) scroll.append(guidance);
   const emptyGroups = [];
   for (const [key, plugins] of groups) {
-    if (!state.draft && state.stage && state.stage !== key) continue;
+    if (state.stage && state.stage !== key) continue;
     if (!plugins.length && query) continue;
     if (!plugins.length && !state.stage) {
       emptyGroups.push(stages[key]?.[0] || key);
@@ -2305,6 +4769,13 @@ function renderCatalogList() {
     for (const plugin of plugins) {
       const ref = `${plugin.id}@${plugin.version}`;
       const pres = pluginPresentation(plugin);
+      const io = pluginIo(plugin);
+      const registered = plugin.enabled && state.nodes.some(n => n.resources?.plugins?.some(p => p.id === plugin.id && p.version === plugin.version && p.digest === plugin.digest));
+      const compatHints = [];
+      if (plugin.enabled && !registered) compatHints.push("Worker 尚未注册该版本：注册后才可调度/预览（注册不代表运行时已加载）");
+      if (plugin.permissions?.length > 0) compatHints.push(`需要 Worker 权限 ${plugin.permissions.join("、")}`);
+      compatHints.push(io.previewable ? "可预览（独立 Worker 受限作业，dry-run）" : "不预览（写入目标只在同步任务/原生作业执行，目标端零写入）");
+      compatHints.push(io.planNode ? "可作为逻辑计划节点发布" : "发布限制：逻辑计划暂不支持写入目标（T24/T29 范围），可先保存草稿");
       list.append(h("article", { class: "plugin-card", "data-testid": `plugin-card-${ref}` },
         h("div", { class: "plugin-card-head" },
           pluginSymbol(key),
@@ -2318,6 +4789,11 @@ function renderCatalogList() {
           !plugin.enabled && h("span", { class: "badge warn", text: "已停用" }),
           plugin.permissions?.length > 0 && h("span", { class: "badge warn", text: `需要权限 ${plugin.permissions.join("、")}` })),
         h("p", { class: "plugin-description", text: pres.description }),
+        h("dl", { class: "plugin-io", "data-testid": `plugin-io-${ref}` },
+          h("dt", { text: "输入" }), h("dd", { "data-testid": `plugin-input-${ref}`, text: io.inputDescription || (io.inputs.length ? io.inputs.join(" / ") : "无") }),
+          h("dt", { text: "输出" }), h("dd", { "data-testid": `plugin-output-${ref}`, text: io.outputDescription || (io.outputs.length ? io.outputs.join(" / ") : "无") })),
+        h("div", { class: "plugin-compat small", "data-testid": `plugin-compat-${ref}` },
+          ...compatHints.map((hint) => h("div", { text: hint }))),
         (pres.direction || pres.limits) && h("dl", { class: "plugin-guidance" },
           pres.direction ? [h("dt", { text: "流向" }), h("dd", { "data-testid": `plugin-direction-${ref}`, text: pres.direction })] : null,
           pres.limits ? [h("dt", { text: "限制" }), h("dd", { "data-testid": `plugin-limits-${ref}`, text: pres.limits })] : null),
@@ -2327,6 +4803,8 @@ function renderCatalogList() {
             pres.formats ? h("div", {}, h("span", { class: "muted", text: "格式：" }), pres.formats) : null,
             pres.protocol ? h("div", {}, h("span", { class: "muted", text: "协议/运行时：" }), pres.protocol) : null,
             pres.notes ? h("div", {}, h("span", { class: "muted", text: "说明：" }), pres.notes) : null,
+            io.compatibility ? h("div", {}, h("span", { class: "muted", text: "兼容提示：" }), io.compatibility) : null,
+            io.fields?.length ? h("div", {}, h("span", { class: "muted", text: "配置字段：" }), io.fields.map((field) => `${field.label}（${field.key}，${field.component}${field.required ? "，必填" : ""}）`).join("；")) : null,
             h("div", { class: "mono" }, ref), h("div", { class: "mono" }, plugin.digest),
             plugin.name && plugin.name !== pres.displayName
               ? h("div", { class: "small muted", text: `原清单名称（兼容检索）：${plugin.name}` })
@@ -2366,6 +4844,13 @@ async function newDraft() {
       testId: "new-draft-dialog",
     });
     if (!leave) return;
+    if (state.draft) {
+      leaveBuilderContext();
+      clearLocalBackup(state.draft.id);
+      state.autosave.blocked = false;
+      state.conflict = null;
+      state.recovery = null;
+    }
   }
   try {
     const response = await api.createDraft({ name: "未命名草稿", nodes: [], edges: [] });
@@ -2381,6 +4866,8 @@ async function newDraft() {
     state.currentHash = location.hash || "#/";
     await refreshDrafts();
     render();
+    runDiagnostics();
+    refreshPublishedPlans();
     setToast("已创建草稿", "ok");
   } catch (error) {
     setBanner({ tone: "error", text: errorBannerText(error, {
@@ -2392,17 +4879,19 @@ async function newDraft() {
 }
 
 function renderDraftBar() {
-  const nameInput = h("input", { class: "draft-name-input", type: "text", maxlength: "120", value: state.draft.name, placeholder: "草稿名称", "aria-label": "草稿名称", "data-testid": "draft-name", onInput: (event) => { state.draft.name = event.target.value; markDirty(); } });
-  const saveState = h("span", { class: "save-state", id: "save-state" });
-  const saveButton = h("button", { class: "btn", type: "button", id: "save-draft", "data-testid": "save-draft", onClick: saveDraft }, icon("save", 18), h("span", { id: "save-draft-label", text: "保存草稿" }));
-  const bar = h("div", { class: "card draft-bar" },
-    nameInput,
-    h("span", { class: "badge", id: "draft-revision", text: `修订 ${state.draft.revision}` }),
-    h("button", { class: "icon-button", title: "新建草稿", "aria-label": "新建草稿", "data-testid": "new-draft", onClick: newDraft }, icon("add")),
-    saveState,
-    saveButton
-  );
-  queueMicrotask(updateSaveState);
+  const nameInput = h("input", { class: "draft-name-input", type: "text", maxlength: "120", value: state.draft.name, placeholder: "草稿名称", "aria-label": "草稿名称", "data-testid": "draft-name", onInput: (event) => { pushHistory("重命名草稿", { coalesce: "draft-name" }); state.draft.name = event.target.value; markDirty(); } });
+  const saveState = h("span", { class: "save-state", id: "save-state", "data-testid": "save-state", "aria-live": "polite" });
+  const saveButton = h("button", { class: "btn", type: "button", id: "save-draft", "data-testid": "save-draft", onClick: () => saveDraft({ manual: true }) }, icon("save", 18), h("span", { id: "save-draft-label", text: "保存草稿" }));
+  const publishButton = h("button", { class: "btn primary", type: "button", "data-testid": "publish-plan-button", onClick: handlePublishClick }, icon("upload", 16), h("span", { id: "publish-plan-label", text: "发布计划" }));
+  const shortcutButton = h("button", { class: "btn ghost small", type: "button", "data-testid": "shortcut-help-button", onClick: openShortcutHelp, title: "快捷键与可用性（?）", "aria-label": "快捷键与可用性" }, icon("keyboard", 16), "快捷键");
+  const bar = h("div", { class: "card draft-bar", "data-testid": "draft-bar" },
+    h("div", { class: "draft-bar-main" }, nameInput,
+      h("span", { class: "badge", id: "draft-revision", text: `修订 ${state.draft.revision}` }),
+      h("button", { class: "icon-button", title: "新建草稿", "aria-label": "新建草稿", "data-testid": "new-draft", onClick: newDraft }, icon("add"))),
+    h("div", { class: "draft-bar-actions" },
+      h("a", { class: "btn ghost small", href: "#/drafts", "data-testid": "builder-back", title: "返回草稿列表" }, icon("arrow-left", 14), "草稿列表"),
+      saveState, shortcutButton, saveButton, publishButton));
+  queueMicrotask(() => { updateSaveState(); updatePublishButtons(); updateCanvasToolbar(); });
   return bar;
 }
 
@@ -2410,9 +4899,9 @@ function updateSaveState() {
   const el = document.getElementById("save-state");
   const button = document.getElementById("save-draft");
   if (el) {
-    if (state.saving) { el.textContent = "正在保存…"; el.className = "save-state"; }
-    else if (state.dirty) { el.textContent = "有未保存更改"; el.className = "save-state dirty"; }
-    else { el.textContent = "已保存"; el.className = "save-state"; }
+    el.textContent = saveStateLabel();
+    el.className = `save-state${state.saving ? "" : state.dirty ? " dirty" : ""}${state.autosave.offline ? " offline" : ""}${state.conflict ? " conflict" : ""}`;
+    el.dataset.state = state.saving ? "saving" : state.conflict ? "conflict" : state.dirty ? (state.autosave.offline ? "offline" : "dirty") : "saved";
   }
   if (button) {
     button.disabled = state.saving || !canWrite();
@@ -2422,55 +4911,18 @@ function updateSaveState() {
   }
   const rev = document.getElementById("draft-revision");
   if (rev && state.draft) rev.textContent = `修订 ${state.draft.revision}`;
+  updatePublishButtons();
 }
 
-function markDirty() {
+function markDirty({ diagnostics = true } = {}) {
+  if (!state.draft) return;
   state.editRevision++;
   state.dirty = true;
   updateSaveState();
-}
-
-async function saveDraft() {
-  if (!state.draft || state.saving) return false;
-  if (!state.draft.name || !state.draft.name.trim()) {
-    setBanner({ tone: "error", text: "草稿名称不能为空。对象：草稿名称字段；影响：保存未执行；下一步：填写 1 至 120 个字符的名称后再保存。" });
-    return false;
-  }
-  if (!validPolicy()) return false;
-  const draft = state.draft;
-  const revision = state.editRevision;
-  state.saving = true;
-  updateSaveState();
-  try {
-    const payload = { scheduling: draft.scheduling, name: state.draft.name, nodes: state.draft.nodes, edges: state.draft.edges || [], expectedRevision: state.draft.revision };
-    const response = await api.updateDraft(state.draft.id, payload);
-    if (draft !== state.draft) return false;
-    draft.revision = response.result.revision;
-    state.dirty = revision !== state.editRevision;
-    setBanner(null);
-    await refreshDrafts();
-    updateSaveState();
-    if (!state.dirty) setToast("草稿已保存", "ok");
-    return true;
-  } catch (error) {
-    if (error.code === "draft_conflict") {
-      setBanner({ tone: "error", text: errorBannerText(error, {
-        object: "当前草稿",
-        impact: "草稿已被其他会话更新，本次修改尚未保存，服务端较新版本未被覆盖。",
-        next: "先复制需要保留的修改，点击“重新加载草稿”核对最新内容后再编辑保存。",
-      }), action: "reload-draft" });
-    } else {
-      setBanner({ tone: "error", text: errorBannerText(error, {
-        object: "当前草稿",
-        impact: "保存未完成，当前修改仍在页面中但尚未写入服务端。",
-        next: "确认登录状态、修订号与网络后再次保存。",
-      }) });
-    }
-    return false;
-  } finally {
-    state.saving = false;
-    updateSaveState();
-  }
+  scheduleLocalBackup();
+  scheduleAutosave();
+  if (diagnostics) scheduleDiagnostics();
+  updateCanvasToolbar();
 }
 
 function renderSqlEditor() {
@@ -2519,135 +4971,292 @@ function renderSqlEditor() {
     h("div", { class: "actions-row" }, check, publish), result);
 }
 
-function renderNodeStrip() {
-  if (!state.draft.nodes.length) {
-    return null;
+function renderCanvasNodeElement(node, index) {
+  const kind = nodePluginType(node);
+  const io = nodeIo(node);
+  const selected = state.selectedNodeIds.has(node.id);
+  const position = nodePositionFor(node, index);
+  const issueCount = nodeIssueCount(node.id);
+  const missing = !nodeSummaryFor(node);
+  const step = workflowStepFor(node.id);
+  const el = h("div", {
+    class: `canvas-node node-pill kind-${kind || "unknown"}${selected ? " selected active" : ""}${issueCount ? " has-error" : ""}${missing ? " missing-plugin" : ""}`,
+    role: "option", tabindex: canWrite() ? "0" : "-1",
+    "aria-label": canvasNodeAria(node), "aria-selected": String(selected),
+    "data-canvas-node": node.id, "data-node-id": node.id, "data-testid": `node-pill-${node.id}`,
+    "data-selected": String(selected), "data-workflow-status": step?.status || "",
+  },
+    h("div", { class: "canvas-node-head" },
+      pluginSymbol(kind || "transform"),
+      h("div", { class: "canvas-node-heading" },
+        h("strong", { text: nodeDisplayName(node) }),
+        h("small", { class: "muted", text: `v${node.plugin.version} · ${nodeTypeLabel(node)}` })),
+      h("span", { class: "state-dot", "aria-hidden": "true" })),
+    h("div", { class: "canvas-node-io" },
+      h("span", { text: io.inputs.length ? `输入 ${io.inputs.join(" / ")}` : "输入 无" }),
+      h("span", { text: io.outputs.length ? `输出 ${io.outputs.join(" / ")}` : "输出 无" })),
+    h("div", { class: "canvas-node-meta" },
+      missing ? h("span", { class: "badge warn", text: "缺少插件" }) : null,
+      h("span", { class: "canvas-node-issue badge danger", "data-node-issue": "", hidden: issueCount === 0, text: `问题 ${issueCount}` }),
+      h("span", { class: "canvas-node-step badge", "data-step-badge": "", hidden: !step, text: "" })));
+  el.style.left = `${position.x}px`;
+  el.style.top = `${position.y}px`;
+  if (kind !== "source") {
+    el.append(h("button", {
+      type: "button", class: "canvas-port port-in", "data-testid": `port-in-${node.id}`,
+      "aria-label": `节点 ${nodeDisplayName(node)} 的输入端口：点击或拖拽以连接上游输出`,
+      title: "输入端口：点击后选择上游节点，或从上游输出端口拖到此处",
+      disabled: !canWrite(),
+      onPointerdown: (event) => beginPortInteraction(event, node, "in"),
+      onKeydown: (event) => handlePortKeydown(event, node, "in"),
+    }, icon("arrow-left", 12)));
   }
-  const strip = h("div", { class: "nodes-strip", "aria-label": "草稿节点列表", "data-testid": "node-strip" });
-  for (const node of state.draft.nodes) {
-    const summary = state.plugins.find((p) => p.id === node.plugin.id && p.version === node.plugin.version);
-    const name = summary ? summary.name : "未安装插件";
-    const validation = state.validations.get(node.id);
-    const preview = state.previews.get(node.id);
-    let dotClass = "state-dot";
-    if (validation?.status === "error" || preview?.status === "Failed") dotClass += " danger";
-    else if (preview && !isTerminal(preview.status) && preview.status !== "error") dotClass += " warn";
-
-    strip.appendChild(h("button", {
-      class: `node-pill ${selectedNode()?.id === node.id ? "active" : ""}`,
-      type: "button", "data-testid": `node-pill-${node.id}`,
-      "aria-pressed": String(selectedNode()?.id === node.id), onClick: () => selectNode(node.id),
-    }, h("span", { class: dotClass }), h("span", {class:"node-caption"},
-      h("small",{text:(summary ? stages[stageOf(summary)]?.[0] : "节点") + " · v" + node.plugin.version}),
-      h("strong",{text:(state.draft.nodes.indexOf(node)+1) + " · " + name}))));
+  if (kind !== "sink") {
+    el.append(h("button", {
+      type: "button", class: "canvas-port port-out", "data-testid": `port-out-${node.id}`,
+      "aria-label": `节点 ${nodeDisplayName(node)} 的输出端口：点击或拖拽以连接下游节点`,
+      title: "输出端口：点击后选择下游节点，或拖到目标节点输入端口",
+      disabled: !canWrite(),
+      onPointerdown: (event) => beginPortInteraction(event, node, "out"),
+      onKeydown: (event) => handlePortKeydown(event, node, "out"),
+    }, icon("arrow-right", 12)));
   }
-  return renderGraph(strip);
+  el.addEventListener("pointerdown", (event) => beginNodePointer(event, node));
+  el.addEventListener("keydown", (event) => handleCanvasNodeKeydown(event, node));
+  return el;
 }
 
-function renderGraph(strip) {
-  const { nodes, edges } = state.draft;
-  const selected = selectedNode();
-  const pos = new Map();
-  const clamp = n => Math.max(12, Math.min(4096, n));
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("aria-hidden", "true");
-  const buttons = [...strip.children];
-  function draw() {
-    const points = [...pos.values()];
-    strip.style.width = Math.max(...points.map(p => p.x + 200)) + "px";
-    strip.style.height = Math.max(...points.map(p => p.y + 78)) + "px";
-    svg.replaceChildren();
-    for (const edge of edges) {
-      const a = pos.get(edge.from), b = pos.get(edge.to);
-      if (!a || !b) continue;
-      const line = document.createElementNS(svg.namespaceURI, "path");
-      const x = a.x + 172, y = a.y + 24, end = b.y + 24;
-      line.setAttribute("d", `M${x} ${y} C${x+44} ${y},${b.x-44} ${end},${b.x} ${end} m-7 -5 l7 5 -7 5`);
-      svg.append(line);
-    }
-  }
-  nodes.forEach((n, i) => {
-    const point = { x: clamp(n.position?.x ?? 20 + i * 220), y: clamp(n.position?.y ?? 28) };
-    const btn = buttons[i];
-    pos.set(n.id, point);
-    function move(x, y, edit = true) {
-      point.x = clamp(x);
-      point.y = clamp(y);
-      btn.style.left = point.x + "px";
-      btn.style.top = point.y + "px";
-      if (edit) {
-        n.position = { ...point };
-        draw();
-        markDirty();
-      }
-    }
-    move(point.x, point.y, false);
-    if (!canWrite()) return;
-    btn.title = "拖动或使用方向键移动";
-    btn.onkeydown = e => {
-      const delta = { ArrowLeft: [-12,0], ArrowRight: [12,0], ArrowUp: [0,-12], ArrowDown: [0,12] }[e.key];
-      if (delta) {
-        e.preventDefault();
-        move(point.x + delta[0], point.y + delta[1]);
-      }
-    };
-    btn.onpointerdown = e => {
-      if (e.button || !e.isPrimary) return;
-      const offsetX = point.x - e.clientX, offsetY = point.y - e.clientY;
-      btn.setPointerCapture(e.pointerId);
-      btn.onpointermove = event => {
-        if (event.pointerId === e.pointerId && Math.hypot(event.clientX-e.clientX,event.clientY-e.clientY) > 4)
-          move(event.clientX + offsetX, event.clientY + offsetY);
-      };
-      btn.onlostpointercapture = () => { btn.onpointermove = null; };
-    };
-  });
-  strip.prepend(svg);
-  draw();
-  const label = n => (nodes.indexOf(n) + 1) + " · " + (state.plugins.find(p => p.id === n.plugin.id && p.version === n.plugin.version)?.name || n.plugin.id);
-  const upstream = h("select", { class: "input", "aria-label": "选择上游", disabled: !canWrite() },
-    h("option", { value: "", text: "无上游" }));
-  const descendants = new Set([selected.id]);
-  for (let i = 0; i < nodes.length; i++) {
-    for (const edge of edges) if (descendants.has(edge.from)) descendants.add(edge.to);
-  }
-  const incoming = edges.filter(e => e.to === selected.id);
-  for (const n of nodes.filter(n => n !== selected)) {
-    const detail = state.pluginDetails.get(n.plugin.id + "@" + n.plugin.version);
-    upstream.append(h("option", { value: n.id, text: label(n), selected: incoming.some(e => e.from === n.id),
-      disabled: descendants.has(n.id) || detail?.type === "sink" }));
-  }
-  const kind = state.pluginDetails.get(selected.plugin.id + "@" + selected.plugin.version)?.type;
-  if (incoming.length > 1 || (kind === "source" && !incoming.length)) upstream.disabled = true;
-  upstream.onchange = () => {
-    state.draft.edges = edges.filter(e => e.to !== selected.id);
-    if (upstream.value) state.draft.edges.push({ from: upstream.value, to: selected.id });
-    markDirty();
-    render();
+function renderCanvasEdges() {
+  const svg = document.querySelector(".canvas-edges");
+  if (!svg || !state.draft) return;
+  const NS = "http://www.w3.org/2000/svg";
+  const dims = canvasStageDimensions();
+  svg.setAttribute("viewBox", `0 0 ${dims.width} ${dims.height}`);
+  svg.setAttribute("width", String(dims.width));
+  svg.setAttribute("height", String(dims.height));
+  svg.replaceChildren();
+  const make = (tag, attrs) => {
+    const el = document.createElementNS(NS, tag);
+    for (const [key, value] of Object.entries(attrs || {})) el.setAttribute(key, String(value));
+    return el;
   };
-  const upstreamResult = state.previews.get(upstream.value);
-  const records = upstreamResult?.job?.result?.records;
-  const copy = h("button", { class: "btn small", text: "使用上游预览", disabled: !canWrite() || kind !== "transform" ||
-    !Array.isArray(records) || records.length > 100 || upstreamResult?.stale || incoming.length !== 1,
-    onClick: () => {
-      state.samples.set(selected.id, { operation: "transform", text: JSON.stringify({ records }, null, 2) });
-      invalidateForEdit(selected.id);
+  const positions = new Map();
+  state.draft.nodes.forEach((node, index) => positions.set(node.id, nodePositionFor(node, index)));
+  for (const [index, edge] of (state.draft.edges || []).entries()) {
+    const from = positions.get(edge.from), to = positions.get(edge.to);
+    if (!from || !to) continue;
+    const x1 = from.x + CANVAS_NODE_W, y1 = from.y + CANVAS_NODE_H / 2;
+    const x2 = to.x, y2 = to.y + CANVAS_NODE_H / 2;
+    const bend = Math.max(44, Math.abs(x2 - x1) * 0.45);
+    const c1 = x1 + bend, c2 = x2 - bend;
+    const path = `M ${x1} ${y1} C ${c1} ${y1}, ${c2} ${y2}, ${x2} ${y2}`;
+    const key = edgeKey(edge);
+    const reasons = edgeIssueReasons(index, edge.from, edge.to);
+    const selected = state.selectedEdgeKey === key;
+    const arrowAngle = Math.atan2(0, x2 - c2);
+    const arrow = 10;
+    const ax1 = x2 - arrow * Math.cos(arrowAngle - 0.55), ay1 = y2 - arrow * Math.sin(arrowAngle - 0.55);
+    const ax2 = x2 - arrow * Math.cos(arrowAngle + 0.55), ay2 = y2 - arrow * Math.sin(arrowAngle + 0.55);
+    const group = make("g", {
+      class: `canvas-edge${selected ? " selected" : ""}${reasons.length ? " invalid" : ""}`,
+      "data-testid": `edge-${edge.from}-${edge.to}`, "data-edge-index": index, "data-edge-key": key,
+    });
+    const hit = make("path", { class: "edge-hit", d: path, "data-testid": `edge-hit-${edge.from}-${edge.to}` });
+    hit.addEventListener("pointerdown", (event) => event.stopPropagation());
+    hit.addEventListener("click", (event) => {
+      event.stopPropagation();
+      state.selectedEdgeKey = key;
+      syncRouteSelection();
       render();
-    } });
-  return h("section", { class: "card graph", "aria-label": "任务画布" },
-    h("div",{class:"canvas-head row between"},h("h2",{text:"工作流画布"}), h("span",{class:"muted small",text:nodes.length+" 个节点 · "+edges.length+" 条连线"})),
-    h("div", { class: "graph-scroll" }, strip),
-    h("div", { class: "graph-tools" }, h("label", { class: "row" }, "上游", upstream), copy,
-      h("span", { class: "small muted", text: incoming.length > 1 ? "多输入连线只读" : "单节点预览 · 方向键移动节点" })));
+    });
+    group.append(hit, make("path", { class: "edge-line", d: path }), make("path", { class: "edge-arrow", d: `M ${x2} ${y2} L ${ax1} ${ay1} L ${ax2} ${ay2} Z` }));
+    svg.append(group);
+  }
+  const pending = state.pendingConnect;
+  if (pending?.pointer) {
+    let start = null, end = pending.pointer;
+    if (pending.from && positions.get(pending.from)) {
+      const from = positions.get(pending.from);
+      start = { x: from.x + CANVAS_NODE_W, y: from.y + CANVAS_NODE_H / 2 };
+    } else if (pending.to && positions.get(pending.to)) {
+      const to = positions.get(pending.to);
+      start = pending.pointer;
+      end = { x: to.x, y: to.y + CANVAS_NODE_H / 2 };
+    }
+    if (start && end) {
+      const bend = Math.max(30, Math.abs(end.x - start.x) * 0.4);
+      svg.append(make("path", { class: "edge-temp", d: `M ${start.x} ${start.y} C ${start.x + bend} ${start.y}, ${end.x - bend} ${end.y}, ${end.x} ${end.y}` }));
+    }
+  }
 }
 
-function selectNode(id) {
-  state.selectedNodeId = id;
-  state.versionPrompt = null;
-  history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id, nodeId: id }));
-  state.route = parseRoute();
-  state.currentHash = location.hash || "#/";
+function renderGraph() {
+  const nodes = state.draft.nodes || [];
+  const edges = state.draft.edges || [];
+  const selected = selectedNode();
+  const toolbar = h("div", { class: "canvas-toolbar", role: "toolbar", "aria-label": "画布编辑与视图" },
+    h("button", { class: "icon-button", type: "button", "data-testid": "undo-button", title: "撤销 (Ctrl+Z)", "aria-label": "撤销", disabled: !canWrite() || !state.history.undo.length, onClick: undoDraft }, icon("undo-2")),
+    h("button", { class: "icon-button", type: "button", "data-testid": "redo-button", title: "重做 (Ctrl+Shift+Z)", "aria-label": "重做", disabled: !canWrite() || !state.history.redo.length, onClick: redoDraft }, icon("redo-2")),
+    h("span", { class: "toolbar-sep", "aria-hidden": "true" }),
+    h("button", { class: "icon-button", type: "button", "data-testid": "copy-nodes-button", title: "复制所选节点 (Ctrl+C)", "aria-label": "复制所选节点", disabled: !canWrite() || !state.selectedNodeIds.size, onClick: copySelection }, icon("copy")),
+    h("button", { class: "icon-button", type: "button", "data-testid": "paste-nodes-button", title: "粘贴节点 (Ctrl+V)", "aria-label": "粘贴节点", disabled: !canWrite() || !state.clipboard?.nodes?.length, onClick: pasteClipboard }, icon("clipboard")),
+    h("button", { class: "icon-button", type: "button", "data-testid": "delete-selection-button", title: "删除所选节点或连线 (Delete)", "aria-label": "删除所选节点或连线", disabled: !canWrite() || (!state.selectedNodeIds.size && !state.selectedEdgeKey), onClick: deleteSelection }, icon("delete")),
+    h("button", { class: "btn small", type: "button", "data-testid": "connect-mode-button", "aria-pressed": String(Boolean(state.pendingConnect && !state.pendingConnect.pointer)), disabled: !canWrite() || !state.selectedNodeIds.size, onClick: () => { const node = selectedNode(); if (state.pendingConnect?.from && !state.pendingConnect.pointer) { state.pendingConnect = null; render(); } else if (node) setConnectMode(node.id); } }, icon("link", 14), "连线"),
+    h("span", { class: "toolbar-sep", "aria-hidden": "true" }),
+    h("button", { class: "icon-button", type: "button", "data-testid": "canvas-zoom-out", title: "缩小 (-)", "aria-label": "缩小画布", onClick: () => zoomCanvas(state.canvasView.zoom / 1.15) }, icon("zoom-out")),
+    h("span", { class: "canvas-zoom", id: "canvas-zoom", "data-testid": "canvas-zoom", "aria-live": "polite", text: `${Math.round(state.canvasView.zoom * 100)}%` }),
+    h("button", { class: "icon-button", type: "button", "data-testid": "canvas-zoom-in", title: "放大 (+)", "aria-label": "放大画布", onClick: () => zoomCanvas(state.canvasView.zoom * 1.15) }, icon("zoom-in")),
+    h("button", { class: "icon-button", type: "button", "data-testid": "canvas-fit-button", title: "适配视图 (F)", "aria-label": "适配视图", onClick: () => fitCanvas() }, icon("maximize")),
+    h("button", { class: "icon-button", type: "button", "data-testid": "canvas-locate-button", title: "定位所选节点 (L)", "aria-label": "定位所选节点", disabled: !selected, onClick: () => { const node = selectedNode(); if (node) locateNodeOnCanvas(node.id); } }, icon("locate")));
+  const edgesSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  edgesSvg.setAttribute("class", "canvas-edges");
+  edgesSvg.setAttribute("aria-hidden", "true");
+  const stage = h("div", { class: "canvas-stage nodes-strip" },
+    edgesSvg,
+    h("div", { class: "canvas-nodes", "data-testid": "node-strip", role: "listbox", "aria-multiselectable": "true", "aria-label": "画布节点：方向键移动、Enter 选择、C 连线、Delete 删除" },
+      ...nodes.map((node, index) => renderCanvasNodeElement(node, index))));
+  const empty = !nodes.length
+    ? h("div", { class: "canvas-empty", "data-testid": "canvas-empty" }, icon("workflow", 28), h("div", {}, h("strong", { text: "画布为空" }), h("div", { class: "small muted", text: "从左侧节点库搜索或按分类添加数据源/处理插件；添加后拖拽端口连线，或用“连线”按钮与键盘完成。" })))
+    : null;
+  const viewport = h("div", { class: "canvas-viewport graph-scroll", id: "canvas-viewport", "data-testid": "canvas-viewport", tabindex: "0", role: "application", "aria-label": "工作流画布：方向键平移，F 适配视图，L 定位，+/- 缩放，? 快捷键" }, stage, empty);
+  const tools = [];
+  if (selected) {
+    const upstream = h("select", { class: "input", "aria-label": "选择上游", "data-testid": "upstream-select", disabled: !canWrite() },
+      h("option", { value: "", text: "无上游" }));
+    const descendants = new Set([selected.id]);
+    for (let i = 0; i < nodes.length; i += 1) {
+      for (const edge of edges) if (descendants.has(edge.from)) descendants.add(edge.to);
+    }
+    const incoming = edges.filter((edge) => edge.to === selected.id);
+    for (const node of nodes.filter((item) => item !== selected)) {
+      const kind = nodePluginType(node);
+      upstream.append(h("option", {
+        value: node.id, text: `${state.draft.nodes.indexOf(node) + 1} · ${nodeDisplayName(node)}`,
+        selected: incoming.some((edge) => edge.from === node.id),
+        disabled: descendants.has(node.id) || kind === "sink",
+      }));
+    }
+    const kind = nodePluginType(selected);
+    if (incoming.length > 1 || (kind === "source" && !incoming.length)) upstream.disabled = true;
+    upstream.onchange = () => {
+      pushHistory("修改上游");
+      state.draft.edges = (state.draft.edges || []).filter((edge) => edge.to !== selected.id);
+      if (upstream.value) state.draft.edges.push({ from: upstream.value, to: selected.id });
+      state.selectedEdgeKey = null;
+      markDirty({ diagnostics: false });
+      render();
+      runDiagnostics();
+    };
+    const upstreamResult = state.previews.get(upstream.value);
+    const records = upstreamResult?.job?.result?.records;
+    const copy = h("button", { class: "btn small", type: "button", text: "使用上游预览", disabled: !canWrite() || kind !== "transform" ||
+      !Array.isArray(records) || records.length > 100 || upstreamResult?.stale || incoming.length !== 1,
+      onClick: () => {
+        state.samples.set(selected.id, { operation: "transform", text: JSON.stringify({ records }, null, 2) });
+        invalidateForEdit(selected.id);
+        render();
+      } });
+    tools.push(h("label", { class: "row" }, "上游", upstream), copy,
+      h("span", { class: "small muted", "data-testid": "upstream-hint", text: incoming.length > 1 ? "多输入连线只读；请移除多余连线" : kind === "source" ? "数据源不需要上游" : "选择上游会替换当前输入连线" }));
+  } else {
+    tools.push(h("span", { class: "small muted", text: "选择节点后可配置上游；也可以直接拖拽端口连线。" }));
+  }
+  const edgeList = h("details", { class: "edge-list", "data-testid": "edge-list" },
+    disclosureSummary({ text: `连线列表（${edges.length}）` }),
+    edges.length
+      ? h("div", { class: "edge-rows" }, ...edges.map((edge, index) => {
+        const from = nodeById(edge.from), to = nodeById(edge.to);
+        const key = edgeKey(edge);
+        const reasons = edgeIssueReasons(index, edge.from, edge.to);
+        return h("div", { class: `edge-row${state.selectedEdgeKey === key ? " selected" : ""}${reasons.length ? " has-error" : ""}`, "data-testid": `edge-row-${edge.from}-${edge.to}` },
+          h("span", { class: "mono", text: `${from ? nodeDisplayName(from) : edge.from} → ${to ? nodeDisplayName(to) : edge.to}` }),
+          reasons.length ? h("span", { class: "badge danger", text: reasons[0].code }) : h("span", { class: "badge ok", text: "兼容" }),
+          h("button", { class: "btn small ghost", type: "button", "data-testid": `edge-select-${edge.from}-${edge.to}`, onClick: () => { state.selectedEdgeKey = key; state.selectedNodeIds = new Set(); state.selectedNodeId = null; syncRouteSelection(); render(); } }, "选择"),
+          h("button", { class: "btn small danger", type: "button", "data-testid": `edge-remove-${edge.from}-${edge.to}`, disabled: !canWrite(), onClick: () => removeEdgeAt(index) }, "移除"));
+      }))
+      : h("div", { class: "small muted", text: "暂无连线；从节点输出端口拖到目标节点，或选择节点后点击“连线”。" }));
+  tools.push(edgeList);
+  return h("section", { class: `card graph canvas-card${state.pendingConnect && !state.pendingConnect.pointer ? " connecting" : ""}`, "aria-label": "任务画布", "data-testid": "workflow-canvas" },
+    h("div", { class: "canvas-head row between" },
+      h("div", { class: "row" },
+        h("h2", { text: "工作流画布" }),
+        h("span", { class: "muted small", "data-testid": "canvas-count", text: `${nodes.length} 个节点 · ${edges.length} 条连线` }),
+        h("span", { class: "muted small canvas-shortcut-hint", text: "拖拽端口连线 · 方向键移动 · 滚轮平移 · Ctrl+滚轮缩放" })),
+      toolbar),
+    h("div", { class: "canvas-wrap" },
+      viewport,
+      h("div", { class: "canvas-legend small muted", "aria-hidden": "true" },
+        h("span", {}, icon("arrow-right", 12), "拖拽端口连线"),
+        h("span", {}, icon("keyboard", 12), "Tab 聚焦节点 · 方向键移动 · ? 快捷键"))),
+    h("div", { class: "canvas-connect-status", id: "canvas-connect-status", role: "status", "aria-live": "polite" }),
+    h("div", { class: "graph-tools" }, ...tools));
+}
+
+function removeEdgeAt(index) {
+  if (!state.draft || !canWrite()) return;
+  const edges = state.draft.edges || [];
+  if (index < 0 || index >= edges.length) return;
+  const removed = edges[index];
+  pushHistory("删除连线");
+  state.draft.edges = edges.filter((_, itemIndex) => itemIndex !== index);
+  if (state.selectedEdgeKey === edgeKey(removed)) state.selectedEdgeKey = null;
+  markDirty({ diagnostics: false });
   render();
+  runDiagnostics();
+  setToast("已删除连线", "ok");
+}
+
+function selectNode(id, { additive = false, focus = false, edge = null } = {}) {
+  if (!state.draft) return;
+  state.versionPrompt = null;
+  state.selectedEdgeKey = edge || null;
+  if (!id) {
+    state.selectedNodeId = null;
+    state.selectedNodeIds = new Set();
+  } else if (additive) {
+    if (state.selectedNodeIds.has(id)) {
+      state.selectedNodeIds.delete(id);
+      if (state.selectedNodeId === id) state.selectedNodeId = [...state.selectedNodeIds][0] || null;
+    } else {
+      state.selectedNodeIds.add(id);
+      state.selectedNodeId = id;
+    }
+  } else {
+    state.selectedNodeIds = new Set([id]);
+    state.selectedNodeId = id;
+  }
+  if (state.selectedNodeId && !state.selectedNodeIds.has(state.selectedNodeId)) state.selectedNodeId = [...state.selectedNodeIds][0] || null;
+  syncRouteSelection();
+  if (focus && state.selectedNodeId) state.pendingFocus = `node-pill-${state.selectedNodeId}`;
+  render();
+}
+
+function renderNodeConnections(node) {
+  const edges = state.draft.edges || [];
+  const incoming = edges.map((edge, index) => ({ edge, index })).filter(({ edge }) => edge.to === node.id);
+  const outgoing = edges.map((edge, index) => ({ edge, index })).filter(({ edge }) => edge.from === node.id);
+  const kind = nodePluginType(node);
+  return h("section", { class: "node-connections", "data-testid": "node-connections" },
+    h("div", { class: "section-title" }, h("h3", { text: "节点连线与兼容性" })),
+    h("div", { class: "small muted", "data-testid": "node-connection-hint", text: kind === "source" ? "数据源：只输出记录流，不能接收上游。" : kind === "sink" ? "写入目标：只接收 1 路输入，无输出流；预览跳过（目标端零写入），逻辑计划发布暂不支持（T24/T29 范围）。" : kind === null ? "插件未安装，无法判断输入输出兼容性；连线和草稿会原样保留，由诊断提示安装插件。" : "处理插件：接收 1 路输入，输出记录流；可连接处理插件或写入目标。" }),
+    h("div", { class: "connection-group", "data-testid": "node-incoming" },
+      h("strong", { text: `上游输入（${incoming.length}）` }),
+      incoming.length
+        ? h("div", { class: "connection-rows" }, ...incoming.map(({ edge, index }) => {
+          const from = nodeById(edge.from);
+          return h("div", { class: "connection-row" },
+            h("span", { class: "mono", text: from ? `${nodeDisplayName(from)}（${edge.from}）` : edge.from }),
+            h("button", { class: "btn small danger", type: "button", "data-testid": `panel-edge-remove-${edge.from}-${edge.to}`, disabled: !canWrite(), onClick: () => removeEdgeAt(index) }, "移除连线"));
+        }))
+        : h("div", { class: "small muted", text: kind === "source" ? "数据源不需要上游。" : "暂无上游（悬空输入）：请从数据源或上游处理节点连接 1 路输入；处理插件也可先使用自带示例输入单独预览。" })),
+    h("div", { class: "connection-group", "data-testid": "node-outgoing" },
+      h("strong", { text: `下游输出（${outgoing.length}）` }),
+      outgoing.length
+        ? h("div", { class: "connection-rows" }, ...outgoing.map(({ edge }) => {
+          const to = nodeById(edge.to);
+          return h("div", { class: "connection-row" }, h("span", { class: "mono", text: to ? `${nodeDisplayName(to)}（${edge.to}）` : edge.to }), h("span", { class: "small muted", text: "目标输入 1 路" }));
+        }))
+        : h("div", { class: "small muted", text: kind === "sink" ? "写入目标作为流程终点，无下游输出。" : "暂无下游连线；可从此节点输出端口连接下游，或由下游节点选择本节点为上游。" })));
 }
 
 function renderNodePanel() {
@@ -2670,6 +5279,11 @@ function renderNodePanel() {
     h("div", { class: "row" }, versionSelect,
       h("button", { class: "icon-button remove", title: "移除节点", "aria-label": "移除节点", "data-testid": "remove-node", onClick: () => removeNode(node.id) }, icon("delete"))));
   panel.appendChild(head);
+  const io = nodeIo(node);
+  panel.appendChild(h("dl", { class: "node-io", "data-testid": "node-io" },
+    h("dt", { text: "输入" }), h("dd", { "data-testid": "node-io-input", text: detail ? (io.inputDescription || (io.inputs.length ? io.inputs.join(" / ") : "无")) : "插件未安装，输入说明不可用（原配置保留）" }),
+    h("dt", { text: "输出" }), h("dd", { "data-testid": "node-io-output", text: detail ? (io.outputDescription || (io.outputs.length ? io.outputs.join(" / ") : "无")) : "插件未安装，输出说明不可用（原配置保留）" }),
+    detail && io.compatibility ? [h("dt", { text: "兼容" }), h("dd", { "data-testid": "node-io-compat", text: io.compatibility })] : null));
 
   if (state.versionPrompt && state.versionPrompt.nodeId === node.id) panel.appendChild(renderVersionPrompt());
 
@@ -2677,6 +5291,7 @@ function renderNodePanel() {
     panel.appendChild(h("div", { class: "notice warn", "data-testid": "missing-plugin" },
       h("div", {}, h("strong", { text: "插件版本未安装。 " }), "表单描述不可用，配置保持原样且不会重置。请安装对应 id@version 后点击“刷新目录”，或在上方切换到已安装版本。" )));
     panel.appendChild(renderRawConfig(node));
+    panel.appendChild(renderNodeConnections(node));
     return panel;
   }
 
@@ -2693,6 +5308,7 @@ function renderNodePanel() {
       h("div", { text: "这些字段不在当前表单描述中。草稿会原样保留；校验或预览时若插件不接受它们，会返回可定位的错误。" }),
       ...unknownKeys.map((key) => h("div", { class: "mono", text: `${key}: ${JSON.stringify(node.config[key])}` }))));
   }
+  panel.appendChild(renderNodeConnections(node));
 
   panel.append(h("details", { class: "metadata" }, disclosureSummary({ text: "节点详情" }),
     h("div", { class: "mono" }, state.draft.id, " / ", node.id),
@@ -2882,6 +5498,7 @@ function renderSettings(groupForm = null) {
     const selected = algorithms.find((a) => keyOf(a) === algorithm.value);
     rule.textContent = selected?.description || "算法版本不可用";
     if (changed) {
+      if (!groupForm) pushHistory("修改运行设置", { coalesce: "scheduling" });
       policy.pool = pool.value;
       placement.mode = mode.value;
       placement.workerIds = workers;
@@ -3066,6 +5683,7 @@ function confirmVersionSwitch() {
   const prompt = state.versionPrompt;
   const node = state.draft?.nodes.find((item) => item.id === prompt?.nodeId);
   if (!prompt || !node) return;
+  pushHistory("切换插件版本");
   node.plugin.version = prompt.to;
   state.versionPrompt = null;
   state.validations.delete(node.id);
@@ -3168,6 +5786,7 @@ function renderField(node, field, sample) {
   let control;
   const id = `field-${node.id}-${field.key}`;
   const commit = (valueToStore, { remove = false } = {}) => {
+    pushHistory("修改配置", { coalesce: `config:${node.id}:${field.key}` });
     if (remove) delete node.config[field.key];
     else node.config[field.key] = valueToStore;
     markDirty();
@@ -3741,35 +6360,21 @@ async function cancelPreview(nodeId) {
 }
 
 function renderNodeStripRefresh() {
-  const existing = document.querySelector("[data-testid='node-strip']");
-  const graph = existing?.closest(".graph");
-  if (!existing || !graph || !state.draft) return;
-  const view = graph.querySelector(".graph-scroll");
-  const left = view?.scrollLeft ?? 0, top = view?.scrollTop ?? 0;
-  const replacement = renderNodeStrip();
-  if (!replacement) { graph.remove(); return; }
-  graph.replaceWith(replacement);
-  const next = replacement.querySelector(".graph-scroll");
-  if (next) { next.scrollLeft = left; next.scrollTop = top; }
+  if (!state.draft || state.route.view !== "builder") return;
+  updateCanvasPositionsInPlace();
+  updateSelectionInPlace();
+  refreshCanvasWorkflowMarks();
+  updateCanvasErrorMarks();
+  updateCanvasToolbar();
 }
 
 async function removeNode(nodeId) {
   if (!state.draft) return;
-  const index = state.draft.nodes.findIndex((node) => node.id === nodeId);
-  if (index < 0) return;
-  state.draft.nodes.splice(index, 1);
-  state.draft.edges = (state.draft.edges || []).filter((edge) => edge.from !== nodeId && edge.to !== nodeId);
-  state.samples.delete(nodeId);
-  state.validations.delete(nodeId);
-  resetPreview(nodeId);
-  state.selectedNodeId = state.draft.nodes[0]?.id || null;
-  state.versionPrompt = null;
-  markDirty();
-  await saveDraft();
-  history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id, nodeId: state.selectedNodeId || undefined }));
-  state.route = parseRoute();
-  state.currentHash = location.hash || "#/";
-  render();
+  if (!nodeById(nodeId)) return;
+  state.selectedNodeIds = new Set([nodeId]);
+  state.selectedNodeId = nodeId;
+  state.selectedEdgeKey = null;
+  deleteSelection();
 }
 
 async function addPluginNode(pluginSummary) {
@@ -3784,7 +6389,10 @@ async function addPluginNode(pluginSummary) {
       state.validations.clear();
       clearAllPreviews();
     }
-    const id = nodeIdFor("node");
+    pushHistory("添加节点");
+    const existing = new Set(state.draft.nodes.map((node) => node.id));
+    let id = nodeIdFor("node");
+    while (existing.has(id)) id = nodeIdFor("node");
     const index = state.draft.nodes.length;
     const node = {
       id,
@@ -3794,21 +6402,27 @@ async function addPluginNode(pluginSummary) {
     };
     state.draft.nodes.push(node);
     state.selectedNodeId = id;
+    state.selectedNodeIds = new Set([id]);
+    state.selectedEdgeKey = null;
     state.samples.delete(id);
     state.validations.delete(id);
     resetPreview(id);
     state.versionPrompt = null;
     state.dirty = true;
-    const saved = await saveDraft();
+    state.editRevision++;
+    updateSaveState();
+    const saved = await saveDraft({ manual: false, auto: false });
     if (!saved) {
+      syncRouteSelection();
+      state.pendingFocus = `node-pill-${id}`;
       render();
       return;
     }
-    history.replaceState(null, "", routeHash("builder", { draftId: state.draft.id, nodeId: id }));
-    state.route = parseRoute();
-    state.currentHash = location.hash || "#/";
-    await refreshDrafts();
+    syncRouteSelection();
+    state.pendingFocus = `node-pill-${id}`;
     render();
+    runDiagnostics();
+    refreshPublishedPlans();
     setToast(`已添加节点 ${pluginPresentation(pluginSummary).displayName} v${pluginSummary.version}`, "ok");
   } catch (error) {
     setBanner({ tone: "error", text: errorBannerText(error, {
@@ -10448,6 +13062,20 @@ window.addEventListener("scroll", () => {
 }, { passive: true });
 window.addEventListener("popstate", () => { popNavigation = true; });
 window.addEventListener("hashchange", onRoute);
+window.addEventListener("online", () => {
+  if (state.draft && state.route.view === "builder" && state.dirty && !state.autosave.blocked && !state.conflict && canWrite()) {
+    state.autosave.offline = false;
+    updateSaveState();
+    scheduleAutosave(120);
+  }
+});
+window.addEventListener("offline", () => {
+  if (state.draft && state.route.view === "builder" && state.dirty) {
+    state.autosave.offline = true;
+    updateSaveState();
+  }
+});
+document.addEventListener("keydown", handleGlobalBuilderShortcuts);
 window.addEventListener("beforeunload", (event) => {
   if (hasUnsavedChanges()) {
     rememberScrollNow();

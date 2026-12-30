@@ -342,6 +342,16 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         output: plan_validate_schema,
     },
     OperationSpec {
+        id: "plans.diagnose",
+        title: "诊断逻辑图",
+        description: "一次返回全部可定位问题（环路、悬空输入/输入过多、缺插件/停用插件、不兼容连线方向、必填/未知字段、配置与调度、写入目标暂不进入逻辑计划等），每个问题含 code/path/message/修复建议与 nodeId/edge/port/field；不编译时不发布、不占资源、不执行插件、不改写草稿。valid 为 true 当且仅当 issues 为空且与 plans.validate/publish 的编译结果一致（仅当无结构问题时附带规范化计划预览 plan）。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: plan_request_schema,
+        output: plan_diagnose_schema,
+    },
+    OperationSpec {
         id: "plans.publish",
         title: "发布不可变任务版本",
         description: "校验并发布任务版本。同一任务与最新版本语义一致（含规范化配置、插件摘要、调度、分片）时幂等返回已有版本且 created=false；节点位置等布局变化不产生新版本；语义变化分配下一个不可变版本。支持 --dry-run 预览而不写入。",
@@ -918,6 +928,7 @@ fn plugin_schema() -> Value {
             "outputLevel":{"type":"string","enum":["at_least_once","per_key_eventual","end_to_end_exactly_once"],"description":"仅 sink 声明；多输出取最低等级。"},
             "enabled":{"type":"boolean"},
             "installedAtMs":{"type":"integer"},
+            "io":{"type":"object","description":"T07 节点库元数据（仅来自静态清单与表单，不执行插件）：inputs/outputs 端口类型、中英文输入输出说明、previewable（是否可由受限 Worker 预览）、planNode（是否可作为逻辑计划节点；写入目标当前为 false，T24/T29 范围）、requiresUpstream、acceptsChanges/producesChanges、compatibility 兼容/连线提示与 fields 配置字段摘要。"},
             "revision":{"type":"integer","description":"仅 plugins.enable/disable 等目录变更结果返回的新修订号。"},
             "form":{"type":"object","description":"仅 resources get plugin 返回；fields 保持声明顺序。"}
         }
@@ -1250,6 +1261,50 @@ fn plan_validate_schema() -> Value {
     schema["description"] =
         json!("plans.validate 的结果：规范化计划预览与摘要；不发布版本、不占资源、不写目标。");
     schema
+}
+
+fn plan_diagnose_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["valid","issues","summary"],
+        "properties":{
+            "valid":{"type":"boolean","description":"为 true 当且仅当 issues 为空且逻辑图可编译；与 plans.validate / plans.publish 使用同一编译器，不会把无效图报成可发布。"},
+            "issues":{
+                "type":"array","maxItems":256,
+                "description":"按节点、边、悬空输入、环路、编译器的稳定顺序返回；同一问题不会静默丢弃。",
+                "items":{
+                    "type":"object","additionalProperties":false,
+                    "required":["severity","code","path","message","suggestion"],
+                    "properties":{
+                        "severity":{"type":"string","enum":["error"]},
+                        "code":{"type":"string","description":"与校验/编译错误码一致，例如 plugin_not_found、plugin_disabled、missing_input、too_many_inputs、cycle_detected、invalid_edge、required_field、unknown_field、unsupported_plugin_kind。"},
+                        "path":{"type":"string","description":"JSON Pointer 到请求中的节点/边/配置字段，例如 /nodes/1/config/column 或 /edges/2/from。"},
+                        "message":{"type":"string","description":"问题事实与涉及对象。"},
+                        "suggestion":{"type":"string","description":"可直接执行的修复建议。"},
+                        "nodeId":{"type":"string","description":"涉及的节点稳定 ID。"},
+                        "nodeIndex":{"type":"integer","description":"节点在请求 nodes 数组中的下标。"},
+                        "edgeIndex":{"type":"integer","description":"涉及的连线在 edges 数组中的下标。"},
+                        "edge":{"type":"object","additionalProperties":false,"properties":{"from":{"type":"string"},"to":{"type":"string"}}},
+                        "port":{"type":"string","enum":["in","out","config","plugin","operator","node","edge","scheduling"],"description":"问题端口/位置类别。"},
+                        "field":{"type":"string","description":"配置字段 key（当 path 位于 /config 下）。"},
+                        "cycle":{"type":"array","items":{"type":"string"},"description":"环路经过的节点 ID（按回路顺序，不重复起点）。"},
+                        "edgeIndexes":{"type":"array","items":{"type":"integer"},"description":"构成环路的连线下标。"}
+                    }
+                }
+            },
+            "summary":{
+                "type":"object","additionalProperties":false,
+                "required":["nodes","edges","errors","warnings"],
+                "properties":{
+                    "nodes":{"type":"integer"},
+                    "edges":{"type":"integer"},
+                    "errors":{"type":"integer"},
+                    "warnings":{"type":"integer"}
+                }
+            },
+            "plan":{"description":"仅 valid=true 时返回：与 plans.validate 相同的规范化计划预览（不发布、不占资源）。"}
+        }
+    })
 }
 
 fn shards_schema() -> Value {

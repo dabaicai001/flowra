@@ -1063,7 +1063,38 @@ fn serve_api(
                 &rid,
             )
         }
-        ("POST", ["api", "v1", "plans", action @ ("validate" | "publish")]) => {
+        ("GET", ["api", "v1", "plans"]) => {
+            let mut filter = serde_json::Map::new();
+            if let Some(task_id) = query_string("taskId") {
+                filter.insert("taskId".into(), json!(task_id));
+            }
+            call_with(
+                &client,
+                "resources.list",
+                json!({
+                    "resourceType":"plan",
+                    "cursor":query_string("cursor"),
+                    "limit":query_string("limit").and_then(|v| v.parse::<u32>().ok()),
+                    "filter": filter,
+                }),
+                &rid,
+            )
+        }
+        ("GET", ["api", "v1", "plans", id]) => call_with(
+            &client,
+            "resources.get",
+            json!({"resourceType":"plan","id": id}),
+            &rid,
+        ),
+        (
+            "POST",
+            [
+                "api",
+                "v1",
+                "plans",
+                action @ ("validate" | "publish" | "diagnose"),
+            ],
+        ) => {
             let mut body = match parse_object_body(request) {
                 Ok(body) => body,
                 Err(error) => return json_response(stream, 400, &error),

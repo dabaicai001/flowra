@@ -13,11 +13,14 @@
 
 pub mod barrier;
 pub mod checkpoint;
+mod diagnose;
 pub mod key;
 pub mod rescale;
 mod sql;
 pub mod state;
 pub mod stream;
+
+pub(crate) use diagnose::diagnose;
 
 use crate::config::valid_id;
 pub use crate::dispatch::{

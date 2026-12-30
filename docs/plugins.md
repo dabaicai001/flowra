@@ -79,6 +79,8 @@ sdk_version = 1
 
 数据源沿用相同结构。例如数据源插件声明 `type = "source"`，放置位置为 `connections`，页面按组件生成连接参数。[合成行示例](../examples/plugins/synthetic-source) 的 `count` 是 `number`，`prefix` 是 `text`。
 
+[T07](v02/records/T07.md) 在插件目录/摘要中增加只读 `io` 展示元数据，由静态清单与表单推导，不执行插件代码：`inputs`/`outputs`（当前为 `[]` 或 `["records"]`）、`inputDescription`/`outputDescription`、`previewable`（source/transform 为 true，sink 为 false）、`planNode`（sink 当前为 false：写入目标暂不进入逻辑计划，T24/T29 范围；预览也不实例化 sink，目标端零写入）、`requiresUpstream`、`acceptsChanges`/`producesChanges`（当前为 `["append"]` 或空）、`compatibility` 提示与 `fields` 配置字段摘要。它是展示/兼容提示而非新的执行契约；逻辑计划的权威校验仍由 `plans.validate/publish/diagnose` 解析固定版本与摘要后给出。旧目录读取方忽略 `io` 即可；新增字段不改变清单格式、SDK、包装校验或既有插件行为。
+
 ## 2. 描述协议 v1（F05 已实现）
 
 - 清单必须有 `[plugin]` 表；该表和根均使用 `deny_unknown_fields`，未知字段（含 TOML 层重复键）直接报 `invalid_manifest`。

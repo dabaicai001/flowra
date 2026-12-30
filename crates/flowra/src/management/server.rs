@@ -1265,6 +1265,7 @@ fn unavailable_reason(
                         | "jobs.validate"
                         | "runs.status"
                         | "plans.validate"
+                        | "plans.diagnose"
                         | "plans.shards"
                         | "jobs.queue"
                 ),
@@ -1320,7 +1321,8 @@ fn unavailable_reason(
                 None
             }
         }
-        "drafts.save" | "drafts.delete" | "plans.validate" | "plans.publish" | "plans.shards" => {
+        "drafts.save" | "drafts.delete" | "plans.validate" | "plans.diagnose" | "plans.publish"
+        | "plans.shards" => {
             if runtime.role != Role::Coordinator {
                 Some("coordinator_only")
             } else {
@@ -4226,6 +4228,22 @@ fn execute_read(
                 serde_json::to_value(&compiled).map_err(|_| ApiError::failed("invalid_plan"))?;
             value["valid"] = json!(true);
             Ok(value)
+        }
+        "plans.diagnose" => {
+            let draft_loader = |draft_id: &str| -> Result<Option<Value>, PlanError> {
+                store.draft(draft_id).map_err(|_| {
+                    PlanError::new(
+                        "management_store_error",
+                        "/draftId",
+                        "cannot read the stored draft",
+                    )
+                })
+            };
+            Ok(plan::diagnose(
+                input,
+                &draft_loader,
+                &RuntimePlugins(runtime),
+            ))
         }
         "plans.shards" => plan::shard_preview(input).map_err(plan_failure),
         "jobs.queue" => {

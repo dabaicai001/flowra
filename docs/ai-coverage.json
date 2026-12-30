@@ -23,7 +23,7 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06", "T07"
   ],
   "readables": [
     {
@@ -991,6 +991,75 @@
       "test": "control::plan::validate_reports_precise_pointer_paths_for_bad_graphs_and_modes"
     },
     {
+      "id": "plugin.io",
+      "tasks": [
+        "T07"
+      ],
+      "surface": "resources list/get plugin; Studio 节点库与右侧面板",
+      "resourceType": "plugin",
+      "fields": [
+        "io.inputs",
+        "io.outputs",
+        "io.inputDescription",
+        "io.outputDescription",
+        "io.previewable",
+        "io.planNode",
+        "io.requiresUpstream",
+        "io.acceptsChanges",
+        "io.producesChanges",
+        "io.compatibility",
+        "io.fields"
+      ],
+      "test": "studio-e2e/t07-canvas.mjs",
+      "evidence": "docs/v02/records/T07.md：节点库输入/输出说明、版本、兼容提示与预览/发布边界均来自静态清单与表单，不执行插件代码。"
+    },
+    {
+      "id": "plan.diagnosis",
+      "tasks": [
+        "T07"
+      ],
+      "surface": "flowra invoke plans.diagnose；Studio POST /api/v1/plans/diagnose 诊断面板",
+      "operation": "plans.diagnose",
+      "fields": [
+        "valid",
+        "issues[].code",
+        "issues[].path",
+        "issues[].message",
+        "issues[].suggestion",
+        "issues[].nodeId",
+        "issues[].nodeIndex",
+        "issues[].edge",
+        "issues[].edgeIndex",
+        "issues[].port",
+        "issues[].field",
+        "issues[].cycle",
+        "issues[].edgeIndexes",
+        "summary",
+        "plan"
+      ],
+      "test": "plan::diagnose::tests; control::t07::canvas_diagnostics_and_publish_are_authoritative",
+      "evidence": "docs/v02/records/T07.md：一次返回全部可定位问题；valid=true 当且仅当 issues 为空且与 plans.validate/publish 同一编译器结果一致。"
+    },
+    {
+      "id": "draft.conflict-compare",
+      "tasks": [
+        "T07"
+      ],
+      "surface": "GET /api/v1/drafts/{id}; PUT /api/v1/drafts/{id} 409 draft_conflict; Studio 冲突比较弹窗",
+      "resourceType": "draft",
+      "fields": [
+        "id",
+        "revision",
+        "name",
+        "nodes",
+        "edges",
+        "scheduling",
+        "updatedAtMs"
+      ],
+      "test": "studio-e2e/t07-canvas.mjs",
+      "evidence": "docs/v02/records/T07.md：页面基于已读修订保存冲突时展示本机与服务器修订/逐字段差异，不覆盖服务器较新修订；可另存副本或加载服务器版本。"
+    },
+    {
       "id": "plan.publish-result",
       "tasks": [
         "F08"
@@ -1791,6 +1860,17 @@
       "mutating": false,
       "confirmation": false,
       "test": "control::plan::validate_reports_precise_pointer_paths_for_bad_graphs_and_modes"
+    },
+    {
+      "id": "plans.diagnose",
+      "tasks": [
+        "T07"
+      ],
+      "surface": "flowra invoke plans.diagnose --json；Studio POST /api/v1/plans/diagnose",
+      "operation": "plans.diagnose",
+      "mutating": false,
+      "confirmation": false,
+      "test": "plan::diagnose::tests; control::t07::canvas_diagnostics_and_publish_are_authoritative"
     },
     {
       "id": "plans.publish",

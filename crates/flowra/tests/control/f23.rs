@@ -772,6 +772,7 @@ fn f23_tls_roles_denials_studio_and_cli_are_denied_and_audited() {
         "syncs.diagnose",
         "jobs.validate",
         "plans.validate",
+        "plans.diagnose",
         "connections.save",
         "connections.test",
         "connections.rotate",
@@ -1530,7 +1531,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
     // Matrix source of truth: CallerRole::permits_write / Caller::readable /
     // unavailable_reason in management/{settings,server}.rs. Keep this list in
     // catalog order so a missing or new operation fails the count assertion.
-    let all_operations: [&str; 41] = [
+    let all_operations: [&str; 42] = [
         "process.observe",
         "process.health",
         "jobs.queue",
@@ -1547,6 +1548,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "process.reload",
         "process.shutdown",
         "plans.validate",
+        "plans.diagnose",
         "plans.publish",
         "plans.shards",
         "checkpoints.open",
@@ -1587,6 +1589,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "drafts.delete",
         "drafts.save",
         "jobs.validate",
+        "plans.diagnose",
         "plans.shards",
         "plans.validate",
     ];
@@ -1597,6 +1600,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "jobs.preview",
         "jobs.queue",
         "jobs.validate",
+        "plans.diagnose",
         "plans.shards",
         "plans.validate",
         "runs.status",
