@@ -231,6 +231,14 @@ try {
   const waitToastHidden = () => page.waitForFunction(
     () => document.querySelector("#toast")?.hidden === true, null, { timeout: 6000 },
   ).catch(() => {});
+  const setMode = async (mode) => {
+    const current = await page.evaluate(() => document.documentElement.dataset.mode);
+    if (current === mode) return;
+    await page.locator("#mode-toggle").click();
+    await page.locator(`html[data-mode=${mode}]`).waitFor();
+    await page.evaluate(() => window.scrollTo(0, 0));
+  };
+  const countText = (text, needle) => String(text || "").split(needle).length - 1;
   const api = async (method, url, body, expected = 200) => {
     const options = { method, headers: {} };
     if (body !== undefined) { options.data = body; options.headers["Content-Type"] = "application/json"; }
@@ -276,6 +284,8 @@ try {
   await page.getByTestId("intent-to-kafka").click();
   await page.getByTestId("intent-guidance").waitFor({ state: "visible" });
   await page.getByTestId("plugin-direction-org.flowra.kafka.sink@0.1.0").waitFor({ state: "visible" });
+  await setMode("light");
+  await page.evaluate(() => window.scrollTo(0, 0));
   const toKafka = await page.evaluate(() => ({
     search: document.querySelector(".search-input")?.value,
     cards: [...document.querySelectorAll(".plugin-card")].filter((el) => el.offsetParent !== null).map((el) => el.getAttribute("data-testid")),
@@ -283,6 +293,8 @@ try {
     direction: document.querySelector('[data-testid="plugin-direction-org.flowra.kafka.sink@0.1.0"]')?.textContent || "",
     limits: document.querySelector('[data-testid="plugin-limits-org.flowra.kafka.sink@0.1.0"]')?.textContent || "",
     guidance: document.querySelector('[data-testid="intent-guidance"]')?.innerText || "",
+    summary: document.querySelector('[data-testid="intent-summary"]')?.innerText || "",
+    catalogVisible: document.querySelector("#catalog-scroll")?.innerText || "",
   }));
   ok("catalog.intent-to-kafka-selection",
     toKafka.search === "将订单发到 Kafka"
@@ -290,10 +302,33 @@ try {
     && toKafka.cardText.includes("写入 Kafka（数据库变更）")
     && toKafka.direction.includes("数据库变更 → Kafka 主题")
     && toKafka.limits.includes("至少一次") && toKafka.limits.includes("按事件 ID 去重") && toKafka.limits.includes("不写回数据库")
-    && toKafka.guidance.includes("来源选数据库数据源")
-    && toKafka.guidance.includes("不会从 Kafka 读取消息，也不会写回数据库"),
+    && toKafka.summary.includes("数据库数据源") && toKafka.summary.includes("下方结果")
+    && toKafka.summary.includes("+ 添加写入目标")
+    && toKafka.guidance.includes("目标：将订单发到 Kafka") && toKafka.guidance.includes("数据库变更 → Kafka"),
     JSON.stringify(toKafka));
+  ok("dedup.to-kafka-visible-once",
+    countText(toKafka.catalogVisible, "不写回数据库") === 1
+    && countText(toKafka.catalogVisible, "至少一次") === 1
+    && countText(toKafka.catalogVisible, "按事件 ID 去重") === 1
+    && countText(toKafka.catalogVisible, "单分区") === 1
+    && countText(toKafka.catalogVisible, "写入 Kafka（数据库变更）") === 1
+    && countText(toKafka.catalogVisible, "Flowra JSON") === 0
+    && countText(toKafka.catalogVisible, "org.flowra") === 0
+    && !toKafka.guidance.includes("限制") && !toKafka.guidance.includes("不写回数据库")
+    && !toKafka.guidance.includes("至少一次") && !toKafka.guidance.includes("org.flowra.kafka"),
+    JSON.stringify({ catalogVisible: toKafka.catalogVisible, guidance: toKafka.guidance }));
+  await page.getByTestId("plugin-meta-org.flowra.kafka.sink@0.1.0").locator("summary").click();
+  const sinkMeta = await page.getByTestId("plugin-meta-org.flowra.kafka.sink@0.1.0").innerText();
+  ok("catalog.to-kafka-format-and-id-on-demand",
+    sinkMeta.includes("格式：Flowra JSON v1 / Canal JSON / Debezium JSON")
+    && sinkMeta.includes("协议/运行时：Rust 原生")
+    && sinkMeta.includes("org.flowra.kafka.sink@0.1.0")
+    && sinkMeta.includes("原清单名称（兼容检索）：Kafka CDC 批量写入"), sinkMeta.slice(0, 320));
+  await page.getByTestId("plugin-meta-org.flowra.kafka.sink@0.1.0").locator("summary").click();
   await shotViewport("01-kafka-write-search-light.png");
+  await setMode("dark");
+  await shotViewport("02-kafka-write-search-dark.png");
+  await setMode("light");
 
   await page.getByTestId("intent-consume-db").click();
   await page.waitForFunction(() => document.querySelector('[data-testid="intent-guidance"]')?.innerText.includes("消费后写回数据库"));
@@ -308,6 +343,8 @@ try {
     mirrorDirection: document.querySelector('[data-testid="plugin-direction-org.flowra.kafka.mirror@0.1.0"]')?.textContent || "",
     mirrorLimits: document.querySelector('[data-testid="plugin-limits-org.flowra.kafka.mirror@0.1.0"]')?.textContent || "",
     guidance: document.querySelector('[data-testid="intent-guidance"]')?.innerText || "",
+    summary: document.querySelector('[data-testid="intent-summary"]')?.innerText || "",
+    catalogVisible: document.querySelector("#catalog-scroll")?.innerText || "",
   }));
   ok("catalog.intent-consume-db-selection",
     consumeDb.search === "消费后写回数据库"
@@ -319,12 +356,42 @@ try {
     && consumeDb.sourceLimits.includes("仅独立作业，尚未接入托管同步") && consumeDb.sourceLimits.includes("不写回数据库")
     && consumeDb.mirrorText.includes("Kafka → 数据库专用镜像表")
     && consumeDb.mirrorDirection.includes("按主键写入专用镜像表") && consumeDb.mirrorDirection.includes("仅保留最新值")
-    && consumeDb.mirrorLimits.includes("仅消费 Flowra JSON v1") && consumeDb.mirrorLimits.includes("不是任意业务表复制")
+    && consumeDb.mirrorLimits.includes("不是任意业务表复制")
     && consumeDb.mirrorLimits.includes("不是完整审计日志")
-    && consumeDb.guidance.includes("读取 Kafka 变更") && consumeDb.guidance.includes("Kafka → 数据库专用镜像表")
-    && consumeDb.guidance.includes("不是任意业务表的逐行复制"),
+    && consumeDb.summary.includes("分别用于读取与写入") && consumeDb.summary.includes("+ 添加数据源") && consumeDb.summary.includes("+ 添加镜像表")
+    && consumeDb.guidance.includes("目标：消费后写回数据库") && consumeDb.guidance.includes("读取 Kafka → 专用镜像表"),
     JSON.stringify(consumeDb));
-  await shotViewport("02-kafka-mirror-search-light.png", { fullPage: true });
+  ok("dedup.consume-db-guidance-concise",
+    !consumeDb.guidance.includes("限制") && !consumeDb.guidance.includes("仅独立作业")
+    && !consumeDb.guidance.includes("托管同步") && !consumeDb.guidance.includes("不是任意业务表")
+    && !consumeDb.guidance.includes("至少一次") && !consumeDb.guidance.includes("Flowra JSON")
+    && !consumeDb.guidance.includes("org.flowra") && !consumeDb.guidance.includes("Kafka → 数据库专用镜像表"),
+    JSON.stringify({ guidance: consumeDb.guidance, summary: consumeDb.summary }));
+  ok("dedup.consume-db-visible-once",
+    countText(consumeDb.catalogVisible, "仅独立作业，尚未接入托管同步") === 2
+    && countText(consumeDb.sourceText, "仅独立作业，尚未接入托管同步") === 1
+    && countText(consumeDb.mirrorText, "仅独立作业，尚未接入托管同步") === 1
+    && countText(consumeDb.catalogVisible, "按事件 ID/主键去重") === 1
+    && countText(consumeDb.catalogVisible, "不是任意业务表复制") === 1
+    && countText(consumeDb.catalogVisible, "不是完整审计日志") === 1
+    && countText(consumeDb.catalogVisible, "仅保留最新值") === 1
+    && countText(consumeDb.catalogVisible, "Flowra JSON") === 0
+    && countText(consumeDb.catalogVisible, "org.flowra") === 0,
+    JSON.stringify(consumeDb.catalogVisible));
+  await page.getByTestId("plugin-meta-org.flowra.kafka.mirror@0.1.0").locator("summary").click();
+  const mirrorMeta = await page.getByTestId("plugin-meta-org.flowra.kafka.mirror@0.1.0").innerText();
+  ok("catalog.mirror-format-on-demand",
+    mirrorMeta.includes("格式：仅 Flowra JSON v1")
+    && mirrorMeta.includes("协议/运行时：Rust 原生")
+    && mirrorMeta.includes("org.flowra.kafka.mirror@0.1.0")
+    && mirrorMeta.includes("原清单名称（兼容检索）：Kafka → MySQL / PostgreSQL 按键镜像"), mirrorMeta.slice(0, 320));
+  await page.getByTestId("plugin-meta-org.flowra.kafka.mirror@0.1.0").locator("summary").click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await setMode("light");
+  await shotViewport("03-kafka-mirror-search-light.png", { fullPage: true });
+  await setMode("dark");
+  await shotViewport("04-kafka-mirror-search-dark.png", { fullPage: true });
+  await setMode("light");
 
   /* Manual phrase search (without intent chip) and legacy alias search. */
   await page.getByTestId("intent-clear").click();
@@ -374,7 +441,7 @@ try {
     && helpText.includes("共享暂存是跨主机可恢复的持久暂存，不是可丢缓存")
     && helpText.includes("目标账本记录已应用批次与键，用于幂等去重"), helpText.slice(0, 500));
   await page.evaluate(() => window.scrollTo(0, 0));
-  await shotViewport("03-naming-help-light.png");
+  await shotViewport("10-naming-help-light.png");
   const builderVisibleText = await page.locator("body").innerText();
   ok("scan.builder-no-legacy-main-labels",
     !builderVisibleText.includes("转换算子") && !builderVisibleText.includes("行动算子")
@@ -418,16 +485,21 @@ try {
     target: [...document.querySelectorAll('[data-testid="sync-target-plugin"] option')].map((o) => ({ value: o.value, text: o.textContent.trim() })),
   }));
   ok("wizard.option-display-names",
-    initialOptions.source.some((o) => o.value === "org.flowra.mysql.source@1.3.1" && o.text.includes("MySQL 数据源（快照 + 实时增量）"))
-    && initialOptions.source.some((o) => o.value === "org.flowra.kafka.source@0.1.0" && o.text.includes("读取 Kafka 变更"))
-    && initialOptions.target.some((o) => o.value === "org.flowra.kafka.sink@0.1.0" && o.text.includes("写入 Kafka（数据库变更）"))
-    && initialOptions.target.some((o) => o.value === "org.flowra.kafka.mirror@0.1.0" && o.text.includes("Kafka → 数据库专用镜像表")),
+    initialOptions.source.some((o) => o.value === "org.flowra.mysql.source@1.3.1"
+      && o.text.includes("MySQL 数据源（快照 + 实时增量）") && o.text.includes("v1.3.1") && o.text.includes("Rust 原生"))
+    && initialOptions.source.some((o) => o.value === "org.flowra.kafka.source@0.1.0"
+      && o.text.includes("读取 Kafka 变更") && o.text.includes("v0.1.0") && o.text.includes("Rust 原生"))
+    && initialOptions.target.some((o) => o.value === "org.flowra.kafka.sink@0.1.0"
+      && o.text.includes("写入 Kafka（数据库变更）") && o.text.includes("v0.1.0") && o.text.includes("Rust 原生"))
+    && initialOptions.target.some((o) => o.value === "org.flowra.kafka.mirror@0.1.0"
+      && o.text.includes("Kafka → 数据库专用镜像表") && o.text.includes("v0.1.0") && o.text.includes("Rust 原生"))
+    && [...initialOptions.source, ...initialOptions.target].every((o) => !o.text.includes("org.flowra.") && !o.text.includes("@")),
     JSON.stringify(initialOptions));
 
   await page.getByTestId("sync-source-plugin").selectOption("org.flowra.mysql.source@1.3.1");
-  await page.waitForFunction(() => document.querySelector('[data-testid="sync-source-guidance"]')?.innerText.includes("MySQL 数据源"));
+  await page.waitForFunction(() => document.querySelector('[data-testid="sync-source-guidance"]')?.innerText.includes("流向：MySQL 数据库"));
   await page.getByTestId("sync-target-plugin").selectOption("org.flowra.kafka.sink@0.1.0");
-  await page.waitForFunction(() => document.querySelector('[data-testid="sync-target-guidance"]')?.innerText.includes("写入 Kafka（数据库变更）"));
+  await page.waitForFunction(() => document.querySelector('[data-testid="sync-target-guidance"]')?.innerText.includes("流向：MySQL / PostgreSQL 数据库变更"));
   const flowOk = await page.evaluate(() => ({
     source: document.querySelector('[data-testid="sync-source-guidance"]')?.innerText || "",
     target: document.querySelector('[data-testid="sync-target-guidance"]')?.innerText || "",
@@ -435,37 +507,101 @@ try {
   }));
   ok("wizard.db-to-kafka-flow-consistent",
     flowOk.source.includes("流向：MySQL 数据库 → 共享暂存批次") && flowOk.source.includes("限制：")
+    && flowOk.source.includes("需 Worker 私有连接别名")
     && flowOk.target.includes("流向：MySQL / PostgreSQL 数据库变更 → Kafka 主题")
     && flowOk.target.includes("至少一次") && flowOk.target.includes("按事件 ID 去重")
-    && !flowOk.warning, JSON.stringify(flowOk));
+    && !flowOk.warning
+    && !flowOk.source.includes("MySQL 数据源（快照 + 实时增量）") && !flowOk.source.includes("org.flowra.mysql.source@1.3.1")
+    && !flowOk.target.includes("写入 Kafka（数据库变更）") && !flowOk.target.includes("org.flowra.kafka.sink@0.1.0")
+    && !flowOk.source.includes("MySQL 8.0 一致快照") && !flowOk.target.includes("Flowra JSON"), JSON.stringify(flowOk));
+  await page.getByTestId("sync-target-meta").locator("summary").click();
+  const targetMeta = await page.getByTestId("sync-target-meta").innerText();
+  ok("wizard.flow-format-and-id-on-demand",
+    targetMeta.includes("格式：Flowra JSON v1 / Canal JSON / Debezium JSON")
+    && targetMeta.includes("协议/运行时：Rust 原生")
+    && targetMeta.includes("插件版本：org.flowra.kafka.sink@0.1.0"), targetMeta.slice(0, 320));
+  await page.getByTestId("sync-target-meta").locator("summary").click();
   await page.evaluate(() => window.scrollTo(0, 0));
-  await shotViewport("04-sync-wizard-flow-light.png");
+  await setMode("light");
+  await shotViewport("05-sync-wizard-flow-light.png");
+  await setMode("dark");
+  await shotViewport("06-sync-wizard-flow-dark.png");
+  await setMode("light");
 
   await page.getByTestId("sync-target-plugin").selectOption("org.flowra.kafka.mirror@0.1.0");
   await page.waitForFunction(() => (document.querySelector('[data-testid="sync-flow-warning"]')?.innerText || "").includes("流向不匹配"));
   const mismatch = await page.evaluate(() => ({
     target: document.querySelector('[data-testid="sync-target-guidance"]')?.innerText || "",
     warning: document.querySelector('[data-testid="sync-flow-warning"]')?.innerText || "",
+    geometry: (() => {
+      const warning = document.querySelector('[data-testid="sync-flow-warning"]');
+      const select = document.querySelector('[data-testid="sync-target-plugin"]');
+      const targetSection = warning?.closest(".sync-endpoint");
+      const selectSection = select?.closest(".sync-endpoint");
+      const formGrid = targetSection?.querySelector(".form-grid");
+      const wr = warning?.getBoundingClientRect();
+      const sr = select?.getBoundingClientRect();
+      const gr = formGrid?.getBoundingClientRect();
+      return {
+        warningInTarget: Boolean(warning && targetSection && targetSection === selectSection),
+        distanceFromSelect: wr && sr ? Math.round(wr.top - sr.bottom) : null,
+        warningBeforeFields: Boolean(wr && gr && wr.bottom <= gr.top + 1),
+        warningTop: Math.round(wr?.top || 0), selectBottom: Math.round(sr?.bottom || 0), fieldsTop: Math.round(gr?.top || 0),
+      };
+    })(),
   }));
   ok("wizard.mirror-source-mismatch-warning",
-    mismatch.target.includes("Kafka → 数据库专用镜像表")
-    && mismatch.target.includes("流向：Kafka 变更 → 按主键写入专用镜像表（仅保留最新值）")
-    && mismatch.target.includes("仅消费 Flowra JSON v1")
-    && mismatch.warning.includes("需要从 Kafka 读取") && mismatch.warning.includes("流向不匹配"), JSON.stringify(mismatch));
-  await shotViewport("05-sync-wizard-mirror-warning.png", { fullPage: true });
+    mismatch.target.includes("流向：Kafka 变更 → 按主键写入专用镜像表（仅保留最新值）")
+    && mismatch.target.includes("不是任意业务表复制")
+    && !mismatch.target.includes("Kafka → 数据库专用镜像表") && !mismatch.target.includes("org.flowra.kafka.mirror@0.1.0")
+    && !mismatch.target.includes("Flowra JSON")
+    && mismatch.warning.includes("需要从 Kafka 读取") && mismatch.warning.includes("流向不匹配")
+    && mismatch.geometry.warningInTarget && mismatch.geometry.distanceFromSelect !== null
+    && mismatch.geometry.distanceFromSelect < 260 && mismatch.geometry.warningBeforeFields, JSON.stringify(mismatch));
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await shotViewport("07-sync-wizard-mirror-warning-light.png", { fullPage: true });
 
   await page.getByTestId("sync-source-plugin").selectOption("org.flowra.kafka.source@0.1.0");
-  await page.waitForFunction(() => (document.querySelector('[data-testid="sync-flow-warning"]')?.innerText || "").includes("专用镜像表"));
+  await page.waitForFunction(() => !document.querySelector('[data-testid="sync-flow-warning"]')
+    && (document.querySelector('[data-testid="sync-source-guidance"]')?.innerText || "").includes("Kafka 分区"));
   const mirrorPair = await page.evaluate(() => ({
     source: document.querySelector('[data-testid="sync-source-guidance"]')?.innerText || "",
+    target: document.querySelector('[data-testid="sync-target-guidance"]')?.innerText || "",
     warning: document.querySelector('[data-testid="sync-flow-warning"]')?.innerText || "",
   }));
   ok("wizard.kafka-to-mirror-flow-consistent",
-    mirrorPair.source.includes("读取 Kafka 变更")
-    && mirrorPair.source.includes("Kafka 分区 → 共享变更批次（读取消息）")
+    mirrorPair.source.includes("Kafka 分区 → 共享变更批次（读取消息）")
     && mirrorPair.source.includes("仅独立作业，尚未接入托管同步")
-    && mirrorPair.warning.includes("Kafka 变更 → 专用镜像表") && mirrorPair.warning.includes("仅保留最新值")
-    && mirrorPair.warning.includes("仅消费 Flowra JSON v1"), JSON.stringify(mirrorPair));
+    && !mirrorPair.source.includes("读取 Kafka 变更") && !mirrorPair.source.includes("org.flowra.kafka.source@0.1.0")
+    && mirrorPair.target.includes("Kafka 变更 → 按主键写入专用镜像表（仅保留最新值）")
+    && mirrorPair.target.includes("按事件 ID/主键去重")
+    && !mirrorPair.target.includes("Kafka → 数据库专用镜像表") && !mirrorPair.target.includes("org.flowra.kafka.mirror@0.1.0")
+    && !mirrorPair.target.includes("Flowra JSON")
+    && mirrorPair.warning === "", JSON.stringify(mirrorPair));
+  await page.getByTestId("sync-target-meta").locator("summary").click();
+  const wizardMirrorMeta = await page.getByTestId("sync-target-meta").innerText();
+  ok("wizard.mirror-format-on-demand",
+    wizardMirrorMeta.includes("格式：仅 Flowra JSON v1")
+    && wizardMirrorMeta.includes("插件版本：org.flowra.kafka.mirror@0.1.0"), wizardMirrorMeta.slice(0, 320));
+  await page.getByTestId("sync-target-meta").locator("summary").click();
+
+  await page.getByTestId("sync-target-plugin").selectOption("org.flowra.kafka.sink@0.1.0");
+  await page.waitForFunction(() => (document.querySelector('[data-testid="sync-flow-warning"]')?.innerText || "").includes("Kafka 读取结果"));
+  const reverseMismatch = await page.evaluate(() => {
+    const warning = document.querySelector('[data-testid="sync-flow-warning"]');
+    const select = document.querySelector('[data-testid="sync-target-plugin"]');
+    const wr = warning?.getBoundingClientRect();
+    const sr = select?.getBoundingClientRect();
+    return {
+      warning: warning?.innerText || "",
+      inTarget: Boolean(warning && warning.closest(".sync-endpoint") === select?.closest(".sync-endpoint")),
+      distanceFromSelect: wr && sr ? Math.round(wr.top - sr.bottom) : null,
+    };
+  });
+  ok("wizard.kafka-source-to-sink-mismatch-warning",
+    reverseMismatch.warning.includes("流向不匹配") && reverseMismatch.warning.includes("Kafka 读取结果")
+    && reverseMismatch.inTarget && reverseMismatch.distanceFromSelect !== null
+    && reverseMismatch.distanceFromSelect < 260, JSON.stringify(reverseMismatch));
 
   /* 7. Error facts, original code copy and recovery. */
   await page.goto(`${base}/#/sync?syncId=t03-missing`);
@@ -483,7 +619,7 @@ try {
     && missingText.includes("同步任务 t03-missing") && missingText.includes("核对任务 ID"), missingText);
   const copiedMissing = await copyCodeFrom('[data-testid="sync-missing-error"]');
   ok("error.copy-original-code-clipboard", copiedMissing === "resource_not_found", JSON.stringify({ copiedMissing }));
-  await shotViewport("06-error-guidance-light.png");
+  await shotViewport("09-error-resource-not-found-light.png");
 
   const listPattern = /\/api\/v1\/syncs\?limit=200/;
   await page.route(listPattern, async (route) => {
@@ -533,11 +669,21 @@ try {
   await page.getByTestId("validate-button").click();
   await page.waitForFunction(() => (document.querySelector('[data-testid="validation-summary"]')?.innerText || "").includes("unknown_column"));
   const validationText = await page.getByTestId("validation-summary").innerText();
+  const validationNext = await page.evaluate(() => {
+    const dt = [...document.querySelectorAll('[data-testid="validation-summary"] dt')].find((el) => el.textContent === "下一步");
+    return dt?.nextElementSibling?.textContent || "";
+  });
+  await page.getByTestId("validation-summary").scrollIntoViewIfNeeded();
+  await shotViewport("08-error-unknown-column-light.png");
   ok("error.validation-structured",
     validationText.includes("unknown_column") && validationText.includes("/config/column")
     && validationText.includes("节点 org.flowra.example.normalize@0.1.0")
     && validationText.includes("对象") && validationText.includes("影响") && validationText.includes("下一步")
-    && validationText.includes("修正配置后重新校验"), validationText);
+    && validationText.includes("配置中指定的列在源表或上游结果中不存在"), validationText);
+  ok("error.unknown-column-concrete-next",
+    validationNext.includes("按路径 /config/") && validationNext.includes("重新选择或填写实际存在的列名")
+    && validationNext.includes("重新校验") && validationNext !== "隔离测试：列不存在"
+    && !validationNext.includes("按标出的字段修正配置后重新校验"), validationNext);
   const copiedValidation = await copyCodeFrom('[data-testid="validation-summary"]');
   ok("error.validation-copy-code", copiedValidation === "unknown_column", copiedValidation);
   await waitToastHidden();
@@ -558,7 +704,7 @@ try {
     && drainText.includes("目标账本记录已应用批次与键，用于幂等去重"), drainText);
   await waitToastHidden();
   await page.getByTestId("sync-drain-help").scrollIntoViewIfNeeded();
-  await shotViewport("07-drain-help-light.png");
+  await shotViewport("11-drain-help-light.png");
 
   /* 9. Dark mode 1366 screenshot and no-overflow check. */
   await page.goto(`${base}/#/builder`);
@@ -577,7 +723,7 @@ try {
     && darkMetrics.scrollWidth <= darkMetrics.innerWidth + 1 && darkMetrics.guidanceWidth > 240, JSON.stringify(darkMetrics));
   await waitToastHidden();
   await page.evaluate(() => window.scrollTo(0, 0));
-  await shotViewport("08-kafka-mirror-search-dark-1366.png", { fullPage: true });
+  await shotViewport("12-kafka-mirror-search-dark-1366.png", { fullPage: true });
   await page.locator("#mode-toggle").click();
   await page.locator("html[data-mode=light]").waitFor();
   await page.setViewportSize({ width: 1440, height: 960 });

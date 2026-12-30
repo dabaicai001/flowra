@@ -588,56 +588,65 @@ const NAMING = {
       phrase: "将订单发到 Kafka",
       testId: "intent-to-kafka",
       badge: "数据库变更 → Kafka",
-      summary: "把数据库表（例如订单表）的新增、修改和删除变更写入 Kafka 主题。来源选数据库数据源（如 MySQL 数据源），写入目标选“写入 Kafka（数据库变更）”；它不会从 Kafka 读取消息，也不会写回数据库。",
+      summary: "来源先选数据库数据源（如 MySQL 数据源），再到下方结果点 + 添加写入目标。",
+      alt: "要找从 Kafka 读取并写回数据库的目标？改用上方“消费后写回数据库”。",
       pluginIds: ["org.flowra.kafka.sink"],
       aliases: ["把订单发到 Kafka", "订单发到 Kafka", "写入 Kafka"],
-      boundary: "限制：仅写入数据库变更事件（Flowra JSON v1 / Canal JSON / Debezium JSON）；每个同步任务固定单表、单分区（0.1.0）；至少一次，重试可能重复，下游按事件 ID 去重。若目标是“消费 Kafka 后写回数据库”，请改用“消费后写回数据库”的选型。",
     },
     {
       id: "consume-and-write-db",
       phrase: "消费后写回数据库",
       testId: "intent-consume-db",
       badge: "读取 Kafka → 专用镜像表",
-      summary: "先从 Kafka 读取变更消息，再由按键镜像目标按主键合并写入数据库专用镜像表。读取用数据源“读取 Kafka 变更”，写回用写入目标“Kafka → 数据库专用镜像表”。",
+      summary: "下方结果分别用于读取与写入：来源点 + 添加数据源，写入目标点 + 添加镜像表。",
+      alt: "",
       pluginIds: ["org.flowra.kafka.source", "org.flowra.kafka.mirror"],
       aliases: ["Kafka 写回数据库", "写回数据库", "消费 Kafka 写回"],
-      boundary: "限制：读取 Kafka 与按键镜像当前都是独立作业（尚未接入托管同步）；镜像仅消费 Flowra JSON v1，只写只保留最新值的专用镜像表，不是任意业务表的逐行复制，也不是完整审计日志；至少一次，重试按事件 ID 与主键去重。",
     },
   ],
   plugins: {
     "org.flowra.kafka.sink": {
       displayName: "写入 Kafka（数据库变更）",
-      description: "把 MySQL / PostgreSQL 的单表变更事件批量发送到 Kafka 主题；只写出，不写回数据库。",
+      description: "把数据库变更事件批量发送到 Kafka 主题。",
       direction: "MySQL / PostgreSQL 数据库变更 → Kafka 主题",
-      limits: "仅写入变更事件，不写回数据库；每个同步任务固定单表、单分区；支持 Flowra JSON v1 / Canal JSON / Debezium JSON；至少一次，按事件 ID 去重。",
+      limits: "仅写入变更事件，不写回数据库；每个同步任务固定单表、单分区；至少一次，按事件 ID 去重。",
+      formats: "Flowra JSON v1 / Canal JSON / Debezium JSON",
+      protocol: "Rust 原生",
       aliases: ["Kafka CDC 批量写入", "写入 Kafka", "将订单发到 Kafka", "数据库变更写入 Kafka", "MySQL → Kafka", "PostgreSQL → Kafka"],
     },
     "org.flowra.kafka.source": {
       displayName: "读取 Kafka 变更",
-      description: "按显式分区序号读取 Kafka 变更消息并写入共享变更批次；仅读取，不写数据库。",
+      description: "从 Kafka 读取变更消息并写入共享变更批次。",
       direction: "Kafka 分区 → 共享变更批次（读取消息）",
-      limits: "仅独立作业，尚未接入托管同步；必须显式指定分区与序号；跨分区不保证全局顺序；快照写入共享 PostgreSQL；不写回数据库。",
+      limits: "仅独立作业，尚未接入托管同步；必须显式指定分区与序号；跨分区不保证全局顺序；不写回数据库。",
+      notes: "快照与批次写入共享 PostgreSQL。",
+      protocol: "Rust 原生",
       aliases: ["Kafka 分区变更读取", "消费 Kafka", "读取 Kafka", "Kafka 输入", "消费后写回数据库"],
     },
     "org.flowra.kafka.mirror": {
       displayName: "Kafka → 数据库专用镜像表",
-      description: "消费 Kafka 中 Flowra JSON v1 变更，按主键合并写入 MySQL / PostgreSQL 专用镜像表，只保留最新值。",
+      description: "消费 Kafka 中的变更消息并写入专用镜像表。",
       direction: "Kafka 变更 → 按主键写入专用镜像表（仅保留最新值）",
-      limits: "仅消费 Flowra JSON v1；仅独立作业，尚未接入托管同步；只写专用镜像表，不是任意业务表复制，也不是完整审计日志；至少一次，按事件 ID/主键去重。",
+      limits: "仅独立作业，尚未接入托管同步；只写专用镜像表，不是任意业务表复制，也不是完整审计日志；至少一次，按事件 ID/主键去重。",
+      formats: "仅 Flowra JSON v1",
+      protocol: "Rust 原生",
       aliases: ["Kafka → MySQL / PostgreSQL 按键镜像", "Kafka 按键镜像", "消费后写回数据库", "写回数据库", "Kafka 写回 MySQL", "Kafka 写回 PostgreSQL"],
     },
     "org.flowra.mysql.source": {
       displayName: "MySQL 数据源（快照 + 实时增量）",
-      description: "读取 MySQL 8.0 一致快照与 binlog 增量，写入共享暂存批次供写入目标使用。",
+      description: "读取 MySQL 8.0 一致快照与 binlog 增量。",
       direction: "MySQL 数据库 → 共享暂存批次",
-      limits: "Rust 原生；需 Worker 私有连接别名、TLS 与 rust-source-v1 授权；需 Coordinator 启用共享元数据与对象存储；日志断档停止并诊断，不跳过缺口。",
+      limits: "需 Worker 私有连接别名、TLS 与 rust-source-v1 授权；需 Coordinator 启用共享元数据与对象存储；日志断档停止并诊断，不跳过缺口。",
+      formats: "MySQL 8.0 一致快照 + binlog 增量",
+      protocol: "Rust 原生 · TLS · rust-source-v1",
       aliases: ["MySQL 8 Rust 源连接器", "MySQL 源", "读取 MySQL", "MySQL 8 Rust 源"],
     },
     "org.flowra.mysql.sink": {
       displayName: "MySQL 写入目标（幂等批写）",
-      description: "把共享批次在单个 MySQL 事务内写入目标表，并记录目标账本用于去重。",
+      description: "把共享批次写入 MySQL 目标表。",
       direction: "共享暂存批次 → MySQL 目标表",
-      limits: "Rust 原生；需 rust-sink-v1 授权与共享存储；同事务写目标表与去重账本；基线会覆盖源键并删除目标多余行；需预先准备目标表。",
+      limits: "需 rust-sink-v1 授权与共享存储；同事务写目标表与去重账本；基线会覆盖源键并删除目标多余行；需预先准备目标表。",
+      protocol: "Rust 原生 · rust-sink-v1",
       aliases: ["MySQL 8 Rust 幂等批写", "MySQL 8 Rust 目标连接器", "MySQL 目标", "写回 MySQL"],
     },
     "org.flowra.postgres.cdc": {
@@ -789,6 +798,12 @@ const ERROR_GUIDANCE = {
     impact: "读取未完成，页面保留已有内容并退出加载骨架。",
     next: "稍后重试；若持续失败，请复制原错误码并附上操作时间联系管理员。",
   },
+  unknown_column: {
+    object: "节点配置引用的列",
+    impact: "配置中指定的列在源表或上游结果中不存在，当前节点无法校验或预览；尚未写入目标。",
+    next: "按路径 /config/... 找到列名字段，从上游列清单中重新选择或填写实际存在的列名（核对拼写、大小写和上游别名），再点“重新校验”。",
+    fieldNext: "从上游列清单选择或填写实际存在的列名后重新校验。",
+  },
 };
 
 const BLOCKER_GUIDANCE = {
@@ -814,7 +829,7 @@ function pluginKeyOf(plugin) {
 }
 
 function pluginPresentation(plugin) {
-  if (!plugin) return { displayName: "", description: "", direction: "", limits: "", aliases: [] };
+  if (!plugin) return { displayName: "", description: "", direction: "", limits: "", formats: "", protocol: "", notes: "", aliases: [] };
   const named = NAMING.plugins[plugin.id] || {};
   const legacyName = plugin.name || plugin.id || "";
   return {
@@ -822,6 +837,9 @@ function pluginPresentation(plugin) {
     description: named.description || plugin.description || pluginTypeLabel(plugin.type),
     direction: named.direction || "",
     limits: named.limits || "",
+    formats: named.formats || "",
+    protocol: named.protocol || "",
+    notes: named.notes || "",
     aliases: [legacyName, plugin.description, named.displayName, ...(named.aliases || [])].filter(Boolean),
   };
 }
@@ -844,7 +862,8 @@ function pluginSearchText(plugin) {
     sink: ["写入目标", "Sink", "目标"],
   }[stageOf(plugin)] || [];
   return [plugin.name, plugin.id, plugin.version, plugin.category, plugin.description,
-    pres.displayName, pres.description, pres.direction, pres.limits, ...pres.aliases, ...stageAliases]
+    pres.displayName, pres.description, pres.direction, pres.limits,
+    pres.formats, pres.protocol, pres.notes, ...pres.aliases, ...stageAliases]
     .filter(Boolean).join(" ").toLowerCase();
 }
 
@@ -859,20 +878,12 @@ function activeIntent() {
 function intentGuidanceNode() {
   const intent = activeIntent();
   if (!intent) return null;
-  const options = intent.pluginIds.map((id) => {
-    const named = NAMING.plugins[id] || {};
-    return h("li", { "data-testid": `intent-option-${id}` },
-      h("strong", { text: named.displayName || id }),
-      h("span", { class: "small", text: ` · 流向：${named.direction || "—"}` }),
-      h("div", { class: "small muted", text: `限制：${named.limits || "—"}` }));
-  });
   return h("section", { class: "intent-guidance card", "data-testid": "intent-guidance", "aria-label": "目标选型指引" },
     h("div", { class: "row between" },
       h("strong", { text: `目标：${intent.phrase}` }),
       h("span", { class: "badge info", text: intent.badge })),
     h("p", { class: "small", "data-testid": "intent-summary", text: intent.summary }),
-    h("ul", { class: "intent-options" }, ...options),
-    h("p", { class: "small muted", "data-testid": "intent-boundary", text: intent.boundary }));
+    intent.alt ? h("p", { class: "small muted", "data-testid": "intent-alt", text: intent.alt }) : null);
 }
 
 function namingHelpDetails() {
@@ -1921,11 +1932,16 @@ function renderCatalogList() {
         (pres.direction || pres.limits) && h("dl", { class: "plugin-guidance" },
           pres.direction ? [h("dt", { text: "流向" }), h("dd", { "data-testid": `plugin-direction-${ref}`, text: pres.direction })] : null,
           pres.limits ? [h("dt", { text: "限制" }), h("dd", { "data-testid": `plugin-limits-${ref}`, text: pres.limits })] : null),
-        h("details", { class: "plugin-meta" }, h("summary", { text: "查看引用与摘要" }),
-          h("div", { class: "mono" }, ref), h("div", { class: "mono" }, plugin.digest),
-          plugin.name && plugin.name !== pres.displayName
-            ? h("div", { class: "small muted", text: `原清单名称（兼容检索）：${plugin.name}` })
-            : null)));
+        h("details", { class: "plugin-meta", "data-testid": `plugin-meta-${ref}` },
+          h("summary", { text: "查看格式、协议与引用" }),
+          h("div", { class: "plugin-meta-body" },
+            pres.formats ? h("div", {}, h("span", { class: "muted", text: "格式：" }), pres.formats) : null,
+            pres.protocol ? h("div", {}, h("span", { class: "muted", text: "协议/运行时：" }), pres.protocol) : null,
+            pres.notes ? h("div", {}, h("span", { class: "muted", text: "说明：" }), pres.notes) : null,
+            h("div", { class: "mono" }, ref), h("div", { class: "mono" }, plugin.digest),
+            plugin.name && plugin.name !== pres.displayName
+              ? h("div", { class: "small muted", text: `原清单名称（兼容检索）：${plugin.name}` })
+              : null))));
     }
   }
   if (emptyGroups.length) {
@@ -2990,10 +3006,11 @@ function updateValidationDom(nodeId) {
       const error = validation.error || {};
       const node = state.draft?.nodes.find((item) => item.id === nodeId);
       const pluginRef = node?.plugin ? `${node.plugin.id}@${node.plugin.version}` : nodeId;
+      const known = ERROR_GUIDANCE[error.code] || {};
       const g = errorGuidance(error, {
         object: `节点 ${pluginRef}`,
-        impact: "当前节点配置未通过校验，无法运行预览；尚未写入目标。",
-        next: "按标出的字段修正配置后重新校验；字段错误会标在对应输入框。",
+        impact: known.impact || "当前节点配置未通过校验，无法运行预览；尚未写入目标。",
+        next: known.next || "按标出的字段修正配置后重新校验；字段错误会标在对应输入框。",
       });
       summary.classList.add("error");
       summary.appendChild(h("div", { class: "code-line" }, h("span", { class: "badge danger", text: g.code }), error.path ? h("code", { text: error.path }) : null,
@@ -3010,8 +3027,13 @@ function updateValidationDom(nodeId) {
     wrapper.classList.toggle("invalid", Boolean(error));
     const slot = wrapper.querySelector(`[data-error-for="${CSS.escape(key)}"]`);
     if (slot) {
-      slot.textContent = error
-        ? `${error.code}${error.path ? ` · ${error.path}` : ""}${error.message ? ` — ${error.message}` : ""} · 对象：字段 ${key}；影响：此字段未通过校验；下一步：修正后重新校验。`
+      const fg = error ? errorGuidance(error, {
+        object: `字段 ${key}`,
+        impact: "此字段未通过校验；尚未写入目标。",
+        next: ERROR_GUIDANCE[error.code]?.fieldNext || ERROR_GUIDANCE[error.code]?.next || "修正后重新校验。",
+      }) : null;
+      slot.textContent = fg
+        ? `${fg.code}${fg.path ? ` · ${fg.path}` : ""}${fg.message ? ` — ${fg.message}` : ""} · 对象：${fg.object}；影响：${fg.impact}；下一步：${fg.next}`
         : "";
       if (error) slot.setAttribute("role", "alert"); else slot.removeAttribute("role");
     }
@@ -3823,9 +3845,16 @@ function syncEndpointGuidance(side, key) {
   const plugin = summary || (detail ? { ...detail, name: detail.name } : ref);
   const pres = pluginPresentation(plugin);
   return h("div", { class: "endpoint-guidance", "data-testid": `sync-${side}-guidance` },
-    h("div", {}, h("strong", { text: pres.displayName }), h("span", { class: "small muted mono", text: ` · ${key}` })),
     pres.direction ? h("div", { class: "small", text: `流向：${pres.direction}` }) : null,
-    pres.limits ? h("div", { class: "small muted", text: `限制：${pres.limits}` }) : null);
+    pres.limits ? h("div", { class: "small muted", text: `限制：${pres.limits}` }) : null,
+    h("details", { class: "endpoint-meta", "data-testid": `sync-${side}-meta` },
+      h("summary", { text: "查看格式、协议与引用" }),
+      h("div", { class: "endpoint-meta-body" },
+        pres.formats ? h("div", {}, h("span", { class: "muted", text: "格式：" }), pres.formats) : null,
+        pres.protocol ? h("div", {}, h("span", { class: "muted", text: "协议/运行时：" }), pres.protocol) : null,
+        pres.notes ? h("div", {}, h("span", { class: "muted", text: "说明：" }), pres.notes) : null,
+        h("div", {}, h("span", { class: "muted", text: "插件版本：" }), h("span", { class: "mono", text: key })),
+        h("div", {}, h("span", { class: "muted", text: "运行时：" }), syncRuntimeLabel(syncPluginFamily(side, plugin))))));
 }
 
 function syncFlowWarning() {
@@ -3834,13 +3863,10 @@ function syncFlowWarning() {
   const targetId = parsePluginKey(state.syncForm.targetPlugin)?.id;
   if (!sourceId || !targetId) return "";
   if (targetId === "org.flowra.kafka.mirror" && sourceId !== "org.flowra.kafka.source") {
-    return "写入目标“Kafka → 数据库专用镜像表”需要从 Kafka 读取，请把来源改为“读取 Kafka 变更”；当前来源不是 Kafka 数据源，流向不匹配。";
+    return "流向不匹配：镜像表目标需要从 Kafka 读取，请把来源改为“读取 Kafka 变更”。";
   }
   if (targetId === "org.flowra.kafka.sink" && sourceId === "org.flowra.kafka.source") {
-    return "来源“读取 Kafka 变更”读取的是 Kafka 消息；写入目标“写入 Kafka（数据库变更）”写入的是数据库变更，二者不能组成“消费后写回数据库”。若需写回数据库请改选镜像目标，否则请改选数据库来源。";
-  }
-  if (targetId === "org.flowra.kafka.mirror" && sourceId === "org.flowra.kafka.source") {
-    return "当前流向：Kafka 变更 → 专用镜像表（仅保留最新值，仅消费 Flowra JSON v1）。";
+    return "流向不匹配：Kafka 读取结果应写入数据库镜像表，请改选写入目标“Kafka → 数据库专用镜像表”，或把来源改为数据库数据源。";
   }
   return "";
 }
@@ -4320,7 +4346,7 @@ function syncPluginSelect(side, currentKey) {
     const pres = pluginPresentation(plugin);
     select.appendChild(h("option", {
       value: key, selected: key === currentKey,
-      text: `${pres.displayName} · ${key} · ${syncRuntimeLabel(syncPluginFamily(side, plugin))}`,
+      text: `${pres.displayName} · v${plugin.version} · ${syncRuntimeLabel(syncPluginFamily(side, plugin))}`,
     }));
   }
   if (currentKey && !seen.has(currentKey)) {
@@ -5086,6 +5112,7 @@ function renderSyncWizard(record) {
     if (!state.syncPluginLoading) {
       const sourceDetail = state.pluginDetails.get(form.sourcePlugin) || null;
       const targetDetail = state.pluginDetails.get(form.targetPlugin) || null;
+      const flowWarning = syncFlowWarning();
       if (record.group) body.append(groupOptions(record, form));
       else body.appendChild(h("div", { class: "field" },
         h("label", { for: "sync-worker" }, "执行 Worker（固定，不自动改用其他节点）"),
@@ -5099,13 +5126,10 @@ function renderSyncWizard(record) {
         h("section", { class: "sync-endpoint" },
           h("h3", {}, icon("play", 20), "写入目标（写出数据）"),
           h("div", { class: "field" }, h("label", {}, "写入目标插件版本（写入目标）"), syncPluginSelect("target", form.targetPlugin),
-            syncEndpointGuidance("target", form.targetPlugin)),
+            syncEndpointGuidance("target", form.targetPlugin),
+            flowWarning ? h("div", { class: "notice warn sync-flow-warning", "data-testid": "sync-flow-warning" }, icon("info", 18),
+              h("div", {}, h("strong", { text: "流向提示 · " }), flowWarning)) : null),
           syncRenderPluginFields("target", targetDetail))));
-      const flowWarning = syncFlowWarning();
-      if (flowWarning) {
-        body.appendChild(h("div", { class: "notice warn", "data-testid": "sync-flow-warning" }, icon("info", 18),
-          h("div", {}, h("strong", { text: "流向提示 · " }), flowWarning)));
-      }
       const sourceFamily = syncPluginFamilyForRef("source", form.sourcePlugin);
       const targetFamily = syncPluginFamilyForRef("target", form.targetPlugin);
       if (sourceFamily === "native" || targetFamily === "native") {

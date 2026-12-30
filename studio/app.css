@@ -1150,9 +1150,6 @@ details[open] > :not(summary) { animation: enter var(--motion-base) var(--ease);
 .catalog-help-body p { margin: 4px 0; overflow-wrap: anywhere; }
 .intent-guidance { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0 0 12px; padding: 12px 14px; background: var(--subtle); }
 .intent-guidance p { margin: 0; overflow-wrap: anywhere; }
-.intent-options { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.intent-options li { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page); overflow-wrap: anywhere; }
-.intent-options .small { line-height: 1.55; }
 .plugin-guidance { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; margin: 6px 0 0; font-size: 12px; line-height: 1.55; color: var(--muted); min-width: 0; }
 .plugin-guidance dt { color: var(--text); font-weight: 500; }
 .plugin-guidance dd { margin: 0; overflow-wrap: anywhere; }
@@ -1160,6 +1157,11 @@ details[open] > :not(summary) { animation: enter var(--motion-base) var(--ease);
 .start .plugin-card .plugin-guidance { grid-area: guide; margin-top: 2px; }
 .picker .plugin-card .plugin-guidance { margin-top: 4px; }
 .endpoint-guidance { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.plugin-meta-body, .endpoint-meta-body { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; overflow-wrap: anywhere; }
+.endpoint-meta { min-width: 0; }
+.endpoint-meta > summary { cursor: pointer; color: var(--link); font-size: 12px; line-height: 1.5; }
+.endpoint-meta-body { font-size: 12px; line-height: 1.55; }
+.sync-flow-warning { padding: 9px 12px; }
 .help-details { min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--subtle); }
 .help-body { margin-top: 6px; color: var(--muted); }
 .help-body p { margin: 4px 0; overflow-wrap: anywhere; }
