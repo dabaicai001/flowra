@@ -65,7 +65,17 @@ impl WorkerState {
         resources: Option<&Resources>,
         exchange: &Option<Arc<Network>>,
         plugins: &Option<Arc<Mutex<PluginStore>>>,
+        reason: &str,
     ) {
+        // Abort every old allocation first; dropping the executor cancels
+        // native sessions and WASM invocations. Then drop all runtime cache
+        // entries so a reload/reconnect never inherits resident plugin code.
+        self.executor = None;
+        if let Some(store) = plugins
+            && let Ok(store) = store.lock()
+        {
+            store.runtime_registry().reset(reason);
+        }
         self.executor = resources
             .map(|resources| Executor::new(resources.clone(), exchange.clone(), plugins.clone()));
         self.session = None;
@@ -169,7 +179,12 @@ pub(super) async fn connect(setup: WorkerConnection) {
                 .as_ref()
                 .is_some_and(|executor| executor.resources().plugins != resources.plugins);
             if changed {
-                worker.reset(Some(resources), &exchange, &plugins);
+                worker.reset(
+                    Some(resources),
+                    &exchange,
+                    &plugins,
+                    "plugin_catalog_changed",
+                );
             }
         }
         let result = session(
@@ -193,7 +208,7 @@ pub(super) async fn connect(setup: WorkerConnection) {
         .await;
         let reason = result.err();
         if reason == Some("reload_requested") {
-            worker.reset(resources.as_ref(), &exchange, &plugins);
+            worker.reset(resources.as_ref(), &exchange, &plugins, "reload_requested");
         }
         state.lock().unwrap().last_error = reason;
         let jitter = getrandom::u64().unwrap_or_default() % (backoff / 2);
@@ -333,7 +348,7 @@ async fn session(
     if !resumed || worker.session.as_deref() != Some(session.as_str()) {
         // A new session must not inherit stale allocations, results or
         // counters from the previous connection.
-        worker.reset(resources, exchange, plugins);
+        worker.reset(resources, exchange, plugins, "new_session");
         worker.session = Some(session.clone());
     } else {
         worker.session = Some(session.clone());

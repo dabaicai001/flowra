@@ -134,3 +134,16 @@ sequenceDiagram
 5. **排空与升级**。管理页先禁止新增分配，等待或触发恢复点，迁移任务并核对状态，再允许节点退出。丢失本地缓存时能从共享存储和固定摘要重建。
 
 集群验收需要多个并行节点、进程终止、连接中断、旧代次迟到回报、容量不足、产物不匹配和恢复前后数据对账。
+
+## 按任务运行时注册表与释放（T12）
+
+Worker 进程内新增有界运行时注册表（`plugin::runtime_registry`），由 `PluginStore` 持有并被 `Executor` 读取快照；它不是目录、不是注册快照，也不持久化。仅在 `StartPlugin` 实际开始执行时取得任务引用：
+
+- **WASM**：同一 Worker、同一固定制品（id/version/digest）在有效期间复用不可变 `CompiledModule`（编译与静态校验只做一次，记录 `loadDurationMs`/`moduleId`/`moduleUses`）；每次调用仍实例化独立 wasmi store 并记录独立实例、实例启动耗时、Worker 进程 RSS 增量与释放。不同制品不共享模块。
+- **原生**：每次调用启动独立受控进程（Job Object / cgroup v2），注册 `pid`、隔离方式、加载耗时、运行状态与退出时峰值 RSS；进程不跨任务复用，环境/凭证/配额/状态由既有 P06 路径按分配注入，不进入注册表。
+- **释放**：最后一个引用正常释放后进入 `releasing`，`releaseGraceMs`（默认 1500 ms）到期后模块/实例归零并记录释放；失败、中止、撤权或取消立即清理；Worker 重载/新会话先取消旧执行再调用 `runtime.reset`，重连不继承旧代码或引用。
+- **上限**：`control.runtime = { maxArtifacts, maxModuleBytes, maxInstances, releaseGraceMs }`，默认 32 / 64 MiB / 64 / 1500 ms；活动条目不可淘汰，容量不足在加载前拒绝（`runtime_cache_capacity_exceeded`/`runtime_instance_limit_exceeded`）。
+- **上报**：`Executor::health()` 增加 `runtime`，随既有 v10 `Heartbeat.execution.runtime` 上报（不改协议版本、租约与栅栏）；Worker 本地 `process.health` 的 `lease.execution.runtime` 可直接核对，Coordinator 通过 `resources get node` 的 `plugins.runtime`、`plugins.catalog().runtime` 与插件详情 `runtime` 展示。Worker 离线后 `node_plugins` 将当前驻留/引用/实例归零并标记 `stale=true`，最后上报仅放 `lastReported`。
+- **取消一致性**：`Executor` 的完成等待任务被中止（取消、租约丢失、会话重置）时显式中止内层插件任务，避免原生进程在引用释放后继续存活；`cancel` 任务必须在规定时间内使 `activeReferences/activeInstances/activeProcesses` 归零，磁盘制品仍保留。
+
+证据与边界见 [T12 记录](v02/records/T12.md)。真实 Kafka/MySQL/PostgreSQL 外部服务执行、T13 容量/签名轮换/邻居隔离与 F24 长稳不在本卡范围。

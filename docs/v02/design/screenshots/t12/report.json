@@ -1,0 +1,281 @@
+{
+  "ok": true,
+  "flow": "T12 per-task plugin runtime loading/unloading, registry, release, cache/crash/restart and Studio views",
+  "scope": "isolated local 1 Coordinator + 2 Workers + normalize WASM + controlled T05 Rust native fixtures + real Kafka/MySQL/PostgreSQL connector packages registered but not connected to external services + Chromium; local evidence only, not production readiness",
+  "environment": {
+    "browser": "148.0.7778.96",
+    "node": "v24.22.0",
+    "viewports": [
+      "1280x800",
+      "1366x768",
+      "1440x960",
+      "1920x1080"
+    ],
+    "mode": "light/dark",
+    "base": "http://127.0.0.1:<临时回环端口>"
+  },
+  "assertions": {
+    "backend.cold-start-no-plugin-residency": "{\"runtime\":{\"state\":\"idle\",\"loaded\":0,\"limits\":{\"maxArtifacts\":4,\"maxInstances\":8,\"maxModuleBytes\":67108864,\"releaseGraceMs\":400},\"registered\":6}}",
+    "backend.cold-catalog-runtime-idle": "{\"runtime\":{\"state\":\"idle\",\"workers\":[{\"activeArtifacts\":0,\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"id\":\"worker-a\",\"jobIds\":[],\"lastHeartbeatAtMs\":1798697243301,\"loaded\":false,\"loadedArtifacts\":0,\"online\":true,\"releasingArtifacts\":0,\"runtimeAvailable\":true,\"stale\":false,\"state\":\"not_loaded\"},{\"activeArtifacts\":0,\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"id\":\"worker-b\",\"jobIds\":[],\"lastHeartbeatAtMs\":1798697243379,\"loaded\":false,\"loadedArtifacts\":0,\"online\":true,\"releasingArtifacts\":0,\"runtimeAvailable\":true,\"stale\":false,\"state\":\"not_loaded\"}]}}",
+    "backend.cold-plugin-detail-runtime-idle": "{\"runtime\":{\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"artifacts\":[],\"available\":true,\"generatedAtMs\":1798697243930,\"loadedArtifactCount\":0,\"loadedWorkerCount\":0,\"note\":\"在线 Worker 当前没有已加载的插件代码；最近释放记录见 releases。\",\"owner\":\"T12\",\"releases\":[],\"releasingArtifactCount\":0,\"source\":\"在线 Worker 心跳 execution.runtime（T12 本机运行时注册表）\",\"state\":\"idle\",\"workers\":[{\"activeArtifacts\":0,\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"id\":\"worker-a\",\"jobIds\":[],\"lastHeartbeatAtMs\":1798697243814,\"loaded\":false,\"loadedArtifacts\":0,\"online\":true,\"releasingArtifacts\":0,\"runtimeAvailable\":true,\"stale\":false,\"state\":\"not_loaded\"},{\"activeArtifacts\":0,\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"id\":\"worker-b\",\"jobIds\":[],\"lastHeartbeatAtMs\":1798697243892,\"loaded\":false,\"loadedArtifacts\":0,\"online\":true,\"releasingArtifacts\":0,\"runtimeAvailable\":true,\"stale\":false,\"state\":\"not_loaded\"}]},\"status\":{\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"artifacts\":[],\"available\":true,\"generatedAtMs\":1798697243930,\"loadedArtifactCount\":0,\"loadedWorkerCount\":0,\"note\":\"在线 Worker 当前没有已加载的插件代码；最近释放记录见 releases。\",\"owner\":\"T12\",\"releases\":[],\"releasingArtifactCount\":0,\"source\":\"在线 Worker 心跳 execution.runtime（T12 本机运行时注册表）\",\"state\":\"idle\",\"workers\":[{\"activeArtifacts\":0,\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"id\":\"worker-a\",\"jobIds\":[],\"lastHeartbeatAtMs\":1798697243814,\"loaded\":false,\"loadedArtifacts\":0,\"online\":true,\"releasingArtifacts\":0,\"runtimeAvailable\":true,\"stale\":false,\"state\":\"not_loaded\"},{\"activeArtifacts\":0,\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"id\":\"worker-b\",\"jobIds\":[],\"lastHeartbeatAtMs\":1798697243892,\"loaded\":false,\"loadedArtifacts\":0,\"online\":true,\"releasingArtifacts\":0,\"runtimeAvailable\":t",
+    "backend.worker-health-exposes-registry": "{\"apiVersion\":\"v1\",\"executionId\":\"op_53e2466784fd255ed50995fc22d10ec9\",\"ok\":true,\"requestId\":\"t12-worker-health\",\"result\":{\"control\":{\"backpressure\":0,\"businessPolls\":0,\"dispatch\":{\"maxNs\":0,\"p50Ns\":0,\"p95Ns\":0,\"p99Ns\":0,\"samples\":0},\"dispatchSent\":0,\"errors\":0,\"firstDispatchAtNs\":0,\"heartbeats\":0,\"lastDispatchAtNs\":0,\"progress\":0,\"report\":{\"maxNs\":0,\"p50Ns\":0,\"p95Ns\":0,\"p99Ns\":0,\"samples\":0},\"results\":0,\"transport\":{\"maxNs\":0,\"p50Ns\":0,\"p95Ns\":0,\"p99Ns\":0,\"samples\":0}},\"controller\":{\"errors\":0,\"fallbackRecords\":0,\"fallbackScans\":0,\"fullScans\":0,\"idleRounds\":0,\"idleSleepMs\":0,\"idleSleeps\":0,\"jobTerminalWakeCount\":0,\"jobTerminalWakeP50Us\":0,\"jobTerminalWakeP95Us\":0,\"jobTerminalWakeP99Us\":0,\"j",
+    "ui.worker-runtime-cold-empty-while-registered": "{\"summary\":\"当前未加载 已加载 0 释放宽限 0 引用 0 · 模块 0 · 实例 0 · 原生进程 0 制品 0/4 · 模块字节 0 B/64.0 MiB · 实例 0/8 · 释放宽限 400 ms · Worker 进程 RSS 30.8 MiB\",\"empty\":\"当前没有已加载的插件代码 注册目录仍可查看；只有任务运行时才会出现 WASM 模块/实例或原生受控进程，最后引用释放后到宽限期结束归零。\",\"registry\":\"注册目录（可调度，6 / 256） Worker 注册目录快照（resources.plugins） org.flowra.example.normalize@0.1.0 注册目录 摘要 9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908 当前没有活动作业引用 定位 在插件中心打开 org.flowra.kafka.source@0.1.0 注册目录 摘要 1eafd5cdbd74934a073fbf39c958a3439c1ab6a0bb4e10a32030630d5b46d4f2 当前没有活动作业引用 定位 在插件中心打开 org.flowra.mysql.source@1.3.1 注册目录 摘要 ee426424ecdaaf5cf2fe0db90d654ea02c4020e112769be53ba43447104806d6 当前没有活动作业引用 定位 在插件中心打开 org.flowra.postgres.source@0.1.0 注册目录 摘要 0c07e3c983004f25dfcc804fef28925bf4b2521dcc51d9b97eacb040d511ba0e 当前没有活动作业引用 定位 在插件中心打开 org.flowra.test.t05-sink@0.1.0 注册目录 摘要 71a39786cdcc834525569b2207a66f5d2e6613232787e5c12c8806c566b1d5f7 当前没有活动作业引用 ",
+    "ui.worker-runtime-cold-no-horizontal-overflow": "{\"scrollX\":0,\"scrollWidth\":1440,\"clientWidth\":1440,\"appMargin\":\"208px\",\"sidebar\":\"208px\",\"offenders\":[]}",
+    "ui.plugin-center-runtime-cold-empty": "{\"stat\":\"当前未加载\",\"panel\":\"运行时加载清单 当前未加载 刷新运行时 在线 Worker 当前没有已加载的插件代码；最近释放记录见 releases。 生成于 2026/12/31 14:07:33；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:33 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:33 当前没有已加载的插件代码 只有真实任务运行或处于释放宽限期时才会出现条目；注册目录与安装目录不在此计数。最近释放记录如下。\",\"workers\":2}",
+    "ui.plugin-detail-runtime-cold-empty": "{\"status\":\"当前未加载（在线 Worker 空闲）\",\"panel\":\"运行时边界：哪些 Worker 加载/运行 当前未加载 刷新运行时 在线 Worker 当前没有已加载的插件代码；最近释放记录见 releases。 生成于 2026/12/31 14:07:34。 worker-a 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:34 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:34 当前没有 Worker 加载该插件版本 该版本可能已注册/启用但尚未被任务调度，或任务已释放；已释放记录见下方。\"}",
+    "backend.parallel-native-processes-real-pid-and-rss": "{\"pids\":[31176,23112],\"artifact\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"execution\":\"native\",\"failures\":0,\"id\":\"org.flowra.test.t05-source\",\"instances\":[{\"allocation\":{\"generation\":1,\"run_id\":\"bb740aa77036157d5b680d2120e16b22\",\"unit\":0},\"calls\":0,\"instanceId\":2,\"instanceStartMs\":276,\"isolation\":\"windows-job-object\",\"jobId\":\"preview-5f02825ea13f24e656b55f472252554a\",\"kind\":\"native\",\"lastUsedAtMs\":1798697255028,\"loadDurationMs\":276,\"loadDurationUs\":276000,\"moduleId\":null,\"moduleLoadMs\":0,\"operation\":\"discover\",\"pid\":31176,\"readyAtMs\":1798697255028,\"rssBytes\":null,\"startedAtMs\":1798697254752,\"state\":\"running\",\"workerRssBytes\":null},{\"allocation\":{\"generation\":1,\"run_id\":\"0d213e23ebed45a64a11674085dbb872\",\"unit\":0},\"calls\":0,\"instanceId\":7,\"instanceStartMs\":492,\"isolation\":\"windows-job-object\",\"jobId\":\"preview-9914015de97dc926ca31d89c2130829d\",\"kind\":\"native\",\"lastUsedAtMs\":1798697256149,\"loadDurationMs\":492,\"loadDurationUs\":492000,\"moduleId\":null,\"moduleLoadMs\":0,\"operation\":\"discover\",\"pid\":23112,\"readyAtMs\":1798697256149,\"rssBytes\":null,\"startedAtMs\":1798697255657,\"state\":\"running\",\"workerRssBytes\":null}],\"lastUsedAtMs\":1798697256149,\"loadDurationMs\":0,\"loadDurationUs\":0,\"loadedAtMs\":1798697254752,\"moduleBytes\":null,\"moduleId\":null,\"moduleLoad",
+    "backend.only-required-plugins-in-runtime-events-and-processes": "[{\"atMs\":1798697243254,\"entries\":0,\"event\":\"runtime_reset\",\"reason\":\"new_session\"},{\"artifact\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"atMs\":1798697254752,\"event\":\"plugin_loaded\",\"execution\":\"native\",\"jobId\":\"preview-5f02825ea13f24e656b55f472252554a\",\"loadDurationMs\":0,\"moduleId\":null},{\"artifact\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"atMs\":1798697255028,\"event\":\"process_started\",\"instanceId\":2,\"isolation\":\"windows-job-object\",\"jobId\":\"preview-5f02825ea13f24e656b55f472252554a\",\"pid\":31176},{\"artifact\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},\"atMs\":1798697255424,\"event\":\"plugin_loaded\",\"execution\":\"wasm\",\"jobId\":\"preview-710c61412b1897c3225a7ce0eddfb715\",\"loadDurationMs\":42,\"moduleId\":3},{\"artifact\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},\"atMs\":1798697255502,\"event\":\"instance_started\",\"instanceId\":5,\"jobId\":\"preview-710c",
+    "ui.worker-runtime-shows-live-native-process-pid-rss": "{\"panel\":\"运行时加载与实例化（本机真实清单） 运行中 已加载 1 释放宽限 0 引用 2 · 模块 0 · 实例 2 · 原生进程 2 制品 1/4 · 模块字节 0 B/64.0 MiB · 实例 2/8 · 释放宽限 400 ms · Worker 进程 RSS 36.1 MiB org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 摘要 b5ce24eb376f7d23… 任务引用 2 个引用 · preview-5f02825ea13f24e656b55f472252554a ×1；preview-9914015de97dc926ca31d89c2130829d ×1 加载 / 最后使用 2026/12/31 14:07:34 · 2026/12/31 14:07:36 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 2 个实例 · 2 个受控进程（PID 31176、23112） 释放 未释放 · 失败计数 0 PID 31176 原生进程 受控进程 #2 作业 / 分配 preview-5f02825ea13f24e656b55f472252554a · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:34 RSS 暂无数据 加载耗时 276.00 ms · 实例启动 276 ms 最后使用 / 调用 2026/12/31 14:07:35 · 0 次 · windows-job-object PID 23112 原生进程 受控进程 #7 作业 / 分配 preview-9914015de97dc926ca31d89c2130829d · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:35 RSS 暂无数据 加载耗时 492.00 ms · 实例启动 492 ms 最后使用 / 调用 2026/12/31 14:07:36 · 0 次 · windows-job-object 最近释放记录（1 条） 仅反映本 Worker 当前真实加载的 WASM 模块/实例与受控原生进程；注册目录不是已加载清单。最后一个任务释放后，条目在 releaseGraceMs 内进入 releasing 并归零；失败/中止立即清理。 数据生成于 2026/12/31 14:07:36，最近心跳上报 2026/12/31 14:07:36。\",\"pids\":[\"PID 31176 原生进程 受控进程 #2 作业 / 分配 preview-5f02825ea13f24e656b55f472252554a · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:34 RSS 暂无数据 加载耗时 276.00 ms · 实例启动 276 ms 最后使用 / 调用 2026/12/31 14:07:35 · 0 次 · windo",
+    "ui.plugin-center-shows-live-runtime-worker-artifact": "{\"stat\":\"1 个已加载\",\"panel\":\"运行时加载清单 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:37；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 已加载 1 个已加载 引用作业 preview-5f02825ea13f24e656b55f472252554a、preview-9914015de97dc926ca31d89c2130829d · 引用 2 · 实例 2 · 进程 2 · 心跳 2026/12/31 14:07:37 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:37 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 2 个引用 · preview-5f02825ea13f24e656b55f472252554a ×1；preview-9914015de97dc926ca31d89c2130829d ×1 加载 / 最后使用 2026/12/31 14:07:34 · 2026/12/31 14:07:36 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 2 个实例 · 2 个受控进程（PID 31176、23112） 释放 未释放 · 失败计数 0 PID 31176 原生进程 受控进程 #2 作业 / 分配 preview-5f02825ea13f24e656b55f472252554a · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:34 RSS 暂无数据 加载耗时 276.00 ms · 实例启动 276 ms 最后使用 / 调用 2026/12/31 14:07:35 · 0 次 · windows-job-object PID 23112 原生进程 受控进程 #7 作业 / 分配 preview-9914015de97dc926ca31d89c2130829d · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:35 RSS 暂无数据 加载耗时 492.00 ms · 实例启动 492 ms 最后使用 / 调用 2026/12/31 14:07:36 · 0 次 · windows-job-object 最近释放记录（1 条）\"}",
+    "ui.plugin-detail-shows-loaded-worker-and-process": "{\"status\":\"1 台 Worker 加载 1 个制品 · 2 个原生进程\",\"panel\":\"运行时边界：哪些 Worker 加载/运行 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:38。 worker-a 已加载 1 个已加载 引用作业 preview-5f02825ea13f24e656b55f472252554a、preview-9914015de97dc926ca31d89c2130829d · 引用 2 · 实例 2 · 进程 2 · 心跳 2026/12/31 14:07:38 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:38 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 2 个引用 · preview-5f02825ea13f24e656b55f472252554a ×1；preview-9914015de97dc926ca31d89c2130829d ×1 加载 / 最后使用 2026/12/31 14:07:34 · 2026/12/31 14:07:36 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 2 个实例 · 2 个受控进程（PID 31176、23112） 释放 未释放 · 失败计数 0 PID 31176 原生进程 受控进程 #2 作业 / 分配 preview-5f02825ea13f24e656b55f472252554a · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:34 RSS 暂无数据 加载耗时 276.00 ms · 实例启动 276 ms 最后使用 / 调用 2026/12/31 14:07:35 · 0 次 · windows-job-object PID 23112 原生进程 受控进程 #7 作业 / 分配 preview-9914015de97dc926ca31d89c2130829d · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:35 RSS 暂无数据 加载耗时 492.00 ms · 实例启动 492 ms 最后使用 / 调用 2026/12/31 14:07:36 · 0 次 · windows-job-object\"}",
+    "backend.normalize-wasm-job-uses-real-operation": "{\"job\":\"preview-710c61412b1897c3225a7ce0eddfb715\",\"state\":\"Completed\",\"plugin\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"}}",
+    "backend.parallel-task-end-does-not-unload-other-task": "{\"remainingPid\":31176,\"afterB\":[{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"execution\":\"native\",\"failures\":0,\"id\":\"org.flowra.test.t05-source\",\"instances\":[{\"allocation\":{\"generation\":1,\"run_id\":\"bb740aa77036157d5b680d2120e16b22\",\"unit\":0},\"calls\":0,\"instanceId\":2,\"instanceStartMs\":276,\"isolation\":\"windows-job-object\",\"jobId\":\"preview-5f02825ea13f24e656b55f472252554a\",\"kind\":\"native\",\"lastUsedAtMs\":1798697255028,\"loadDurationMs\":276,\"loadDurationUs\":276000,\"moduleId\":null,\"moduleLoadMs\":0,\"operation\":\"discover\",\"pid\":31176,\"readyAtMs\":1798697255028,\"rssBytes\":null,\"startedAtMs\":1798697254752,\"state\":\"running\",\"workerRssBytes\":null}],\"lastUsedAtMs\":1798697261212,\"loadDurationMs\":0,\"loadDurationUs\":0,\"loadedAtMs\":1798697254752,\"moduleBytes\":null,\"moduleId\":null,\"moduleLoadDurationMs\":null,\"moduleUses\":2,\"processes\":[{\"allocation\":{\"generation\":1,\"run_id\":\"bb740aa77036157d5b680d2120e16b22\",\"unit\":0},\"calls\":0,\"instanceId\":2,\"instanceStartMs\":276,\"isolation\":\"windows-job-object\",\"jobId\":\"preview-5f02825ea13f24e656b55f472252554a\",\"kind\":\"native\",\"lastUsedAtMs\":1798697255028,\"loadDurationMs\":276,\"loadDurationUs\":276000,\"moduleId\":null,\"moduleLoadMs\":0,\"operation\":\"discover\",\"pid\":31176,\"readyAtMs\":1798697255028,\"rssBytes\":null,\"startedAtMs\":1798697254752,\"state\":\"running\",\"workerRssBytes\":null}],\"referenceCount\":1,\"references\":[{\"allocations\":[{\"generation\":1,\"run_id\":\"bb740aa77036157d5b680d2120e16b22\",\"unit\":0}],\"count\":1,\"firstUsedAtMs\":1798697254752,\"jobId\":\"preview-5f02825ea13f24e656b55f472252554a\",\"lastUsedAtMs\":1798697254752}],\"releaseDueAtMs\":null,\"releasedAtMs\":null,\"reuseCount\":0,\"state\":\"loaded\",\"stateReason\":null,\"totalCalls\":0,\"version\":\"0.1.0\"}]}",
+    "backend.slow-native-job-completed": true,
+    "backend.last-task-release-zeroes-references-and-processes": "{\"state\":\"releasing\",\"releases\":[{\"artifact\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},\"atMs\":1798697255506,\"error\":null,\"failures\":0,\"instances\":0,\"jobIds\":[],\"loadDurationMs\":42,\"moduleBytes\":87046,\"moduleId\":3,\"peakRssBytes\":null,\"processes\":0,\"reason\":\"released\",\"references\":0,\"releasedAtMs\":1798697255506,\"totalCalls\":1},{\"artifact\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"atMs\":1798697269072,\"error\":null,\"failures\":0,\"instances\":0,\"jobIds\":[],\"loadDurationMs\":0,\"moduleBytes\":null,\"moduleId\":null,\"peakRssBytes\":null,\"processes\":0,\"reason\":\"released\",\"references\":0,\"releasedAtMs\":1798697269072,\"totalCalls\":0}],\"events\":[{\"artifact\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},\"atMs\":1798697255506,\"event\":\"plugin_released\",\"jobId\":\"preview-710c61412b1897c3225a7ce0eddfb715\",\"loadId\":4},{\"artifact\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"atMs\":1798697255657,\"event\":\"plugin_reference_added\",\"jobId\":\"preview-9914015de97dc926ca31d89c2130829d\"},{\"artifact\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908",
+    "backend.release-grace-then-zero-residency": "{\"state\":\"idle\",\"resident\":0,\"limits\":{\"maxArtifacts\":4,\"maxInstances\":8,\"maxModuleBytes\":67108864,\"releaseGraceMs\":400}}",
+    "backend.native-sink-loads-and-releases-only-when-used": "{\"sink\":\"preview-a7630b6d367333c6424d1f6943c0a20d\",\"releases\":[\"org.flowra.example.normalize\",\"org.flowra.test.t05-source\",\"org.flowra.test.t05-sink\"]}",
+    "backend.reload-clears-runtime-and-registers-v2": "{\"state\":\"idle\",\"registered\":[\"org.flowra.example.normalize@0.1.0\",\"org.flowra.example.normalize@0.2.0\",\"org.flowra.kafka.source@0.1.0\",\"org.flowra.mysql.source@1.3.1\",\"org.flowra.postgres.source@0.1.0\",\"org.flowra.test.t05-sink@0.1.0\",\"org.flowra.test.t05-source@0.1.0\"]}",
+    "backend.version-switch-loads-only-pinned-v2": "{\"v2\":{\"digest\":\"d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.2.0\"},\"releases\":[\"org.flowra.example.normalize@0.1.0\",\"org.flowra.test.t05-source@0.1.0\",\"org.flowra.test.t05-sink@0.1.0\",\"org.flowra.example.normalize@0.2.0\"]}",
+    "backend.revoked-native-grant-fails-without-resident-entry": "{\"state\":\"Failed\",\"error\":{\"code\":\"native_not_authorized\"},\"runtime\":{\"artifacts\":[],\"releases\":[{\"artifact\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},\"atMs\":1798697255506,\"error\":null,\"failures\":0,\"instances\":0,\"jobIds\":[],\"loadDurationMs\":42,\"moduleBytes\":87046,\"moduleId\":3,\"peakRssBytes\":null,\"processes\":0,\"reason\":\"released\",\"references\":0,\"releasedAtMs\":1798697255506,\"totalCalls\":1},{\"artifact\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"atMs\":1798697269072,\"error\":null,\"failures\":0,\"instances\":0,\"jobIds\":[],\"loadDurationMs\":0,\"moduleBytes\":null,\"moduleId\":null,\"peakRssBytes\":null,\"processes\":0,\"reason\":\"released\",\"references\":0,\"releasedAtMs\":1798697269072,\"totalCalls\":0}],\"events\":[{\"artifact\":{\"digest\":\"d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.2.0\"},\"atMs\":1798697272703,\"event\":\"plugin_released\",\"jobId\":\"preview-62f86e8352acc27e8e372fcd0d087b0e\",\"loadId\":11},{\"artifact\":{\"digest\":\"d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee",
+    "backend.corrupt-cache-rejected-without-residue-then-recovers": "{\"corrupt\":\"Failed\",\"corruptError\":{\"code\":\"artifact_digest_mismatch\"},\"recovered\":\"Completed\"}",
+    "ui.worker-runtime-matrix-1280-light": "{\"scroll\":1280,\"client\":1280,\"text\":\"org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07:55 · 2026/12/31 14:07:55 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 1 个实例 · 1 个受控进程（PID 25088） 释放 未释放 · 失败计数 0 PID 25088 原生进程 受控进程 #18 作业 / 分配 preview-a026824f7338a53f544910d67b9dea59 · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:55 RSS 暂无数据 加载耗时 321.00 ms · 实例启动 321 ms 最后使用 / 调用 2026/12/31 14:07:55 ·",
+    "ui.worker-runtime-matrix-1280-dark": "{\"scroll\":1280,\"client\":1280,\"text\":\"org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07:55 · 2026/12/31 14:07:55 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 1 个实例 · 1 个受控进程（PID 25088） 释放 未释放 · 失败计数 0 PID 25088 原生进程 受控进程 #18 作业 / 分配 preview-a026824f7338a53f544910d67b9dea59 · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:55 RSS 暂无数据 加载耗时 321.00 ms · 实例启动 321 ms 最后使用 / 调用 2026/12/31 14:07:55 ·",
+    "ui.worker-runtime-matrix-1366-light": "{\"scroll\":1366,\"client\":1366,\"text\":\"org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07:55 · 2026/12/31 14:07:55 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 1 个实例 · 1 个受控进程（PID 25088） 释放 未释放 · 失败计数 0 PID 25088 原生进程 受控进程 #18 作业 / 分配 preview-a026824f7338a53f544910d67b9dea59 · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:55 RSS 暂无数据 加载耗时 321.00 ms · 实例启动 321 ms 最后使用 / 调用 2026/12/31 14:07:55 ·",
+    "ui.worker-runtime-matrix-1366-dark": "{\"scroll\":1366,\"client\":1366,\"text\":\"org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07:55 · 2026/12/31 14:07:55 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 1 个实例 · 1 个受控进程（PID 25088） 释放 未释放 · 失败计数 0 PID 25088 原生进程 受控进程 #18 作业 / 分配 preview-a026824f7338a53f544910d67b9dea59 · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:55 RSS 暂无数据 加载耗时 321.00 ms · 实例启动 321 ms 最后使用 / 调用 2026/12/31 14:07:55 ·",
+    "ui.worker-runtime-matrix-1440-light": "{\"scroll\":1440,\"client\":1440,\"text\":\"org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07:55 · 2026/12/31 14:07:55 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 1 个实例 · 1 个受控进程（PID 25088） 释放 未释放 · 失败计数 0 PID 25088 原生进程 受控进程 #18 作业 / 分配 preview-a026824f7338a53f544910d67b9dea59 · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:55 RSS 暂无数据 加载耗时 321.00 ms · 实例启动 321 ms 最后使用 / 调用 2026/12/31 14:07:55 ·",
+    "ui.worker-runtime-matrix-1440-dark": "{\"scroll\":1440,\"client\":1440,\"text\":\"org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07:55 · 2026/12/31 14:07:55 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 1 个实例 · 1 个受控进程（PID 25088） 释放 未释放 · 失败计数 0 PID 25088 原生进程 受控进程 #18 作业 / 分配 preview-a026824f7338a53f544910d67b9dea59 · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:55 RSS 暂无数据 加载耗时 321.00 ms · 实例启动 321 ms 最后使用 / 调用 2026/12/31 14:07:55 ·",
+    "ui.worker-runtime-matrix-1920-light": "{\"scroll\":1920,\"client\":1920,\"text\":\"org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07:55 · 2026/12/31 14:07:55 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 1 个实例 · 1 个受控进程（PID 25088） 释放 未释放 · 失败计数 0 PID 25088 原生进程 受控进程 #18 作业 / 分配 preview-a026824f7338a53f544910d67b9dea59 · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:55 RSS 暂无数据 加载耗时 321.00 ms · 实例启动 321 ms 最后使用 / 调用 2026/12/31 14:07:55 ·",
+    "ui.worker-runtime-matrix-1920-dark": "{\"scroll\":1920,\"client\":1920,\"text\":\"org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07:55 · 2026/12/31 14:07:55 加载耗时 / 模块 0 µs · 无 WASM 模块（原生进程不共享） 实例 / 进程 1 个实例 · 1 个受控进程（PID 25088） 释放 未释放 · 失败计数 0 PID 25088 原生进程 受控进程 #18 作业 / 分配 preview-a026824f7338a53f544910d67b9dea59 · unit 0 · gen 1 状态 / 启动 running · 2026/12/31 14:07:55 RSS 暂无数据 加载耗时 321.00 ms · 实例启动 321 ms 最后使用 / 调用 2026/12/31 14:07:55 ·",
+    "ui.plugin-center-runtime-matrix-1280-light": "{\"scroll\":1280,\"client\":1280,\"text\":\"运行时加载清单 已加载 刷新中… 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:37；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 已加载 1 个已加载 引用作业 preview-5f02825ea13f24e656b55f472252554a、preview-9914015de97dc926ca31d89c2130829d · 引用 2 · 实例 2 · 进程 2 · 心跳 2026/12/31 14:07:37 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:37 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 2 个引用 · preview-5f0282",
+    "ui.plugin-center-runtime-matrix-1280-dark": "{\"scroll\":1280,\"client\":1280,\"text\":\"运行时加载清单 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:57；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:57 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:57 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 ",
+    "ui.plugin-center-runtime-matrix-1366-light": "{\"scroll\":1366,\"client\":1366,\"text\":\"运行时加载清单 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:57；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:57 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:57 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 ",
+    "ui.plugin-center-runtime-matrix-1366-dark": "{\"scroll\":1366,\"client\":1366,\"text\":\"运行时加载清单 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:57；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:57 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:57 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 ",
+    "ui.plugin-center-runtime-matrix-1440-light": "{\"scroll\":1440,\"client\":1440,\"text\":\"运行时加载清单 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:57；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:57 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:57 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 ",
+    "ui.plugin-center-runtime-matrix-1440-dark": "{\"scroll\":1440,\"client\":1440,\"text\":\"运行时加载清单 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:57；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:57 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:57 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 ",
+    "ui.plugin-center-runtime-matrix-1920-light": "{\"scroll\":1920,\"client\":1920,\"text\":\"运行时加载清单 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:57；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:57 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:57 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 ",
+    "ui.plugin-center-runtime-matrix-1920-dark": "{\"scroll\":1920,\"client\":1920,\"text\":\"运行时加载清单 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:57；仅统计在线 Worker，离线节点显示为未知而不计入已加载。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:57 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:57 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 ",
+    "ui.plugin-detail-runtime-matrix-1280-light": "{\"scroll\":1280,\"client\":1280,\"text\":\"运行时边界：哪些 Worker 加载/运行 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:59。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:58 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:59 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07",
+    "ui.plugin-detail-runtime-matrix-1280-dark": "{\"scroll\":1280,\"client\":1280,\"text\":\"运行时边界：哪些 Worker 加载/运行 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:59。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:58 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:59 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07",
+    "ui.plugin-detail-runtime-matrix-1366-light": "{\"scroll\":1366,\"client\":1366,\"text\":\"运行时边界：哪些 Worker 加载/运行 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:59。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:58 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:59 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07",
+    "ui.plugin-detail-runtime-matrix-1366-dark": "{\"scroll\":1366,\"client\":1366,\"text\":\"运行时边界：哪些 Worker 加载/运行 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:59。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:58 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:59 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07",
+    "ui.plugin-detail-runtime-matrix-1440-light": "{\"scroll\":1440,\"client\":1440,\"text\":\"运行时边界：哪些 Worker 加载/运行 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:59。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:58 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:59 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07",
+    "ui.plugin-detail-runtime-matrix-1440-dark": "{\"scroll\":1440,\"client\":1440,\"text\":\"运行时边界：哪些 Worker 加载/运行 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:59。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:58 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:59 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07",
+    "ui.plugin-detail-runtime-matrix-1920-light": "{\"scroll\":1920,\"client\":1920,\"text\":\"运行时边界：哪些 Worker 加载/运行 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:59。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:58 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:59 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07",
+    "ui.plugin-detail-runtime-matrix-1920-dark": "{\"scroll\":1920,\"client\":1920,\"text\":\"运行时边界：哪些 Worker 加载/运行 已加载 刷新运行时 当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。 生成于 2026/12/31 14:07:59。 worker-a 已加载 1 个已加载 引用作业 preview-a026824f7338a53f544910d67b9dea59 · 引用 1 · 实例 1 · 进程 1 · 心跳 2026/12/31 14:07:58 worker-b 未加载 0 个已加载 无活动作业引用 · 引用 0 · 实例 0 · 进程 0 · 心跳 2026/12/31 14:07:59 org.flowra.test.t05-source@0.1.0 已加载 Rust 原生受控进程 Worker worker-a 摘要 b5ce24eb376f7d23… 任务引用 1 个引用 · preview-a026824f7338a53f544910d67b9dea59 ×1 加载 / 最后使用 2026/12/31 14:07",
+    "ui.runtime-collapsed-sidebar-no-overflow": "false",
+    "backend.cancelled-job-releases-instances-and-references": "{\"state\":\"idle\",\"releases\":[{\"artifact\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},\"atMs\":1798697255506,\"error\":null,\"failures\":0,\"instances\":0,\"jobIds\":[],\"loadDurationMs\":42,\"moduleBytes\":87046,\"moduleId\":3,\"peakRssBytes\":null,\"processes\":0,\"reason\":\"released\",\"references\":0,\"releasedAtMs\":1798697255506,\"totalCalls\":1},{\"artifact\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"atMs\":1798697269072,\"error\":null,\"failures\":0,\"instances\":0,\"jobIds\":[],\"loadDurationMs\":0,\"moduleBytes\":null,\"moduleId\":null,\"peakRssBytes\":null,\"processes\":0,\"reason\":\"released\",\"references\":0,\"releasedAtMs\":1798697269072,\"totalCalls\":0}]}",
+    "ui.runtime-catalog-skeleton-aria-busy": "true",
+    "ui.runtime-read-error-and-retry-recovers": "插件中心 插件目录读取失败；不会修改插件、任务或 Worker 状态。 返回首页 读取插件目录失败 injected_runtime_failure 复制错误码 注入运行时读取失败 对象 插件目录与职责清单 影响 未显示插件目录；已安装插件、调度任务与 Worker 注册保持不变。 下一步 确认 Coordinator 与 Studio 可用后重试；如仍失败请查看错误码与详情。 错误详情（可复制编码） 重试",
+    "ui.runtime-reduced-motion-and-keyboard": "{\"reduced\":\"0s\",\"focusable\":21,\"tabFocus\":true}",
+    "backend.crashed-worker-runtime-resets-current-residency": "{\"runtime\":{\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"artifacts\":[],\"available\":true,\"counters\":{\"resets\":4,\"totalCacheEvictions\":0,\"totalFailures\":0,\"totalLoads\":8,\"totalReleases\":7},\"events\":[{\"atMs\":1798697243254,\"entries\":0,\"event\":\"runtime_reset\",\"reason\":\"new_session\"},{\"artifact\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"atMs\":1798697254752,\"event\":\"plugin_loaded\",\"execution\":\"native\",\"jobId\":\"preview-5f02825ea13f24e656b55f472252554a\",\"loadDurationMs\":0,\"moduleId\":null},{\"artifact\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"atMs\":1798697255028,\"event\":\"process_started\",\"instanceId\":2,\"isolation\":\"windows-job-object\",\"jobId\":\"preview-5f02825ea13f24e656b55f472252554a\",\"pid\":31176},{\"artifact\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},\"atMs\":1798697255424,\"event\":\"plugin_loaded\",\"execution\":\"wasm\",\"jobId\":\"preview-710c61412b1897c3225a7ce0eddfb715\",\"loadDurationMs\":42,\"moduleId\":3},{\"artifact\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.n",
+    "backend.crashed-worker-not-counted-loaded-in-plugin-center": "[{\"activeArtifacts\":0,\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"id\":\"worker-a\",\"jobIds\":[],\"lastHeartbeatAtMs\":1798697285241,\"loaded\":false,\"loadedArtifacts\":0,\"online\":false,\"releasingArtifacts\":0,\"runtimeAvailable\":false,\"stale\":true,\"state\":\"offline\"},{\"activeArtifacts\":0,\"activeInstances\":0,\"activeProcesses\":0,\"activeReferences\":0,\"id\":\"worker-b\",\"jobIds\":[],\"lastHeartbeatAtMs\":1798697285605,\"loaded\":false,\"loadedArtifacts\":0,\"online\":true,\"releasingArtifacts\":0,\"runtimeAvailable\":true,\"stale\":false,\"state\":\"not_loaded\"}]",
+    "ui.crashed-worker-runtime-shows-stale-zero": "{\"notice\":\"Worker 离线：运行时快照已过期 Worker 当前离线：当前驻留/引用/实例按 0 计，最后一次心跳的上报保留在 lastReported 中仅供参考，不代表当前状态；重连/重启后以新的真实清单为准。\",\"empty\":\"离线快照已过期 重连后以新的真实运行时清单为准。\",\"html\":\"运行时加载与实例化（本机真实清单） Worker 离线：运行时快照已过期 Worker 当前离线：当前驻留/引用/实例按 0 计，最后一次心跳的上报保留在 lastReported 中仅供参考，不代表当前状态；重连/重启后以新的真实清单为准。 离线 · 快照过期 已加载 0 释放宽限 0 引用 0 · 模块 0 · 实例 0 · 原生进程 0 制品 0/4 · 模块字节 0 B/64.0 MiB · 实例 0/8 · 释放宽限 400 ms · Worker 进程 RSS 37.2 MiB 离线快照已过期 重连后以新的真实运行时清单为准。 最近释放记录（7 条） org.flowra.example.normalize@0.1.0 正常释放 2026/12/31 14:07:35 加载 42 ms · 实例 0 · 进程 0 org.flowra.test.t05-source@0.1.0 正常释放 2026/12/31 14:07:49 加载 0 ms · 实例 0 · 进程 0 org.flowra.test.t05-sink@0.1.0 正常释放 2026/12/31 14:07:50 加载 0 ms · 实例 0 · 进程 0 org.flowra.example.normalize@0.2.0 正常释放 2026/12/31 14:07:52 加载 54 ms · 实例 0 · 进程 0 org.flowra.test.t05-source@0.1.0 中止清理 2026/12/31 14:07:53 加载 0 ms · 实例 0 · 进程 0 org.flowra.example.normalize@0.1.0 正常释放 2026/12/31 1",
+    "backend.restarted-worker-has-zero-resident-plugin-code": "{\"state\":\"idle\",\"artifacts\":[],\"releases\":0}",
+    "role.viewer.runtime-views-readable-readonly": "{\"roleCenter\":{\"runtime\":\"当前未加载\",\"panel\":true,\"importEntry\":false},\"roleWorker\":\"运行时加载与实例化（本机真实清单） 当前未加载 已加载 0 释放宽限 0 引用 0 · 模块 0 · 实例 0 · 原生进程 0 制品 0/4 · 模块字节 0 B/64.0 MiB · 实例 0/8 · 释放宽限 400 ms · Worker 进程 RSS 30.8 MiB 当前没有已加载的插件代码 注册目录仍可查看；只有任务运行时才会出现 WASM 模块/实例或原生受控进程，最后引用释放后到宽限期结束归零。 仅反映本 Worker 当前真实加载的 WASM 模块/实例与受控原生进程；注册目录不是已加载清单。最后一个任务释放后，条目在 releaseGraceMs 内进入 releasing 并归零；失败/中止立即清理。 数据生成于 2026/12/31 14:08:12，最近心跳上报 2026/12/31 14:08:12。\"}",
+    "role.designer.runtime-views-readable-readonly": "{\"roleCenter\":{\"runtime\":\"当前未加载\",\"panel\":true,\"importEntry\":false},\"roleWorker\":\"运行时加载与实例化（本机真实清单） 当前未加载 已加载 0 释放宽限 0 引用 0 · 模块 0 · 实例 0 · 原生进程 0 制品 0/4 · 模块字节 0 B/64.0 MiB · 实例 0/8 · 释放宽限 400 ms · Worker 进程 RSS 31.0 MiB 当前没有已加载的插件代码 注册目录仍可查看；只有任务运行时才会出现 WASM 模块/实例或原生受控进程，最后引用释放后到宽限期结束归零。 仅反映本 Worker 当前真实加载的 WASM 模块/实例与受控原生进程；注册目录不是已加载清单。最后一个任务释放后，条目在 releaseGraceMs 内进入 releasing 并归零；失败/中止立即清理。 数据生成于 2026/12/31 14:08:13，最近心跳上报 2026/12/31 14:08:13。\"}",
+    "role.operator.runtime-views-readable-readonly": "{\"roleCenter\":{\"runtime\":\"当前未加载\",\"panel\":true,\"importEntry\":false},\"roleWorker\":\"运行时加载与实例化（本机真实清单） 当前未加载 已加载 0 释放宽限 0 引用 0 · 模块 0 · 实例 0 · 原生进程 0 制品 0/4 · 模块字节 0 B/64.0 MiB · 实例 0/8 · 释放宽限 400 ms · Worker 进程 RSS 31.0 MiB 当前没有已加载的插件代码 注册目录仍可查看；只有任务运行时才会出现 WASM 模块/实例或原生受控进程，最后引用释放后到宽限期结束归零。 仅反映本 Worker 当前真实加载的 WASM 模块/实例与受控原生进程；注册目录不是已加载清单。最后一个任务释放后，条目在 releaseGraceMs 内进入 releasing 并归零；失败/中止立即清理。 数据生成于 2026/12/31 14:08:14，最近心跳上报 2026/12/31 14:08:14。\"}",
+    "ui.restricted-identity-plugin-runtime-page-denied": "无权访问该页面\n\n当前身份（admin · 管理员）没有读取“插件中心”的权限。可联系管理员调整角色或权限范围。\n\n页面校验只是提示，服务端仍按同一身份拒绝未授权的读取与操作。\n\n前往可访问页面",
+    "ui.runtime-icons-accessible-names-no-images": "{\"images\":0,\"letterAvatars\":0,\"icons\":[\"#i-activity\",\"#i-refresh\",\"#i-plug\"],\"unnamed\":0,\"controls\":3,\"overflow\":false}",
+    "ui.no-page-errors": "[]",
+    "ui.no-serious-console-errors": "[]"
+  },
+  "screenshots": [
+    "docs/v02/design/screenshots/t12/01-worker-runtime-idle-light-1440.png",
+    "docs/v02/design/screenshots/t12/02-plugin-center-runtime-idle-light-1440.png",
+    "docs/v02/design/screenshots/t12/03-worker-runtime-active-two-processes-light-1440.png",
+    "docs/v02/design/screenshots/t12/04-plugin-center-runtime-active-light-1440.png",
+    "docs/v02/design/screenshots/t12/05-plugin-detail-runtime-active-light-1440.png",
+    "docs/v02/design/screenshots/t12/06-worker-runtime-active-dark-1440.png",
+    "docs/v02/design/screenshots/t12/07-plugin-center-runtime-released-light-1440.png",
+    "docs/v02/design/screenshots/t12/08-worker-runtime-crashed-offline-light-1440.png"
+  ],
+  "extraScreenshots": [
+    "target/t12-evidence/screens/t12-collapsed-detail-1440.png"
+  ],
+  "pageErrors": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ],
+  "notes": [
+    "Kafka/MySQL/PostgreSQL real Rust connector packages (when prebuilt binaries exist) are installed/registered but not executed against external services in this local run; the executed task paths are normalize WASM and the controlled T05 native source/sink fixtures.",
+    "Registered on worker-a: org.flowra.example.normalize@0.1.0, org.flowra.kafka.source@0.1.0, org.flowra.mysql.source@1.3.1, org.flowra.postgres.source@0.1.0, org.flowra.test.t05-sink@0.1.0, org.flowra.test.t05-source@0.1.0",
+    "Registered on worker-b: org.flowra.example.normalize@0.1.0, org.flowra.kafka.source@0.1.0, org.flowra.mysql.source@1.3.1, org.flowra.postgres.source@0.1.0, org.flowra.test.t05-sink@0.1.0, org.flowra.test.t05-source@0.1.0",
+    "Real connector packages installed/registered: kafka, mysql, postgres; none were executed.",
+    "Crash job preview-a9d7e06a47c529fdb347773ceee785d7 terminal state after Worker crash (before optional cancel): Recovering. T12 does not alter scheduler recovery; only runtime cleanup is asserted.",
+    "Console errors observed: 3; all are expected injected 500/network noise: [\"Failed to load resource: the server responded with a status of 401 (Unauthorized)\",\"Failed to load resource: the server responded with a status of 500 (Internal Server Error)\",\"Failed to load resource: the server responded with a status of 401 (Unauthorized)\"]"
+  ],
+  "failures": [],
+  "matrix": [
+    {
+      "view": "worker-runtime",
+      "width": 1280,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "worker-runtime",
+      "width": 1280,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "worker-runtime",
+      "width": 1366,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "worker-runtime",
+      "width": 1366,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "worker-runtime",
+      "width": 1440,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "worker-runtime",
+      "width": 1440,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "worker-runtime",
+      "width": 1920,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "worker-runtime",
+      "width": 1920,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "plugin-center-runtime",
+      "width": 1280,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "plugin-center-runtime",
+      "width": 1280,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "plugin-center-runtime",
+      "width": 1366,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "plugin-center-runtime",
+      "width": 1366,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "plugin-center-runtime",
+      "width": 1440,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "plugin-center-runtime",
+      "width": 1440,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "plugin-center-runtime",
+      "width": 1920,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "plugin-center-runtime",
+      "width": 1920,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "plugin-detail-runtime",
+      "width": 1280,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "plugin-detail-runtime",
+      "width": 1280,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "plugin-detail-runtime",
+      "width": 1366,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "plugin-detail-runtime",
+      "width": 1366,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "plugin-detail-runtime",
+      "width": 1440,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "plugin-detail-runtime",
+      "width": 1440,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "plugin-detail-runtime",
+      "width": 1920,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "plugin-detail-runtime",
+      "width": 1920,
+      "mode": "dark",
+      "overflow": false
+    }
+  ],
+  "fixtures": {
+    "plugins": {
+      "normalize": "9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908",
+      "t05Source": "b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db",
+      "t05Sink": "71a39786cdcc834525569b2207a66f5d2e6613232787e5c12c8806c566b1d5f7",
+      "real": {
+        "kafka": {
+          "id": "org.flowra.kafka.source",
+          "version": "0.1.0",
+          "digest": "1eafd5cdbd74934a073fbf39c958a3439c1ab6a0bb4e10a32030630d5b46d4f2"
+        },
+        "mysql": {
+          "id": "org.flowra.mysql.source",
+          "version": "1.3.1",
+          "digest": "ee426424ecdaaf5cf2fe0db90d654ea02c4020e112769be53ba43447104806d6"
+        },
+        "postgres": {
+          "id": "org.flowra.postgres.source",
+          "version": "0.1.0",
+          "digest": "0c07e3c983004f25dfcc804fef28925bf4b2521dcc51d9b97eacb040d511ba0e"
+        }
+      }
+    }
+  },
+  "finishedAt": "2026-12-31T06:08:23.262Z"
+}

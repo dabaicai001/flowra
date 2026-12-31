@@ -1,5 +1,6 @@
 //! Per-allocation native execution. Worker authorization is independent
 //! of catalog installation and is re-read at registration and every start.
+use super::runtime_registry::RuntimeLoad;
 use super::{Execution, PluginError, PluginKind, PluginRecord};
 use flowra_native_runtime::{DiskLimit, NativeLimits, NativeSession};
 use flowra_plugin_sdk::Request;
@@ -315,6 +316,7 @@ async fn run(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn start(
     bytes: Vec<u8>,
     record: PluginRecord,
@@ -323,11 +325,14 @@ pub(super) fn start(
     grant: Grant,
     assignment: Option<(crate::dispatch::PluginFence, crate::dispatch::UnitResources)>,
     shared: Option<std::sync::Arc<crate::storage::SharedBackend>>,
+    mut load: RuntimeLoad,
 ) -> Result<Execution, PluginError> {
     let kind = record.kind();
     limits.disk = grant.disk_limit();
     let (tx, rx) = oneshot::channel();
     let task = tokio::spawn(async move {
+        let mut instance_id: Option<u64> = None;
+        let mut process_metrics: Option<(Option<u64>, u64)> = None;
         let lease = assignment.as_ref().map(|(f, _)| f.deadline.clone());
         let execute = async {
             let dir = tokio::task::spawn_blocking(move || executable(bytes))
@@ -401,6 +406,10 @@ pub(super) fn start(
                 &environment,
             )
             .await?;
+            instance_id = load.process_started(
+                session.pid().unwrap_or_default(),
+                session.isolation_kind().as_str(),
+            );
             if assignment
                 .as_ref()
                 .is_some_and(|(fence, _)| tokio::time::Instant::now() >= *fence.deadline.borrow())
@@ -453,6 +462,14 @@ pub(super) fn start(
                     }
                 }
             };
+            process_metrics = Some((session.peak_memory_bytes(), session.calls()));
+            if let Some(instance) = instance_id {
+                load.instance_progress(
+                    instance,
+                    process_metrics.and_then(|(rss, _)| rss),
+                    process_metrics.map(|(_, calls)| calls),
+                );
+            }
             session.shutdown().await;
             result
         };
@@ -472,6 +489,20 @@ pub(super) fn start(
         } else {
             guarded.await
         };
+        if let Some(instance) = instance_id {
+            let (rss, calls) = process_metrics.unwrap_or((None, 0));
+            load.finish_instance(
+                instance,
+                rss,
+                Some(calls),
+                if outcome.is_ok() { "exited" } else { "failed" },
+            );
+        }
+        match &outcome {
+            Ok(_) => load.complete(),
+            Err(error) => load.fail(&error.code),
+        }
+        drop(load);
         if outcome
             .as_ref()
             .is_err_and(|e| e.code == "native_authorization_revoked")

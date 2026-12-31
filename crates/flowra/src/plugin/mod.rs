@@ -12,6 +12,7 @@ mod package;
 mod process;
 pub(crate) mod responsibility;
 mod runtime;
+pub(crate) mod runtime_registry;
 pub(crate) use process::Execution;
 mod store;
 

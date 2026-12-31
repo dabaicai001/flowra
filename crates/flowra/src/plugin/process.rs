@@ -1,5 +1,6 @@
 //! Opt-in, trusted source helpers. A catalog install alone grants no execution.
 //! Only an operator-controlled policy outside the package can authorize bytes.
+use super::runtime_registry::RuntimeLoad;
 use super::{PluginArtifact, PluginError, PluginKind, runtime};
 use flowra_plugin_sdk::Request;
 use serde::Deserialize;
@@ -81,6 +82,7 @@ impl Policy {
         bytes: Vec<u8>,
         request: Request,
         kind: PluginKind,
+        mut load: RuntimeLoad,
     ) -> Result<Execution, PluginError> {
         let input =
             serde_json::to_vec(&request).map_err(|_| PluginError::new("invalid_request"))?;
@@ -88,7 +90,7 @@ impl Policy {
         let task = tokio::spawn(async move {
             let result = tokio::time::timeout(
                 Duration::from_secs(60),
-                self.run(bytes, input, request.operation, kind),
+                self.run(bytes, input, request.operation, kind, &mut load),
             )
             .await
             .unwrap_or_else(|_| {
@@ -97,6 +99,10 @@ impl Policy {
                     _ => "source_timeout",
                 }))
             });
+            match &result {
+                Ok(_) => load.complete(),
+                Err(error) => load.fail(&error.code),
+            }
             let _ = tx.send(result);
         });
         Ok(Execution::Pending(task, rx))
@@ -108,6 +114,7 @@ impl Policy {
         input: Vec<u8>,
         operation: String,
         kind: PluginKind,
+        load: &mut RuntimeLoad,
     ) -> Response {
         // Execute the verified in-memory bytes. Never re-open a mutable package
         // path, inherit the Worker's credentials or pass user data on argv.
@@ -152,6 +159,8 @@ exec(compile(source, 'plugin.py', 'exec'), {'__name__': '__main__'})
             .kill_on_drop(true)
             .spawn()
             .map_err(failed(kind))?;
+        let pid = child.id();
+        let instance = pid.and_then(|pid| load.process_started(pid, "legacy-python-helper"));
         let mut stdin = child.stdin.take().expect("piped stdin");
         stdin.write_all(&bytes).await.map_err(failed(kind))?;
         stdin.write_all(&input).await.map_err(failed(kind))?;
@@ -175,6 +184,9 @@ exec(compile(source, 'plugin.py', 'exec'), {'__name__': '__main__'})
         runtime::validate_result(kind, &operation, &result)?;
         if serde_json::to_vec(&result).map_or(true, |v| v.len() > MAX_REPLY) {
             return Err(PluginError::new("response_too_large"));
+        }
+        if let Some(instance) = instance {
+            load.finish_instance(instance, None, Some(1), "exited");
         }
         Ok(result)
     }

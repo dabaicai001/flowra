@@ -262,3 +262,14 @@ flowra invoke syncs.diagnose --request-id diag-1 --json <<< '{"syncId":"orders-s
 | 提交响应丢失后重试，再用同键改变参数 | 相同请求只产生一个运行，改变参数明确冲突 |
 | 只读身份取消、授权身份重复取消 | 前者被拒，后者只释放一次资源，审计记录可核对 |
 | 服务超时、接口版本不支持、描述中夹带指令 | 有界退出，明确能否重试，不降级或执行描述中的指令 |
+
+## T12 运行时清单的机器可读入口
+
+T12 不新增操作或资源类型，复用既有只读入口并扩展返回字段，避免第二套查询路径：
+
+- `flowra resources get node <id> --json` / `GET /api/v1/nodes/{id}`：`plugins.runtime` 与心跳 `execution.runtime` 同源，包含 `state`、`loadedArtifacts`/`releasingArtifacts`/`residentArtifacts`、`activeReferences`、`activeInstances`、`activeProcesses`、`artifacts[]`、`modules[]`、`instances[]`、`processes[]`、`releases[]`、`events[]`、`limits`、`workerRssBytes`；离线时 `stale=true` 且当前计数为 0，最后上报在 `lastReported`。
+- `flowra resources get plugin <id@version> --json`：`runtime`/`status.runtime` 聚合在线 Worker 的加载与释放；`references.workers.online[].runtimeLoaded/runtimeState/runtimeJobIds` 区分注册与运行时加载。`flowra invoke plugins.catalog` / `GET /api/v1/plugins/catalog` 顶层 `runtime` 给出目录级加载清单，`boundaries.runtimeLoading` 同步为真实投影。
+- `flowra --config <worker.json> invoke process.health --json`（Worker）：`lease.execution.runtime` 可直接核对本机注册表；`flush`/`reload` 后引用与实例归零。
+- 触发真实加载/释放仍走 `jobs.preview`/`jobs.submit`（现有操作）；`process.reload` 会清空运行时清单并重新扫描目录。所有新字段沿用既有身份、作用域与脱敏：不包含凭证、配置值、连接串、路径或载荷；Worker 离线不计为已加载。
+
+覆盖清单新增 `plugin.runtime-node`、`plugin.runtime-detail`、`plugin.runtime-catalog`、`plugin.runtime-ui` 四条可读映射与 `t12.jobs.preview`、`t12.process.reload` 两条动作映射；双向校验通过（103 条可读项 / 76 条动作映射）。证据：[T12 记录](v02/records/T12.md)、`studio-e2e/t12-plugin-runtime.mjs`、`crates/flowra/src/plugin/runtime_registry.rs` 单测。

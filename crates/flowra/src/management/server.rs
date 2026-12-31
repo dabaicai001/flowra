@@ -1923,6 +1923,7 @@ fn node_plugins(
     record: &crate::control::NodeRecord,
     tasks: &Value,
     current_jobs: Option<&Value>,
+    online: bool,
 ) -> Value {
     let registered: Vec<Value> = record
         .resources
@@ -1971,7 +1972,7 @@ fn node_plugins(
             "available": true,
             "source": "当前活动作业引用的插件（来自调度器活动分配）",
             "referencedByActiveTasks": usage_items,
-            "note": "作业引用不等于运行时已加载；实际加载/实例化清单由 T12 交付。",
+            "note": "作业引用不等于运行时已加载；实际加载/实例化清单见 runtime（T12 本机运行时注册表快照）。",
         })
     } else {
         json!({
@@ -1980,16 +1981,68 @@ fn node_plugins(
             "note": "当前身份或调度状态无法读取活动作业引用；仅展示注册目录。",
         })
     };
+    let runtime = match record
+        .execution
+        .as_ref()
+        .and_then(|execution| execution.get("runtime"))
+        .cloned()
+    {
+        Some(mut value) if value.get("available") == Some(&json!(true)) => {
+            value["online"] = json!(online);
+            value["reportedAtMs"] = json!(record.last_heartbeat_at_ms);
+            if !online {
+                // A dead or disconnected Worker is not currently running
+                // plugin code. Keep the last observed summary only as a
+                // clearly labelled historical report; never present stale
+                // module/process lists as live residency.
+                value["lastReported"] = json!({
+                    "state": value.get("state").cloned().unwrap_or(Value::Null),
+                    "loadedArtifacts": value.get("loadedArtifacts").cloned().unwrap_or(Value::Null),
+                    "releasingArtifacts": value.get("releasingArtifacts").cloned().unwrap_or(Value::Null),
+                    "activeReferences": value.get("activeReferences").cloned().unwrap_or(Value::Null),
+                    "activeInstances": value.get("activeInstances").cloned().unwrap_or(Value::Null),
+                    "activeProcesses": value.get("activeProcesses").cloned().unwrap_or(Value::Null),
+                    "artifacts": value.get("artifacts").cloned().unwrap_or(json!([])),
+                    "processes": value.get("processes").cloned().unwrap_or(json!([])),
+                    "generatedAtMs": value.get("generatedAtMs").cloned().unwrap_or(Value::Null),
+                });
+                value["state"] = json!("offline");
+                value["stale"] = json!(true);
+                value["loadedArtifacts"] = json!(0);
+                value["releasingArtifacts"] = json!(0);
+                value["residentArtifacts"] = json!(0);
+                value["residentModuleBytes"] = json!(0);
+                value["activeReferences"] = json!(0);
+                value["activeInstances"] = json!(0);
+                value["activeProcesses"] = json!(0);
+                value["moduleCount"] = json!(0);
+                value["artifacts"] = json!([]);
+                value["modules"] = json!([]);
+                value["instances"] = json!([]);
+                value["processes"] = json!([]);
+                value["note"] = json!(
+                    "Worker 当前离线：当前驻留/引用/实例按 0 计，最后一次心跳的上报保留在 lastReported 中仅供参考，不代表当前状态；重连/重启后以新的真实清单为准。"
+                );
+            } else {
+                value["stale"] = json!(false);
+            }
+            value
+        }
+        Some(value) => value,
+        None => json!({
+            "available": false,
+            "state": "not_reported",
+            "reason": if record.execution.is_some() { "runtime_not_configured" } else { "no_execution_snapshot" },
+            "online": online,
+            "note": "该 Worker 尚未上报运行时清单（未配置插件存储或版本不支持）；注册目录仍不是已加载清单。",
+        }),
+    };
     json!({
         "registered": registered,
         "registeredCount": registered.len(),
         "limit": crate::dispatch::MAX_WORKER_PLUGINS,
         "source": "Worker 注册目录快照（resources.plugins）",
-        "runtime": {
-            "available": false,
-            "reason": "not_collected",
-            "note": "运行时已加载/实例化的插件模块或进程清单不属于 T04，由 T12 交付；注册目录不是已加载清单。",
-        },
+        "runtime": runtime,
         "usage": usage,
     })
 }
@@ -2155,7 +2208,7 @@ fn node_detail(
         object.insert("samples".into(), node_samples(record));
         object.insert(
             "plugins".into(),
-            node_plugins(record, &tasks, current_jobs.as_ref()),
+            node_plugins(record, &tasks, current_jobs.as_ref(), view.online),
         );
         object.insert("tasks".into(), tasks);
         object.insert(
@@ -2186,9 +2239,9 @@ fn node_detail(
                     "note": "独立作业/同步任务详情与跨 Worker 追溯由 T05 交付；同步成员可跳转现有同步任务页。",
                 },
                 "plugin": {
-                    "available": false,
-                    "owner": "T12",
-                    "note": "插件中心与按任务加载/卸载由 T10–T12 交付；当前插件版本深链定位到本页插件分区。",
+                    "available": true,
+                    "owner": "T10–T12",
+                    "note": "插件中心版本详情与按任务运行时清单已交付；本页插件分区显示注册目录与真实运行时列表，可跳转插件中心。",
                 },
             }),
         );

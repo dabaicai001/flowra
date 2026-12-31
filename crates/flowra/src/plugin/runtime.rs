@@ -3,7 +3,7 @@ use flowra_plugin_sdk::{
     MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, PERMISSION_CLOCK, PluginError, Request, Response,
 };
 use serde_json::{Map, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use wasmi::core::{TrapCode, ValType};
 use wasmi::{
     Caller, Config, Engine, ExternType, Linker, Module, Store, StoreLimits, StoreLimitsBuilder,
@@ -12,6 +12,53 @@ use wasmi::{
 pub(crate) const FUEL_PER_CALL: u64 = 60_000_000;
 pub(crate) const MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TABLE_ELEMENTS: u32 = 16_384;
+
+/// Timing observed while loading one plugin artifact for a task. Module load
+/// (compile + static validation) is separate from instantiating it in a
+/// bounded store. Both are surfaced by the T12 runtime registry.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ModuleTiming {
+    pub(crate) load_us: u64,
+    pub(crate) wasm_bytes: usize,
+}
+
+/// A validated, compiled WASM module. It is immutable and has no instance
+/// state. The T12 runtime registry keeps it only while at least one task
+/// references the owning artifact; every invocation still gets a fresh store
+/// (memory, table and fuel) so jobs can never share guest state.
+pub(crate) struct CompiledModule {
+    engine: Engine,
+    module: Module,
+    permissions: Vec<String>,
+    timing: ModuleTiming,
+}
+
+impl CompiledModule {
+    pub(crate) fn compile(wasm: &[u8], permissions: &[String]) -> Result<Self, PluginError> {
+        let started = Instant::now();
+        let engine = engine();
+        let module =
+            Module::new(&engine, wasm).map_err(|_| PluginError::new("invalid_artifact"))?;
+        check_module(&module, permissions)?;
+        Ok(Self {
+            engine,
+            module,
+            permissions: permissions.to_vec(),
+            timing: ModuleTiming {
+                load_us: elapsed_us(started),
+                wasm_bytes: wasm.len(),
+            },
+        })
+    }
+
+    pub(crate) fn timing(&self) -> ModuleTiming {
+        self.timing
+    }
+}
+
+fn elapsed_us(started: Instant) -> u64 {
+    started.elapsed().as_micros().min(u64::MAX as u128) as u64
+}
 
 #[derive(Default)]
 struct HostState {
@@ -103,20 +150,31 @@ fn now_ms() -> i64 {
 
 /// Invoke a statically validated plugin artifact in a fresh store. The store
 /// is dropped after every call, releasing all guest memory and table state.
+#[cfg(test)]
 pub(crate) fn invoke(
     wasm: &[u8],
     permissions: &[String],
     request: &Request,
 ) -> Result<Value, PluginError> {
+    let compiled = CompiledModule::compile(wasm, permissions)?;
+    invoke_compiled(&compiled, request, &mut |_| {})
+}
+
+/// Invoke a compiled module in a fresh store. `on_ready` runs after the guest
+/// instance started but before any request bytes are written, which lets the
+/// runtime registry record the real instance lifetime.
+pub(crate) fn invoke_compiled(
+    compiled: &CompiledModule,
+    request: &Request,
+    on_ready: &mut dyn FnMut(u64),
+) -> Result<Value, PluginError> {
     let payload = serde_json::to_vec(request).map_err(|_| PluginError::new("invalid_request"))?;
     if payload.len() > MAX_REQUEST_BYTES {
         return Err(PluginError::new("request_too_large"));
     }
-    let engine = engine();
-    let module = Module::new(&engine, wasm).map_err(|_| PluginError::new("invalid_artifact"))?;
-    check_module(&module, permissions)?;
+    let started = Instant::now();
     let mut store = Store::new(
-        &engine,
+        &compiled.engine,
         HostState {
             limits: StoreLimitsBuilder::new()
                 .memory_size(MAX_MEMORY_BYTES)
@@ -132,8 +190,9 @@ pub(crate) fn invoke(
     store
         .set_fuel(FUEL_PER_CALL)
         .map_err(|_| PluginError::new("runtime_unavailable"))?;
-    let mut linker = <Linker<HostState>>::new(&engine);
-    if permissions
+    let mut linker = <Linker<HostState>>::new(&compiled.engine);
+    if compiled
+        .permissions
         .iter()
         .any(|permission| permission == PERMISSION_CLOCK)
     {
@@ -146,10 +205,11 @@ pub(crate) fn invoke(
             .map_err(|_| PluginError::new("runtime_unavailable"))?;
     }
     let instance = linker
-        .instantiate(&mut store, &module)
+        .instantiate(&mut store, &compiled.module)
         .map_err(map_error)?
         .start(&mut store)
         .map_err(map_error)?;
+    on_ready(elapsed_us(started));
     let memory = instance
         .get_memory(&store, EXPORT_MEMORY)
         .ok_or_else(|| PluginError::new("invalid_artifact"))?;

@@ -943,18 +943,18 @@ pub(crate) fn known_entry(k: &KnownPlugin) -> Value {
         "runtime".into(),
         json!({
             "available": false,
-            "state": "not_collected",
+            "state": "no_runtime_data",
             "owner": "T12",
-            "note": "运行时已加载/实例化的插件模块或受控进程清单由 T12 交付；目录只展示安装与注册快照。",
+            "note": "该版本尚未安装，不参与运行时清单；运行时已加载/实例化/受控进程只来自在线 Worker 在真实任务中的上报。",
         }),
     );
     value.insert(
         "runtimeBoundary".into(),
         json!({
             "available": false,
-            "state": "not_collected",
+            "state": "no_runtime_data",
             "owner": "T12",
-            "note": "运行时已加载/实例化的插件模块或受控进程清单由 T12 交付；目录只展示安装与注册快照。",
+            "note": "该版本尚未安装，不参与运行时清单；运行时已加载/实例化/受控进程只来自在线 Worker 在真实任务中的上报。",
         }),
     );
     let fields = known_responsibility(k);

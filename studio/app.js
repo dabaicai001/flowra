@@ -7481,10 +7481,19 @@ function renderNodeOverview(detail) {
   const pluginPanel = nodePanel("插件：注册目录与运行时", "plug", [
     nodeKv([
       ["注册目录（可调度）", `${plugins.registeredCount ?? 0} / ${plugins.limit ?? "—"}`],
-      ["运行时已加载清单", "暂无数据（T12 未交付）"],
+      ["运行时已加载", !online
+        ? "离线 · 快照过期"
+        : plugins.runtime?.available
+        ? `${plugins.runtime.loadedArtifactCount ?? 0} 个制品 · ${plugins.runtime.activeReferences ?? 0} 个引用 · ${plugins.runtime.activeProcesses ?? 0} 个原生进程`
+        : "暂无数据（未上报）"],
+      ["运行时释放状态", !online
+        ? "离线未知"
+        : plugins.runtime?.available
+        ? (plugins.runtime.state === "releasing" ? "最后一个引用已释放，处于宽限期" : plugins.runtime.state === "active" ? "任务运行中" : "当前无驻留代码")
+        : "暂无数据"],
       ["活动作业引用", plugins.usage?.available ? `${(plugins.usage.referencedByActiveTasks || []).length} 个插件版本` : "暂无数据（无权限或不可用）"],
     ]),
-    h("p", { class: "small muted node-panel-note", text: "注册目录是目录固定版本的调度资格，不等于运行时已加载；实际加载/实例化清单由 T12 交付。" }),
+    h("p", { class: "small muted node-panel-note", text: plugins.runtime?.note || "注册目录是调度资格；运行时清单来自 Worker 心跳，只含真实任务加载的模块/实例与受控进程。" }),
     h("div", { class: "row" }, h("a", { class: "btn small", href: nodeTabHref("plugins"), "data-testid": "overview-open-plugins" }, "查看插件", icon("arrow-right", 14))),
   ], { testId: "node-plugins-summary" });
   const taskPanel = nodePanel("当前分配", "list", [
@@ -7678,6 +7687,121 @@ function nodePluginKey(plugin) {
   return plugin ? `${plugin.id}@${plugin.version}` : "";
 }
 
+function runtimeExecutionLabel(execution) {
+  if (execution === "native") return "Rust 原生受控进程";
+  if (execution === "wasm") return "WASM 沙箱（wasmi）";
+  if (execution === "python") return "历史 Python 进程（仅开发兼容）";
+  return execution || "未知执行方式";
+}
+
+function runtimeStateBadge(state) {
+  if (state === "loaded" || state === "active") return h("span", { class: "badge ok", text: state === "loaded" ? "已加载" : "运行中" });
+  if (state === "releasing") return h("span", { class: "badge warn", text: "释放宽限" });
+  if (state === "idle") return h("span", { class: "badge muted", text: "当前未加载" });
+  if (state === "offline") return h("span", { class: "badge warn", text: "离线 · 快照过期" });
+  if (state === "not_loaded") return h("span", { class: "badge muted", text: "未加载" });
+  if (state === "not_reported") return h("span", { class: "badge muted", text: "未上报" });
+  return h("span", { class: "badge muted", text: state || "暂无数据" });
+}
+
+function runtimeLoadTimeText(ms, us) {
+  if (Number.isFinite(us)) return `${us < 1000 ? `${us} µs` : `${(us / 1000).toFixed(2)} ms`}`;
+  if (Number.isFinite(ms)) return `${ms} ms`;
+  return "暂无数据";
+}
+
+function runtimeRssText(bytes) {
+  return Number.isFinite(bytes) ? formatBytes(bytes) : "暂无数据";
+}
+
+function runtimeInstanceNode(instance, { key = "" } = {}) {
+  const target = instance.pid ? `PID ${instance.pid}` : "WASM 实例";
+  return h("div", { class: "runtime-instance", "data-testid": `runtime-instance-${key}-${instance.instanceId}` },
+    h("div", { class: "runtime-instance-head" },
+      h("span", { class: "mono", text: target }),
+      h("span", { class: "badge accent", text: instance.kind === "native" ? "原生进程" : instance.kind === "wasm" ? "WASM 实例" : instance.kind || "实例" }),
+      instance.pid ? h("span", { class: "badge ok", text: "受控进程" }) : null,
+      h("span", { class: "small muted mono", text: `#${instance.instanceId}` })),
+    h("dl", { class: "runtime-kv" },
+      h("dt", { text: "作业 / 分配" }), h("dd", { class: "mono", text: `${instance.jobId || "—"}${instance.allocation ? ` · unit ${instance.allocation.unit} · gen ${instance.allocation.generation}` : ""}` }),
+      h("dt", { text: "状态 / 启动" }), h("dd", { text: `${instance.state} · ${formatTime(instance.startedAtMs)}` }),
+      h("dt", { text: "RSS" }), h("dd", { text: `${runtimeRssText(instance.rssBytes)}${instance.workerRssBytes ? `（Worker 进程 ${formatBytes(instance.workerRssBytes)}）` : ""}` }),
+      h("dt", { text: "加载耗时" }), h("dd", { text: `${runtimeLoadTimeText(instance.loadDurationMs, instance.loadDurationUs)} · 实例启动 ${runtimeLoadTimeText(instance.instanceStartMs)}` }),
+      h("dt", { text: "最后使用 / 调用" }), h("dd", { text: `${formatTime(instance.lastUsedAtMs)} · ${instance.calls ?? 0} 次${instance.isolation ? ` · ${instance.isolation}` : ""}` })));
+}
+
+function runtimeArtifactNode(artifact, { showWorker = false } = {}) {
+  const key = nodePluginKey(artifact);
+  const refs = artifact.references || [];
+  const instances = artifact.instances || [];
+  const processes = artifact.processes || [];
+  const processPids = processes.map((process) => process.pid).filter(Boolean);
+  const referenceText = refs.length
+    ? refs.map((reference) => `${reference.jobId} ×${reference.count ?? 1}`).join("；")
+    : "无活动引用";
+  const releaseText = artifact.state === "loaded"
+    ? "未释放"
+    : `已释放 ${formatTime(artifact.releasedAtMs)}${artifact.releaseDueAtMs ? ` · 宽限至 ${formatTime(artifact.releaseDueAtMs)}` : ""}`;
+  const moduleText = artifact.moduleId != null
+    ? `模块 #${artifact.moduleId} · ${formatBytes(artifact.moduleBytes || 0)} · 复用 ${artifact.moduleUses ?? 0} 次`
+    : artifact.execution === "wasm" ? "暂无模块记录" : "无 WASM 模块（原生进程不共享）";
+  const peakRss = instances.reduce((peak, instance) => Math.max(peak, Number(instance.rssBytes) || 0), 0);
+  return h("article", {
+    class: "runtime-artifact card card-pad",
+    "data-testid": `runtime-artifact-${key}`,
+    "data-runtime-state": artifact.state || "",
+  },
+  h("div", { class: "runtime-artifact-head" },
+    h("div", { class: "row" },
+      h("strong", { class: "mono", text: key }),
+      runtimeStateBadge(artifact.state),
+      h("span", { class: "badge accent", text: runtimeExecutionLabel(artifact.execution) }),
+      showWorker && artifact.workerId ? h("a", { class: "mono small", href: routeHash("node", { workerId: artifact.workerId, tab: "plugins" }), "data-testid": `runtime-artifact-worker-${key}`, text: `Worker ${artifact.workerId}` }) : null),
+    h("span", { class: "small muted mono", text: `摘要 ${shortId(artifact.digest, 16)}` })),
+  h("dl", { class: "runtime-kv" },
+    h("dt", { text: "任务引用" }), h("dd", { "data-testid": `runtime-refs-${key}`, text: `${artifact.referenceCount ?? 0} 个引用 · ${referenceText}` }),
+    h("dt", { text: "加载 / 最后使用" }), h("dd", { text: `${formatTime(artifact.loadedAtMs)} · ${formatTime(artifact.lastUsedAtMs)}` }),
+    h("dt", { text: "加载耗时 / 模块" }), h("dd", { text: `${runtimeLoadTimeText(artifact.loadDurationMs, artifact.loadDurationUs)} · ${moduleText}` }),
+    h("dt", { text: "实例 / 进程" }), h("dd", { text: `${instances.length} 个实例 · ${processes.length} 个受控进程${processPids.length ? `（PID ${processPids.join("、")}）` : ""}${peakRss ? ` · 峰值 RSS ${formatBytes(peakRss)}` : ""}` }),
+    h("dt", { text: "释放" }), h("dd", { "data-testid": `runtime-release-${key}`, text: `${releaseText} · 失败计数 ${artifact.failures ?? 0}` })),
+  instances.length
+    ? h("div", { class: "runtime-instances", "data-testid": `runtime-instances-${key}` }, ...instances.map((instance) => runtimeInstanceNode(instance, { key })))
+    : h("p", { class: "small muted", text: "当前没有活动实例或受控进程；释放后仅保留有界历史记录。" }));
+}
+
+function runtimeReleaseNode(release, { testId = "" } = {}) {
+  const key = nodePluginKey(release.artifact || {});
+  const reasonLabel = { released: "正常释放", failed: "失败清理", aborted: "中止清理", reset: "会话重置", session_reset: "会话重置", reload_requested: "重载清理" }[release.reason] || release.reason || "释放";
+  return h("div", { class: "runtime-release", "data-testid": testId || `runtime-release-item-${key}-${release.atMs}` },
+    h("div", { class: "row" },
+      h("strong", { class: "mono", text: key }),
+      h("span", { class: "badge muted", text: reasonLabel }),
+      release.workerId ? h("span", { class: "small muted mono", text: `Worker ${release.workerId}` }) : null,
+      h("span", { class: "small muted", text: formatTime(release.releasedAtMs || release.atMs) })),
+    h("div", { class: "small muted", text: `加载 ${runtimeLoadTimeText(release.loadDurationMs)} · 实例 ${release.instances ?? 0} · 进程 ${release.processes ?? 0}${release.peakRssBytes ? ` · 峰值 RSS ${formatBytes(release.peakRssBytes)}` : ""}${release.error ? ` · 错误 ${release.error}` : ""}` }));
+}
+
+function runtimeWorkerRow(worker, { testId = "" } = {}) {
+  const key = worker.id || "worker";
+  const jobText = (worker.jobIds || []).length ? `引用作业 ${(worker.jobIds || []).join("、")}` : "无活动作业引用";
+  return h("div", { class: "runtime-worker", "data-testid": testId || `runtime-worker-${key}` },
+    h("div", { class: "row" },
+      h("a", { class: "mono", href: routeHash("node", { workerId: worker.id, tab: "plugins" }), "data-testid": `runtime-worker-link-${key}`, text: worker.id || "未知 Worker" }),
+      runtimeStateBadge(!worker.online ? "offline" : worker.state === "loaded" ? "loaded" : worker.state === "releasing" ? "releasing" : "not_loaded"),
+      worker.online ? h("span", { class: "badge accent", text: `${worker.loadedArtifacts ?? 0} 个已加载` }) : h("span", { class: "badge warn", text: "离线，不计入已加载" })),
+    h("div", { class: "small muted", text: `${jobText} · 引用 ${worker.activeReferences ?? 0} · 实例 ${worker.activeInstances ?? 0} · 进程 ${worker.activeProcesses ?? 0} · 心跳 ${formatTime(worker.lastHeartbeatAtMs)}` }));
+}
+
+function runtimeCapacityText(runtime) {
+  const limits = runtime.limits || {};
+  const parts = [];
+  if (limits.maxArtifacts != null) parts.push(`制品 ${runtime.residentArtifacts ?? 0}/${limits.maxArtifacts}`);
+  if (limits.maxModuleBytes != null) parts.push(`模块字节 ${formatBytes(runtime.residentModuleBytes ?? 0)}/${formatBytes(limits.maxModuleBytes)}`);
+  if (limits.maxInstances != null) parts.push(`实例 ${runtime.activeInstances ?? 0}/${limits.maxInstances}`);
+  if (limits.releaseGraceMs != null) parts.push(`释放宽限 ${limits.releaseGraceMs} ms`);
+  return parts.join(" · ") || "容量上限来自 Worker 运行时配置";
+}
+
 function showPendingLink(kind, key) {
   state.nodeFocusNotice = { kind, key };
   updateNodeLive();
@@ -7687,26 +7811,25 @@ function renderNodePlugins(detail) {
   const plugins = detail.plugins || {};
   const registered = plugins.registered || [];
   const usage = plugins.usage || {};
+  const runtime = plugins.runtime || {};
+  const online = nodeIsOnlineDetail(detail);
   const focus = state.route.plugin;
   const found = focus ? registered.find((plugin) => nodePluginKey(plugin) === focus) : null;
   const parts = [
-    notice("info", "注册目录 ≠ 运行时已加载", "注册目录是 Worker 上报的目录固定版本（可调度资格，含摘要）。运行时实际加载的模块或受控进程清单由 T12 交付；当前不采集运行时加载清单，也不会把注册清单当作已加载清单。", { testId: "plugin-registry-vs-runtime" }),
+    notice("info", "注册目录 ≠ 运行时已加载", "注册目录是 Worker 上报的目录固定版本（可调度资格，含摘要）。下方“运行时加载与实例化”只展示本机运行时注册表在真实任务中记录的 WASM 模块/实例、原生受控进程、引用计数、加载耗时与释放状态；空闲或未调度时不会把注册清单当作已加载。", { testId: "plugin-registry-vs-runtime" }),
   ];
   if (focus && found) {
-    parts.push(notice("ok", "已定位插件版本", `注册目录中已定位 ${focus}（摘要 ${found.digest}）。插件中心版本详情已由 T10 提供，可继续下钻；运行时加载清单仍由 T12 交付，当前高亮本页条目。`, {
+    parts.push(notice("ok", "已定位插件版本", `注册目录中已定位 ${focus}（摘要 ${found.digest}）。插件中心版本详情已提供运行时加载/实例化与释放状态，可继续下钻；本页高亮注册条目并显示本 Worker 的真实运行时记录。`, {
       testId: "node-plugin-focus",
       action: h("div", { class: "row" },
         h("a", { class: "btn small primary", href: pluginDetailHref(found, nodeTabHref("plugins")), "data-testid": "node-plugin-focus-center", text: "在插件中心打开" }),
         h("a", { class: "btn small", href: nodeTabHref("plugins", { plugin: null }), text: "清除定位" })),
     }));
   } else if (focus) {
-    parts.push(notice("warn", "未在注册目录找到该插件版本", `插件 ${focus} 可能已卸载、未启用，或该 Worker 尚未注册此版本。已保留插件分区，可清除定位后查看当前注册目录。`, {
+    parts.push(notice("warn", "未在注册目录找到该插件版本", `插件 ${focus} 可能已卸载、未启用，或该 Worker 尚未注册此版本。已保留插件分区，可清除定位后查看当前注册目录与运行时清单。`, {
       testId: "node-plugin-missing",
       action: h("a", { class: "btn small", href: nodeTabHref("plugins", { plugin: null }), text: "查看全部注册插件" }),
     }));
-  }
-  if (state.nodeFocusNotice?.kind === "plugin") {
-    parts.push(notice("info", "插件中心深链（T12 预留）", `插件中心与按任务加载/卸载由 T10–T12 交付；独立插件详情页尚未启用（预留深链形如 #/plugins?id=${encodeURIComponent(state.nodeFocusNotice.key)}）。当前已在本页定位到 ${state.nodeFocusNotice.key} 的注册条目；注册目录不代表运行时已加载。`, { testId: "plugin-reserved-notice" }));
   }
   const referenceMap = new Map();
   if (usage.available) {
@@ -7730,21 +7853,52 @@ function renderNodePlugins(detail) {
             : h("div", { class: "small muted", text: usage.available ? "当前没有活动作业引用" : "活动作业引用不可用（无权限或未启用调度）" }))),
       h("div", { class: "row node-plugin-actions" },
         h("a", { class: "btn small", href: nodeTabHref("plugins", { plugin: key }), "data-testid": `node-plugin-focus-${key}`, "aria-current": focused ? "true" : null }, focused ? "已定位" : "定位"),
-        h("a", { class: "btn small primary", href: pluginDetailHref(plugin, nodeTabHref("plugins")), "data-testid": `node-plugin-center-open-${key}` }, "在插件中心打开"),
-        h("button", { class: "btn small", type: "button", onClick: () => showPendingLink("plugin", key), "data-testid": `node-plugin-center-${key}` }, "插件中心详情（T12 预留）")));
+        h("a", { class: "btn small primary", href: pluginDetailHref(plugin, nodeTabHref("plugins")), "data-testid": `node-plugin-center-open-${key}` }, "在插件中心打开")));
   });
   parts.push(nodePanel(`注册目录（可调度，${registered.length} / ${plugins.limit ?? "—"}）`, "plug", [
     h("p", { class: "small muted", text: plugins.source || "来自 Worker 注册目录快照；注册目录表示固定版本可被调度，不代表已加载。" }),
     rows.length ? h("div", { class: "stack node-plugin-list", "data-testid": "node-plugin-list" }, ...rows)
-      : nodeEmpty("plug", "尚未注册插件", "该 Worker 未上报任何目录固定版本；可运行的插件需先在 Worker 侧启用并重新注册（T10–T13 交付插件中心管理）。", "node-plugins-empty"),
+      : nodeEmpty("plug", "尚未注册插件", "该 Worker 未上报任何目录固定版本；可运行的插件需先由管理员在插件中心启用/导入并重载 Worker 目录。", "node-plugins-empty"),
   ], { testId: "node-registered-plugins" }));
-  parts.push(nodePanel("运行时加载与实例化（T12 未交付）", "plug", [
-    h("div", { class: "notice info", "data-testid": "node-runtime-plugins-empty" },
-      icon("info", 18),
+  const runtimeBody = [];
+  if (!online) {
+    runtimeBody.push(notice("warn", "Worker 离线：运行时快照已过期", runtime.note || "当前离线，最后一次心跳快照不能代表当前驻留；重连或重启后以新的真实清单为准。", { testId: "node-runtime-offline" }));
+  }
+  if (runtime.available) {
+    const artifacts = runtime.artifacts || [];
+    const releases = runtime.releases || [];
+    runtimeBody.push(h("div", { class: "runtime-summary", "data-testid": "node-runtime-summary" },
+      h("div", { class: "row runtime-summary-row" },
+        runtimeStateBadge(runtime.state),
+        h("span", { class: "badge accent", text: `已加载 ${runtime.loadedArtifacts ?? 0}` }),
+        h("span", { class: "badge warn", text: `释放宽限 ${runtime.releasingArtifacts ?? 0}` }),
+        h("span", { class: "small muted", text: `引用 ${runtime.activeReferences ?? 0} · 模块 ${runtime.moduleCount ?? 0} · 实例 ${runtime.activeInstances ?? 0} · 原生进程 ${runtime.activeProcesses ?? 0}` })),
+      h("div", { class: "small muted", "data-testid": "node-runtime-capacity", text: `${runtimeCapacityText(runtime)}${runtime.workerRssBytes != null ? ` · Worker 进程 RSS ${formatBytes(runtime.workerRssBytes)}` : ""}` })));
+    if (artifacts.length) {
+      runtimeBody.push(h("div", { class: "stack runtime-artifacts", "data-testid": "node-runtime-artifacts" },
+        ...artifacts.map((artifact) => runtimeArtifactNode(artifact))));
+    } else {
+      runtimeBody.push(h("div", { class: "empty-state runtime-empty", "data-testid": "node-runtime-plugins-empty" },
+        h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("plug", 20)),
+        h("div", {},
+          h("strong", { text: online ? "当前没有已加载的插件代码" : "离线快照已过期" }),
+          h("div", { class: "small muted", text: online ? "注册目录仍可查看；只有任务运行时才会出现 WASM 模块/实例或原生受控进程，最后引用释放后到宽限期结束归零。" : "重连后以新的真实运行时清单为准。" }))));
+    }
+    if (releases.length) {
+      runtimeBody.push(h("details", { class: "runtime-releases", open: artifacts.length === 0, "data-testid": "node-runtime-releases" },
+        disclosureSummary({ text: `最近释放记录（${releases.length} 条）` }),
+        h("div", { class: "stack runtime-release-list" }, ...releases.map((release) => runtimeReleaseNode(release)))));
+    }
+    runtimeBody.push(h("p", { class: "small muted", text: `${runtime.note || ""} 数据生成于 ${formatTime(runtime.generatedAtMs)}${runtime.reportedAtMs ? `，最近心跳上报 ${formatTime(runtime.reportedAtMs)}` : ""}。` }));
+  } else {
+    runtimeBody.push(h("div", { class: "empty-state runtime-empty", "data-testid": "node-runtime-plugins-empty" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("activity", 20)),
       h("div", { class: "grow" },
-        h("strong", { text: "运行时加载清单：暂无数据" }),
-        h("div", { class: "small", text: plugins.runtime?.note || "T12 之前不采集已加载模块或进程；不会把注册目录写成已加载清单。" }))),
-  ], { testId: "node-runtime-plugins" }));
+        h("strong", { text: online ? "运行时清单：暂无数据" : "运行时清单：离线未知" }),
+        h("div", { class: "small muted", text: runtime.note || "该 Worker 尚未上报运行时清单（未配置插件存储或版本不支持）。注册目录不会被当作已加载清单。" })),
+      h("button", { class: "btn small", type: "button", "data-testid": "node-runtime-retry", onClick: async () => { await refreshNodeNow(); } }, icon("refresh", 14), "重试")));
+  }
+  parts.push(nodePanel("运行时加载与实例化（本机真实清单）", "plug", runtimeBody, { testId: "node-runtime-plugins" }));
   let usageBody;
   if (usage.available) {
     const referenced = usage.referencedByActiveTasks || [];
@@ -8614,14 +8768,55 @@ function renderPlugins() {
   ]));
 
   pageContent.appendChild(notice("info", "目录发现只读，且注册目录 ≠ 运行时已加载",
-    "浏览目录与版本详情只解析静态清单/表单、目录记录与真实管理数据，不启动插件进程、不实例化 WASM、不提交作业。管理员可通过“导入插件包”离线导入（T11：分阶段上传→静态预览→确认后原子登记，同样不执行插件代码、不联网）并管理版本；Worker 注册只表示固定版本可调度资格；运行时加载/实例化清单：暂无数据（T12 未交付）。",
+    "浏览目录与版本详情只解析静态清单/表单、目录记录与 Worker 心跳快照，不启动插件进程、不实例化 WASM、不提交作业。管理员可通过“导入插件包”离线导入（T11）并管理版本；Worker 注册只表示固定版本可调度资格。运行时清单（T12）来自在线 Worker 的本机注册表：只列出真实任务加载的 WASM 模块/实例与原生受控进程，空闲时为空。",
     { testId: "plugins-registry-vs-runtime" }));
 
+  const runtime = catalog.runtime || {};
+  const runtimeLoaded = runtime.available
+    ? (runtime.state === "loaded" ? `${runtime.loadedArtifactCount ?? 0} 个已加载` : runtime.state === "releasing" ? "释放宽限中" : "当前未加载")
+    : "暂无数据";
   pageContent.appendChild(h("div", { class: "pc-stats", "data-testid": "plugins-stats" },
     h("div", { class: "pc-stat" }, h("span", { class: "pc-stat-label", text: "职责条目" }), h("strong", { "data-testid": "plugin-stat-inventory", text: `${summary.inventory ?? allEntries.length}` }), h("span", { class: "small muted", text: `内置 ${summary.known ?? "—"} · 已安装 ${summary.installed ?? "—"}` })),
     h("div", { class: "pc-stat" }, h("span", { class: "pc-stat-label", text: "已启用" }), h("strong", { "data-testid": "plugin-stat-enabled", text: `${summary.enabled ?? "—"}` }), h("span", { class: "small muted", text: "停用只阻止新准备/执行前复核" })),
     h("div", { class: "pc-stat" }, h("span", { class: "pc-stat-label", text: "Worker 已注册" }), h("strong", { "data-testid": "plugin-stat-registered", text: `${summary.registered ?? "—"}` }), h("span", { class: "small muted", text: "注册快照，不代表已加载" })),
-    h("div", { class: "pc-stat" }, h("span", { class: "pc-stat-label", text: "运行时加载清单" }), h("strong", { "data-testid": "plugin-stat-runtime", class: "pc-muted-strong", text: "暂无数据" }), h("span", { class: "small muted", text: "T12 未交付，不提前声称" }))));
+    h("div", { class: "pc-stat" }, h("span", { class: "pc-stat-label", text: "运行时加载清单" }), h("strong", { "data-testid": "plugin-stat-runtime", text: runtimeLoaded }), h("span", { class: "small muted", text: runtime.available ? `${runtime.loadedWorkerCount ?? 0} 台 Worker 加载 · ${runtime.activeReferences ?? 0} 个引用 · 空闲为 0` : (runtime.note || "在线 Worker 尚未上报运行时清单") }))));
+
+  const runtimePanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugins-runtime-panel" },
+    h("div", { class: "section-title" },
+      h("h2", {}, icon("activity", 18), "运行时加载清单"),
+      h("div", { class: "row" },
+        runtime.available ? runtimeStateBadge(runtime.state) : h("span", { class: "badge muted", text: "暂无数据" }),
+        h("button", { class: "btn small", type: "button", "data-testid": "plugins-runtime-refresh", disabled: state.pluginCatalogLoading,
+          onClick: async () => { state.pluginCatalogError = null; state.pluginCatalogLoading = true; render(); await loadPluginCatalogData(routeGeneration, { force: true }); if (state.route.view === "plugins") render(); } },
+          icon("refresh", 14), state.pluginCatalogLoading ? "刷新中…" : "刷新运行时"))),
+    h("p", { class: "small muted", text: runtime.available
+      ? `${runtime.note || ""} 生成于 ${formatTime(runtime.generatedAtMs)}；仅统计在线 Worker，离线节点显示为未知而不计入已加载。`
+      : (runtime.note || "当前没有在线 Worker 运行时快照；注册目录仍可在下方查看，但不代表已加载。") }));
+  if (runtime.available) {
+    const workers = runtime.workers || [];
+    if (workers.length) {
+      runtimePanel.appendChild(h("div", { class: "runtime-workers", "data-testid": "plugins-runtime-workers" },
+        ...workers.map((worker) => runtimeWorkerRow(worker))));
+    }
+    const artifacts = runtime.artifacts || [];
+    if (artifacts.length) {
+      runtimePanel.appendChild(h("div", { class: "stack runtime-artifacts", "data-testid": "plugins-runtime-artifacts" },
+        ...artifacts.map((artifact) => runtimeArtifactNode(artifact, { showWorker: true }))));
+    } else {
+      runtimePanel.appendChild(h("div", { class: "empty-state runtime-empty", "data-testid": "plugins-runtime-empty" },
+        h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("plug", 20)),
+        h("div", {},
+          h("strong", { text: "当前没有已加载的插件代码" }),
+          h("div", { class: "small muted", text: "只有真实任务运行或处于释放宽限期时才会出现条目；注册目录与安装目录不在此计数。最近释放记录如下。" }))));
+    }
+    const releases = runtime.releases || [];
+    if (releases.length) {
+      runtimePanel.appendChild(h("details", { class: "runtime-releases", open: artifacts.length === 0, "data-testid": "plugins-runtime-releases" },
+        disclosureSummary({ text: `最近释放记录（${releases.length} 条）` }),
+        h("div", { class: "stack runtime-release-list" }, ...releases.map((release) => runtimeReleaseNode(release)))));
+    }
+  }
+  pageContent.appendChild(runtimePanel);
 
   const familyOptions = [["all", "全部连接器家族"], ...(catalog.families || []).map((family) => [family.id, `${family.name}（${family.itemCount}）`])];
   const filterForm = h("form", { class: "card card-pad pc-filters", "data-testid": "plugins-filters", role: "search", "aria-label": "筛选插件目录",
@@ -8709,7 +8904,7 @@ function renderPlugins() {
   });
   if (pagerNode) pageContent.appendChild(pagerNode);
   pageContent.appendChild(h("p", { class: "small muted pc-footnote", "data-testid": "plugins-boundaries",
-    text: `发现/详情不执行插件代码；离线导入与版本管理（T11：分阶段上传、预览确认、启停、升级/回退、引用检查后的卸载）已由管理员使用，导入不执行插件代码；按任务运行时加载/卸载（T12）仍未交付。当前目录修订 ${catalog.catalogRevision ?? "—"}，目录与引用数据生成于 ${formatTime(catalog.generatedAtMs)}。` }));
+    text: `发现/详情不执行插件代码；离线导入与版本管理（T11）已由管理员使用；按任务运行时加载/卸载（T12）已交付，运行时清单仅来自在线 Worker 心跳中的本机注册表，空闲或离线不作为已加载。当前目录修订 ${catalog.catalogRevision ?? "—"}，数据生成于 ${formatTime(catalog.generatedAtMs)}。` }));
   viewEl.appendChild(pageContent);
 }
 
@@ -9145,15 +9340,59 @@ function renderPluginDetail() {
   }
   const refs = detail.references || {};
   const status = detail.status || {};
+  const runtime = detail.runtime || {};
+  const runtimeText = runtime.available
+    ? (runtime.state === "loaded"
+      ? `${runtime.loadedWorkerCount ?? 0} 台 Worker 加载 ${runtime.loadedArtifactCount ?? 0} 个制品 · ${runtime.activeProcesses ?? 0} 个原生进程`
+      : runtime.state === "releasing"
+        ? "最后一个引用已释放，处于宽限期"
+        : runtime.state === "idle"
+          ? "当前未加载（在线 Worker 空闲）"
+          : runtime.state === "offline" ? "Worker 离线，无法确认" : "暂无数据")
+    : "暂无数据（无在线 Worker 快照）";
   const statusPanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-status-panel" },
     h("div", { class: "section-title" }, h("h2", {}, icon("check", 18), "状态与运行时边界"), h("span", { class: "badge muted", text: detail.deprecation?.deprecated ? "历史" : "当前" })),
     h("div", { class: "pc-status-grid" },
       h("div", { class: "pc-status-item" }, h("span", { text: "安装状态" }), h("strong", { "data-testid": "plugin-status-installed", text: status.installed ? "已安装到当前目录" : "未安装" })),
       h("div", { class: "pc-status-item" }, h("span", { text: "启用状态" }), h("strong", { "data-testid": "plugin-status-enabled", text: status.uninstalled ? "已卸载（历史记录与固定摘要保留）" : status.enabled ? "已启用" : "已停用" })),
       h("div", { class: "pc-status-item" }, h("span", { text: "可调度 / 已注册" }), h("strong", { "data-testid": "plugin-status-schedulable", text: status.schedulable ? `可调度（${status.onlineWorkerCount ?? 0} 台 Worker 已注册）` : status.registered ? "已注册但未启用，不可调度" : "无在线 Worker 注册" })),
-      h("div", { class: "pc-status-item" }, h("span", { text: "运行时加载 / 实例化" }), h("strong", { "data-testid": "plugin-status-runtime", text: "暂无数据（T12 未交付）" }))),
-    notice("info", "注册目录 ≠ 运行时已加载", detail.runtimeBoundary?.note || "运行时加载清单由 T12 交付；本页不把注册或启用写成已加载。", { testId: "plugin-runtime-boundary" }),
+      h("div", { class: "pc-status-item" }, h("span", { text: "运行时加载 / 实例化" }), h("strong", { "data-testid": "plugin-status-runtime", text: runtimeText }))),
+    notice("info", "注册目录 ≠ 运行时已加载", runtime.available
+      ? `${runtime.note || ""} 本页运行时数据来自在线 Worker 的真实心跳快照；为空只表示当前未加载，不表示未注册或未安装。`
+      : (detail.runtimeBoundary?.note || "尚未收到在线 Worker 的运行时快照；注册与启用仍不等于已加载。"), { testId: "plugin-runtime-boundary" }),
     h("p", { class: "small muted", text: `兼容性：${detail.compatibility?.note || "未登记"} 已安装 Worker：${(refs.workers?.online || []).map((worker) => worker.id).join("、") || "无"}。` }));
+  const pluginRuntimePanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-runtime-panel" },
+    h("div", { class: "section-title" },
+      h("h2", {}, icon("activity", 18), "运行时边界：哪些 Worker 加载/运行"),
+      h("div", { class: "row" },
+        runtime.available ? runtimeStateBadge(runtime.state) : h("span", { class: "badge muted", text: "暂无数据" }),
+        h("button", { class: "btn small", type: "button", "data-testid": "plugin-runtime-refresh", disabled: state.pluginDetailLoading,
+          onClick: async () => { await loadPluginDetailData(routeGeneration, { force: true }); if (state.route.view === "plugin") render(); } }, icon("refresh", 14), state.pluginDetailLoading ? "刷新中…" : "刷新运行时"))),
+    h("p", { class: "small muted", text: runtime.available ? `${runtime.note || ""} 生成于 ${formatTime(runtime.generatedAtMs)}。` : (runtime.note || "尚未收到在线 Worker 的运行时快照；可稍后刷新，或到 Worker 详情查看离线/未配置原因。") }));
+  if (runtime.available) {
+    const workers = runtime.workers || [];
+    if (workers.length) {
+      pluginRuntimePanel.appendChild(h("div", { class: "runtime-workers", "data-testid": "plugin-runtime-workers" },
+        ...workers.map((worker) => runtimeWorkerRow(worker))));
+    }
+    const artifacts = runtime.artifacts || [];
+    if (artifacts.length) {
+      pluginRuntimePanel.appendChild(h("div", { class: "stack runtime-artifacts", "data-testid": "plugin-runtime-artifacts" },
+        ...artifacts.map((artifact) => runtimeArtifactNode(artifact, { showWorker: true }))));
+    } else {
+      pluginRuntimePanel.appendChild(h("div", { class: "empty-state runtime-empty", "data-testid": "plugin-runtime-empty" },
+        h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("plug", 20)),
+        h("div", {},
+          h("strong", { text: "当前没有 Worker 加载该插件版本" }),
+          h("div", { class: "small muted", text: "该版本可能已注册/启用但尚未被任务调度，或任务已释放；已释放记录见下方。" }))));
+    }
+    const releases = runtime.releases || [];
+    if (releases.length) {
+      pluginRuntimePanel.appendChild(h("details", { class: "runtime-releases", open: artifacts.length === 0, "data-testid": "plugin-runtime-releases" },
+        disclosureSummary({ text: `最近释放记录（${releases.length} 条）` }),
+        h("div", { class: "stack runtime-release-list" }, ...releases.map((release) => runtimeReleaseNode(release)))));
+    }
+  }
   const responsibilityPanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-responsibility-panel" },
     h("div", { class: "section-title" }, h("h2", {}, icon("plug", 18), "职责、输入输出与事件语义"), h("span", { class: "badge accent", text: pluginCapabilityText(detail) })),
     pcKv([
@@ -9202,11 +9441,12 @@ function renderPluginDetail() {
       ["迁移说明", detail.deprecation?.note || "无；已发布任务保持原版本与摘要。"],
       ["家族策略", detail.family?.policy || "按固定版本与摘要管理。"],
     ]),
-    notice("warn", "版本切换与离线导入边界", "本页不提供静默版本切换：升级/回退需管理员在上方版本面板显式确认，旧版记录、制品与已发布任务固定摘要全部保留。浏览器离线导入/版本管理已由 T11 交付（管理员，分阶段上传→静态预览→确认后原子登记）；按任务运行时加载/卸载仍由 T12 交付。", { testId: "plugin-version-boundary" }));
+    notice("warn", "版本切换与离线导入边界", "本页不提供静默版本切换：升级/回退需管理员在上方版本面板显式确认，旧版记录、制品与已发布任务固定摘要全部保留。浏览器离线导入/版本管理已由 T11 交付；按任务运行时加载/卸载已由 T12 交付，运行时清单只展示真实任务引用与释放状态。", { testId: "plugin-version-boundary" }));
   page.append(
-    h("div", { class: "pc-panels" }, statusPanel, responsibilityPanel),
-    h("div", { class: "pc-panels" }, formPanel, compatibilityPanel),
-    h("div", { class: "pc-panels" }, signaturePanel, deprecationPanel),
+    h("div", { class: "pc-panels" }, statusPanel, pluginRuntimePanel),
+    h("div", { class: "pc-panels" }, responsibilityPanel, compatibilityPanel),
+    h("div", { class: "pc-panels" }, formPanel, signaturePanel),
+    h("div", { class: "pc-panels" }, deprecationPanel),
     renderPluginVersions(detail, currentHash),
     renderPluginReferences(detail, currentHash));
 
@@ -9230,7 +9470,7 @@ function renderPluginDetail() {
       onClick: () => togglePluginVersion("disable") }, icon(service === "disable" ? "refresh" : "pause", 15), service === "disable" ? "正在停用…" : "停用版本"),
     state.boot?.caller?.role === "admin" ? h("a", { class: "btn", href: pluginImportHref(currentHash), "data-testid": "plugin-detail-import" }, icon("upload", 15), "导入新版本") : null,
     h("a", { class: "btn ghost", href: "#/plugins", "data-testid": "plugin-actions-back", text: "返回插件目录" })));
-  actionCard.appendChild(notice("info", "启用/停用不会做这些事", "不会升级或替换已发布任务版本，不会静默加载/卸载运行时插件代码（T12），不会删除旧产物或账本。停用后新任务准备和执行前复核会被阻止；已发布任务保留原摘要。升级/回退、卸载与浏览器离线导入在上方“版本与可调度状态”面板操作（T11，均需管理员确认并留审计）。", { testId: "plugin-toggle-boundary" }));
+  actionCard.appendChild(notice("info", "启用/停用不会做这些事", "不会升级或替换已发布任务版本，也不会直接结束正在运行的任务或删除旧产物/账本。运行时加载由真实任务触发：停用只阻止新任务准备和执行前复核，已开始的调用按其引用/释放时限收尾；不会把启用写成已加载。升级/回退、卸载与浏览器离线导入在上方“版本与可调度状态”面板操作（T11，均需管理员确认并留审计）。", { testId: "plugin-toggle-boundary" }));
   page.appendChild(actionCard);
   viewEl.appendChild(page);
 }
@@ -9280,7 +9520,7 @@ function renderPluginNotInstalled(entry) {
       h("li", { text: "固定产物摘要（SHA-256）、签名元数据边界与本地安装渠道（目录/归档）。" }),
       h("li", { text: "表单字段 schema、权限、SDK/控制协议与 Worker 原生策略依赖。" }),
       h("li", { text: "真实关联的 Worker 注册、调度作业、同步任务、数据连接与已发布计划引用。" }),
-      h("li", { text: "管理员启用/停用入口；版本切换、离线导入与运行时加载仍按 T11/T12 边界处理。" }))));
+      h("li", { text: "管理员启用/停用入口；版本切换与离线导入按 T11，运行时加载/释放按 T12 真实任务边界处理。" }))));
   return page;
 }
 
@@ -15928,4 +16168,3 @@ loadQueueCursors();
 loadPins();
 initAppearance();
 
-init();

@@ -257,8 +257,14 @@ fn plugin_catalog_references_digest_invariance_and_role_gates() {
     assert_eq!(normalize["enabled"], true);
     assert_eq!(normalize["registered"], true);
     assert_eq!(normalize["schedulable"], true);
-    assert_eq!(normalize["runtime"]["available"], false);
-    assert_eq!(normalize["runtime"]["state"], "not_collected");
+    assert_eq!(normalize["runtime"]["available"], true);
+    // The preview job just completed; T12 may still be inside its short
+    // release grace when this catalog snapshot is taken. Both states have
+    // zero current references/loaded artifacts and must never be presented
+    // as loaded code.
+    assert!(["idle", "releasing"].contains(&normalize["runtime"]["state"].as_str().unwrap_or("")));
+    assert_eq!(normalize["runtime"]["loadedArtifactCount"], 0);
+    assert_eq!(normalize["runtime"]["activeReferences"], 0);
     assert_eq!(normalize["runtime"]["owner"], "T12");
     assert_eq!(normalize["entry"]["execution"], "wasm");
     let normalize_v2 = result["items"]
@@ -319,7 +325,13 @@ fn plugin_catalog_references_digest_invariance_and_role_gates() {
     assert_eq!(detail["status"]["enabled"], true);
     assert_eq!(detail["status"]["registered"], true);
     assert_eq!(detail["status"]["schedulable"], true);
-    assert_eq!(detail["status"]["runtime"]["available"], false);
+    assert_eq!(detail["status"]["runtime"]["available"], true);
+    assert!(
+        ["idle", "releasing"]
+            .contains(&detail["status"]["runtime"]["state"].as_str().unwrap_or(""))
+    );
+    assert_eq!(detail["status"]["runtime"]["loadedArtifactCount"], 0);
+    assert_eq!(detail["status"]["runtime"]["activeReferences"], 0);
     assert_eq!(detail["runtime"]["owner"], "T12");
     assert_eq!(detail["signature"]["digest"], digest);
     assert_eq!(detail["signature"]["signed"], false);
@@ -331,8 +343,12 @@ fn plugin_catalog_references_digest_invariance_and_role_gates() {
     assert_eq!(detail["compatibility"]["productionEligible"], false);
     assert_eq!(detail["actions"]["disable"]["allowed"], true);
     assert_eq!(detail["actions"]["enable"]["allowed"], false);
-    assert_eq!(detail["actions"]["switchVersion"]["allowed"], false);
-    assert_eq!(detail["actions"]["install"]["allowed"], false);
+    // T11 introduced explicit version switching; with normalize 0.1.0 enabled
+    // and 0.2.0 also installed, an enabled current version may switch.
+    assert_eq!(detail["actions"]["switchVersion"]["allowed"], true);
+    // T11 exposes the browser offline import entry to admins; the CLI default
+    // identity is admin, so the install action is allowed.
+    assert_eq!(detail["actions"]["install"]["allowed"], true);
     let referenced_job = detail["references"]["jobs"]["items"]
         .as_array()
         .unwrap()

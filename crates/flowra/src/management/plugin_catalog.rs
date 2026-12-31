@@ -104,6 +104,24 @@ fn registered_workers(
         if matched.is_none() {
             continue;
         }
+        let runtime = record
+            .execution
+            .as_ref()
+            .and_then(|execution| execution.get("runtime"))
+            .filter(|runtime| runtime["available"] == true);
+        let runtime_entry = runtime.and_then(|runtime| {
+            runtime["artifacts"].as_array().and_then(|items| {
+                items.iter().find(|item| {
+                    item["id"].as_str() == Some(id)
+                        && item["version"].as_str() == Some(version)
+                        && item["digest"].as_str().is_some_and(|candidate| {
+                            digest.is_none_or(|expected| candidate == expected)
+                        })
+                })
+            })
+        });
+        let runtime_loaded =
+            view.online && runtime_entry.is_some_and(|entry| entry["state"] == "loaded");
         let item = json!({
             "id": record.id,
             "online": view.online,
@@ -111,7 +129,25 @@ fn registered_workers(
             "digest": digest,
             "lastSeenAtMs": record.last_seen_at_ms,
             "lastHeartbeatAtMs": record.last_heartbeat_at_ms,
-            "runtimeLoaded": false,
+            "runtimeLoaded": runtime_loaded,
+            "runtimeState": if !view.online {
+                "offline"
+            } else if runtime_loaded {
+                "loaded"
+            } else if runtime_entry.is_some() {
+                "releasing"
+            } else {
+                "not_loaded"
+            },
+            "runtimeJobIds": runtime_entry
+                .and_then(|entry| entry["references"].as_array())
+                .map(|references| {
+                    references
+                        .iter()
+                        .filter_map(|reference| reference["jobId"].as_str().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
         });
         if view.online {
             online.push(item);
@@ -424,7 +460,7 @@ fn references_value(references: &References) -> Value {
             "registeredWorkerIds": worker_ids,
             "offlineWorkerIds": offline_worker_ids,
             "note": if references.workers_available {
-                "来自在线/最近离线 Worker 的注册目录快照（resources.plugins）。注册代表可调度资格，不代表运行时已加载；运行时清单由 T12 交付。"
+                "注册快照来自在线/最近离线 Worker 的 resources.plugins；其中 runtimeLoaded/runtimeState/runtimeJobIds 是 T12 运行时清单的实时核对结果，注册本身仍不代表已加载。"
             } else {
                 "当前进程不是 Coordinator 或未启用控制连接，无法汇总 Worker 注册快照。"
             },
@@ -477,12 +513,196 @@ fn registered_ids(references: &References) -> Vec<Value> {
         .collect()
 }
 
-fn runtime_state() -> Value {
+/// T12 runtime projection. Reads only the real bounded snapshot carried by
+/// Worker heartbeats (`execution.runtime`); catalog/registration records are
+/// never treated as loaded code. Offline Workers are reported as unknown, not
+/// as zero, and their last snapshot is not counted as currently loaded.
+fn runtime_state(runtime: &Runtime, filter: Option<(&str, &str, Option<&str>)>) -> Value {
+    let Some(control) = runtime.control.as_ref() else {
+        return json!({
+            "available": false,
+            "state": "runtime_unavailable",
+            "owner": "T12",
+            "reason": "no_worker_control",
+            "note": "Coordinator 未连接 Worker 控制面，无法读取运行时清单；注册目录不是已加载清单。",
+        });
+    };
+    if runtime.role != crate::Role::Coordinator {
+        return json!({
+            "available": false,
+            "state": "coordinator_only",
+            "owner": "T12",
+            "reason": "coordinator_only",
+            "note": "运行时清单由 Coordinator 汇总在线 Worker 的心跳快照查询。",
+        });
+    }
+    let now = unix_ms();
+    let views = control.node_views(now);
+    if views.is_empty() {
+        return json!({
+            "available": false,
+            "state": "no_workers",
+            "owner": "T12",
+            "reason": "no_workers",
+            "note": "尚无 Worker 注册，暂时没有可核对的运行时清单。",
+        });
+    }
+    let matches = |item: &Value| -> bool {
+        let Some((id, version, digest)) = filter else {
+            return true;
+        };
+        item["id"].as_str() == Some(id)
+            && item["version"].as_str() == Some(version)
+            && digest.is_none_or(|expected| item["digest"].as_str() == Some(expected))
+    };
+    let mut online_snapshots = 0usize;
+    let mut loaded_artifact_count = 0usize;
+    let mut releasing_artifact_count = 0usize;
+    let mut loaded_worker_count = 0usize;
+    let mut active_references = 0u64;
+    let mut active_instances = 0u64;
+    let mut active_processes = 0u64;
+    let mut artifacts: Vec<Value> = Vec::new();
+    let mut workers: Vec<Value> = Vec::new();
+    let mut releases: Vec<Value> = Vec::new();
+    for view in &views {
+        let record = &view.record;
+        let snapshot = record
+            .execution
+            .as_ref()
+            .and_then(|execution| execution.get("runtime"))
+            .filter(|value| value["available"] == true);
+        let mut worker_items = 0usize;
+        let mut worker_loaded = 0usize;
+        let mut worker_releasing = 0usize;
+        let mut worker_refs = 0u64;
+        let mut worker_instances = 0u64;
+        let mut worker_processes = 0u64;
+        let mut job_ids: BTreeSet<String> = BTreeSet::new();
+        if let Some(snapshot) = snapshot
+            && view.online
+        {
+            online_snapshots += 1;
+            for item in snapshot["artifacts"].as_array().into_iter().flatten() {
+                if !matches(item) {
+                    continue;
+                }
+                worker_items += 1;
+                let mut flat = item.clone();
+                flat["workerId"] = json!(record.id);
+                flat["workerOnline"] = json!(true);
+                if item["state"] == "loaded" {
+                    worker_loaded += 1;
+                    loaded_artifact_count += 1;
+                } else {
+                    worker_releasing += 1;
+                    releasing_artifact_count += 1;
+                }
+                let refs = item["referenceCount"].as_u64().unwrap_or(0);
+                let instances = item["instances"].as_array().map_or(0, Vec::len) as u64;
+                let processes = item["processes"].as_array().map_or(0, Vec::len) as u64;
+                worker_refs = worker_refs.saturating_add(refs);
+                worker_instances = worker_instances.saturating_add(instances);
+                worker_processes = worker_processes.saturating_add(processes);
+                for reference in item["references"].as_array().into_iter().flatten() {
+                    if let Some(job_id) = reference["jobId"].as_str() {
+                        job_ids.insert(job_id.to_owned());
+                    }
+                }
+                for release in snapshot["releases"].as_array().into_iter().flatten() {
+                    let release_matches = match filter {
+                        Some((id, version, digest)) => {
+                            release["artifact"]["id"].as_str() == Some(id)
+                                && release["artifact"]["version"].as_str() == Some(version)
+                                && digest.is_none_or(|expected| {
+                                    release["artifact"]["digest"].as_str() == Some(expected)
+                                })
+                        }
+                        None => true,
+                    };
+                    if release_matches {
+                        let mut release = release.clone();
+                        release["workerId"] = json!(record.id);
+                        releases.push(release);
+                    }
+                }
+                artifacts.push(flat);
+            }
+        }
+        let loaded = view.online && worker_loaded > 0;
+        if loaded {
+            loaded_worker_count += 1;
+        }
+        active_references += worker_refs;
+        active_instances += worker_instances;
+        active_processes += worker_processes;
+        workers.push(json!({
+            "id": record.id,
+            "online": view.online,
+            "loaded": loaded,
+            "state": if !view.online {
+                "offline"
+            } else if !snapshot.is_some() {
+                "not_reported"
+            } else if loaded {
+                "loaded"
+            } else if worker_items > 0 {
+                "releasing"
+            } else {
+                "not_loaded"
+            },
+            "stale": !view.online,
+            "loadedArtifacts": worker_loaded,
+            "releasingArtifacts": worker_releasing,
+            "activeArtifacts": worker_items,
+            "activeReferences": worker_refs,
+            "activeInstances": worker_instances,
+            "activeProcesses": worker_processes,
+            "jobIds": job_ids,
+            "runtimeAvailable": snapshot.is_some() && view.online,
+            "lastHeartbeatAtMs": record.last_heartbeat_at_ms,
+        }));
+    }
+    releases.sort_by(|a, b| {
+        b["atMs"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["atMs"].as_u64().unwrap_or(0))
+    });
+    releases.truncate(16);
+    let state = if loaded_artifact_count > 0 {
+        "loaded"
+    } else if releasing_artifact_count > 0 {
+        "releasing"
+    } else if online_snapshots > 0 {
+        "idle"
+    } else {
+        "offline"
+    };
+    let note = match state {
+        "loaded" => {
+            "当前有 Worker 正在运行已加载的插件；仅列出真实任务引用/实例/进程，注册目录不是已加载清单。"
+        }
+        "releasing" => "最后一个任务引用已释放，条目处于有界释放宽限期；到期后模块/实例归零。",
+        "idle" => "在线 Worker 当前没有已加载的插件代码；最近释放记录见 releases。",
+        _ => "Worker 当前离线，最后一次快照已过期，不能确认当前驻留；不作为已加载计数。",
+    };
     json!({
-        "available": false,
-        "state": "not_collected",
+        "available": online_snapshots > 0,
+        "state": state,
         "owner": "T12",
-        "note": "运行时已加载/实例化的插件模块或受控进程清单由 T12 交付；本页只展示安装目录、启用状态与 Worker 注册快照，不把注册当作已加载。",
+        "generatedAtMs": now,
+        "loadedWorkerCount": loaded_worker_count,
+        "loadedArtifactCount": loaded_artifact_count,
+        "releasingArtifactCount": releasing_artifact_count,
+        "activeReferences": active_references,
+        "activeInstances": active_instances,
+        "activeProcesses": active_processes,
+        "artifacts": artifacts,
+        "workers": workers,
+        "releases": releases,
+        "source": "在线 Worker 心跳 execution.runtime（T12 本机运行时注册表）",
+        "note": note,
     })
 }
 
@@ -660,6 +880,14 @@ pub(crate) fn detail(
         })
         .collect();
     let mut object = value.as_object().cloned().unwrap_or_default();
+    let runtime_projection = runtime_state(
+        runtime,
+        Some((
+            &record.artifact.id,
+            &record.artifact.version,
+            Some(record.artifact.digest.as_str()),
+        )),
+    );
     object.insert("revision".into(), json!(revision));
     object.insert("known".into(), json!(known));
     object.insert(
@@ -674,7 +902,7 @@ pub(crate) fn detail(
             "registeredWorkerIds": registered_ids(&references),
             "onlineWorkerCount": registered,
             "offlineWorkerCount": references.offline_workers.len(),
-            "runtime": runtime_state(),
+            "runtime": runtime_projection.clone(),
         }),
     );
     object.insert("references".into(), references_value(&references));
@@ -688,8 +916,8 @@ pub(crate) fn detail(
     object.insert("versions".into(), json!(version_rows));
     object.insert("dependencies".into(), json!(dependencies));
     object.insert("dependents".into(), json!(dependents));
-    object.insert("runtime".into(), runtime_state());
-    object.insert("runtimeBoundary".into(), runtime_state());
+    object.insert("runtime".into(), runtime_projection.clone());
+    object.insert("runtimeBoundary".into(), runtime_projection);
     object.insert(
         "links".into(),
         json!({
@@ -698,7 +926,7 @@ pub(crate) fn detail(
             "jobs": format!("#/plugins?id={}&version={}", record.artifact.id, record.artifact.version),
             "offlineImport": "#/plugin-import",
             "legacyImport": "T11",
-            "runtimeLoad": "T12",
+            "runtimeLoad": "available",
         }),
     );
     Ok(Value::Object(object))
@@ -708,6 +936,7 @@ fn status_fields(
     record: Option<&PluginRecord>,
     known: bool,
     references: &References,
+    runtime_projection: &Value,
 ) -> Map<String, Value> {
     let installed = record.is_some();
     let uninstalled = record.is_some_and(|record| record.uninstalled);
@@ -742,7 +971,7 @@ fn status_fields(
             "已启用 · 可调度"
         }),
     );
-    fields.insert("runtime".into(), runtime_state());
+    fields.insert("runtime".into(), runtime_projection.clone());
     fields
 }
 
@@ -787,11 +1016,13 @@ fn catalog_entry(
             object.insert("registeredDigest".into(), json!(digest));
             object.insert("registeredDigestMatches".into(), json!(true));
         }
-        for (key, value) in status_fields(record, known.is_some(), &references) {
+        let runtime_projection = runtime_state(runtime, Some((&id, &version, digest.as_deref())));
+        for (key, value) in status_fields(record, known.is_some(), &references, &runtime_projection)
+        {
             object.insert(key, value);
         }
         object.insert("detailAvailable".into(), json!(record.is_some()));
-        object.insert("runtimeBoundary".into(), runtime_state());
+        object.insert("runtimeBoundary".into(), runtime_projection);
     }
     entry
 }
@@ -1146,6 +1377,7 @@ pub(crate) fn catalog(
     let end = (start + page_size).min(total);
     let page_items: Vec<Value> = matched.drain(start..end).collect();
     let has_more = end < total;
+    let runtime_projection = runtime_state(runtime, None);
     Ok(json!({
         "schema": "flowra.plugin-catalog@1",
         "generatedAtMs": unix_ms(),
@@ -1180,10 +1412,11 @@ pub(crate) fn catalog(
             "workersAvailable": runtime.control.is_some() && runtime.role == crate::Role::Coordinator,
             "source": "在线/最近离线 Worker 的注册目录快照；不代表运行时已加载。",
         },
+        "runtime": runtime_projection.clone(),
         "boundaries": {
             "discoveryReadOnly": true,
             "executesPluginCode": false,
-            "runtimeLoading": runtime_state(),
+            "runtimeLoading": runtime_projection.clone(),
             "offlineImport": {
                 "available": runtime.has_plugins() && runtime.role == crate::Role::Coordinator,
                 "owner": "T11",
@@ -1198,9 +1431,9 @@ pub(crate) fn catalog(
                 "note": "T11 已交付管理员浏览器离线导入（分阶段上传→静态预览→确认登记）、依赖解析、启停/升级/回退与引用检查后的卸载；既有 plugins.install CLI/API 渠道保持兼容。导入不执行插件代码、不联网，运行时加载/卸载仍由 T12 交付。",
             },
             "runtimeLoad": {
-                "available": false,
+                "available": runtime_projection["available"],
                 "owner": "T12",
-                "note": "按任务加载/卸载插件代码与运行时加载清单一律由 T12 交付；本页不提前声称。",
+                "note": "T12 已交付：按任务加载/卸载插件代码、引用计数、释放时限与缓存上限；运行时清单来自在线 Worker 的心跳快照，注册目录与安装目录都不等于已加载。",
             },
             "fixedVersions": "已发布作业固定 {id, version, digest}；停用/启用不改变既有任务记录，发现与详情读取也不会改写作业、同步、连接或发布计划。",
         },
@@ -1333,7 +1566,7 @@ mod tests {
             assert_eq!(entry["installed"], false);
             assert!(entry["digest"].is_null());
             assert_eq!(entry["runtime"]["available"], false);
-            assert_eq!(entry["runtime"]["state"], "not_collected");
+            assert_eq!(entry["runtime"]["state"], "no_runtime_data");
             assert_eq!(entry["runtime"]["owner"], "T12");
             assert_eq!(entry["schedulable"], false);
             assert!(

@@ -9,6 +9,7 @@ mod worker;
 use crate::Role;
 use crate::dispatch::{PLUGIN, Resources, Scheduler};
 use crate::plugin::PluginStore;
+use crate::plugin::runtime_registry::{RuntimeLimits, RuntimeSettings};
 use directory::NodeDirectory;
 pub(crate) use directory::{MAX_NODE_SAMPLES, NodeRecord};
 use dispatch::Dispatch;
@@ -247,6 +248,9 @@ pub(crate) struct Settings {
     /// (the page shows "暂无数据"), never an invented zero.
     #[serde(default = "default_host_metrics")]
     host_metrics: bool,
+    /// T12 bounded runtime cache/release settings (Worker only).
+    #[serde(default)]
+    runtime: Option<RuntimeSettings>,
 }
 
 fn default_host_metrics() -> bool {
@@ -271,6 +275,9 @@ impl Settings {
         }
         if self.resources.is_some() || self.exchange.is_some() {
             return Err("resources are worker-only");
+        }
+        if self.runtime.is_some() {
+            return Err("runtime is worker-only");
         }
         Ok(())
     }
@@ -669,6 +676,19 @@ impl Control {
         shared: Option<Arc<crate::storage::SharedBackend>>,
     ) -> Result<Self> {
         let mut address = settings.address;
+        let runtime_limits: Option<RuntimeLimits> = match role {
+            Role::Coordinator => None,
+            Role::Worker => {
+                if settings.runtime.is_some() && settings.plugins.is_none() {
+                    return Err("runtime requires a Worker plugin store");
+                }
+                settings
+                    .runtime
+                    .as_ref()
+                    .map(RuntimeSettings::limits)
+                    .transpose()?
+            }
+        };
         match role {
             Role::Coordinator => settings.validate_coordinator(mode)?,
             Role::Worker => {
@@ -714,6 +734,9 @@ impl Control {
                     }
                     None => PluginStore::open(&base.join(path))?,
                 };
+                if let Some(limits) = runtime_limits.clone() {
+                    store.set_runtime_limits(limits);
+                }
                 if let Some(pins) = &settings.plugin_versions {
                     store.select_versions(pins)?;
                 }

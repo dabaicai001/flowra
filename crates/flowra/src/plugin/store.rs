@@ -2,6 +2,7 @@ use super::manifest::{Manifest, PluginArtifact, PluginForm, PluginKind, PluginRu
 use super::package::{MAX_ARTIFACT_BYTES, Package, sha256_hex};
 use super::process::{Execution, Policy};
 use super::runtime::{self, validate_request};
+use super::runtime_registry::{RuntimeLimits, RuntimeRegistry};
 use crate::storage::SharedBackend;
 use flowra_native_runtime::NativeLimits;
 use flowra_plugin_sdk::{API_VERSION, MAX_REQUEST_BYTES, PluginError, Request};
@@ -76,6 +77,7 @@ pub(crate) struct PluginStore {
     native_policy: Option<PathBuf>,
     selection: Option<BTreeSet<(String, String)>>,
     transfer: Option<(PathBuf, flowra_security::Mode)>,
+    runtime: Arc<RuntimeRegistry>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +182,7 @@ impl PluginStore {
             native_policy: None,
             selection: None,
             transfer: None,
+            runtime: Arc::new(RuntimeRegistry::new(RuntimeLimits::default())),
         })
     }
 
@@ -200,6 +203,7 @@ impl PluginStore {
             native_policy: None,
             selection: None,
             transfer: None,
+            runtime: Arc::new(RuntimeRegistry::new(RuntimeLimits::default())),
         })
     }
 
@@ -207,6 +211,19 @@ impl PluginStore {
         self.db
             .as_ref()
             .ok_or_else(|| PluginError::new("catalog_backend_mismatch"))
+    }
+
+    /// Shared local runtime registry for this Worker's store. The catalog is
+    /// not a runtime inventory; only entries with an active task reference or
+    /// a release grace appear here.
+    pub(crate) fn runtime_registry(&self) -> Arc<RuntimeRegistry> {
+        self.runtime.clone()
+    }
+
+    /// Replace the runtime cache limits before the Worker starts serving
+    /// tasks. Called only during single-threaded Worker setup.
+    pub(crate) fn set_runtime_limits(&mut self, limits: RuntimeLimits) {
+        self.runtime = Arc::new(RuntimeRegistry::new(limits));
     }
 
     fn shared_backend(&self) -> Result<&Arc<SharedBackend>, PluginError> {
@@ -1462,14 +1479,40 @@ impl PluginStore {
         {
             return Err(PluginError::new("sync_checkpoint_mismatch"));
         }
+        let job_id = assignment
+            .as_ref()
+            .map(|(fence, _)| fence.job_id.clone())
+            .unwrap_or_else(|| "local".to_owned());
+        let allocation = assignment
+            .as_ref()
+            .map(|(fence, _)| fence.allocation.clone());
+        let (execution_kind, wasm) = match format {
+            ArtifactFormat::Wasm => ("wasm", Some(bytes.as_slice())),
+            ArtifactFormat::Native => ("native", None),
+            ArtifactFormat::LegacyPython => ("python", None),
+        };
+        // Every real execution path acquires one task reference before code
+        // starts. The guard releases it when the result, process or failure is
+        // final; no catalog/registration record is ever presented as loaded.
+        let mut load = self.runtime.begin(
+            &run.plugin,
+            execution_kind,
+            &job_id,
+            allocation.as_ref(),
+            &request.operation,
+            &record.manifest.permissions,
+            wasm,
+        )?;
         if format == ArtifactFormat::LegacyPython {
             if self.production {
+                load.fail("legacy_python_disabled");
                 return Err(PluginError::new("legacy_python_disabled"));
             }
             return Policy::authorized(record.kind(), &run.plugin)?.start(
                 bytes,
                 request,
                 record.kind(),
+                load,
             );
         }
         if format == ArtifactFormat::Native {
@@ -1487,10 +1530,43 @@ impl PluginStore {
                 grant,
                 assignment,
                 self.shared.clone(),
+                load,
             );
         }
-        let result = runtime::invoke(&bytes, &record.manifest.permissions, &request)?;
-        runtime::validate_result(record.kind(), &run.operation, &result)?;
+        let module = load
+            .compiled_module()
+            .ok_or_else(|| PluginError::new("runtime_unavailable"))?;
+        let mut instance = None;
+        let result = runtime::invoke_compiled(&module, &request, &mut |ready_us| {
+            instance = load.wasm_started(ready_us, super::runtime_registry::process_rss_bytes());
+        });
+        let result = match result {
+            Ok(value) => match runtime::validate_result(record.kind(), &run.operation, &value) {
+                Ok(()) => {
+                    load.complete();
+                    for id in instance.take().into_iter() {
+                        load.finish_instance(id, None, Some(1), "exited");
+                    }
+                    Ok(value)
+                }
+                Err(error) => {
+                    load.fail(&error.code);
+                    for id in instance.take().into_iter() {
+                        load.finish_instance(id, None, Some(1), "failed");
+                    }
+                    Err(error)
+                }
+            },
+            Err(error) => {
+                load.fail(&error.code);
+                for id in instance.take().into_iter() {
+                    load.finish_instance(id, None, Some(1), "failed");
+                }
+                Err(error)
+            }
+        };
+        drop(load);
+        let result = result?;
         Ok(Execution::Ready(result))
     }
 

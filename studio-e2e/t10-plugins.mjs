@@ -304,7 +304,9 @@ try {
     catalogBefore.families.find((family) => family.id === "kafka")?.capabilityGroups.map((group) => group.capability).join(",") === "read,write_events,mirror"
     && catalogBefore.families.find((family) => family.id === "mysql")?.policy.includes("不静默升级")
     && catalogBefore.items.find((item) => `${item.id}@${item.version}` === NORMALIZE_KEY)?.schedulable === true
-    && catalogBefore.items.find((item) => `${item.id}@${item.version}` === NORMALIZE_KEY)?.runtime.available === false
+    && catalogBefore.items.find((item) => `${item.id}@${item.version}` === NORMALIZE_KEY)?.runtime.available === true
+    && ["idle", "releasing"].includes(catalogBefore.items.find((item) => `${item.id}@${item.version}` === NORMALIZE_KEY)?.runtime.state)
+    && catalogBefore.items.find((item) => `${item.id}@${item.version}` === NORMALIZE_KEY)?.runtime.loadedArtifactCount === 0
     && catalogBefore.items.find((item) => `${item.id}@${item.version}` === `${LEGACY_SOURCE.id}@${LEGACY_SOURCE.version}`)?.deprecation.deprecated === true,
     JSON.stringify({ kafka: catalogBefore.families.find((family) => family.id === "kafka")?.capabilityGroups.map((group) => group.capability), total: catalogBefore.total }));
   ok("backend.detail-exposes-real-references-and-signature",
@@ -411,7 +413,7 @@ try {
   ok("ui.catalog-heading-and-boundary", catalogDom.heading === "插件中心" && catalogDom.boundary.includes("只读") && catalogDom.boundary.includes("T12") && catalogDom.boundary.includes("不启动插件进程"), JSON.stringify({ heading: catalogDom.heading, boundary: catalogDom.boundary.slice(0, 300) }));
   ok("ui.catalog-aggregates-kafka-three-capabilities", catalogDom.kafkaGroups.length === 3 && catalogDom.kafkaGroups.some((id) => id.endsWith("-read")) && catalogDom.kafkaGroups.some((id) => id.endsWith("-write_events")) && catalogDom.kafkaGroups.some((id) => id.endsWith("-mirror")) && catalogDom.kafkaText.includes("事件写 Kafka") && catalogDom.kafkaText.includes("消费 Kafka 后写数据库") && catalogDom.kafkaText.includes("不是同一能力"), JSON.stringify(catalogDom.kafkaGroups));
   ok("ui.catalog-mysql-migration-and-legacy-status", catalogDom.mysqlText.includes("旧 MySQL 同步") && catalogDom.mysqlText.includes("不静默升级") && catalogDom.legacyCard.includes("历史 / 已弃用") && catalogDom.legacyCard.includes("org.flowra.mysql.source@1.3.1"), catalogDom.legacyCard.slice(0, 400));
-  ok("ui.catalog-status-registration-vs-runtime", catalogDom.registeredCard.includes("可调度") && catalogDom.registeredCard.includes("Worker 已注册") && catalogDom.statRuntime.includes("暂无数据") && catalogDom.cards === 8 && catalogDom.pager.includes("第 1 / 3 页"), JSON.stringify({ cards: catalogDom.cards, pager: catalogDom.pager, stat: catalogDom.statInventory, registeredCard: catalogDom.registeredCard.slice(0, 300) }));
+  ok("ui.catalog-status-registration-vs-runtime", catalogDom.registeredCard.includes("可调度") && catalogDom.registeredCard.includes("Worker 已注册") && (catalogDom.statRuntime.includes("当前未加载") || catalogDom.statRuntime.includes("释放宽限") || catalogDom.statRuntime.includes("暂无数据")) && catalogDom.cards === 8 && catalogDom.pager.includes("第 1 / 3 页"), JSON.stringify({ cards: catalogDom.cards, pager: catalogDom.pager, stat: catalogDom.statInventory, registeredCard: catalogDom.registeredCard.slice(0, 300) }));
   await shot("01-admin-plugin-catalog-light-1440.png", { fullPage: true });
 
   /* 7. Filters, search, quick capability filter, deep link and pagination. */
@@ -486,7 +488,7 @@ try {
     && detailDom.copyButtons && detailDom.disableDisabled === false && detailDom.enableDisabled === true,
     JSON.stringify({ ...detailDom, compat: detailDom.compat.slice(0, 500), refs: detailDom.refs.slice(0, 500) }));
   ok("ui.detail-real-job-worker-references",
-    detailDom.status.includes("可调度") && detailDom.runtime.includes("暂无数据") && detailDom.refs.includes("真实引用")
+    detailDom.status.includes("可调度") && (detailDom.runtime.includes("当前未加载") || detailDom.runtime.includes("释放宽限") || detailDom.runtime.includes("暂无数据")) && detailDom.refs.includes("真实引用")
     && detailDom.jobs.includes(`plugin-job-ref-${preview.job_id}`) && detailDom.workers.some((text) => text.includes("worker-a")),
     JSON.stringify({ jobs: detailDom.jobs, workers: detailDom.workers }));
   await page.getByTestId("plugin-copy-id").click();

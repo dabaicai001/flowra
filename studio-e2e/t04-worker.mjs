@@ -306,8 +306,13 @@ try {
     JSON.stringify({ reason: detailC0.samples.reason, hostMetrics: detailC0.hostMetrics }));
   ok("backend.detail.plugins-registry-vs-runtime",
     (detailA0.plugins.registered || []).some((plugin) => `${plugin.id}@${plugin.version}` === NORMALIZE)
-    && detailA0.plugins.runtime.available === false
-    && detailA0.plugins.runtime.reason === "not_collected"
+    && detailA0.plugins.runtime.available === true
+    && detailA0.plugins.runtime.state === "idle"
+    && detailA0.plugins.runtime.loadedArtifacts === 0
+    && detailA0.plugins.runtime.activeReferences === 0
+    && detailA0.plugins.runtime.stale === false
+    && Array.isArray(detailA0.plugins.runtime.artifacts)
+    && detailA0.plugins.runtime.artifacts.length === 0
     && detailA0.plugins.usage.available === true,
     JSON.stringify({ registered: detailA0.plugins.registered, runtime: detailA0.plugins.runtime }));
   // T08 replaced the read-only placeholder with real, permission- and
@@ -564,8 +569,8 @@ try {
     overviewText.includes("身份与连接") && overviewText.includes("worker-a") && overviewText.includes("Worker")
     && overviewText.includes("0.1.0-dev") && overviewText.includes("v10")
     && overviewText.includes("调度容量与预留") && overviewText.includes("2 容量") && overviewText.includes("1 已占") && overviewText.includes("1 余量")
-    && overviewText.includes("注册目录（可调度）") && overviewText.includes("运行时已加载清单")
-    && overviewText.includes("暂无数据（T12 未交付）")
+    && overviewText.includes("注册目录（可调度）") && overviewText.includes("运行时已加载")
+    && overviewText.includes("0 个制品") && overviewText.includes("当前无驻留代码")
     && overviewText.includes("当前分配") && overviewText.includes("1 个")
     && statText.includes("最后更新") && statText.includes("最后心跳") && statText.includes("seq")
     && statText.includes("租约") && statText.includes("剩余") && statText.includes("首次"),
@@ -622,7 +627,7 @@ try {
     emptyText);
   await shot("04-worker-samples-empty-light-1440.png", { fullPage: true });
 
-  // Plugins tab: registry vs runtime, deep link, missing target, T12 reserved link.
+  // Plugins tab: registry vs real runtime, deep link, missing target, center link.
   await gotoNode("worker-a", "&tab=plugins");
   await page.getByTestId("plugin-registry-vs-runtime").waitFor({ state: "visible" });
   const pluginText = (await page.getByTestId("node-tab-body").innerText()).replace(/\s+/g, " ");
@@ -631,8 +636,9 @@ try {
   ok("ui.plugins-registry-vs-runtime",
     pluginText.includes("注册目录 ≠ 运行时已加载")
     && pluginText.includes(NORMALIZE) && pluginText.includes("摘要")
-    && pluginText.includes("运行时加载清单：暂无数据")
-    && pluginText.includes("不会把注册清单当作已加载清单")
+    && pluginText.includes("当前没有已加载的插件代码")
+    && pluginText.includes("注册目录不会被当作已加载清单")
+    && pluginText.includes("运行时加载与实例化（本机真实清单）")
     && pluginText.includes("实际使用（活动作业引用）"),
     pluginText.slice(0, 500));
   ok("ui.plugins-icons", (await pluginRow.locator("svg use").first().getAttribute("href")) === "#i-plug"
@@ -650,12 +656,10 @@ try {
     page.url().includes(`plugin=${encodeURIComponent(NORMALIZE)}`)
     && (await page.getByTestId(`node-plugin-${NORMALIZE}`).getAttribute("class")).includes("focused"),
     page.url());
-  await page.getByTestId(`node-plugin-center-${NORMALIZE}`).click();
-  await page.getByTestId("plugin-reserved-notice").waitFor({ state: "visible" });
-  const reserved = await page.getByTestId("plugin-reserved-notice").innerText();
-  ok("ui.plugin-t12-reserved-link",
-    reserved.includes("T12") && reserved.includes("插件中心") && reserved.includes("不代表运行时已加载"),
-    reserved);
+  const centerHref = await page.getByTestId(`node-plugin-center-open-${NORMALIZE}`).getAttribute("href");
+  ok("ui.plugin-center-link",
+    typeof centerHref === "string" && centerHref.startsWith("#/plugin") && centerHref.includes("id=") && centerHref.includes("version="),
+    centerHref);
   await gotoNode("worker-a", `&tab=plugins&plugin=${encodeURIComponent("org.example.missing@9.9.9")}`);
   await page.getByTestId("node-plugin-missing").waitFor({ state: "visible" });
   ok("ui.plugin-missing-recoverable",

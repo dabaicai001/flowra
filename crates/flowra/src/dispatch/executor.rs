@@ -2,6 +2,7 @@ use super::{
     Action, Allocation, MAX_UNITS, Order, Outcome, PLUGIN, Receipt, Resources, UnitResources,
 };
 use crate::control::exchange::{Channel, Network};
+use crate::plugin::runtime_registry::RuntimeRegistry;
 use crate::plugin::{Execution, PluginError, PluginStore};
 use flowra_native_runtime::NativeLimits;
 use serde_json::{Value, json};
@@ -44,6 +45,7 @@ pub struct Executor {
     deadline: watch::Sender<Instant>,
     starts: u64,
     plugins: Option<Arc<Mutex<PluginStore>>>,
+    runtime: Option<Arc<RuntimeRegistry>>,
     plugin_runs: u64,
     completion: Arc<Notify>,
 }
@@ -58,6 +60,9 @@ impl Executor {
         network: Option<Arc<Network>>,
         plugins: Option<Arc<Mutex<PluginStore>>>,
     ) -> Self {
+        let runtime = plugins
+            .as_ref()
+            .and_then(|plugins| plugins.lock().ok().map(|store| store.runtime_registry()));
         Self {
             network,
             resources,
@@ -66,6 +71,7 @@ impl Executor {
             deadline: watch::channel(Instant::now()).0,
             starts: 0,
             plugins,
+            runtime,
             plugin_runs: 0,
             completion: Arc::new(Notify::new()),
         }
@@ -372,7 +378,20 @@ impl Executor {
                 let slot = self.slots.get_mut(id).expect("reserved slot");
                 let notify = self.completion.clone();
                 slot.task = Some(tokio::spawn(async move {
-                    let _ = task.await;
+                    // Abort the real plugin task when this waiter is aborted
+                    // (cancel, lease loss, session reset). Dropping a bare
+                    // JoinHandle only detaches it, which would leave a native
+                    // plugin process alive after its runtime reference was
+                    // released. T12 requires the reverse: release and process
+                    // termination must agree.
+                    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+                    impl Drop for AbortOnDrop {
+                        fn drop(&mut self) {
+                            self.0.abort();
+                        }
+                    }
+                    let mut guard = AbortOnDrop(task);
+                    let _ = (&mut guard.0).await;
                     notify.notify_one();
                 }));
                 slot.source = Some(rx);
@@ -420,14 +439,18 @@ impl Executor {
                 })
             })
             .collect();
-        json!({
+        let mut value = json!({
             "starts": self.starts,
             "pluginRuns": self.plugin_runs,
             "tasks": tasks,
             "capacity": capacity,
             "reserved": reserved,
             "free": free,
-        })
+        });
+        if let Some(runtime) = &self.runtime {
+            value["runtime"] = runtime.snapshot();
+        }
+        value
     }
 }
 

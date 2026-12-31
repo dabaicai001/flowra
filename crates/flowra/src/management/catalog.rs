@@ -284,7 +284,7 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "plugins.catalog",
         title: "读取插件职责目录与版本状态",
-        description: "只读聚合插件职责清单、已安装版本、启用状态与 Worker 注册快照，可按关键词、方向/类型、能力、状态与连接器家族筛选并分页。发现只读取静态清单/表单与目录记录，不执行插件代码、不启停版本、不提交作业、不改变已发布任务摘要；运行时加载清单由 T12 交付。",
+        description: "只读聚合插件职责清单、已安装版本、启用状态、Worker 注册快照与 T12 运行时清单（真实 WASM 模块/实例、原生进程、引用计数与释放），可按关键词、方向/类型、能力、状态与连接器家族筛选并分页。发现只读取静态清单/表单、目录记录与 Worker 心跳快照，不执行插件代码、不启停版本、不提交作业、不改变已发布任务摘要。",
         mutating: false,
         confirmation_required: false,
         dry_run: false,
@@ -986,12 +986,12 @@ fn node_schema() -> Value {
             "protocolVersion":{"type":"integer","description":"协商的控制协议版本。"},
             "capacity":{"type":"object","description":"调度预留账本：capacity（容量）、used（已占）、free（余量），来源为 execution 或注册容量；与宿主 OS 实测区分。"},
             "samples":{"type":"object","description":"有界宿主采样环：items[]、count、latestAtMs、intervalMs、retention、available；缺采样时 items 为空且 available=false，reason 说明 sampling_disabled/no_samples_yet/not_reported。"},
-            "plugins":{"type":"object","description":"registered[] 为注册目录（可调度资格，非已加载）；runtime.available=false（T12 未交付）；usage.referencedByActiveTasks 为当前活动作业引用（受作业读取权限限制）。"},
+            "plugins":{"type":"object","description":"registered[] 为注册目录（可调度资格，非已加载）；runtime 为 T12 运行时清单（来自 Worker 心跳，含 workspace/模块/实例/进程/引用计数/释放记录与缓存上限；离线时 stale=true 不计为已加载）；usage.referencedByActiveTasks 为当前活动作业引用（受作业读取权限限制）。"},
             "tasks":{"type":"object","description":"当前分配摘要（available/currentCount/current 至多 8 条）；历史作业通过 resources.list job --filter worker=… --filter scope=history 分页；viewer 等受限身份 available=false。"},
             "events":{"type":"object","description":"lifecycle[] 为有界节点生命周期事件；audit 为最近审计事件（仅管理员可用）；受限身份 available=false 且不返回 audit。"},
             "config":{"type":"object","description":"脱敏后的注册/会话元数据（池、标签、能力、资源、协议、心跳、平台），omitted 列明未收集的密钥/令牌/连接串/私钥/本地配置。"},
             "maintenance":{"type":"object","description":"T08 真实维护状态：state=draining|active、draining、sinceMs/updatedAtMs、reasonText、actor、requestId、operationId、confirmed、lastOperation、history、actions（drain/resume 的 enabled/reason/requiresConfirmation/dryRun/operation/impact）、activeAllocations、readOnly/available（无维护权限时为 true/false）。"},
-            "links":{"type":"object","description":"任务/插件深链边界说明；T05 任务详情与 T12 插件中心已分别交付独立页面/边界。"}
+            "links":{"type":"object","description":"任务/插件深链：T05 任务详情与 T10–T12 插件中心/运行时清单已交付，可互跳。"}
         }
     })
 }
@@ -1092,13 +1092,13 @@ fn plugin_schema() -> Value {
             "dependents":{"type":"array","items":{"type":"object","additionalProperties":true},"description":"仅 resources get plugin 返回：依赖本版本的其它已安装插件。"},
             "known":{"type":"boolean","description":"仅 resources get plugin 返回：是否登记在内置职责目录。"},
             "status":{"type":"object","description":"仅 resources get plugin 返回（或目录条目内）：installed/enabled/registered/schedulable/registeredWorkerIds/runtime。"},
-            "runtime":{"type":"object","description":"运行时加载边界：available=false、state=not_collected，T12 交付前不冒充已加载。"},
-            "runtimeBoundary":{"type":"object","description":"与 runtime 相同的 T12 未交付边界说明。"},
+            "runtime":{"type":"object","description":"T12 运行时投影：available/state/loadedWorkerCount/loadedArtifactCount/activeReferences/activeInstances/activeProcesses/artifacts[]/workers[]/releases[]；数据仅来自在线 Worker 的真实心跳快照，离线 Worker 为 stale 且不计入已加载。"},
+            "runtimeBoundary":{"type":"object","description":"与 runtime 相同的 T12 运行时投影，用于兼容既有字段名。"},
             "references":{"type":"object","description":"仅 resources get plugin 返回的真实引用：workers/jobs/syncs/connections/plans，各自带 available/count/truncated/note 与条目；不包含凭证或伪造对象。"},
             "signature":{"type":"object","description":"仅 resources get plugin 返回：摘要算法/摘要/范围与签名可用性；目录不伪造独立签名。"},
             "installSource":{"type":"object","description":"仅 resources get plugin 返回：已记录的本地安装渠道（directory/archive）、安装时间与来源路径不落盘说明。"},
             "actions":{"type":"object","description":"仅 resources get plugin 返回：enable/disable/uninstall/upgrade-rollback switch/离线导入的当前权限、原因与确认要求。"},
-            "links":{"type":"object","description":"仅 resources get plugin 返回：插件中心、本版本、离线导入入口与 T12 运行时加载边界标识。"}
+            "links":{"type":"object","description":"仅 resources get plugin 返回：插件中心、本版本、离线导入入口与运行时清单入口。"}
         }
     })
 }
@@ -1121,7 +1121,7 @@ fn plugin_catalog_input_schema() -> Value {
 fn plugin_catalog_output_schema() -> Value {
     json!({
         "type":"object","additionalProperties":false,
-        "required":["schema","generatedAtMs","catalogRevision","pluginsAvailable","summary","families","items","page","pageSize","total","hasMore","nextCursor","filters","registry","boundaries"],
+        "required":["schema","generatedAtMs","catalogRevision","pluginsAvailable","summary","families","items","page","pageSize","total","hasMore","nextCursor","filters","registry","runtime","boundaries"],
         "properties":{
             "schema":{"type":"string","const":"flowra.plugin-catalog@1"},
             "generatedAtMs":{"type":"integer"},
@@ -1137,6 +1137,7 @@ fn plugin_catalog_output_schema() -> Value {
             "nextCursor":{"type":["string","null"]},
             "filters":{"type":"object","additionalProperties":true,"description":"已规范化的筛选条件回显。"},
             "registry":{"type":"object","additionalProperties":true,"description":"Worker 注册快照可用性与来源说明。"},
+            "runtime":{"type":"object","additionalProperties":true,"description":"T12 运行时投影（聚合在线/离线 Worker 心跳）：available/state/loadedWorkerCount/loadedArtifactCount/releasingArtifactCount/activeReferences/activeInstances/activeProcesses/artifacts[]/workers[]/releases[]；离线 Worker 不计入已加载。"},
             "boundaries":{"type":"object","additionalProperties":true,"description":"只读发现不执行代码、T11 离线导入、T12 运行时加载与固定版本说明。"}
         }
     })

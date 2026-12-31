@@ -1958,3 +1958,34 @@ details[open] > :not(summary) { animation: enter var(--motion-base) var(--ease);
   .pi-preview-grid, .pi-dep-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media print { .pi-version-actions, .pi-preview-actions { display: none; } }
+
+/* T12 runtime inventory: Worker detail, plugin center and version detail. */
+.runtime-summary { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--panel-radius); background: var(--subtle); min-width: 0; }
+.runtime-summary-row { flex-wrap: wrap; gap: 6px; align-items: center; }
+.runtime-workers { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.runtime-worker { display: flex; flex-direction: column; gap: 4px; padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page); min-width: 0; }
+.runtime-worker > .row { flex-wrap: wrap; gap: 6px; align-items: center; }
+.runtime-workers .runtime-worker .small, .runtime-release .small { overflow-wrap: anywhere; }
+.runtime-artifacts { gap: 10px; min-width: 0; }
+.runtime-artifact { display: flex; flex-direction: column; gap: 8px; min-width: 0; border: 1px solid var(--border); border-radius: var(--panel-radius); background: var(--page); }
+.runtime-artifact-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.runtime-artifact-head > .row { flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.runtime-artifact-head .mono { overflow-wrap: anywhere; }
+.runtime-kv { display: grid; grid-template-columns: 138px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 12px; line-height: 1.5; }
+.runtime-kv dt { color: var(--muted); }
+.runtime-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.runtime-instances { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.runtime-instance { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--subtle); min-width: 0; }
+.runtime-instance-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.runtime-releases { border: 1px solid var(--border); border-radius: var(--panel-radius); padding: 8px 10px; background: var(--page); min-width: 0; }
+.runtime-releases > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.runtime-release-list { margin-top: 8px; gap: 6px; }
+.runtime-release { display: flex; flex-direction: column; gap: 3px; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--subtle); min-width: 0; }
+.runtime-release > .row { flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.runtime-empty { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: var(--panel-radius); background: var(--subtle); min-width: 0; }
+.runtime-empty > .empty-icon { flex: none; }
+@media (max-width: 760px) {
+  .runtime-kv { grid-template-columns: minmax(0, 1fr); }
+  .runtime-kv dt { margin-top: 4px; }
+  .runtime-artifact-head { align-items: flex-start; }
+}

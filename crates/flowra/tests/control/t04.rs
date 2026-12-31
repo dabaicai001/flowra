@@ -181,8 +181,19 @@ fn worker_detail_reports_identity_leases_samples_and_redacted_config() {
                 .is_some_and(|value| (0.0..=100.0).contains(&value)))
     );
     // Registry vs runtime boundary and T08 real maintenance state.
-    assert_eq!(detail["plugins"]["runtime"]["available"], false);
-    assert_eq!(detail["plugins"]["runtime"]["reason"], "not_collected");
+    // T12: an online Worker reports the real, bounded runtime registry. The
+    // idle Worker has no loaded plugin code; registration is still separate.
+    assert_eq!(detail["plugins"]["runtime"]["available"], true);
+    assert_eq!(detail["plugins"]["runtime"]["state"], "idle");
+    assert_eq!(detail["plugins"]["runtime"]["loadedArtifacts"], 0);
+    assert_eq!(detail["plugins"]["runtime"]["activeReferences"], 0);
+    assert_eq!(detail["plugins"]["runtime"]["stale"], false);
+    assert!(
+        detail["plugins"]["runtime"]["artifacts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(detail["plugins"]["usage"]["available"], true);
     assert_eq!(detail["maintenance"]["readOnly"], false);
     assert_eq!(detail["maintenance"]["available"], true);

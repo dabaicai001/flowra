@@ -295,3 +295,17 @@ F05 的逐项输入、故障、预期结果、测试名和本地输出摘要见 
 - 插件公开的全部可读状态、配置和自定义操作同步进入 [AI 能力目录](ai-cli.md)，提供输入输出模式、权限、影响和确认要求。读取描述不能触发执行。F05a 已补齐现有控制台与目录的统一非交互 JSON CLI、回环管理 API、权限/幂等/审计和插件覆盖项；F06 起每项变更同步交付机器接口、覆盖清单与测试。F12 的插件摘要新增可选 `outputLevel`，只由声明了 `output_level` 的 sink 返回。
 - 新的表单控件必须经过宿主支持和版本协商。优先用声明式条件、联动选项、字段映射和受限预览表达复杂界面。不得将清单内的 HTML 或脚本直接注入管理页面。
 - 自 P00 起，正式插件与外部连接器必须使用 Rust：纯计算沿用 Rust→WASM 受限路径；受信连接器使用 Rust 常驻原生进程/批量会话和版本化协议，并施加 OS 级 CPU/内存/IO 限制与背压（P01）。生产实现、生产回退和生产验收路径不得包含 Python 解释器、每批重启子进程、逐行 JSON/SQLite 物化或同步阻塞轮询；现有 F10–F13 Python 连接器由 P04/P05 的 Rust 实现替代。验收至少覆盖无前端改动注册新类型、升级后旧任务仍运行、恶意描述和未授权导入被拒、缺失或篡改产物可见、插件崩溃被隔离并释放资源、Rust 产物与摘要固定、常驻复用、真实资源配额和性能门槛。
+
+## T12 按任务运行时加载与卸载（本地范围，实现者自评）
+
+**注册目录、安装目录与运行时清单是三种不同事实。** 安装目录是插件中心/共享制品库中的固定摘要记录；注册目录是 Worker 在会话中上报的可调度资格（`resources.plugins`）；运行时清单只来自 Worker 本机运行时注册表（`execution.runtime`），只记录真实任务当前持有引用的 WASM 模块、WASM 实例与原生受控进程，以及短时间释放记录。没有任务引用时运行时清单为空，不能用注册目录填充。
+
+**按任务引用。** 每个 `StartPlugin` 调用在代码执行前取得一个任务引用（`job_id` + allocation），成功、失败、中止或释放时归还；WASM 同步调用与原生进程任务均为独立引用。同一 Worker 上同一固定制品（id/version/digest）可被并行任务引用同一份不可变已编译 WASM 模块，但每个调用仍创建新的 wasmi store（独立内存、表与 fuel），原生任务每次调用仍启动独立受控进程；凭证环境、配额、配置与任务状态不跨任务共享。引用计数在最后一个任务释放后归零。
+
+**释放时限与失败清理。** 寄存器默认 `releaseGraceMs=1500`；最后一个引用正常释放后条目进入 `releasing`，在宽限内可被同一制品的后续任务复用，到期后移除模块/实例并计入 `releases`/`events`。显式中止、授权撤权、进程/实例失败立即清理，不保留可复用条目；WASM 编译失败不创建条目；本地缓存文件摘要不符在读取时拒绝（`artifact_digest_mismatch`），不会加载被篡改字节。Worker 会话替换、重载或重连会先取消旧执行再清空本机运行时清单。
+
+**有界缓存。** `control.runtime`（仅 Worker）配置 `maxArtifacts`（默认 32，1–256）、`maxModuleBytes`（默认 64 MiB，1 MiB–1 GiB）、`maxInstances`（默认 64，1–512）与 `releaseGraceMs`（默认 1500 ms，100–60000）。达到上限时只淘汰已释放条目腾挪空间；活动条目绝不淘汰，无法容纳的新任务在启动前以 `runtime_cache_capacity_exceeded` 或 `runtime_instance_limit_exceeded` 明确拒绝。
+
+**可核对字段。** `resources get node <id>` 的 `plugins.runtime` 与 `plugins.catalog().runtime`、`resources get plugin` 的 `runtime/status.runtime` 暴露：`state`（active/releasing/idle/offline）、`loadedArtifacts`/`releasingArtifacts`/`residentArtifacts`、`activeReferences`、`activeInstances`、`activeProcesses`、`modules`/`instances`/`processes`、`releases`、`events`、`counters`、`limits` 与 `workerRssBytes`。原生进程记录 PID、隔离方式（Windows Job Object / Linux cgroup v2）、加载耗时与退出时峰值 RSS；WASM 记录模块 ID/字节数/加载耗时、实例启动耗时与 Worker 进程 RSS 增量（快照以可用测量为准，缺失字段保持 `null`）。Worker 离线时 Coordinator 将当前驻留/引用/实例按 0 计并标记 `stale=true`，最后上报值仅保留在 `lastReported`，不计入插件中心“已加载”。
+
+**边界（未在本卡声明）。** 不引入第二套执行路径、不把本地存储作为权威、不改变 T20-A v10 协议/租约/栅栏、T05 追溯、T06 连接、T10/T11 目录/导入或 P06/P07 检查点语义。T13 继续负责 512 版本/256 Worker/聚合 768、签名轮换、缓存淘汰策略与 OS 配额邻居隔离；本卡只实现运行时缓存与释放上限。真实 Kafka/MySQL/PostgreSQL 包在本地验证中已安装/注册，但连接外部服务的执行路径未在本卡隐含验证，任务路径由 normalize WASM 与受控 T05 原生夹具覆盖。

@@ -23,7 +23,7 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06", "T07", "T08", "T10", "T11"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06", "T07", "T08", "T10", "T11", "T12"
   ],
   "readables": [
     {
@@ -1764,6 +1764,41 @@
       ],
       "evidence": "docs/v02/records/T11.md",
       "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugin.runtime-node",
+      "tasks": ["T12", "T04"],
+      "surface": "resources get node <id>; GET /api/v1/nodes/{id}; Worker 心跳 execution.runtime 与 Studio #/node?id=…&tab=plugins 运行时加载/实例化分区",
+      "resourceType": "node",
+      "fields": ["plugins.registered", "plugins.runtime", "plugins.usage"],
+      "evidence": "docs/v02/records/T12.md",
+      "test": "studio-e2e/t12-plugin-runtime.mjs, control::t04"
+    },
+    {
+      "id": "plugin.runtime-detail",
+      "tasks": ["T12", "T10"],
+      "surface": "resources get plugin <id@version>; GET /api/v1/plugins/{id@version}; Studio #/plugin 运行时边界与 Worker 加载/释放状态",
+      "resourceType": "plugin",
+      "fields": ["runtime", "status.runtime", "references.workers"],
+      "evidence": "docs/v02/records/T12.md",
+      "test": "studio-e2e/t12-plugin-runtime.mjs, control::t10"
+    },
+    {
+      "id": "plugin.runtime-catalog",
+      "tasks": ["T12", "T10"],
+      "surface": "invoke plugins.catalog; GET /api/v1/plugins/catalog; Studio #/plugins 运行时加载清单（在线 Worker、已加载/释放、最近释放）",
+      "operation": "plugins.catalog",
+      "fields": ["runtime", "items", "boundaries"],
+      "evidence": "docs/v02/records/T12.md",
+      "test": "studio-e2e/t12-plugin-runtime.mjs, control::t10"
+    },
+    {
+      "id": "plugin.runtime-ui",
+      "tasks": ["T12"],
+      "surface": "Studio Worker 详情运行时分区与插件中心/版本详情真实运行时边界（空/加载/失败重试/无权限/离线/明暗矩阵）",
+      "fields": ["runtime", "artifacts", "processes", "releases"],
+      "evidence": "docs/v02/records/T12.md",
+      "test": "studio-e2e/t12-plugin-runtime.mjs"
     }
   ],
   "actions": [
@@ -2625,6 +2660,24 @@
       "mutating": false,
       "confirmation": false,
       "test": "studio-e2e/t08-ops.mjs"
+    },
+    {
+      "id": "t12.jobs.preview",
+      "tasks": ["T12"],
+      "surface": "flowra invoke jobs.preview; POST /api/v1/jobs/preview; 触发真实任务插件加载/释放并读取运行时清单",
+      "operation": "jobs.preview",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t12-plugin-runtime.mjs"
+    },
+    {
+      "id": "t12.process.reload",
+      "tasks": ["T12"],
+      "surface": "flowra invoke process.reload（Worker 管理）；重载后运行时模块/实例/引用归零并重新注册目录",
+      "operation": "process.reload",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t12-plugin-runtime.mjs"
     }
   ]
 }
