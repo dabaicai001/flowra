@@ -1909,3 +1909,52 @@ details[open] > :not(summary) { animation: enter var(--motion-base) var(--ease);
 @media (prefers-reduced-motion: reduce) {
   .pc-card { transition: none !important; }
 }
+
+/* --------------------- T11 offline import and version management --------------------- */
+.pi-page { gap: 16px; }
+.pi-page .page-head { align-items: flex-start; }
+.pi-step { gap: 14px; }
+.pi-drop { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 18px; border: 1px dashed var(--outline); border-radius: var(--panel-radius); background: var(--subtle); transition: border-color var(--motion-fast) var(--ease), background var(--motion-fast) var(--ease); }
+.pi-drop.over, .pi-drop:focus-within { border-color: var(--primary); background: var(--tint); }
+.pi-drop.has-file { border-style: solid; }
+.pi-drop-icon { display: inline-grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: var(--panel-radius); background: var(--tint); color: var(--link); }
+.pi-drop-copy { display: flex; flex-direction: column; gap: 4px; min-width: 220px; flex: 1 1 280px; }
+.pi-file-button { cursor: pointer; }
+.pi-file-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page); }
+.pi-file-info .mono { overflow-wrap: anywhere; min-width: 0; }
+.pi-progress-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pi-progress { flex: 1 1 220px; height: 10px; accent-color: var(--primary); }
+.pi-upload-actions { flex-wrap: wrap; gap: 8px; }
+.pi-preview { gap: 14px; }
+.pi-preview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.pi-preview-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--subtle); }
+.pi-preview-block h4, .pi-version-row h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.pi-subhead { margin-top: 6px !important; }
+.pi-break { overflow-wrap: anywhere; word-break: break-all; }
+.pi-conflict-notice { margin: 0; }
+.pi-preview-actions { flex-wrap: wrap; align-items: center; gap: 8px; }
+.pi-plain-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.pi-plain-list.danger-list li { color: var(--error); }
+.pi-plain-list.warn-list li { color: var(--warning); }
+.pi-version-list { display: flex; flex-direction: column; gap: 8px; }
+.pi-version-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page); }
+.pi-version-row.current { border-color: var(--primary); background: var(--tint); }
+.pi-version-row.uninstalled { background: var(--subtle); }
+.pi-version-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 320px; }
+.pi-version-title { flex-wrap: wrap; gap: 6px; }
+.pi-version-link { font-size: 14px; font-weight: 600; color: var(--link); text-decoration: none; }
+.pi-version-link:hover { text-decoration: underline; }
+.pi-version-meta, .pi-version-digest { overflow-wrap: anywhere; }
+.pi-version-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pi-dep-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.pi-dep-block { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--subtle); display: flex; flex-direction: column; gap: 8px; }
+.pi-dep-block h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.pi-dep-list { display: flex; flex-direction: column; gap: 6px; }
+.pi-dep-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.pi-dep-row .mono { overflow-wrap: anywhere; min-width: 0; }
+.pi-blocker-list { padding: 10px 12px; border: 1px solid var(--error); border-radius: var(--radius); background: var(--error-bg); }
+.pi-blocker-list ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 1100px) {
+  .pi-preview-grid, .pi-dep-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media print { .pi-version-actions, .pi-preview-actions { display: none; } }

@@ -372,6 +372,36 @@ fn collect_references(
     }
 }
 
+/// Bounded reference snapshot used by `plugins.uninstall` to explain why a
+/// version is still in use. `truncated` means at least one scan stopped at a
+/// bound, so an empty result cannot prove "no references".
+pub(crate) fn reference_report(
+    runtime: &Runtime,
+    store: &Store,
+    caller: &Caller,
+    id: &str,
+    version: &str,
+) -> Value {
+    let references = collect_references(runtime, store, caller, id, version, None);
+    let mut value = references_value(&references);
+    value["truncated"] = json!(
+        references.jobs_truncated
+            || references.syncs_truncated
+            || references.connections_truncated
+            || references.plans_truncated
+    );
+    value["counts"] = json!({
+        "jobs": references.jobs.len(),
+        "syncs": references.syncs_total,
+        "connections": references.connections_total,
+        "plans": references.plans_total,
+    });
+    value["note"] = json!(
+        "卸载引用检查：调度作业、已发布计划、同步任务、数据连接的有界扫描；任何计数大于 0 即拒绝卸载并列出引用对象。Worker 注册快照不是引用，不阻止卸载（停止注册由 Worker 重载目录完成）。"
+    );
+    value
+}
+
 fn references_value(references: &References) -> Value {
     let worker_ids: Vec<Value> = references
         .workers
@@ -460,6 +490,7 @@ fn install_source(record: &PluginRecord) -> Value {
     let (channel, label) = match record.install_kind.as_deref() {
         Some("directory") => (Some("directory"), "本地目录（plugins.install）"),
         Some("archive") => (Some("archive"), "本地 tar 归档（plugins.install）"),
+        Some("upload") => (Some("upload"), "浏览器离线导入（分阶段上传 + 预览确认）"),
         _ => (None, "未记录（旧目录条目）"),
     };
     json!({
@@ -468,7 +499,8 @@ fn install_source(record: &PluginRecord) -> Value {
         "label": label,
         "pathAvailable": false,
         "installedAtMs": record.installed_at_ms,
-        "note": "目录只持久化安装渠道（本地目录/归档）与摘要，不持久化本机来源路径；浏览器离线导入与包来源校验由 T11 交付。",
+        "archiveSha256Scoped": false,
+        "note": "目录只持久化安装渠道（本地目录/归档/浏览器离线导入）与产物摘要，不持久化本机来源路径；离线导入的归档摘要见导入确认结果与审计（不入目录记录）。",
     })
 }
 
@@ -505,14 +537,22 @@ fn compatibility_value(record: &PluginRecord) -> Value {
     })
 }
 
-fn detail_actions(caller: &Caller, record: &PluginRecord) -> Value {
+fn detail_actions(caller: &Caller, record: &PluginRecord, versions: &[PluginRecord]) -> Value {
     let admin = caller.role == CallerRole::Admin;
-    let enable_allowed = admin && !record.enabled;
+    let enable_allowed = admin && !record.enabled && !record.uninstalled;
     let disable_allowed = admin && record.enabled;
+    let uninstall_allowed = admin && !record.uninstalled;
+    let others: Vec<&PluginRecord> = versions
+        .iter()
+        .filter(|version| {
+            version.artifact.version != record.artifact.version && !version.uninstalled
+        })
+        .collect();
+    let switch_allowed = admin && record.enabled && !record.uninstalled && !others.is_empty();
     json!({
         "enable": {
             "allowed": enable_allowed,
-            "reason": if enable_allowed { Value::Null } else if !admin { json!("仅管理员可启用插件版本") } else { json!("该版本已启用") },
+            "reason": if enable_allowed { Value::Null } else if !admin { json!("仅管理员可启用插件版本") } else if record.uninstalled { json!("该版本已卸载；重新导入同版同摘要可恢复") } else { json!("该版本已启用") },
             "requiresConfirmation": true,
             "operation": "plugins.enable",
         },
@@ -523,14 +563,26 @@ fn detail_actions(caller: &Caller, record: &PluginRecord) -> Value {
             "operation": "plugins.disable",
         },
         "switchVersion": {
-            "allowed": false,
-            "owner": "T11/T12",
-            "note": "版本切换不在详情页静默执行：新任务显式选择新版本，已发布任务固定原版本与摘要；离线导入与版本管理由 T11 交付，按任务运行时加载/卸载由 T12 交付。",
+            "allowed": switch_allowed,
+            "reason": if switch_allowed { Value::Null } else if !admin { json!("仅管理员可切换可调度版本") } else if record.uninstalled { json!("该版本已卸载") } else if !record.enabled { json!("先启用一个版本，再在版本之间切换") } else { json!("没有其他已安装版本可切换") },
+            "requiresConfirmation": true,
+            "operation": "plugins.switch",
+            "candidates": others.iter().map(|version| json!({"version": version.artifact.version, "enabled": version.enabled, "digest": version.artifact.digest})).collect::<Vec<_>>(),
+            "note": "切换会把目标版本设为可调度并停用同一 id 的其它已启用版本；旧版记录、制品与固定摘要全部保留，已发布任务不改变。升级/回退按版本号方向校验，不静默替换运行中任务。",
         },
         "install": {
-            "allowed": false,
-            "owner": "T11",
-            "note": "浏览器离线导入由 T11 交付；当前可通过 plugins.install CLI/API 安装本地目录或 tar。",
+            "allowed": admin,
+            "reason": if admin { Value::Null } else { json!("仅管理员可导入插件包") },
+            "requiresConfirmation": true,
+            "operation": "plugins.import.begin",
+            "note": "管理员可在插件中心“导入插件包”从浏览器选择未压缩 tar 包，分阶段上传→静态预览→确认后原子登记；不执行插件代码、不联网。既有 CLI/API plugins.install 渠道保持兼容。",
+        },
+        "uninstall": {
+            "allowed": uninstall_allowed,
+            "reason": if uninstall_allowed { Value::Null } else if !admin { json!("仅管理员可卸载插件版本") } else { json!("该版本已卸载；历史记录与固定摘要保留") },
+            "requiresConfirmation": true,
+            "operation": "plugins.uninstall",
+            "note": "仅当没有被调度作业、已发布计划、同步任务、数据连接或其它已安装插件依赖时允许；卸载只移出可调度目录，不删除记录、固定摘要或制品对象。",
         },
     })
 }
@@ -557,6 +609,56 @@ pub(crate) fn detail(
     );
     let registered = references.workers.len();
     let known = responsibility::known(&record.artifact.id, &record.artifact.version).is_some();
+    let all_records: Vec<PluginRecord> = runtime
+        .plugin_list()
+        .map(|(_, records)| records)
+        .unwrap_or_default();
+    let all_versions: Vec<PluginRecord> = all_records
+        .iter()
+        .filter(|item| item.artifact.id == record.artifact.id)
+        .cloned()
+        .collect();
+    let version_rows: Vec<Value> = all_versions
+        .iter()
+        .map(|item| {
+            json!({
+                "version": item.artifact.version,
+                "digest": item.artifact.digest,
+                "enabled": item.enabled,
+                "uninstalled": item.uninstalled,
+                "uninstalledAtMs": item.uninstalled_at_ms,
+                "installedAtMs": item.installed_at_ms,
+                "installKind": item.install_kind,
+                "current": item.artifact.version == record.artifact.version,
+                "schedulable": item.enabled && !item.uninstalled && registered > 0 && item.artifact.version == record.artifact.version,
+                "dependencies": item.manifest.dependencies,
+            })
+        })
+        .collect();
+    let dependencies = crate::plugin::import::dependency_report(
+        &all_records,
+        &record.manifest,
+        &record.artifact.id,
+        &record.artifact.version,
+    );
+    let dependents: Vec<Value> = all_versions
+        .iter()
+        .filter(|item| {
+            item.artifact.version != record.artifact.version
+                && !item.uninstalled
+                && item.manifest.dependencies.iter().any(|dependency| {
+                    dependency.id == record.artifact.id
+                        && dependency.matches(&record.artifact.version)
+                })
+        })
+        .map(|item| {
+            json!({
+                "id": item.artifact.id,
+                "version": item.artifact.version,
+                "enabled": item.enabled,
+            })
+        })
+        .collect();
     let mut object = value.as_object().cloned().unwrap_or_default();
     object.insert("revision".into(), json!(revision));
     object.insert("known".into(), json!(known));
@@ -564,9 +666,11 @@ pub(crate) fn detail(
         "status".into(),
         json!({
             "installed": true,
-            "enabled": record.enabled,
+            "enabled": record.enabled && !record.uninstalled,
+            "uninstalled": record.uninstalled,
+            "uninstalledAtMs": record.uninstalled_at_ms,
             "registered": registered > 0,
-            "schedulable": record.enabled && registered > 0,
+            "schedulable": record.enabled && !record.uninstalled && registered > 0,
             "registeredWorkerIds": registered_ids(&references),
             "onlineWorkerCount": registered,
             "offlineWorkerCount": references.offline_workers.len(),
@@ -577,7 +681,13 @@ pub(crate) fn detail(
     object.insert("signature".into(), signature_value(record));
     object.insert("installSource".into(), install_source(record));
     object.insert("compatibility".into(), compatibility_value(record));
-    object.insert("actions".into(), detail_actions(caller, record));
+    object.insert(
+        "actions".into(),
+        detail_actions(caller, record, &all_versions),
+    );
+    object.insert("versions".into(), json!(version_rows));
+    object.insert("dependencies".into(), json!(dependencies));
+    object.insert("dependents".into(), json!(dependents));
     object.insert("runtime".into(), runtime_state());
     object.insert("runtimeBoundary".into(), runtime_state());
     object.insert(
@@ -586,6 +696,7 @@ pub(crate) fn detail(
             "plugins": "#/plugins",
             "version": format!("#/plugin?id={}&version={}", record.artifact.id, record.artifact.version),
             "jobs": format!("#/plugins?id={}&version={}", record.artifact.id, record.artifact.version),
+            "offlineImport": "#/plugin-import",
             "legacyImport": "T11",
             "runtimeLoad": "T12",
         }),
@@ -599,11 +710,17 @@ fn status_fields(
     references: &References,
 ) -> Map<String, Value> {
     let installed = record.is_some();
-    let enabled = record.is_some_and(|record| record.enabled);
+    let uninstalled = record.is_some_and(|record| record.uninstalled);
+    let enabled = record.is_some_and(|record| record.enabled && !record.uninstalled);
     let registered = !references.workers.is_empty();
     let mut fields = Map::new();
     fields.insert("known".into(), json!(known));
     fields.insert("installed".into(), json!(installed));
+    fields.insert("uninstalled".into(), json!(uninstalled));
+    fields.insert(
+        "uninstalledAtMs".into(),
+        json!(record.and_then(|record| record.uninstalled_at_ms)),
+    );
     fields.insert("enabled".into(), json!(enabled));
     fields.insert("registered".into(), json!(registered));
     fields.insert("schedulable".into(), json!(enabled && registered));
@@ -615,6 +732,8 @@ fn status_fields(
         "statusLabel".into(),
         json!(if !installed {
             "未安装"
+        } else if uninstalled {
+            "已卸载 · 历史记录与固定摘要保留"
         } else if !enabled {
             "已停用"
         } else if !registered {
@@ -761,15 +880,17 @@ fn entry_matches(entry: &Value, input: &CatalogInput, query: Option<&str>) -> bo
     }
     if let Some(status) = &input.status {
         let installed = entry["installed"].as_bool().unwrap_or(false);
+        let uninstalled = entry["uninstalled"].as_bool().unwrap_or(false);
         let enabled = entry["enabled"].as_bool().unwrap_or(false);
         let registered = entry["registered"].as_bool().unwrap_or(false);
         let matched = match status.as_str() {
             "all" => true,
-            "installed" => installed,
+            "installed" => installed && !uninstalled,
             "enabled" => enabled,
             "registered" => registered,
             "not_installed" => !installed,
-            "disabled" => installed && !enabled,
+            "disabled" => installed && !enabled && !uninstalled,
+            "uninstalled" => installed && uninstalled,
             _ => false,
         };
         if !matched {
@@ -975,7 +1096,13 @@ pub(crate) fn catalog(
     if let Some(status) = &params.status
         && !matches!(
             status.as_str(),
-            "all" | "installed" | "enabled" | "registered" | "not_installed" | "disabled"
+            "all"
+                | "installed"
+                | "enabled"
+                | "registered"
+                | "not_installed"
+                | "disabled"
+                | "uninstalled"
         )
     {
         return Err(ApiError::invalid("invalid_filter").path("/status"));
@@ -997,8 +1124,12 @@ pub(crate) fn catalog(
     }
     let (revision, records) = runtime.plugin_list().map_err(ApiError::from_plugin)?;
     let all = catalog_entries(runtime, store, caller, &records);
-    let installed = records.len();
-    let enabled = records.iter().filter(|record| record.enabled).count();
+    let uninstalled_count = records.iter().filter(|record| record.uninstalled).count();
+    let installed = records.len().saturating_sub(uninstalled_count);
+    let enabled = records
+        .iter()
+        .filter(|record| record.enabled && !record.uninstalled)
+        .count();
     let known_total = responsibility::KNOWN.len();
     let registered = all
         .iter()
@@ -1024,6 +1155,7 @@ pub(crate) fn catalog(
             "known": known_total,
             "inventory": total,
             "installed": installed,
+            "uninstalled": uninstalled_count,
             "enabled": enabled,
             "registered": registered,
             "families": family_counts.as_array().map_or(0, Vec::len),
@@ -1053,9 +1185,17 @@ pub(crate) fn catalog(
             "executesPluginCode": false,
             "runtimeLoading": runtime_state(),
             "offlineImport": {
-                "available": false,
+                "available": runtime.has_plugins() && runtime.role == crate::Role::Coordinator,
                 "owner": "T11",
-                "note": "浏览器离线导入、包来源校验与版本管理由 T11 交付；当前可通过 plugins.install CLI/API 安装本地目录或 tar。",
+                "operations": [
+                    "plugins.import.begin",
+                    "plugins.import.chunk",
+                    "plugins.import.status",
+                    "plugins.import.preview",
+                    "plugins.import.commit",
+                    "plugins.import.abort"
+                ],
+                "note": "T11 已交付管理员浏览器离线导入（分阶段上传→静态预览→确认登记）、依赖解析、启停/升级/回退与引用检查后的卸载；既有 plugins.install CLI/API 渠道保持兼容。导入不执行插件代码、不联网，运行时加载/卸载仍由 T12 交付。",
             },
             "runtimeLoad": {
                 "available": false,

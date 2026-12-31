@@ -1531,7 +1531,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
     // Matrix source of truth: CallerRole::permits_write / Caller::readable /
     // unavailable_reason in management/{settings,server}.rs. Keep this list in
     // catalog order so a missing or new operation fails the count assertion.
-    let all_operations: [&str; 48] = [
+    let all_operations: [&str; 56] = [
         "process.observe",
         "process.health",
         "jobs.queue",
@@ -1546,6 +1546,14 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "plugins.install",
         "plugins.enable",
         "plugins.disable",
+        "plugins.import.begin",
+        "plugins.import.chunk",
+        "plugins.import.status",
+        "plugins.import.preview",
+        "plugins.import.commit",
+        "plugins.import.abort",
+        "plugins.uninstall",
+        "plugins.switch",
         "process.reload",
         "process.shutdown",
         "plans.validate",

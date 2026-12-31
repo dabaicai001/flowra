@@ -322,6 +322,86 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         output: plugin_schema,
     },
     OperationSpec {
+        id: "plugins.import.begin",
+        title: "开始离线导入分阶段上传",
+        description: "管理员创建有界上传会话（默认 128 KiB/块，最大 36 MiB、512 块；同时最多 8 个活动会话、暂存总量 128 MiB，30 分钟过期）。只登记会话元数据；不上传字节、不写目录/制品、不执行插件代码、不联网。客户端随后逐块调用 plugins.import.chunk，可用 plugins.import.status 断点续传，再 preview/commit；不再需要时 abort。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: plugin_import_begin_schema,
+        output: plugin_import_begin_output_schema,
+    },
+    OperationSpec {
+        id: "plugins.import.chunk",
+        title: "上传离线导入分块",
+        description: "上传一个十六进制编码的块（默认 128 KiB，可由 begin 的 chunkSize 指定 4 KiB–128 KiB）。同一索引同一字节幂等返回；同一索引不同字节返回 upload_chunk_conflict。块与会话已收列表在同一原子批次提交；不会登记插件版本。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: plugin_import_chunk_schema,
+        output: plugin_import_chunk_output_schema,
+    },
+    OperationSpec {
+        id: "plugins.import.status",
+        title: "查询离线导入断点续传状态",
+        description: "只读返回已收到/缺失的块索引、完成状态与过期时间，用于断传续传；不解析包、不写目录、不执行代码。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: plugin_upload_input_schema,
+        output: plugin_import_status_output_schema,
+    },
+    OperationSpec {
+        id: "plugins.import.preview",
+        title: "静态预览离线导入包",
+        description: "拼装并校验已上传块，静态解析未压缩 tar（仅根目录 plugin.toml/schema.json/plugin.wasm 或 plugin.bin；拒绝 zip/gzip、路径越界、符号链接、重复/未知条目与安装脚本、超限、历史 Python 进程包），离线解析依赖、检测同版异摘要冲突并给出信任状态。不写目录、不写制品对象、不执行插件代码、不联网。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: plugin_upload_input_schema,
+        output: plugin_import_preview_output_schema,
+    },
+    OperationSpec {
+        id: "plugins.import.commit",
+        title: "确认并原子登记离线导入包",
+        description: "用预览得到的产物摘要与归档摘要核对暂存字节（不一致返回 preview_mismatch），重新解析/校验依赖与冲突后调用既有原子安装路径登记不可变 (id,version,digest) 并写内容寻址制品对象；同版同摘要幂等，同版异摘要返回 version_conflict，已卸载同版同摘要恢复为已启用。成功后清理暂存；失败/中断不产生可见目录记录。不执行插件代码、不联网，Worker 需重载目录后注册。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: plugin_import_commit_schema,
+        output: plugin_import_commit_output_schema,
+    },
+    OperationSpec {
+        id: "plugins.import.abort",
+        title: "中止离线导入上传",
+        description: "删除暂存会话与块（幂等）；不登记、不删除任何插件记录或历史制品。过期会话也会在后续 begin 时清理。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: plugin_upload_input_schema,
+        output: plugin_import_abort_output_schema,
+    },
+    OperationSpec {
+        id: "plugins.uninstall",
+        title: "卸载插件版本（引用检查）",
+        description: "管理员卸载一个固定版本：先有界扫描调度作业、已发布计划、同步任务、数据连接，并检查其他已安装插件的依赖声明；任何引用或依赖存在、或扫描截断无法证明空闲时，返回 plugin_in_use/plugin_references_incomplete 并列出引用对象（details.references/dependents）。无引用时仅把记录标记为已卸载/停用（移出可调度目录）；历史记录、固定摘要与制品对象永不删除，resources get 仍可解析；同版同摘要重新导入可恢复。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: plugin_enable_schema,
+        output: plugin_uninstall_output_schema,
+    },
+    OperationSpec {
+        id: "plugins.switch",
+        title: "升级或回退插件可调度版本",
+        description: "管理员在已安装版本之间切换可调度版本：direction=upgrade 要求 toVersion > fromVersion，rollback 要求 toVersion < fromVersion；fromVersion 必须当前已启用，目标版本必须已安装、未卸载且其依赖（离线解析）已满足并启用。一次目录修订内启用目标并停用同一 id 的其它已启用版本；全部旧版记录、制品与固定摘要保留，已发布任务不变。既有 plugins.enable/disable 语义保持可多版本启用，不被本操作改变。",
+        mutating: true,
+        confirmation_required: false,
+        dry_run: false,
+        input: plugin_switch_schema,
+        output: plugin_switch_output_schema,
+    },
+    OperationSpec {
         id: "process.reload",
         title: "重载 Worker 目录快照",
         description: "Worker 在约 200 ms 内重连并重新扫描插件目录；Coordinator 不支持。",
@@ -988,6 +1068,8 @@ fn plugin_schema() -> Value {
             "placement":{"type":"string","enum":["connections","operators","outputs"]},
             "outputLevel":{"type":"string","enum":["at_least_once","per_key_eventual","end_to_end_exactly_once"],"description":"仅 sink 声明；多输出取最低等级。"},
             "enabled":{"type":"boolean"},
+            "uninstalled":{"type":"boolean","description":"T11：该固定版本已从可调度目录移除；历史记录、固定摘要与制品对象保留，resources get 仍可解析。"},
+            "uninstalledAtMs":{"type":["integer","null"],"description":"T11：卸载时间（毫秒）；未卸载或旧记录为 null。"},
             "installedAtMs":{"type":"integer"},
             "io":{"type":"object","description":"T07 节点库元数据（仅来自静态清单与表单，不执行插件）：inputs/outputs 端口类型、中英文输入输出说明、previewable（是否可由受限 Worker 预览）、planNode（是否可作为逻辑计划节点；写入目标当前为 false，T24/T29 范围）、requiresUpstream、acceptsChanges/producesChanges、compatibility 兼容/连线提示与 fields 配置字段摘要。"},
             "family":{"type":"object","description":"T10 连接器家族聚合：id/name/summary/boundary/policy，按读写能力组织同连接器版本；不执行插件。"},
@@ -1005,6 +1087,9 @@ fn plugin_schema() -> Value {
             "compatibility":{"type":"object","description":"T10 依赖与兼容性：sdkVersion/controlProtocol/execution/permissions/requiresNativePolicy/productionEligible/note。"},
             "revision":{"type":"integer","description":"仅 plugins.enable/disable 等目录变更结果返回的新修订号。"},
             "form":{"type":"object","description":"仅 resources get plugin 返回；fields 保持声明顺序。"},
+            "versions":{"type":"array","items":{"type":"object","additionalProperties":true},"description":"仅 resources get plugin 返回：同一 id 的全部已安装版本（含已卸载历史）及 enabled/uninstalled/digest/依赖摘要。"},
+            "dependencies":{"type":"array","items":{"type":"object","additionalProperties":true},"description":"仅 resources get plugin 返回：声明的离线依赖与解析结果（satisfied/missing/disabled/uninstalled、解析版本、requiredBy）。"},
+            "dependents":{"type":"array","items":{"type":"object","additionalProperties":true},"description":"仅 resources get plugin 返回：依赖本版本的其它已安装插件。"},
             "known":{"type":"boolean","description":"仅 resources get plugin 返回：是否登记在内置职责目录。"},
             "status":{"type":"object","description":"仅 resources get plugin 返回（或目录条目内）：installed/enabled/registered/schedulable/registeredWorkerIds/runtime。"},
             "runtime":{"type":"object","description":"运行时加载边界：available=false、state=not_collected，T12 交付前不冒充已加载。"},
@@ -1012,8 +1097,8 @@ fn plugin_schema() -> Value {
             "references":{"type":"object","description":"仅 resources get plugin 返回的真实引用：workers/jobs/syncs/connections/plans，各自带 available/count/truncated/note 与条目；不包含凭证或伪造对象。"},
             "signature":{"type":"object","description":"仅 resources get plugin 返回：摘要算法/摘要/范围与签名可用性；目录不伪造独立签名。"},
             "installSource":{"type":"object","description":"仅 resources get plugin 返回：已记录的本地安装渠道（directory/archive）、安装时间与来源路径不落盘说明。"},
-            "actions":{"type":"object","description":"仅 resources get plugin 返回：enable/disable 的当前权限与确认要求、版本切换/离线导入的后续卡边界。"},
-            "links":{"type":"object","description":"仅 resources get plugin 返回：插件中心、本版本、T11/T12 后续边界标识。"}
+            "actions":{"type":"object","description":"仅 resources get plugin 返回：enable/disable/uninstall/upgrade-rollback switch/离线导入的当前权限、原因与确认要求。"},
+            "links":{"type":"object","description":"仅 resources get plugin 返回：插件中心、本版本、离线导入入口与 T12 运行时加载边界标识。"}
         }
     })
 }
@@ -1024,7 +1109,7 @@ fn plugin_catalog_input_schema() -> Value {
             "q":{"type":"string","maxLength":80,"description":"按 ID、名称、能力、格式、职责说明与包入口搜索。"},
             "type":{"type":"string","enum":["source","transform","sink"],"description":"方向/类型筛选。"},
             "capability":{"type":"string","enum":["read","write_events","mirror","source","cdc","sink","stream","transform"],"description":"读写/处理能力筛选；Kafka 的读取、事件写入与镜像分别对应 read/write_events/mirror。"},
-            "status":{"type":"string","enum":["all","installed","enabled","registered","not_installed","disabled"],"description":"安装/启用/Worker 注册状态筛选；registered 仅表示注册快照，不代表运行时已加载。"},
+            "status":{"type":"string","enum":["all","installed","enabled","registered","not_installed","disabled","uninstalled"],"description":"安装/启用/Worker 注册/已卸载状态筛选；registered 仅表示注册快照，不代表运行时已加载。"},
             "family":{"type":"string","maxLength":96,"description":"连接器家族 ID（如 kafka、mysql、postgres）。"},
             "page":{"type":"integer","minimum":1,"maximum":1000,"description":"从 1 开始的结果页。"},
             "pageSize":{"type":"integer","minimum":1,"maximum":200,"description":"每页条目数，默认 50，最大 200。"}
@@ -1299,6 +1384,197 @@ fn plugin_enable_schema() -> Value {
         }),
         &["id", "version"],
     )
+}
+
+fn plugin_import_begin_schema() -> Value {
+    object(
+        json!({
+            "fileName":{"type":"string","maxLength":128,"description":"仅用于展示的原始文件名；不持久化本机路径。"},
+            "size":{"type":"integer","minimum":1,"maximum":37748736,"description":"归档字节数（未压缩 tar），上限 36 MiB。"},
+            "chunkSize":{"type":"integer","minimum":4096,"maximum":131072,"description":"可选分块大小，默认 131072；块数上限 512。"},
+            "sha256":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"可选的客户端声明归档 SHA-256；拼装时核对。"}
+        }),
+        &["size"],
+    )
+}
+
+fn plugin_upload_input_schema() -> Value {
+    object(
+        json!({"uploadId":{"type":"string","minLength":32,"maxLength":32,"pattern":"^[0-9a-f]{32}$"}}),
+        &["uploadId"],
+    )
+}
+
+fn plugin_import_chunk_schema() -> Value {
+    object(
+        json!({
+            "uploadId":{"type":"string","minLength":32,"maxLength":32,"pattern":"^[0-9a-f]{32}$"},
+            "index":{"type":"integer","minimum":0,"maximum":511},
+            "data":{"type":"string","description":"块的十六进制编码字节；长度必须等于该索引的预期块大小。","maxLength":262144},
+            "sha256":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"可选的本块 SHA-256；给出时核对。"}
+        }),
+        &["uploadId", "index", "data"],
+    )
+}
+
+fn plugin_import_commit_schema() -> Value {
+    object(
+        json!({
+            "uploadId":{"type":"string","minLength":32,"maxLength":32,"pattern":"^[0-9a-f]{32}$"},
+            "expectedDigest":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"预览返回的产物摘要。"},
+            "expectedArchiveSha256":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9a-f]{64}$","description":"预览返回的归档 SHA-256；暂存字节被改写时拒绝。"}
+        }),
+        &["uploadId", "expectedDigest", "expectedArchiveSha256"],
+    )
+}
+
+fn plugin_switch_schema() -> Value {
+    object(
+        json!({
+            "id":{"type":"string"},
+            "fromVersion":{"type":"string","description":"当前已启用版本；必须 enabled 且未卸载。"},
+            "toVersion":{"type":"string","description":"目标版本；upgrade 时必须大于 fromVersion，rollback 时必须小于。"},
+            "direction":{"type":"string","enum":["upgrade","rollback"]}
+        }),
+        &["id", "fromVersion", "toVersion", "direction"],
+    )
+}
+
+fn plugin_import_begin_output_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["uploadId","chunkSize","chunkCount","size","missing","expiresAtMs"],
+        "properties":{
+            "uploadId":{"type":"string"},
+            "chunkSize":{"type":"integer"},
+            "chunkCount":{"type":"integer"},
+            "size":{"type":"integer"},
+            "received":{"type":"array","items":{"type":"integer"}},
+            "missing":{"type":"array","items":{"type":"integer"}},
+            "complete":{"type":"boolean"},
+            "status":{"type":"string"},
+            "createdAtMs":{"type":"integer"},
+            "expiresAtMs":{"type":"integer"},
+            "implicitPreview":{"type":"boolean"},
+            "note":{"type":"string"}
+        }
+    })
+}
+
+fn plugin_import_chunk_output_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["uploadId","index","sha256","replayed","receivedCount","chunkCount","complete"],
+        "properties":{
+            "uploadId":{"type":"string"},
+            "index":{"type":"integer"},
+            "sha256":{"type":"string"},
+            "replayed":{"type":"boolean"},
+            "receivedCount":{"type":"integer"},
+            "chunkCount":{"type":"integer"},
+            "complete":{"type":"boolean"}
+        }
+    })
+}
+
+fn plugin_import_status_output_schema() -> Value {
+    json!({
+        "type":"object",
+        "required":["uploadId","size","chunkSize","chunkCount","received","missing","complete","expiresAtMs"],
+        "properties":{
+            "uploadId":{"type":"string"},
+            "fileName":{"type":["string","null"]},
+            "size":{"type":"integer"},
+            "chunkSize":{"type":"integer"},
+            "chunkCount":{"type":"integer"},
+            "declaredSha256":{"type":["string","null"]},
+            "owner":{"type":"string"},
+            "receivedCount":{"type":"integer"},
+            "received":{"type":"array","items":{"type":"integer"}},
+            "missing":{"type":"array","items":{"type":"integer"}},
+            "complete":{"type":"boolean"},
+            "status":{"type":"string"},
+            "createdAtMs":{"type":"integer"},
+            "expiresAtMs":{"type":"integer"},
+            "canResume":{"type":"boolean"},
+            "note":{"type":"string"}
+        }
+    })
+}
+
+fn plugin_import_preview_output_schema() -> Value {
+    json!({
+        "type":"object",
+        "required":["id","version","digest","archiveSha256","conflict","dependencies","blocking","warnings","canCommit","trust"],
+        "properties":{
+            "id":{"type":"string"},"name":{"type":"string"},"version":{"type":"string"},
+            "digest":{"type":"string"},"archiveSha256":{"type":"string"},"archiveBytes":{"type":"integer"},
+            "type":{"type":"string"},"category":{"type":"string"},"description":{"type":"string"},
+            "sdkVersion":{"type":"integer"},"permissions":{"type":"array","items":{"type":"string"}},
+            "execution":{"type":"string"},"manifest":{"type":"object"},"form":{"type":"object"},
+            "trust":{"type":"object"},"signature":{"type":"object"},
+            "conflict":{"type":"object"},"dependencies":{"type":"array","items":{"type":"object"}},
+            "blocking":{"type":"array","items":{"type":"object"}},"warnings":{"type":"array","items":{"type":"object"}},
+            "canCommit":{"type":"boolean"},"requiresConfirmation":{"type":"boolean"},
+            "requiresNativePolicy":{"type":"boolean"},
+            "catalogRevision":{"type":"integer"},"source":{"type":"object"},
+            "dependenciesDeclared":{"type":"integer"},
+            "upload":{"type":"object"},"next":{"type":"string"},
+            "previewedAtMs":{"type":"integer"},"note":{"type":"string"}
+        }
+    })
+}
+
+fn plugin_import_commit_output_schema() -> Value {
+    json!({
+        "type":"object",
+        "required":["uploadId","created","restored","idempotent","revision","digest","plugin"],
+        "properties":{
+            "uploadId":{"type":"string"},"created":{"type":"boolean"},"restored":{"type":"boolean"},
+            "idempotent":{"type":"boolean"},"revision":{"type":"integer"},
+            "archiveSha256":{"type":"string"},"digest":{"type":"string"},
+            "manifest":{"type":"object"},"form":{"type":"object"},"plugin":{"type":"object"},
+            "note":{"type":"string"}
+        }
+    })
+}
+
+fn plugin_import_abort_output_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["uploadId","aborted","idempotent"],
+        "properties":{
+            "uploadId":{"type":"string"},"aborted":{"type":"boolean"},
+            "idempotent":{"type":"boolean"},"note":{"type":"string"}
+        }
+    })
+}
+
+fn plugin_uninstall_output_schema() -> Value {
+    json!({
+        "type":"object",
+        "required":["id","version","uninstalled","schedulable"],
+        "properties":{
+            "id":{"type":"string"},"version":{"type":"string"},
+            "uninstalled":{"type":"boolean"},"alreadyUninstalled":{"type":"boolean"},
+            "revision":{"type":"integer"},"uninstalledAtMs":{"type":["integer","null"]},
+            "plugin":{"type":"object"},"schedulable":{"type":"boolean"},"note":{"type":"string"}
+        }
+    })
+}
+
+fn plugin_switch_output_schema() -> Value {
+    json!({
+        "type":"object",
+        "required":["id","fromVersion","toVersion","direction","activeVersion","revision","versions"],
+        "properties":{
+            "id":{"type":"string"},"fromVersion":{"type":"string"},"toVersion":{"type":"string"},
+            "direction":{"type":"string"},"activeVersion":{"type":"string"},
+            "revision":{"type":"integer"},
+            "versions":{"type":"array","items":{"type":"object"}},
+            "plugin":{"type":"object"},"note":{"type":"string"}
+        }
+    })
 }
 
 fn draft_node_schema() -> Value {

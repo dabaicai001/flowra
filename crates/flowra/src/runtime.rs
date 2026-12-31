@@ -257,6 +257,25 @@ impl Runtime {
             .is_some_and(|control| control.plugins.is_some())
     }
 
+    /// Run a static catalog/staging operation against the Coordinator plugin
+    /// store under its lock. Used by T11 offline import, uninstall and version
+    /// switching. None of these operations execute plugin code or contact a
+    /// Worker; `PluginStore` itself enforces the shared/local backend split.
+    pub fn with_plugin_store<T>(
+        &self,
+        f: impl FnOnce(&mut crate::plugin::PluginStore) -> Result<T, PluginError>,
+    ) -> Result<T, PluginError> {
+        let plugins = self
+            .control
+            .as_ref()
+            .and_then(|control| control.plugins.clone())
+            .ok_or_else(|| PluginError::new("plugins_unavailable"))?;
+        let mut store = plugins
+            .lock()
+            .map_err(|_| PluginError::new("catalog_busy"))?;
+        f(&mut store)
+    }
+
     pub fn list_jobs(&self, limit: usize, offset: usize) -> Result<Vec<Value>, &'static str> {
         if let Some(dispatch) = self.control.as_ref().and_then(|c| c.dispatch.as_ref()) {
             return dispatch.list_jobs(limit, offset);
@@ -569,6 +588,8 @@ pub(crate) fn plugin_summary(record: &PluginRecord) -> Value {
         "permissions": record.manifest.permissions,
         "placement": record.placement(),
         "enabled": record.enabled,
+        "uninstalled": record.uninstalled,
+        "uninstalledAtMs": record.uninstalled_at_ms,
         "installedAtMs": record.installed_at_ms,
         "io": plugin_io(record),
     });

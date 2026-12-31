@@ -6,9 +6,21 @@
 
 [文档中心](README.md) · [算子样例](#stream-sum-plugin) · [Rust 连接器](p07.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)
 
+## T11 离线导入、版本管理与引用检查（2026-12-31）
+
+管理员可从浏览器把本地插件包导入目录：`plugins.import.begin` → `plugins.import.chunk`（十六进制块，4 KiB–128 KiB，默认 128 KiB，≤512 块）→ `plugins.import.status`（断传续传）→ `plugins.import.preview`（静态解析/依赖/冲突/信任）→ `plugins.import.commit`（按预览摘要复核后原子登记）→ `plugins.import.abort`；Studio 路由为同源 `POST /api/v1/plugins/import/{begin,chunk,preview,commit,abort}` 与 `GET /api/v1/plugins/import/status`。`plugins.uninstall` 在引用检查后仅把版本移出可调度目录；`plugins.switch`（`upgrade`/`rollback`）切换同 id 的可调度版本并保留全部旧版。**全部导入操作（含只读 preview/status）仅管理员可用**；既有 `plugins.install`/`enable`/`disable` 语义与渠道保持兼容。
+
+- **包格式与上限**：仅未压缩 tar，归档根目录只允许 `plugin.toml`、`schema.json` 与 `plugin.wasm`（SDK v1 WASM）或 `plugin.bin`（原生）三个文件；36 MiB、64 条目、64 MiB 解压声明、512 块、8 个活动会话、128 MiB 暂存、30 分钟 TTL。显式拒绝 zip/gzip（不实现 zip 解压）、绝对路径/`..`/反斜杠、符号链接/硬链接、重复条目、未知条目与安装脚本、缺 manifest/schema/产物、超限；浏览器导入拒绝历史 Python 进程包（`untrusted_package`），既有受控 `plugins.install` 渠道仍可安装（生产模式拒绝历史 Python）。
+- **信任链**：WASM 经 SDK v1 静态校验（版本、导入/导出签名、权限白名单；不实例化、不调用入口）；原生包通过静态可执行格式校验，但执行仍须 Worker 处签名的 `flowra.native.v1` 策略按固定摘要授权——预览明确给出 `worker-signed-policy-required` 警告与 `requiresNativePolicy`，登记不授权、不启动进程。目录仍只记录产物 SHA-256 与 `installKind=upload`，不伪造代码签名、不持久化来源路径。
+- **分阶段上传与原子登记**：会话/块在共享模式写入共享元数据记录（scope `plugin.upload`/`plugin.upload.chunk`，可跨 Coordinator 重启/主机续传），本地开发模式写入插件目录 `uploads/`；上限按会话与总字节强制。`commit` 在目录锁内重新拼装、核对归档与产物摘要（不符 `preview_mismatch`）、重新解析依赖/冲突，再复用既有 `PluginStore::install`：共享模式先写内容寻址 `PluginPackage` 对象，再用 `ExpectedRevision` 原子写目录记录+修订号；本地 SQLite 单事务。**失败/中断不产生可见目录记录或半安装**；成功后删除暂存块并保留不含块的小提交标记至过期，使并发/丢响应重试 `commit` 幂等（`created=false, idempotent=true`）；`abort`/过期清理标记与块。
+- **依赖**：`plugin.toml` 声明 `dependencies = ["id@约束", ...]`（`semver::VersionReq`，最多 16 项、禁自依赖/重复）。导入、`enable`、`switch` 均离线解析已安装目录：依赖须已安装、已启用、未卸载（缺依赖 `dependency_missing`、停用 `dependency_disabled`、已卸载 `dependency_uninstalled`）；卸载时被其它已安装插件依赖同样拒绝。解析不联网、不访问仓库。
+- **卸载与历史保留**：`plugins.uninstall` 先对调度作业、已发布计划、同步任务、数据连接做有界扫描并检查依赖；任何引用/依赖存在，或扫描截断无法证明空闲（`plugin_references_incomplete`）时拒绝，`error.details.references`/`details.dependents` 列出对象（不返回配置/凭证）。通过后置 `uninstalled=true, enabled=false`：移出可调度目录，历史记录、固定摘要与制品对象**永不删除**，`resources get plugin` 仍解析；同版同摘要重新导入恢复为已启用（`restored=true`，不新建第二份制品）；同版异摘要始终 `version_conflict`，不覆盖。
+- **升级/回退**：`plugins.switch` 要求 `fromVersion` 当前已启用且目标方向正确（upgrade 更高、rollback 更低）、目标依赖满足；一次目录修订启用目标并停用同 id 其它已启用版本；旧版记录/制品/摘要保留，已发布作业固定 `{id,version,digest}` 不变，Worker 需重载目录后更新注册快照。T12 的按任务运行时加载/卸载不在本卡：卸载/切换只影响目录与注册快照，不声称运行时已卸载。
+- **AI/CLI 与证据**：`flowra invoke plugins.import.*`/`plugins.uninstall`/`plugins.switch`、`flowra resources get plugin` 与 `plugins.catalog` 同步暴露 `uninstalled`、`versions`、`dependencies`、`dependents` 与动作；`docs/ai-coverage.json` 新增 T11 6 条可读项/8 条动作映射。真实隔离浏览器回归见 [studio-e2e/t11-plugin-import.mjs](../studio-e2e/t11-plugin-import.mjs) 与 [T11 记录](v02/records/T11.md)。**边界**：本地隔离开发夹具已验证；真实 PostgreSQL/RustFS 共享后端的并发/崩溃恢复、跨主机切换与容量/签名轮换不属本卡（T12/T13/T32–T41）。
+
 ## T10 职责目录、版本详情与只读发现（2026-12-31）
 
-插件中心把“连接器/算子职责”与“当前目录状态”放在同一份只读清单里：`flowra invoke plugins.catalog --json`（Studio 代理 `GET /api/v1/plugins/catalog`，入口 `#/plugins`）返回内置职责目录、已安装扩展、连接器家族聚合、安装/启用/Worker 注册状态和运行时边界；`flowra resources get plugin ID@VERSION`（Studio `#/plugin?id=…&version=…`）返回字段 schema、权限/依赖、摘要、安装渠道、真实关联对象和启停动作。**发现与详情只读取静态清单/表单、共享目录记录、Worker 注册快照与既有管理记录，不启动插件进程、不实例化 WASM、不提交作业、不改写作业/同步/连接/计划。** 运行时加载/实例化清单仍由 T12 交付，本页明确显示“暂无数据”，注册目录不得写作已加载；离线导入/版本管理由 T11 交付。
+插件中心把“连接器/算子职责”与“当前目录状态”放在同一份只读清单里：`flowra invoke plugins.catalog --json`（Studio 代理 `GET /api/v1/plugins/catalog`，入口 `#/plugins`）返回内置职责目录、已安装扩展、连接器家族聚合、安装/启用/Worker 注册状态和运行时边界；`flowra resources get plugin ID@VERSION`（Studio `#/plugin?id=…&version=…`）返回字段 schema、权限/依赖、摘要、安装渠道、真实关联对象和启停动作。**发现与详情只读取静态清单/表单、共享目录记录、Worker 注册快照与既有管理记录，不启动插件进程、不实例化 WASM、不提交作业、不改写作业/同步/连接/计划。** 运行时加载/实例化清单仍由 T12 交付，本页明确显示“暂无数据”，注册目录不得写作已加载；离线导入/版本管理已由 T11 交付（见上节）。
 
 ### 职责与能力矩阵
 

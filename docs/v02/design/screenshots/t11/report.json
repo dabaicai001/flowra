@@ -1,0 +1,243 @@
+{
+  "ok": true,
+  "flow": "T11 offline plugin import, static preview/confirm, upgrade/rollback/uninstall and reference checks on a real isolated cluster",
+  "scope": "isolated local 1 Coordinator + 2 Workers + existing local plugin store fixture + Chromium; local evidence only, not production readiness",
+  "environment": {
+    "browser": "148.0.7778.96",
+    "node": "v24.22.0",
+    "viewports": [
+      "1280x800",
+      "1366x768",
+      "1440x960",
+      "1920x1080"
+    ],
+    "mode": "light/dark",
+    "base": "http://127.0.0.1:<临时回环端口>"
+  },
+  "assertions": {
+    "ui.plugin-center-nav-and-import-entry": "[\"home\",\"alerts\",\"events\",\"builder\",\"drafts\",\"syncs\",\"queue\",\"connections\",\"nodes\",\"plugins\"]",
+    "ui.import-empty-entry-and-boundary": "{\"heading\":\"离线导入插件包\",\"boundary\":\"包结构与安全边界\\n仅接受未压缩 .tar：归档根目录只允许 plugin.toml、schema.json 与 plugin.wasm（SDK v1 WASM）或 plugin.bin（原生，仍需 Worker 签名策略授权）三个文件。上限：归档 36 MiB、64 条目、64 MiB 解压声明、512 块；拒绝 zip/gzip、绝对路径、../ 越界、符号链接/硬链接、重复或未知条目与安装脚本（不会执行任何包内脚本）。历史 Python 进程包请使用既有受控 plugins.install 渠道（浏览器导入返回 untrusted_package）。\"}",
+    "ui.import-file-selected-shows-name-size-sha": "normalize-v2.tar · 90 KiB · SHA-256 6f652535084ad8b5…",
+    "backend.preview-does-not-register-before-confirm": "{\"installed\":false,\"digest\":null}",
+    "ui.import-preview-lists-manifest-digest-trust-and-conflict": "{\"conflict\":\"尚未登记：将新增一个不可变版本。\",\"trust\":\"static-sdk-v1 · 包已静态校验\",\"warnings\":[\"plugin-import-warning-worker_reload_required\"]}",
+    "ui.import-confirm-dialog-explains-atomic-and-no-code": "确认登记该插件版本？\n\n将原子登记 org.flowra.example.normalize@0.2.0（产物摘要 d5c9a918a1b01211…）。尚未登记：将新增一个不可变版本。 只写目录与制品对象：不执行插件代码、不启动进程/WASM、不联网；Worker 需重载目录后才会注册该版本（运行时加载由 T12 负责）。旧版本、历史制品与已发布任务固定摘要保持不变。\n\n取消\n确认并登记",
+    "ui.import-result-shows-created-version-and-digest": "{\"kind\":\"created\",\"version\":\"org.flowra.example.normalize@0.2.0\",\"digest\":\"d5c9a918a1b01211\"}",
+    "backend.commit-registers-import-channel-and-fixed-digest": "{\"digest\":\"d5c9a918a1b01211\",\"source\":\"浏览器离线导入（分阶段上传 + 预览确认）\",\"status\":{\"enabled\":true,\"installed\":true,\"offlineWorkerCount\":0,\"onlineWorkerCount\":0,\"registered\":false,\"registeredWorkerIds\":[],\"runtime\":{\"available\":false,\"note\":\"运行时已加载/实例化的插件模块或受控进程清单由 T12 交付；本页只展示安装目录、启用状态与 Worker 注册快照，不把注册当作已加载。\",\"owner\":\"T12\",\"state\":\"not_collected\"},\"schedulable\":false,\"uninstalled\":false,\"uninstalledAtMs\":null}}",
+    "backend.import-does-not-push-to-workers-before-reload": true,
+    "ui.detail-after-import-shows-upload-source-two-versions-and-boundary": "{\"source\":\"浏览器离线导入（分阶段上传 + 预览确认） · 安装于 2026/12/31 13:07:10\",\"versions\":[\"plugin-version-boundary\",\"plugin-version-policy\",\"plugin-version-0.2.0\",\"plugin-version-link-0.2.0\",\"plugin-version-disable-0.2.0\",\"plugin-version-0.1.0\",\"plugin-version-link-0.1.0\",\"plugin-version-disable-0.1.0\"],\"status\":\"无在线 Worker 注册\"}",
+    "backend.after-reload-version-is-registered-on-both-workers": "{\"status\":{\"enabled\":true,\"installed\":true,\"offlineWorkerCount\":0,\"onlineWorkerCount\":2,\"registered\":true,\"registeredWorkerIds\":[\"worker-a\",\"worker-b\"],\"runtime\":{\"available\":false,\"note\":\"运行时已加载/实例化的插件模块或受控进程清单由 T12 交付；本页只展示安装目录、启用状态与 Worker 注册快照，不把注册当作已加载。\",\"owner\":\"T12\",\"state\":\"not_collected\"},\"schedulable\":true,\"uninstalled\":false,\"uninstalledAtMs\":null},\"workers\":[{\"id\":\"worker-a\",\"plugins\":[{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},{\"digest\":\"d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.2.0\"},{\"digest\":\"71a39786cdcc834525569b2207a66f5d2e6613232787e5c12c8806c566b1d5f7\",\"id\":\"org.flowra.test.t05-sink\",\"version\":\"0.1.0\"},{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"}]},{\"id\":\"worker-b\",\"plugins\":[{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},{\"digest\":\"d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.2.0\"},{\"digest\":\"71a39786cdcc834525569b2207a66f5d2e6613232787e5c12c8806c566b1d5f7\",\"id\":\"org.flowra.test.t05-sink\",\"version\":\"0.1.0\"},{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"}]}]}",
+    "ui.detail-imported-version-schedulable-after-worker-reload": "{\"schedulable\":\"可调度（2 台 Worker 已注册）\",\"switch\":true}",
+    "backend.imported-version-runs-real-job-with-fixed-pin": "{\"plugin\":{\"digest\":\"d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.2.0\"},\"output\":\"T11 v2\"}",
+    "ui.uninstall-dialog-explains-reference-check-and-history": "卸载插件版本？\n\n卸载 org.flowra.example.normalize@0.2.0 前会检查调度作业、已发布计划、同步任务、数据连接与其它插件的依赖引用；存在任何引用或依赖会拒绝并列出对象。未被引用时只把该版本移出可调度目录（已卸载/停用），历史记录、固定摘要与制品对象全部保留，resources get 仍可解析；同版同摘要重新导入可恢复。\n\n取消\n确认卸载",
+    "ui.uninstall-blocked-lists-job-reference-and-keeps-state": "{\"code\":\"plugin_in_use\",\"blockers\":\"仍被引用的对象（卸载已拒绝）\\n调度作业 preview-126d336e80a01b09c8343e60adf9f9be（Completed）\",\"error\":\"版本操作未完成\\nplugin_in_use\\n复制错误码\\norg.flowra.example.normalize@0.2.0 仍被引用：1 个调度作业固定引用。先迁移/删除引用对象或停用相关任务后再卸载；旧版与制品不会被删除。\\n/version\\n对象\\n插件 org.flowra.example.normalize 的版本操作\\n影响\\n可调度版本与卸载状态未按本次请求改变；历史版本、制品与已发布任务保\"}",
+    "ui.rollback-dialog-explains-kept-versions-and-pins": "回退到 0.1.0？\n\n将 org.flowra.example.normalize 的可调度版本从 0.2.0 切换到 0.1.0：目标版本启用，同一 id 的其它已启用版本（含 0.2.0）停用。旧版记录、制品对象与固定摘要全部保留；已发布任务固定原版本与摘要，不会改变；Worker 需重载目录后更新注册快照。\n\n取消\n确认回退",
+    "ui.rollback-switches-active-version-and-keeps-both": "{\"active\":true,\"v2\":false,\"v2Digest\":\"d5c9a918a1b01211\"}",
+    "ui.upgrade-restores-v2-and-job-pin-unchanged": "{\"v1\":false,\"v2\":true,\"jobPin\":{\"digest\":\"d5c9a918a1b01211600433b52c0f5f4f3ec175ac1b2acee784ed384bb75aee2a\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.2.0\"}}",
+    "ui.uninstall-blocked-lists-dependency-and-job-references": "{\"code\":\"plugin_in_use\",\"blockers\":\"仍被引用的对象（卸载已拒绝）\\n调度作业 preview-621980d73a091b3d3d0a7bfe25d4fed9（Completed）\\n依赖插件 org.flowra.example.t11-dep@0.1.0（已启用）\"}",
+    "backend.uninstall-reports-job-and-dependent-references": "{\"counts\":{\"connections\":0,\"jobs\":1,\"plans\":0,\"syncs\":0},\"dependents\":[\"org.flowra.example.t11-dep\"]}",
+    "backend.sync-reference-blocks-legacy-source-uninstall": "[[\"t11-legacy-mysql\",\"source\"]]",
+    "backend.connection-reference-blocks-t05-uninstall": "[\"conn-8f5c5b21\"]",
+    "backend.uninstall-keeps-history-fixed-digest-and-artifact": "{\"status\":{\"enabled\":false,\"installed\":true,\"offlineWorkerCount\":0,\"onlineWorkerCount\":2,\"registered\":true,\"registeredWorkerIds\":[\"worker-a\",\"worker-b\"],\"runtime\":{\"available\":false,\"note\":\"运行时已加载/实例化的插件模块或受控进程清单由 T12 交付；本页只展示安装目录、启用状态与 Worker 注册快照，不把注册当作已加载。\",\"owner\":\"T12\",\"state\":\"not_collected\"},\"schedulable\":false,\"uninstalled\":true,\"uninstalledAtMs\":1798693641560},\"digest\":\"9713331f49462fb1\",\"artifactExists\":true}",
+    "backend.catalog-marks-uninstalled-version-non-schedulable": true,
+    "ui.uninstalled-detail-shows-history-badges-and-reimport-entry": "{\"enabled\":\"已卸载（历史记录与固定摘要保留）\",\"badges\":[\"已卸载 · 历史保留\",\"不可调度\",\"当前\",\"转换/算子\",\"2 个字段\",\"可进入生产路径（按授权）\",\"摘要固定版本\",\"当前版本\",\"同一 id 共 1 个已登记版本\",\"当前查看\",\"已卸载 · 历史保留\",\"在线注册\",\"在线注册\",\"管理员\"],\"reimport\":true}",
+    "ui.catalog-uninstalled-filter-shows-history-without-schedulable-claim": "T11 空闲插件\n已卸载 · 历史保留\n不可调度\norg.flowra.example.t11-spare@0.1.0\n转换/算子\n\nT11 离线导入与版本管理隔离测试包，不连接真实数据源。\n\n方向 / 类型\n处理插件 · 处理转换\n能力\n转换/算子\n交付保证\n未声明（未登记内置职责目录）\n格式 / 事件语义\n未登记内置职责目录；以插件清单与任务记录为准\n输入\n由插件表单/清单声明（未登记内置职责目录）\n输出\n由插件清单声明（未登记内置职责目录）\n包入口\n未登记内置包路径 · wasm · 操作未登记\n未在内置职责目录中登记；不能据此推断生产交付、替代关系或与同类插件的关系，请以插件清单与任务记录为准。\n查看历史版本与恢复\n已卸载于 2026/12/31 13:07:21 · 历史制品保留",
+    "backend.reimport-same-digest-preview-offers-restore": "{\"existingDigest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"existingUninstalled\":true,\"message\":\"同版同摘要已存在且处于已卸载状态；确认后恢复为已启用（不新建第二份制品）。\",\"state\":\"restore\"}",
+    "backend.reimport-restores-uninstalled-version": "{\"created\":false,\"restored\":true,\"status\":false}",
+    "ui.corrupt-package-error-is-structured-and-leaves-no-record": "{\"code\":\"invalid_package\",\"object\":\"离线导入包 corrupt.tar\",\"next\":\"这是被拒绝的包：不会登记、不会执行。请按提示修正包结构/大小/类型，或改用既有受控 plugins.install 渠道处理历史 Python 包。\"}",
+    "ui.oversize-file-rejected-before-upload": "离线导入包 oversize.tar",
+    "ui.same-version-different-digest-blocks-confirm-and-preserves-old-version": "{\"badge\":\"同版异摘要冲突\",\"blocked\":\"存在阻塞，不可确认\",\"confirmDisabled\":true}",
+    "ui.preview-500-shows-structured-error": "{\"code\":\"injected_failure\",\"object\":\"离线导入包 t11-extra2.tar\"}",
+    "ui.preview-error-retry-recovers-to-preview": true,
+    "ui.offline-preview-shows-studio-unreachable-guidance": "{\"code\":\"studio_unreachable\",\"next\":\"确认 Studio 服务与本地网络可用后点击“重试”；已上传的分块与上传会话会保留，不会登记任何版本。\"}",
+    "ui.offline-preview-retry-recovers": true,
+    "ui.upload-disconnect-is-reported-and-progress-retained": "{\"code\":\"studio_unreachable\",\"text\":\"离线导入未完成\\nstudio_unreachable\\n复制错误码\\n无法连接 Studio 服务，请确认 flowra-studio 仍在运行。\\n对象\\n离线导入包 t11-native.tar\\n影响\\n未登记任何插件版本；已有插件、制品与已发布任务不受影响。\\n下一步\\n确认 Studio 服务与本地网络可用后点击“重试”；已上传的分块与上传会话会保留，不会登记任何版本。\\n错误详情（可复制编码）\",\"received\":\"已收到 1/5 块 · 缺 4 块\"}",
+    "ui.import-restore-skeleton-aria-busy": "{\"busy\":\"true\",\"sr\":\"正在恢复上次未完成的上传会话\",\"blocks\":3}",
+    "ui.resume-detects-session-and-continues-missing-chunks": "{\"received\":\"已收到 1/5 块 · 缺 4 块\",\"startLabel\":\"继续上传剩余分块\",\"notice\":\"上传会话提示\\n检测到未完成的上传会话（t11-native.tar，已收到 1/5 块）；点击“继续上传”续传剩余块，或“取消并清理”放弃。\"}",
+    "ui.native-package-resumes-across-reload-and-shows-worker-policy-warning": "{\"trust\":\"worker-signed-policy-required · 包已静态校验\",\"warnings\":[\"plugin-import-warning-worker_policy_required_for_execution\",\"plugin-import-warning-worker_policy_required_for_execution\",\"plugin-import-warning-worker_reload_required\"]}",
+    "ui.import-collapsed-sidebar-no-overflow": "false",
+    "ui.desktop-matrix-1280-1366-1440-1920-light-dark": "[]",
+    "ui.reduced-motion-disables-import-transitions": "{\"transition\":\"0s\",\"animation\":\"none\"}",
+    "ui.import-keyboard-controls-are-focusable": "{\"count\":3,\"file\":true,\"back\":true,\"label\":\"选择本地包\"}",
+    "ui.detail-icons-and-accessible-names": "{\"controls\":20,\"unnamed\":[],\"images\":0,\"avatars\":0,\"icons\":[\"#i-arrow-left\",\"#i-plug\",\"#i-clipboard\",\"#i-clipboard\",\"#i-refresh\",\"#i-check\"]}",
+    "role.viewer.import-entry-hidden-and-direct-page-admin-only": "{\"noEntry\":true,\"text\":\"仅管理员可导入插件包\\n\\n当前身份只读，不能上传、预览确认或登记插件版本；页面不显示文件选择与上传入口，服务端也会按同一身份拒绝调用（permission_denied）。你仍可在插件中心查看职责、版本详情与真实引用。\\n\\n返回插件中心\"}",
+    "role.viewer.new-operations-denied-server-side": "{\"begin\":\"permission_denied\",\"preview\":\"permission_denied\",\"uninstall\":\"permission_denied\"}",
+    "role.designer.import-entry-hidden-and-direct-page-admin-only": "{\"noEntry\":true,\"text\":\"仅管理员可导入插件包\\n\\n当前身份只读，不能上传、预览确认或登记插件版本；页面不显示文件选择与上传入口，服务端也会按同一身份拒绝调用（permission_denied）。你仍可在插件中心查看职责、版本详情与真实引用。\\n\\n返回插件中心\"}",
+    "role.designer.new-operations-denied-server-side": "{\"begin\":\"permission_denied\",\"preview\":\"permission_denied\",\"uninstall\":\"permission_denied\"}",
+    "role.operator.import-entry-hidden-and-direct-page-admin-only": "{\"noEntry\":true,\"text\":\"仅管理员可导入插件包\\n\\n当前身份只读，不能上传、预览确认或登记插件版本；页面不显示文件选择与上传入口，服务端也会按同一身份拒绝调用（permission_denied）。你仍可在插件中心查看职责、版本详情与真实引用。\\n\\n返回插件中心\"}",
+    "role.operator.new-operations-denied-server-side": "{\"begin\":\"permission_denied\",\"preview\":\"permission_denied\",\"uninstall\":\"permission_denied\"}",
+    "ui.restricted-viewer-import-page-denied": "无权访问该页面\n\n当前身份（admin · 管理员）没有读取“离线导入插件包”的权限。可联系管理员调整角色或权限范围。\n\n页面校验只是提示，服务端仍按同一身份拒绝未授权的读取与操作。\n\n前往可访问页面",
+    "audit.import-and-version-operations-are-recorded": "{\"commit\":{\"identity\":\"admin\",\"requestId\":\"t11-commit-604ef984\",\"outcome\":\"ok\"},\"counts\":{\"begin\":13,\"chunk\":20,\"preview\":12,\"uninstall\":9}}",
+    "backend.import-kept-other-pins-and-history": true,
+    "ui.no-page-errors": "[]",
+    "ui.no-serious-console-errors": "[]"
+  },
+  "screenshots": [
+    "docs/v02/design/screenshots/t11/01-admin-plugin-center-import-entry-light-1440.png",
+    "docs/v02/design/screenshots/t11/02-admin-plugin-import-empty-light-1440.png",
+    "docs/v02/design/screenshots/t11/03-admin-plugin-import-preview-light-1440.png",
+    "docs/v02/design/screenshots/t11/04-admin-plugin-import-confirm-dialog-light-1440.png",
+    "docs/v02/design/screenshots/t11/05-admin-plugin-import-result-light-1440.png",
+    "docs/v02/design/screenshots/t11/06-admin-plugin-detail-versions-light-1440.png",
+    "docs/v02/design/screenshots/t11/07-admin-plugin-uninstall-blocked-light-1440.png",
+    "docs/v02/design/screenshots/t11/08-admin-plugin-detail-versions-dark-1440.png"
+  ],
+  "extraScreenshots": [
+    "target/t11-evidence/screens/t11-import-error-structured-1440.png",
+    "target/t11-evidence/screens/t11-import-version-conflict-1440.png",
+    "target/t11-evidence/screens/t11-skeleton-import-1440.png",
+    "target/t11-evidence/screens/t11-import-native-preview-1440.png",
+    "target/t11-evidence/screens/t11-collapsed-import-1440.png"
+  ],
+  "pageErrors": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: the server responded with a status of 409 (Conflict)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ],
+  "notes": [
+    "Workers registered the existing fixed versions before any T11 import; import never reaches a Worker.",
+    "Connection fixture: saved",
+    "Browser commit requestId=t11-commit-604ef984 was audited with outcome ok; the upload commit marker keeps retries idempotent (covered by Rust control::t11 concurrent commit test)."
+  ],
+  "failures": [],
+  "matrix": [
+    {
+      "view": "import-preview",
+      "width": 1280,
+      "mode": "light",
+      "overflow": false,
+      "preview": true
+    },
+    {
+      "view": "import-preview",
+      "width": 1280,
+      "mode": "dark",
+      "overflow": false,
+      "preview": true
+    },
+    {
+      "view": "import-preview",
+      "width": 1366,
+      "mode": "light",
+      "overflow": false,
+      "preview": true
+    },
+    {
+      "view": "import-preview",
+      "width": 1366,
+      "mode": "dark",
+      "overflow": false,
+      "preview": true
+    },
+    {
+      "view": "import-preview",
+      "width": 1440,
+      "mode": "light",
+      "overflow": false,
+      "preview": true
+    },
+    {
+      "view": "import-preview",
+      "width": 1440,
+      "mode": "dark",
+      "overflow": false,
+      "preview": true
+    },
+    {
+      "view": "import-preview",
+      "width": 1920,
+      "mode": "light",
+      "overflow": false,
+      "preview": true
+    },
+    {
+      "view": "import-preview",
+      "width": 1920,
+      "mode": "dark",
+      "overflow": false,
+      "preview": true
+    },
+    {
+      "view": "detail-versions",
+      "width": 1280,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "detail-versions",
+      "width": 1280,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "detail-versions",
+      "width": 1366,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "detail-versions",
+      "width": 1366,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "detail-versions",
+      "width": 1440,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "detail-versions",
+      "width": 1440,
+      "mode": "dark",
+      "overflow": false
+    },
+    {
+      "view": "detail-versions",
+      "width": 1920,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "detail-versions",
+      "width": 1920,
+      "mode": "dark",
+      "overflow": false
+    }
+  ],
+  "fixtures": {
+    "packages": {
+      "normalizeV2": 87856,
+      "nativeBytes": 633344,
+      "nativeChunks": 5
+    },
+    "plugins": {
+      "normalize": "9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908",
+      "legacySource": "644fd8f8f036d581d6b73ccf836751c8c1b34a0eae68940a4257884ed24cff0a",
+      "legacySink": "a77895ecb57bda5655e5c3cdbf77b8ba8722091fc8f75f4de7164dec8ff2fbd2",
+      "t05Source": "b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db"
+    }
+  },
+  "audit": {
+    "commit": {
+      "detail": null,
+      "dryRun": false,
+      "identity": "admin",
+      "operation": "plugins.import.commit",
+      "outcome": "ok",
+      "requestId": "t11-commit-604ef984",
+      "resourceId": "fdb0c0d8731b522bcf8343dacde163c1",
+      "resourceType": "pluginUpload",
+      "seq": 109,
+      "timestampMs": 1798693644041
+    }
+  },
+  "finishedAt": "2026-12-31T05:07:40.552Z"
+}

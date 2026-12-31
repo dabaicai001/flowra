@@ -23,7 +23,7 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06", "T07", "T08", "T10"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06", "T07", "T08", "T10", "T11"
   ],
   "readables": [
     {
@@ -1626,6 +1626,144 @@
       "resourceType": "plugin",
       "fields": ["known","status","runtime","runtimeBoundary","references","signature","installSource","actions","links","revision"],
       "test": "studio-e2e/t10-plugins.mjs, plugin::responsibility::tests, control::t10::plugin_catalog_references_digest_invariance_and_role_gates"
+    },
+    {
+      "id": "plugin.import-preview",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "flowra invoke plugins.import.preview --json; POST /api/v1/plugins/import/preview; Studio #/plugin-import 预览清单（清单/摘要/信任/依赖/冲突/阻塞）",
+      "operation": "plugins.import.preview",
+      "fields": [
+        "id",
+        "version",
+        "digest",
+        "archiveSha256",
+        "manifest",
+        "form",
+        "trust",
+        "signature",
+        "conflict",
+        "dependencies",
+        "blocking",
+        "warnings",
+        "canCommit",
+        "dependenciesDeclared",
+        "source",
+        "upload",
+        "next"
+      ],
+      "evidence": "docs/v02/records/T11.md",
+      "test": "studio-e2e/t11-plugin-import.mjs, plugin::import::tests, control::t11"
+    },
+    {
+      "id": "plugin.import-progress",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "flowra invoke plugins.import.status --json; GET /api/v1/plugins/import/status?uploadId=…; Studio 导入进度与断传续传",
+      "operation": "plugins.import.status",
+      "fields": [
+        "uploadId",
+        "fileName",
+        "size",
+        "chunkSize",
+        "chunkCount",
+        "received",
+        "missing",
+        "complete",
+        "expiresAtMs",
+        "canResume",
+        "status"
+      ],
+      "evidence": "docs/v02/records/T11.md",
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugin.import-commit",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "flowra invoke plugins.import.commit --json; POST /api/v1/plugins/import/commit; Studio 确认登记结果",
+      "operation": "plugins.import.commit",
+      "fields": [
+        "uploadId",
+        "created",
+        "restored",
+        "idempotent",
+        "revision",
+        "archiveSha256",
+        "digest",
+        "manifest",
+        "form",
+        "plugin",
+        "note"
+      ],
+      "evidence": "docs/v02/records/T11.md",
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugin.version-management",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "flowra resources get plugin ID@VERSION --json; Studio #/plugin 版本与可调度状态面板（升级/回退/启停/卸载引用检查/历史保留）",
+      "resourceType": "plugin",
+      "fields": [
+        "uninstalled",
+        "uninstalledAtMs",
+        "versions",
+        "dependencies",
+        "dependents",
+        "actions",
+        "installSource",
+        "status",
+        "links"
+      ],
+      "evidence": "docs/v02/records/T11.md",
+      "test": "studio-e2e/t11-plugin-import.mjs, plugin::import::tests, control::t11"
+    },
+    {
+      "id": "plugin.uninstall-result",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "flowra invoke plugins.uninstall --json; POST /api/v1/plugins/{id@version}/uninstall; 引用检查 details.references/dependents",
+      "operation": "plugins.uninstall",
+      "fields": [
+        "id",
+        "version",
+        "uninstalled",
+        "alreadyUninstalled",
+        "revision",
+        "uninstalledAtMs",
+        "plugin",
+        "schedulable",
+        "note"
+      ],
+      "evidence": "docs/v02/records/T11.md",
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugin.switch-result",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "flowra invoke plugins.switch --json; POST /api/v1/plugins/version/switch; Studio 详情页升级/回退（保留旧版）",
+      "operation": "plugins.switch",
+      "fields": [
+        "id",
+        "fromVersion",
+        "toVersion",
+        "direction",
+        "activeVersion",
+        "revision",
+        "versions",
+        "plugin",
+        "note"
+      ],
+      "evidence": "docs/v02/records/T11.md",
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
     }
   ],
   "actions": [
@@ -1820,6 +1958,102 @@
       "mutating": true,
       "confirmation": false,
       "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli, studio-e2e/t10-plugins.mjs"
+    },
+    {
+      "id": "plugins.import.begin",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "invoke plugins.import.begin; POST /api/v1/plugins/import/begin; Studio 导入向导开始分阶段上传",
+      "operation": "plugins.import.begin",
+      "resourceType": "plugin",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugins.import.chunk",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "invoke plugins.import.chunk; POST /api/v1/plugins/import/chunk; Studio 分块上传/重试/续传",
+      "operation": "plugins.import.chunk",
+      "resourceType": "plugin",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugins.import.status",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "invoke plugins.import.status; GET /api/v1/plugins/import/status; Studio 断传续传",
+      "operation": "plugins.import.status",
+      "resourceType": "plugin",
+      "mutating": false,
+      "confirmation": false,
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugins.import.preview",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "invoke plugins.import.preview; POST /api/v1/plugins/import/preview; Studio 预览清单与冲突提示",
+      "operation": "plugins.import.preview",
+      "resourceType": "plugin",
+      "mutating": false,
+      "confirmation": false,
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugins.import.commit",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "invoke plugins.import.commit; POST /api/v1/plugins/import/commit; Studio 确认后原子登记",
+      "operation": "plugins.import.commit",
+      "resourceType": "plugin",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugins.import.abort",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "invoke plugins.import.abort; POST /api/v1/plugins/import/abort; Studio 取消上传",
+      "operation": "plugins.import.abort",
+      "resourceType": "plugin",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugins.uninstall",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "invoke plugins.uninstall; POST /api/v1/plugins/{id@version}/uninstall; Studio 详情页卸载（引用检查）/历史保留",
+      "operation": "plugins.uninstall",
+      "resourceType": "plugin",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
+    },
+    {
+      "id": "plugins.switch",
+      "tasks": [
+        "T11"
+      ],
+      "surface": "invoke plugins.switch; POST /api/v1/plugins/version/switch; Studio 详情页升级/回退",
+      "operation": "plugins.switch",
+      "resourceType": "plugin",
+      "mutating": true,
+      "confirmation": false,
+      "test": "studio-e2e/t11-plugin-import.mjs, control::t11"
     },
     {
       "id": "process.reload",

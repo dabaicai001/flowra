@@ -7,7 +7,7 @@ const bannerEl = document.getElementById("banner");
 const toastEl = document.getElementById("toast");
 // The frontend SQL plan entry is deferred for this candidate; keep the implementation for later.
 const SQL_ENTRY_ENABLED = false;
-const KNOWN_VIEWS = ["home", "alerts", "events", "builder", "drafts", "queue", "nodes", "node", "syncs", "sync", "job", "connections", "connection", "plugins", "plugin"];
+const KNOWN_VIEWS = ["home", "alerts", "events", "builder", "drafts", "queue", "nodes", "node", "syncs", "sync", "job", "connections", "connection", "plugins", "plugin", "plugin-import"];
 
 const state = {
   boot: null,
@@ -32,6 +32,14 @@ const state = {
   pluginDetailToken: 0,
   pluginActionBusy: null,
   pluginActionError: null,
+  pluginImport: {
+    phase: "idle", fileName: null, fileSize: 0, fileSha: null, uploadId: null, chunkSize: 0, chunkCount: 0,
+    received: [], missing: [], complete: false, expiresAtMs: null, preview: null, error: null, notice: null,
+    progress: 0, resumeInfo: null, busy: false, cancelRequested: false, attempt: 0, result: null,
+    selectedFile: null, restoring: false,
+  },
+  pluginVersionBusy: null,
+  pluginVersionError: null,
   drafts: [],
   draft: null,
   selectedNodeId: null,
@@ -379,6 +387,14 @@ const api = {
   plugin: (id, version) => apiRequest("GET", `/api/v1/plugins/${encodeURIComponent(`${id}@${version}`)}`),
   pluginCatalog: (params = {}) => apiRequest("GET", "/api/v1/plugins/catalog" + querySuffix(params)),
   pluginAction: (ref, action, requestId) => apiRequest("POST", `/api/v1/plugins/${encodeURIComponent(ref)}/${action}`, { requestId }),
+  pluginImportBegin: (body) => apiRequest("POST", "/api/v1/plugins/import/begin", body),
+  pluginImportChunk: (body) => apiRequest("POST", "/api/v1/plugins/import/chunk", body),
+  pluginImportStatus: (uploadId) => apiRequest("GET", `/api/v1/plugins/import/status?uploadId=${encodeURIComponent(uploadId)}`),
+  pluginImportPreview: (uploadId) => apiRequest("POST", "/api/v1/plugins/import/preview", { uploadId }),
+  pluginImportCommit: (body) => apiRequest("POST", "/api/v1/plugins/import/commit", body),
+  pluginImportAbort: (uploadId, requestId) => apiRequest("POST", "/api/v1/plugins/import/abort", { uploadId, requestId }),
+  pluginSwitch: (body) => apiRequest("POST", "/api/v1/plugins/version/switch", body),
+  pluginUninstall: (ref, requestId) => apiRequest("POST", `/api/v1/plugins/${encodeURIComponent(ref)}/uninstall`, { requestId }),
   nodes: (cursor, includeOffline = false) => {
     const params = new URLSearchParams();
     if (cursor) params.set("cursor", cursor);
@@ -1019,6 +1035,81 @@ const ERROR_GUIDANCE = {
     object: "当前账号与目标资源",
     impact: "当前身份无权执行或读取该操作，服务端已拒绝，数据和配置未被改动。",
     next: "改用有权限的账号，或联系管理员授予对应资源的读取/操作权限后重试。",
+  },
+  untrusted_package: {
+    object: "待导入的离线插件包",
+    impact: "包未被登记，目录与制品对象没有变化；既有安装渠道与固定版本不受影响。",
+    next: "浏览器离线导入只接受 Rust WASM 或原生包；历史 Python 进程包请改用既有受控 plugins.install 渠道，或迁移为 Rust 包后重试。",
+  },
+  unsupported_package_format: {
+    object: "待导入的离线插件包",
+    impact: "包未被上传或登记；暂存区没有新增记录。",
+    next: "将 plugin.toml、schema.json 与 plugin.wasm（或 plugin.bin）放在归档根目录并打包为未压缩的 .tar 后重新选择。",
+  },
+  version_conflict: {
+    object: "同 id@version 的已登记版本",
+    impact: "拒绝覆盖已有版本；已发布任务固定的原版本与摘要保持不变。",
+    next: "提升 manifest 的 version 后重新打包导入；或在目录中查看已登记版本的摘要，不要复用同一版本号。",
+  },
+  dependency_missing: {
+    object: "当前插件声明的离线依赖",
+    impact: "包不会被登记；不会自动联网下载依赖，也不会静默跳过依赖。",
+    next: "先离线导入并启用满足版本约束的依赖插件，再重新预览/确认当前包。",
+  },
+  dependency_disabled: {
+    object: "当前插件声明的离线依赖",
+    impact: "包不会被登记；依赖未启用时目标版本无法被调度。",
+    next: "在插件中心启用满足约束的依赖版本后重新预览/确认。",
+  },
+  upload_chunk_conflict: {
+    object: "当前上传会话的同一分块",
+    impact: "新分块未被接受，已收到的分块与目录保持不变。",
+    next: "若包已变化，取消本次上传并重新选择文件；若包未变化，重新加载页面后重试续传。",
+  },
+  upload_expired: {
+    object: "当前离线导入上传会话",
+    impact: "暂存会话已过期并被清理；未登记任何插件版本。",
+    next: "重新选择同一个包开始新的上传；已登记的插件与历史版本不受影响。",
+  },
+  upload_not_found: {
+    object: "当前离线导入上传会话",
+    impact: "找不到暂存会话；未登记任何插件版本。",
+    next: "重新选择包开始上传；若页面刚被刷新，可取消当前会话后重新开始。",
+  },
+  upload_incomplete: {
+    object: "当前离线导入上传会话",
+    impact: "包尚未完整上传，未执行预览/登记。",
+    next: "按“缺失分块”续传剩余块后再预览；不要重复上传已收到的块。",
+  },
+  preview_mismatch: {
+    object: "预览与暂存字节的一致性",
+    impact: "拒绝登记；暂存字节与预览不一致时不会写入目录。",
+    next: "重新预览核对清单与摘要后再确认；若仍不一致，取消上传并重新导入。",
+  },
+  plugin_in_use: {
+    object: "待卸载的固定版本及其引用对象",
+    impact: "未卸载任何版本；任务、计划、同步、连接与历史制品保持不变。",
+    next: "按错误详情列出的引用逐一迁移或删除引用对象，并处理依赖它的插件后再重试卸载。",
+  },
+  plugin_references_incomplete: {
+    object: "卸载前的引用检查",
+    impact: "因扫描达到上限无法证明未引用，本次未卸载任何版本。",
+    next: "在引用对象较少时重试，或先停止/归档相关任务与同步后再检查；不得以“未看到引用”为由跳过检查。",
+  },
+  plugin_uninstalled: {
+    object: "已卸载的插件版本",
+    impact: "未改变启用状态；历史记录、固定摘要与制品对象仍可解析。",
+    next: "在插件中心重新导入同版同摘要的包以恢复为已启用，或改用其他已安装版本。",
+  },
+  invalid_version_direction: {
+    object: "升级/回退的源版本与目标版本",
+    impact: "未切换任何版本，可调度状态保持不变。",
+    next: "升级只能切到更高的已安装版本，回退只能切到更低的已安装版本；核对版本号后重试。",
+  },
+  version_not_active: {
+    object: "升级/回退的源版本",
+    impact: "未切换任何版本，可调度状态保持不变。",
+    next: "源版本必须当前已启用；先启用或刷新详情核对当前可调度版本，再执行切换。",
   },
   login_required: {
     object: "当前登录会话",
@@ -1980,7 +2071,7 @@ function updateNav() {
       || (link.dataset.nav === "syncs" && ["sync", "job"].includes(state.route.view))
       || (link.dataset.nav === "nodes" && state.route.view === "node")
       || (link.dataset.nav === "connections" && state.route.view === "connection")
-      || (link.dataset.nav === "plugins" && state.route.view === "plugin");
+      || (link.dataset.nav === "plugins" && ["plugin", "plugin-import"].includes(state.route.view));
     if (link.dataset.nav === "builder") link.href = routeHash("builder", { draftId: state.draft?.id, nodeId: state.selectedNodeId });
     link.classList.toggle("active", active);
     if (active) {
@@ -1997,8 +2088,10 @@ function updateNav() {
         ? "Worker 详情"
         : state.route.view === "plugins"
           ? "插件中心"
-          : state.route.view === "plugin"
+        : state.route.view === "plugin"
             ? (state.route.pluginId ? "插件版本详情" : "插件版本详情")
+            : state.route.view === "plugin-import"
+              ? "离线导入插件包"
         : state.route.view === "job"
           ? (state.route.jobId || state.route.runId ? "作业详情" : "运行记录")
           : state.route.view === "connection"
@@ -2043,7 +2136,7 @@ function viewAllowed(view) {
   if (!KNOWN_VIEWS.includes(view)) return true;
   const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",job:"job",queue:"job",nodes:"node",node:"node",
     connections:"connection",connection:"connection",home:"node",alerts:"node",events:"node",
-    plugins:"plugin",plugin:"plugin"}[view];
+    plugins:"plugin",plugin:"plugin","plugin-import":"plugin"}[view];
   return !state.boot?.readable || state.boot.readable.includes(resource);
 }
 
@@ -2295,6 +2388,11 @@ async function onRoute() {
       await pending;
       if (generation !== routeGeneration || state.expired) return;
       render();
+    } else if (state.route.view === "plugin-import") {
+      render();
+      await restorePluginImportSession();
+      if (generation !== routeGeneration || state.expired) return;
+      render();
     } else if (state.route.view === "job") {
       if (state.route.jobId || state.route.runId) {
         if (!state.job || state.jobId !== (state.route.jobId || state.route.runId)) render();
@@ -2432,6 +2530,7 @@ function render() {
   else if (state.route.view === "node") renderNodeDetail();
   else if (state.route.view === "plugins") renderPlugins();
   else if (state.route.view === "plugin") renderPluginDetail();
+  else if (state.route.view === "plugin-import") renderPluginImport();
   else if (state.route.view === "job") renderJob();
   else if (state.route.view === "syncs") renderSyncs();
   else renderSyncDetail();
@@ -2459,7 +2558,7 @@ function renderNotFound() {
 
 function renderDenied() {
   const labels = { builder: "工作流", drafts: "草稿", sync: "同步任务详情", syncs: "同步任务", job: "作业与运行详情", queue: "调度队列", nodes: "集群节点", node: "Worker 详情",
-    connections: "数据连接", connection: "数据连接详情", plugins: "插件中心", plugin: "插件版本详情" };
+    connections: "数据连接", connection: "数据连接详情", plugins: "插件中心", plugin: "插件版本详情", "plugin-import": "离线导入插件包" };
   const landing = viewAllowed("builder") ? "builder" : viewAllowed("syncs") ? "syncs" : viewAllowed("drafts") ? "drafts" : "nodes";
   viewEl.appendChild(h("section", { class: "card card-pad stack notfound-card", "data-testid": "permission-denied", role: "alert" },
     h("div", { class: "row" }, icon("warning", 22), h("h1", { text: "无权访问该页面" })),
@@ -8318,7 +8417,7 @@ const PLUGIN_PAGE_SIZE = 8;
 const PLUGIN_TYPE_FILTERS = [["all", "全部方向/类型"], ["source", "来源（读取）"], ["sink", "目标（写入）"], ["transform", "处理（转换）"]];
 const PLUGIN_STATUS_FILTERS = [
   ["all", "全部状态"], ["installed", "已安装"], ["enabled", "已启用"], ["registered", "Worker 已注册"],
-  ["not_installed", "未安装"], ["disabled", "已停用"],
+  ["not_installed", "未安装"], ["disabled", "已停用"], ["uninstalled", "已卸载（历史保留）"],
 ];
 const PLUGIN_CAPABILITY_FILTERS = [
   ["all", "全部能力"], ["read", "读取 Kafka（暂存）"], ["write_events", "事件写 Kafka"], ["mirror", "消费后写数据库镜像"],
@@ -8410,10 +8509,12 @@ function pluginEntryMatches(entry, filters) {
   if (filters.family && filters.family !== "all" && entry.family?.id !== filters.family) return false;
   if (filters.status && filters.status !== "all") {
     const installed = Boolean(entry.installed), enabled = Boolean(entry.enabled), registered = Boolean(entry.registered);
+    const uninstalled = Boolean(entry.uninstalled);
     const matched = {
-      installed, enabled, registered,
+      installed: installed && !uninstalled, enabled, registered,
       not_installed: !installed,
-      disabled: installed && !enabled,
+      disabled: installed && !enabled && !uninstalled,
+      uninstalled: installed && uninstalled,
     }[filters.status];
     if (!matched) return false;
   }
@@ -8434,13 +8535,16 @@ function pluginStatusBadges(entry) {
   const badges = [];
   const current = entry.status || {};
   const installed = current.installed ?? entry.installed ?? false;
+  const uninstalled = current.uninstalled ?? entry.uninstalled ?? false;
   const enabled = current.enabled ?? entry.enabled ?? false;
   const registered = current.registered ?? entry.registered ?? false;
   if (!installed) badges.push(h("span", { class: "badge warn", text: "未安装" }));
+  else if (uninstalled) badges.push(h("span", { class: "badge muted", text: "已卸载 · 历史保留" }));
   else if (!enabled) badges.push(h("span", { class: "badge warn", text: "已停用" }));
   else if (registered) badges.push(h("span", { class: "badge ok", text: "可调度" }));
   else badges.push(h("span", { class: "badge muted", text: "已启用 · 待 Worker 注册" }));
   if (installed && enabled && registered) badges.push(h("span", { class: "badge accent", text: "Worker 已注册" }));
+  if (installed && uninstalled) badges.push(h("span", { class: "badge muted", text: "不可调度" }));
   if (entry.deprecation?.deprecated) badges.push(h("span", { class: "badge danger", text: "历史 / 已弃用" }));
   if (!installed) badges.push(h("span", { class: "badge muted", text: "仅职责清单" }));
   return badges;
@@ -8473,8 +8577,8 @@ function pluginEntryCard(entry, family, back) {
       h("span", { class: "muted", text: entry.deprecation?.note || "" })) : null,
     h("div", { class: "pc-boundary", "data-testid": `plugin-boundary-${id}@${version}` }, icon("info", 15), h("span", { text: entry.boundary || "未登记能力边界" })),
     h("div", { class: "pc-card-actions" },
-      h("a", { class: "btn small primary", href: pluginDetailHref(entry, back), "data-testid": `plugin-open-${id}@${version}` }, icon("article", 14), entry.installed ? "查看版本详情" : "查看职责与安装边界"),
-      h("span", { class: "small muted", text: entry.installed ? `安装于 ${formatTime(entry.installedAtMs)}` : "尚未安装到当前目录" })));
+      h("a", { class: "btn small primary", href: pluginDetailHref(entry, back), "data-testid": `plugin-open-${id}@${version}` }, icon("article", 14), entry.installed ? (entry.uninstalled ? "查看历史版本与恢复" : "查看版本详情") : "查看职责与安装边界"),
+      h("span", { class: "small muted", text: entry.installed ? (entry.uninstalled ? `已卸载于 ${formatTime(entry.uninstalledAtMs)} · 历史制品保留` : `安装于 ${formatTime(entry.installedAtMs)}`) : "尚未安装到当前目录" })));
 }
 
 function renderPlugins() {
@@ -8496,6 +8600,9 @@ function renderPlugins() {
   const pageContent = h("div", { class: "stack pc-page", "data-testid": "plugins-page", "data-catalog-revision": String(catalog.catalogRevision ?? "") });
 
   pageContent.appendChild(pageHead("插件中心", "按连接器家族与读写能力查看插件职责、边界、固定版本与真实引用；从目录进入版本详情核对字段、权限、摘要和关联对象。", [
+    state.boot?.caller?.role === "admin"
+      ? h("a", { class: "btn primary", href: "#/plugin-import", "data-testid": "plugin-import-open" }, icon("upload", 15), "导入插件包")
+      : null,
     h("button", { class: "btn", type: "button", "data-testid": "plugins-refresh", disabled: state.pluginCatalogLoading,
       onClick: async () => {
         state.pluginCatalogError = null;
@@ -8507,7 +8614,7 @@ function renderPlugins() {
   ]));
 
   pageContent.appendChild(notice("info", "目录发现只读，且注册目录 ≠ 运行时已加载",
-    "浏览目录与版本详情只解析静态清单/表单、目录记录与真实管理数据，不启动插件进程、不实例化 WASM、不提交作业。Worker 注册只表示固定版本可调度资格；运行时加载/实例化清单：暂无数据（T12 未交付）。",
+    "浏览目录与版本详情只解析静态清单/表单、目录记录与真实管理数据，不启动插件进程、不实例化 WASM、不提交作业。管理员可通过“导入插件包”离线导入（T11：分阶段上传→静态预览→确认后原子登记，同样不执行插件代码、不联网）并管理版本；Worker 注册只表示固定版本可调度资格；运行时加载/实例化清单：暂无数据（T12 未交付）。",
     { testId: "plugins-registry-vs-runtime" }));
 
   pageContent.appendChild(h("div", { class: "pc-stats", "data-testid": "plugins-stats" },
@@ -8602,7 +8709,7 @@ function renderPlugins() {
   });
   if (pagerNode) pageContent.appendChild(pagerNode);
   pageContent.appendChild(h("p", { class: "small muted pc-footnote", "data-testid": "plugins-boundaries",
-    text: `发现/详情不执行插件代码；离线导入（T11）与按任务运行时加载/卸载（T12）仍未交付。当前目录修订 ${catalog.catalogRevision ?? "—"}，目录与引用数据生成于 ${formatTime(catalog.generatedAtMs)}。` }));
+    text: `发现/详情不执行插件代码；离线导入与版本管理（T11：分阶段上传、预览确认、启停、升级/回退、引用检查后的卸载）已由管理员使用，导入不执行插件代码；按任务运行时加载/卸载（T12）仍未交付。当前目录修订 ${catalog.catalogRevision ?? "—"}，目录与引用数据生成于 ${formatTime(catalog.generatedAtMs)}。` }));
   viewEl.appendChild(pageContent);
 }
 
@@ -8818,6 +8925,159 @@ function pcKv(pairs) {
   return h("dl", { class: "pc-kv" }, ...pairs.flatMap(([label, value]) => [h("dt", { text: label }), h("dd", {}, value)]));
 }
 
+/* --------------------- T11 offline import and version management --------------------- */
+
+function semverCompare(left, right) {
+  const parse = (value) => {
+    const [core, pre = null] = String(value || "").split("-", 2);
+    const numbers = core.split(".").map((part) => Number.parseInt(part, 10) || 0);
+    return { numbers: [numbers[0] || 0, numbers[1] || 0, numbers[2] || 0], pre };
+  };
+  const a = parse(left), b = parse(right);
+  for (let index = 0; index < 3; index += 1) {
+    if (a.numbers[index] !== b.numbers[index]) return a.numbers[index] > b.numbers[index] ? 1 : -1;
+  }
+  if (a.pre === b.pre) return 0;
+  if (a.pre === null) return 1;
+  if (b.pre === null) return -1;
+  return a.pre > b.pre ? 1 : -1;
+}
+
+function pluginImportHref(back = null) {
+  return back ? routeHash("plugin-import", { back }) : "#/plugin-import";
+}
+
+function pluginReferenceBlockers(error) {
+  const details = error?.details || {};
+  const refs = details.references || {};
+  const rows = [];
+  for (const job of (refs.jobs?.items || [])) rows.push(h("li", {}, "调度作业 ", h("a", { class: "mono", href: routeHash("job", { jobId: job.jobId, back: location.hash }), text: job.jobId }), `（${job.state || "—"}）`));
+  for (const plan of (refs.plans?.items || [])) rows.push(h("li", {}, "已发布计划 ", h("span", { class: "mono", text: plan.planId || `${plan.taskId}@${plan.version}` })));
+  for (const sync of (refs.syncs?.items || [])) rows.push(h("li", {}, "同步任务 ", h("a", { class: "mono", href: routeHash("sync", { syncId: sync.id, back: location.hash }), text: sync.id }), `（${sync.side === "source" ? "来源" : "目标"} · ${sync.status || "—"}）`));
+  for (const connection of (refs.connections?.items || [])) rows.push(h("li", {}, "数据连接 ", h("a", { class: "mono", href: routeHash("connection", { connectionId: connection.id, back: location.hash }), text: connection.id }), `（${connection.name || "—"}）`));
+  for (const dependent of (details.dependents || [])) rows.push(h("li", {}, "依赖插件 ", h("span", { class: "mono", text: `${dependent.id}@${dependent.version}` }), dependent.enabled ? "（已启用）" : "（已停用）"));
+  if (!rows.length && refs.truncated) rows.push(h("li", { text: "引用扫描达到上限，无法证明未被引用；请先减少引用对象或归档相关任务后重试。" }));
+  return rows;
+}
+
+function renderPluginVersions(detail, currentHash) {
+  const versions = [...(detail.versions || [])].sort((left, right) => semverCompare(right.version, left.version));
+  const admin = state.boot?.caller?.role === "admin";
+  const busy = state.pluginVersionBusy;
+  const current = detail.version;
+  const error = state.pluginVersionError;
+  const panel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-versions-panel" },
+    h("div", { class: "section-title" },
+      h("h2", {}, icon("git-compare", 18), "版本与可调度状态（升级 / 回退 / 启停 / 卸载）"),
+      h("span", { class: "badge muted", text: `同一 id 共 ${versions.length} 个已登记版本` })));
+  panel.appendChild(notice("info", "版本固定、旧版保留、切换需确认",
+    "升级/回退只切换“可调度版本”：目标版本启用、同 id 其它已启用版本停用，旧版记录、制品对象与固定摘要全部保留；已发布任务固定原版本与摘要，不会静默改变。启用/停用仍可多版本同时启用；卸载只在没有任何任务/计划/同步/连接/依赖引用时允许，且不删除任何历史记录与制品。",
+    { testId: "plugin-version-policy" }));
+  if (error) {
+    const blockers = pluginReferenceBlockers(error);
+    panel.appendChild(errorNotice(error, {
+      title: "版本操作未完成", testId: "plugin-version-error",
+      object: `插件 ${detail.id} 的版本操作`,
+      impact: "可调度版本与卸载状态未按本次请求改变；历史版本、制品与已发布任务保持不变。",
+      next: error.code === "plugin_in_use"
+        ? "先迁移/删除错误详情列出的引用对象或依赖插件，再重试卸载；不得删除旧制品来绕过引用检查。"
+        : (error.code === "plugin_references_incomplete" ? "引用扫描达到上限，暂不能证明空闲；先减少引用对象后重试。" : "刷新详情核对当前版本状态后重试；如仍失败请复制错误码联系管理员。"),
+    }));
+    if (blockers.length) panel.appendChild(h("div", { class: "pi-blocker-list", "data-testid": "plugin-uninstall-blockers" },
+      h("strong", { text: "仍被引用的对象（卸载已拒绝）" }), h("ul", {}, ...blockers)));
+  }
+  const rows = versions.map((row) => {
+    const isCurrent = row.version === current;
+    const key = `${detail.id}@${row.version}`;
+    const direction = semverCompare(row.version, current) > 0 ? "upgrade" : "rollback";
+    const switchAllowed = admin && !row.uninstalled && !detail.status?.uninstalled && detail.status?.enabled && !isCurrent;
+    return h("div", { class: `pi-version-row${isCurrent ? " current" : ""}${row.uninstalled ? " uninstalled" : ""}`, "data-testid": `plugin-version-${row.version}` },
+      h("div", { class: "pi-version-main" },
+        h("div", { class: "row pi-version-title" },
+          h("a", { class: "mono pi-version-link", href: pluginDetailHref({ id: detail.id, version: row.version }, currentHash), "data-testid": `plugin-version-link-${row.version}` }, `v${row.version}`),
+          isCurrent ? h("span", { class: "badge accent", text: "当前查看" }) : null,
+          row.uninstalled ? h("span", { class: "badge muted", text: "已卸载 · 历史保留" })
+            : row.enabled ? h("span", { class: "badge ok", text: "已启用 · 可进入调度" }) : h("span", { class: "badge warn", text: "已停用" }),
+          row.enabled && !row.uninstalled && row.current && detail.status?.registered ? h("span", { class: "badge accent", text: "Worker 已注册" }) : null),
+        h("div", { class: "small muted pi-version-meta" },
+          `产物摘要 ${row.digest ? `${row.digest.slice(0, 16)}…` : "—"} · 安装于 ${formatTime(row.installedAtMs)}${row.installedAtMs ? "" : "（未知）"} · 渠道 ${row.installKind === "upload" ? "浏览器离线导入" : row.installKind === "directory" ? "本地目录" : row.installKind === "archive" ? "本地 tar" : "未记录"}${row.uninstalledAtMs ? ` · 卸载于 ${formatTime(row.uninstalledAtMs)}` : ""}`),
+        row.digest ? h("div", { class: "small mono muted pi-version-digest", text: `固定摘要 ${row.digest}` }) : null),
+      h("div", { class: "pi-version-actions" },
+        admin && !row.uninstalled && !row.enabled ? h("button", { type: "button", class: "btn small", "data-testid": `plugin-version-enable-${row.version}`, disabled: Boolean(busy), onClick: () => pluginVersionAction("enable", row.version) }, icon(busy === `enable:${row.version}` ? "refresh" : "play", 14), "启用") : null,
+        admin && !row.uninstalled && row.enabled ? h("button", { type: "button", class: "btn small", "data-testid": `plugin-version-disable-${row.version}`, disabled: Boolean(busy), onClick: () => pluginVersionAction("disable", row.version) }, icon(busy === `disable:${row.version}` ? "refresh" : "pause", 14), "停用") : null,
+        switchAllowed ? h("button", { type: "button", class: "btn small", "data-testid": `plugin-switch-to-${row.version}`, disabled: Boolean(busy), title: direction === "upgrade" ? "升级：把目标版本设为可调度，保留旧版" : "回退：把旧版设为可调度，保留新版本", onClick: () => pluginVersionAction("switch", row.version) }, icon(busy === `switch:${row.version}` ? "refresh" : "git-compare", 14), direction === "upgrade" ? "升级到此版本" : "回退到此版本") : null,
+        admin && !row.uninstalled ? h("button", { type: "button", class: "btn small danger", "data-testid": `plugin-uninstall-${row.version}`, disabled: Boolean(busy), title: "卸载前会检查作业/计划/同步/连接与依赖引用", onClick: () => pluginVersionAction("uninstall", row.version) }, icon(busy === `uninstall:${row.version}` ? "refresh" : "delete", 14), "卸载") : null,
+        admin && row.uninstalled ? h("a", { class: "btn small ghost", href: pluginImportHref(currentHash), "data-testid": `plugin-version-reimport-${row.version}` }, icon("upload", 14), "导入同版恢复") : null));
+  });
+  panel.appendChild(rows.length ? h("div", { class: "pi-version-list" }, ...rows) : h("p", { class: "small muted", text: "当前没有已登记的版本。" }));
+  const dependencies = detail.dependencies || [];
+  const dependents = detail.dependents || [];
+  const dependencyRow = (item, testId) => h("div", { class: "pi-dep-row", "data-testid": testId },
+    icon("link", 14), h("span", { class: "mono", text: `${item.id}@${item.version || "*"}` }),
+    h("span", { class: `badge ${item.satisfied ? "ok" : "danger"}`, text: item.satisfied ? "依赖已满足" : item.state === "disabled" ? "依赖已停用" : item.state === "uninstalled" ? "依赖已卸载" : "缺少依赖" }),
+    item.resolvedVersion ? h("span", { class: "small muted", text: `解析为 ${item.resolvedVersion}（${item.requiredBy || "—"} 声明）` }) : h("span", { class: "small muted", text: item.message || `约束 ${item.constraint}` }));
+  panel.appendChild(h("div", { class: "pi-dep-grid" },
+    h("div", { class: "pi-dep-block", "data-testid": "plugin-dependencies" },
+      h("h4", { text: "声明的离线依赖（已安装目录解析）" }),
+      dependencies.length ? h("div", { class: "pi-dep-list" }, ...dependencies.map((item, index) => dependencyRow(item, `plugin-dependency-${index}`))) : h("p", { class: "small muted", text: "该版本没有声明依赖。" })),
+    h("div", { class: "pi-dep-block", "data-testid": "plugin-dependents" },
+      h("h4", { text: "依赖本版本的其它已安装插件" }),
+      dependents.length ? h("div", { class: "pi-dep-list" }, ...dependents.map((item, index) => h("div", { class: "pi-dep-row", "data-testid": `plugin-dependent-${index}` },
+        icon("plug", 14), h("a", { class: "mono", href: pluginDetailHref(item, currentHash), text: `${item.id}@${item.version}` }), h("span", { class: `badge ${item.enabled ? "ok" : "muted"}`, text: item.enabled ? "已启用" : "已停用" })))) : h("p", { class: "small muted", text: "没有其它已安装插件声明依赖该版本。" }))));
+  return panel;
+}
+
+async function pluginVersionAction(action, targetVersion) {
+  const detail = state.pluginDetail;
+  if (!detail || state.pluginVersionBusy) return;
+  const key = `${detail.id}@${targetVersion}`;
+  const direction = semverCompare(targetVersion, detail.version) > 0 ? "upgrade" : "rollback";
+  const labels = {
+    enable: ["启用插件版本？", `启用 ${key} 后新任务可选择该版本；不会自动让 Worker 加载或替换运行中任务，Worker 需重载目录更新注册快照。`, "确认启用", "primary"],
+    disable: ["停用插件版本？", `停用 ${key} 后新任务准备和执行前复核会被阻止；不删除历史、旧制品与已发布任务。已发布任务仍固定原版本与摘要，不会静默改用其它版本。`, "确认停用", "danger"],
+    uninstall: ["卸载插件版本？", `卸载 ${key} 前会检查调度作业、已发布计划、同步任务、数据连接与其它插件的依赖引用；存在任何引用或依赖会拒绝并列出对象。未被引用时只把该版本移出可调度目录（已卸载/停用），历史记录、固定摘要与制品对象全部保留，resources get 仍可解析；同版同摘要重新导入可恢复。`, "确认卸载", "danger"],
+    switch: [`${direction === "upgrade" ? "升级" : "回退"}到 ${targetVersion}？`, `将 ${detail.id} 的可调度版本从 ${detail.version} 切换到 ${targetVersion}：目标版本启用，同一 id 的其它已启用版本（含 ${detail.version}）停用。旧版记录、制品对象与固定摘要全部保留；已发布任务固定原版本与摘要，不会改变；Worker 需重载目录后更新注册快照。`, direction === "upgrade" ? "确认升级" : "确认回退", "primary"],
+  }[action];
+  if (!labels) return;
+  const confirmed = await confirmDialog({
+    title: labels[0], description: labels[1], confirmLabel: labels[2], cancelLabel: "取消",
+    tone: labels[3], testId: `plugin-version-${action}-dialog`,
+  });
+  if (!confirmed) return;
+  state.pluginVersionBusy = `${action}:${targetVersion}`;
+  state.pluginVersionError = null;
+  if (action === "switch") state.pluginActionError = null;
+  render();
+  try {
+    const requestId = `t11-${action}-${detail.id}-${targetVersion}-${randomHex(4)}`;
+    if (action === "switch") {
+      await api.pluginSwitch({ id: detail.id, fromVersion: detail.version, toVersion: targetVersion, direction, requestId });
+      setToast(`已将可调度版本切换到 ${detail.id}@${targetVersion}`, "ok");
+    } else if (action === "uninstall") {
+      await api.pluginUninstall(key, requestId);
+      setToast(`已卸载 ${key}（历史记录与固定摘要保留）`, "ok");
+    } else {
+      await api.pluginAction(key, action, requestId);
+      setToast(`${action === "enable" ? "已启用" : "已停用"} ${key}`, "ok");
+    }
+    await Promise.allSettled([
+      loadPluginCatalogData(routeGeneration, { force: true }),
+      state.pluginDetailKey === key ? loadPluginDetailData(routeGeneration, { force: true }) : Promise.resolve(),
+    ]);
+    if (action === "switch" && state.route.view === "plugin") {
+      state.pluginDetail = null; state.pluginDetailKey = null;
+      go("plugin", { pluginId: detail.id, pluginVersion: targetVersion, back: state.route.back }, true);
+      return;
+    }
+  } catch (error) {
+    if (state.expired) return;
+    state.pluginVersionError = error;
+  } finally {
+    state.pluginVersionBusy = null;
+    if (state.route.view === "plugin") render();
+  }
+}
+
 function renderPluginDetail() {
   const id = state.route.pluginId;
   const version = state.route.pluginVersion;
@@ -8889,7 +9149,7 @@ function renderPluginDetail() {
     h("div", { class: "section-title" }, h("h2", {}, icon("check", 18), "状态与运行时边界"), h("span", { class: "badge muted", text: detail.deprecation?.deprecated ? "历史" : "当前" })),
     h("div", { class: "pc-status-grid" },
       h("div", { class: "pc-status-item" }, h("span", { text: "安装状态" }), h("strong", { "data-testid": "plugin-status-installed", text: status.installed ? "已安装到当前目录" : "未安装" })),
-      h("div", { class: "pc-status-item" }, h("span", { text: "启用状态" }), h("strong", { "data-testid": "plugin-status-enabled", text: status.enabled ? "已启用" : "已停用" })),
+      h("div", { class: "pc-status-item" }, h("span", { text: "启用状态" }), h("strong", { "data-testid": "plugin-status-enabled", text: status.uninstalled ? "已卸载（历史记录与固定摘要保留）" : status.enabled ? "已启用" : "已停用" })),
       h("div", { class: "pc-status-item" }, h("span", { text: "可调度 / 已注册" }), h("strong", { "data-testid": "plugin-status-schedulable", text: status.schedulable ? `可调度（${status.onlineWorkerCount ?? 0} 台 Worker 已注册）` : status.registered ? "已注册但未启用，不可调度" : "无在线 Worker 注册" })),
       h("div", { class: "pc-status-item" }, h("span", { text: "运行时加载 / 实例化" }), h("strong", { "data-testid": "plugin-status-runtime", text: "暂无数据（T12 未交付）" }))),
     notice("info", "注册目录 ≠ 运行时已加载", detail.runtimeBoundary?.note || "运行时加载清单由 T12 交付；本页不把注册或启用写成已加载。", { testId: "plugin-runtime-boundary" }),
@@ -8942,11 +9202,12 @@ function renderPluginDetail() {
       ["迁移说明", detail.deprecation?.note || "无；已发布任务保持原版本与摘要。"],
       ["家族策略", detail.family?.policy || "按固定版本与摘要管理。"],
     ]),
-    notice("warn", "版本切换与离线导入边界", "本页不提供静默版本切换：新任务显式选新版本，已发布任务固定原版本与摘要。浏览器离线导入/版本管理由 T11 交付；按任务运行时加载/卸载由 T12 交付。", { testId: "plugin-version-boundary" }));
+    notice("warn", "版本切换与离线导入边界", "本页不提供静默版本切换：升级/回退需管理员在上方版本面板显式确认，旧版记录、制品与已发布任务固定摘要全部保留。浏览器离线导入/版本管理已由 T11 交付（管理员，分阶段上传→静态预览→确认后原子登记）；按任务运行时加载/卸载仍由 T12 交付。", { testId: "plugin-version-boundary" }));
   page.append(
     h("div", { class: "pc-panels" }, statusPanel, responsibilityPanel),
     h("div", { class: "pc-panels" }, formPanel, compatibilityPanel),
     h("div", { class: "pc-panels" }, signaturePanel, deprecationPanel),
+    renderPluginVersions(detail, currentHash),
     renderPluginReferences(detail, currentHash));
 
   const actions = detail.actions || {};
@@ -8967,8 +9228,9 @@ function renderPluginDetail() {
     h("button", { class: "btn danger", type: "button", "data-testid": "plugin-disable", disabled: !actions.disable?.allowed || Boolean(service),
       title: actions.disable?.allowed ? "停用固定版本；需确认" : (actions.disable?.reason || "不可用"),
       onClick: () => togglePluginVersion("disable") }, icon(service === "disable" ? "refresh" : "pause", 15), service === "disable" ? "正在停用…" : "停用版本"),
+    state.boot?.caller?.role === "admin" ? h("a", { class: "btn", href: pluginImportHref(currentHash), "data-testid": "plugin-detail-import" }, icon("upload", 15), "导入新版本") : null,
     h("a", { class: "btn ghost", href: "#/plugins", "data-testid": "plugin-actions-back", text: "返回插件目录" })));
-  actionCard.appendChild(notice("info", "启用/停用不会做这些事", "不会升级或替换已发布任务版本，不会静默加载/卸载运行时插件代码（T12），不会导入离线包（T11），也不会删除旧产物或账本。停用后新任务准备和执行前复核会被阻止；已发布任务保留原摘要。", { testId: "plugin-toggle-boundary" }));
+  actionCard.appendChild(notice("info", "启用/停用不会做这些事", "不会升级或替换已发布任务版本，不会静默加载/卸载运行时插件代码（T12），不会删除旧产物或账本。停用后新任务准备和执行前复核会被阻止；已发布任务保留原摘要。升级/回退、卸载与浏览器离线导入在上方“版本与可调度状态”面板操作（T11，均需管理员确认并留审计）。", { testId: "plugin-toggle-boundary" }));
   page.appendChild(actionCard);
   viewEl.appendChild(page);
 }
@@ -8996,8 +9258,10 @@ function renderPluginNotInstalled(entry) {
     h("div", { class: "pc-detail-heading" },
       h("div", { class: "row pc-title-row" }, h("span", { class: "pc-avatar pc-avatar-lg", "aria-hidden": "true" }, icon("plug", 22)), h("h1", { "data-testid": "plugin-title", text: entry.name || entry.id }), h("span", { class: "badge warn", text: "未安装到当前目录" })),
       h("p", { class: "pc-subtitle small muted", text: `${key} · ${pluginTypeLabel(entry.type)} · ${pluginCapabilityText(entry)}` })),
-    h("div", { class: "row" }, h("a", { class: "btn small primary", href: "#/plugins", "data-testid": "plugin-not-installed-back", text: "返回插件目录" }))));
-  page.appendChild(notice("warn", "该版本未安装到当前目录", "这里只显示内置职责清单中的职责与边界说明；摘要、安装来源、权限、字段与真实关联引用必须等版本安装后才能读取。本页不执行安装、不调用 plugins.install、不启动插件代码。离线导入由 T11 交付；当前可由管理员通过既有 plugins.install CLI/API 安装本地目录或 tar。", { testId: "plugin-not-installed-notice" }));
+    h("div", { class: "row" },
+      state.boot?.caller?.role === "admin" ? h("a", { class: "btn small primary", href: pluginImportHref(location.hash), "data-testid": "plugin-not-installed-import" }, icon("upload", 14), "离线导入该包") : null,
+      h("a", { class: "btn small", href: "#/plugins", "data-testid": "plugin-not-installed-back", text: "返回插件目录" }))));
+  page.appendChild(notice("warn", "该版本未安装到当前目录", "这里只显示内置职责清单中的职责与边界说明；摘要、安装来源、权限、字段与真实关联引用必须等版本安装后才能读取。本页不执行安装、不调用 plugins.install、不启动插件代码。离线导入与版本管理已由 T11 交付：管理员可在插件中心“导入插件包”分阶段上传 .tar、预览清单并确认后登记，不执行插件代码、不联网；既有 plugins.install CLI/API 渠道仍保持兼容（本地目录或 tar）。", { testId: "plugin-not-installed-notice" }));
   page.appendChild(h("section", { class: "card card-pad stack pc-panel" },
     h("div", { class: "section-title" }, h("h2", {}, icon("plug", 18), "职责与边界"), h("span", { class: "badge accent", text: pluginCapabilityText(entry) })),
     h("dl", { class: "pc-kv" },
@@ -9035,6 +9299,7 @@ async function loadPluginDetailData(generation, { force = false } = {}) {
   state.pluginDetailError = null;
   state.pluginDetailSkeletonVisible = false;
   state.pluginActionError = null;
+  state.pluginVersionError = null;
   if (state.pluginDetailTimer) clearTimeout(state.pluginDetailTimer);
   state.pluginDetailTimer = setTimeout(() => {
     state.pluginDetailTimer = null;
@@ -9073,6 +9338,506 @@ async function loadPluginDetailData(generation, { force = false } = {}) {
 
 async function loadPluginRoute(generation, options = {}) {
   await loadPluginDetailData(generation, options);
+}
+
+/* --------------------- T11 offline import page --------------------- */
+
+const PLUGIN_IMPORT_LIMIT = 36 * 1024 * 1024;
+const PLUGIN_IMPORT_CHUNK = 128 * 1024;
+
+function pluginImportInitial() {
+  return {
+    phase: "idle", fileName: null, fileSize: 0, fileSha: null, uploadId: null, chunkSize: 0, chunkCount: 0,
+    received: [], missing: [], complete: false, expiresAtMs: null, preview: null, error: null, notice: null,
+    progress: 0, resumeInfo: null, busy: false, cancelRequested: false, attempt: 0, result: null,
+    selectedFile: null, restoring: false, restoredOnce: true,
+  };
+}
+
+function pluginImportStorageKey() {
+  return `flowra-studio-import:${state.boot?.caller?.identity || state.boot?.target?.identity || "anonymous"}`;
+}
+
+function pluginImportPersist() {
+  const imp = state.pluginImport;
+  if (!imp.uploadId) return;
+  try {
+    sessionStorage.setItem(pluginImportStorageKey(), JSON.stringify({
+      uploadId: imp.uploadId, fileName: imp.fileName, size: imp.fileSize, sha256: imp.fileSha,
+      chunkSize: imp.chunkSize, chunkCount: imp.chunkCount, received: imp.received, missing: imp.missing,
+      allUploaded: !imp.missing.length, expiresAtMs: imp.expiresAtMs,
+    }));
+  } catch { /* session only */ }
+}
+
+function pluginImportReadPersisted() {
+  try {
+    const raw = sessionStorage.getItem(pluginImportStorageKey());
+    if (!raw) return null;
+    const value = JSON.parse(raw);
+    return value && typeof value.uploadId === "string" ? value : null;
+  } catch { return null; }
+}
+
+function pluginImportClearPersisted() {
+  try { sessionStorage.removeItem(pluginImportStorageKey()); } catch { /* session only */ }
+}
+
+function pluginImportHex(bytes) {
+  const digits = "0123456789abcdef";
+  let out = "";
+  for (let index = 0; index < bytes.length; index += 1) {
+    out += digits[bytes[index] >> 4] + digits[bytes[index] & 15];
+  }
+  return out;
+}
+
+async function pluginImportSha256(buffer) {
+  if (!globalThis.crypto?.subtle) return null;
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    return pluginImportHex(new Uint8Array(digest));
+  } catch { return null; }
+}
+
+function pluginImportFileLabel(imp) {
+  const size = imp.fileSize >= 1048576 ? `${(imp.fileSize / 1048576).toFixed(2)} MiB` : `${Math.max(1, Math.round(imp.fileSize / 1024))} KiB`;
+  return `${imp.fileName || "未命名包"} · ${size}${imp.fileSha ? ` · SHA-256 ${imp.fileSha.slice(0, 16)}…` : ""}`;
+}
+
+function pluginImportPreviewConflictText(preview) {
+  const stateName = preview?.conflict?.state;
+  return {
+    new: "尚未登记：将新增一个不可变版本。",
+    idempotent: "同版同摘要已登记：确认是幂等的，不会新建或改写记录。",
+    restore: "同版同摘要此前已卸载：确认会恢复为已启用，不新建第二份制品。",
+    version_conflict: "同版异摘要冲突：拒绝覆盖，需提升版本号。",
+  }[stateName] || (preview?.conflict?.message || "—");
+}
+
+function pluginImportErrorNode(error) {
+  const imp = state.pluginImport;
+  const code = error?.code || "";
+  const object = `离线导入包${imp.fileName ? ` ${imp.fileName}` : ""}`;
+  let impact = "未登记任何插件版本；已有插件、制品与已发布任务不受影响。";
+  let next = "按错误提示修正后重试；不会自动重试、不会自动联网。";
+  if (code === "upload_chunk_conflict" || code === "preview_mismatch") next = "点击“重新预览”或“继续上传”核对缺失/不一致分块；若包已变化，先取消并清理，再重新选择文件。";
+  else if (code === "studio_unreachable") next = "确认 Studio 服务与本地网络可用后点击“重试”；已上传的分块与上传会话会保留，不会登记任何版本。";
+  else if (code === "upload_expired" || code === "upload_not_found") next = "暂存会话已失效或被清理；重新选择包开始新的上传（旧会话不会留下可见版本）。";
+  else if (code === "upload_incomplete") next = `按缺失分块续传：${(imp.missing || []).join("、") || "刷新状态"}，完成后再预览。`;
+  else if (["untrusted_package", "unsupported_package_format", "unexpected_package_entry", "unsafe_package_entry", "invalid_package", "package_too_large", "invalid_native_artifact", "import_denied"].includes(code)) next = "这是被拒绝的包：不会登记、不会执行。请按提示修正包结构/大小/类型，或改用既有受控 plugins.install 渠道处理历史 Python 包。";
+  else if (code === "version_conflict") next = "同 id@version 已登记不同摘要；提升 manifest 版本号后重新打包导入，或取消本次上传。";
+  else if (["dependency_missing", "dependency_disabled", "dependency_uninstalled"].includes(code)) next = "先离线导入并启用满足版本约束的依赖版本，再重新预览/确认。";
+  else if (code === "invalid_chunk_size" || code === "chunk_size_too_small") next = "按页面默认分块（128 KiB）重新开始上传；不要手工拼接分块。";
+  return errorNotice(error, { title: "离线导入未完成", testId: "plugin-import-error", object, impact, next });
+}
+
+async function pluginImportSelectFile(file) {
+  const imp = state.pluginImport;
+  if (!file || imp.busy) return;
+  imp.error = null; imp.notice = null; imp.preview = null; imp.result = null; imp.phase = "idle";
+  imp.selectedFile = null; imp.fileName = file.name; imp.fileSize = file.size; imp.fileSha = null;
+  if (!file.size || file.size > PLUGIN_IMPORT_LIMIT) {
+    imp.error = new ApiError({ code: "package_too_large", kind: "invalid", retryable: false, message: `包大小必须在 1 字节到 36 MiB 之间（当前 ${file.size} 字节）。` });
+    render();
+    return;
+  }
+  if (!/\.tar$/i.test(file.name)) {
+    imp.error = new ApiError({ code: "unsupported_package_format", kind: "invalid", retryable: false, message: "浏览器离线导入只接受未压缩的 .tar 包；请将 plugin.toml、schema.json 与 plugin.wasm（或 plugin.bin）放在归档根目录打包为 .tar（不支持 zip/gzip）。" });
+    render();
+    return;
+  }
+  let sha = null;
+  try { const buffer = await file.arrayBuffer(); sha = await pluginImportSha256(buffer); } catch { sha = null; }
+  imp.selectedFile = file; imp.fileSha = sha;
+  const saved = pluginImportReadPersisted();
+  if (saved?.uploadId && saved.size === file.size && (!saved.sha256 || !sha || saved.sha256 === sha)) {
+    imp.uploadId = saved.uploadId; imp.chunkSize = saved.chunkSize || 0; imp.chunkCount = saved.chunkCount || 0;
+    imp.received = saved.received || []; imp.missing = saved.missing || []; imp.resumeInfo = true;
+    imp.complete = !imp.missing.length; imp.allUploaded = imp.complete;
+    imp.progress = imp.chunkCount ? Math.round((imp.received.length / imp.chunkCount) * 100) : 0;
+    imp.notice = imp.complete
+      ? `检测到已完整上传但未确认的会话（${saved.fileName || file.name}）；点击“载入预览”查看清单，或“取消并清理”放弃。`
+      : `检测到未完成的上传会话（${saved.fileName || file.name}，已收到 ${imp.received.length}/${imp.chunkCount} 块）；点击“继续上传”续传剩余块，或“取消并清理”放弃。`;
+  } else if (saved?.uploadId) {
+    imp.uploadId = null; imp.resumeInfo = null; imp.chunkSize = 0; imp.chunkCount = 0; imp.received = []; imp.missing = [];
+    imp.notice = "上次未完成的会话与当前选择的文件不一致；点击“开始上传”会作为新的上传开始（旧会话将在到期后被清理，也可先“取消并清理”）。";
+  }
+  render();
+}
+
+async function pluginImportPreviewNow() {
+  const imp = state.pluginImport;
+  if (!imp.uploadId || imp.busy) return;
+  imp.busy = true; imp.error = null; imp.phase = "previewing"; imp.preview = null; render();
+  try {
+    const response = await api.pluginImportPreview(imp.uploadId);
+    imp.preview = response.result; imp.phase = "preview"; imp.notice = null;
+    imp.missing = []; imp.received = Array.from({ length: imp.chunkCount }, (_, index) => index);
+    imp.progress = 100; imp.allUploaded = true;
+    pluginImportPersist();
+  } catch (error) {
+    if (state.expired) return;
+    imp.error = error; imp.phase = imp.missing.length ? "idle" : "error";
+    if (error.code === "upload_not_found" || error.code === "upload_expired") { pluginImportClearPersisted(); imp.uploadId = null; imp.resumeInfo = null; }
+  } finally {
+    imp.busy = false;
+    if (state.route.view === "plugin-import") render();
+  }
+}
+
+async function restorePluginImportSession() {
+  const imp = state.pluginImport;
+  if (imp.restoredOnce || imp.busy || imp.uploadId || imp.preview || imp.phase === "done") return;
+  const saved = pluginImportReadPersisted();
+  if (!saved?.uploadId) return;
+  imp.restoredOnce = true; imp.restoring = true; render();
+  try {
+    const status = (await api.pluginImportStatus(saved.uploadId)).result;
+    if (status.committed || status.status === "committed") {
+      const committed = status.committed || {};
+      pluginImportClearPersisted();
+      imp.uploadId = null; imp.resumeInfo = null; imp.missing = []; imp.received = []; imp.preview = null;
+      imp.phase = "idle"; imp.progress = 0; imp.complete = true; imp.allUploaded = false;
+      imp.notice = `上次上传已确认登记（${committed.id || "?"}@${committed.version || "?"}），无需再次确认；可返回插件目录查看版本详情。`;
+      return;
+    }
+    imp.uploadId = saved.uploadId; imp.fileName = saved.fileName || status.fileName || null;
+    imp.fileSize = status.size; imp.fileSha = saved.sha256 || null; imp.chunkSize = status.chunkSize;
+    imp.chunkCount = status.chunkCount; imp.received = status.received || []; imp.missing = status.missing || [];
+    imp.complete = Boolean(status.complete); imp.expiresAtMs = status.expiresAtMs; imp.allUploaded = imp.complete;
+    imp.resumeInfo = !imp.complete;
+    imp.progress = imp.chunkCount ? Math.round((imp.received.length / imp.chunkCount) * 100) : 0;
+    imp.notice = imp.complete
+      ? `检测到已完整上传但未确认的会话（${imp.fileName || "包文件"}），正在读取静态预览…`
+      : `检测到未完成的上传：${imp.fileName || "包文件"}（已收到 ${imp.received.length}/${imp.chunkCount} 块）。重新选择同一个文件后可继续上传剩余块。`;
+    imp.phase = imp.complete ? "previewing" : "idle";
+    render();
+    if (imp.complete) {
+      imp.busy = true;
+      try {
+        const response = await api.pluginImportPreview(imp.uploadId);
+        imp.preview = response.result; imp.phase = "preview"; imp.notice = null;
+      } catch (error) {
+        imp.error = error; imp.phase = "idle";
+        if (error.code === "upload_not_found" || error.code === "upload_expired") { pluginImportClearPersisted(); imp.uploadId = null; }
+      } finally { imp.busy = false; }
+    } else {
+      pluginImportPersist();
+    }
+  } catch (error) {
+    if (["upload_not_found", "upload_expired"].includes(error?.code)) {
+      pluginImportClearPersisted(); imp.uploadId = null; imp.resumeInfo = null; imp.missing = []; imp.received = [];
+      imp.notice = "上次未完成的上传已过期或被清理；请重新选择包开始上传。";
+    } else {
+      imp.error = error; imp.phase = "idle";
+    }
+  } finally {
+    imp.restoring = false; imp.restoredOnce = true;
+    if (state.route.view === "plugin-import") render();
+  }
+}
+
+async function pluginImportStart() {
+  const imp = state.pluginImport;
+  const file = imp.selectedFile;
+  if (!file || imp.busy) return;
+  imp.busy = true; imp.error = null; imp.notice = null; imp.cancelRequested = false; imp.phase = "uploading";
+  imp.preview = null;
+  render();
+  try {
+    let info = null;
+    if (imp.uploadId && imp.resumeInfo) {
+      try {
+        info = (await api.pluginImportStatus(imp.uploadId)).result;
+        if (info?.committed || info?.status === "committed") {
+          const committed = info.committed || {};
+          pluginImportClearPersisted();
+          imp.uploadId = null; imp.resumeInfo = null; imp.missing = []; imp.received = []; imp.preview = null;
+          imp.phase = "idle"; imp.busy = false; imp.progress = 0;
+          imp.notice = `上次上传已确认登记（${committed.id || "?"}@${committed.version || "?"}），无需再次确认；可返回插件目录查看版本详情。`;
+          render();
+          return;
+        }
+      } catch (error) {
+        if (!["upload_not_found", "upload_expired"].includes(error.code)) throw error;
+        pluginImportClearPersisted(); imp.uploadId = null; imp.resumeInfo = null; imp.received = []; imp.missing = [];
+      }
+    }
+    if (info) {
+      imp.chunkSize = info.chunkSize; imp.chunkCount = info.chunkCount; imp.received = info.received || [];
+      imp.missing = info.missing || []; imp.expiresAtMs = info.expiresAtMs;
+    } else if (!imp.uploadId) {
+      const body = { size: imp.fileSize, fileName: imp.fileName };
+      if (imp.fileSha) body.sha256 = imp.fileSha;
+      if (imp.fileSize > PLUGIN_IMPORT_CHUNK) body.chunkSize = PLUGIN_IMPORT_CHUNK;
+      const begun = (await api.pluginImportBegin(body)).result;
+      imp.uploadId = begun.uploadId; imp.chunkSize = begun.chunkSize; imp.chunkCount = begun.chunkCount;
+      imp.received = begun.received || []; imp.missing = begun.missing || [];
+      imp.expiresAtMs = begun.expiresAtMs; imp.resumeInfo = null;
+    }
+    imp.allUploaded = false; imp.complete = false;
+    pluginImportPersist();
+    imp.phase = "uploading";
+    imp.progress = imp.chunkCount ? Math.round((imp.received.length / imp.chunkCount) * 100) : 0;
+    render();
+    while (imp.missing.length) {
+      if (imp.cancelRequested) break;
+      const index = imp.missing[0];
+      const start = index * imp.chunkSize;
+      const end = Math.min(imp.fileSize, start + imp.chunkSize);
+      const buffer = await file.slice(start, end).arrayBuffer();
+      const data = pluginImportHex(new Uint8Array(buffer));
+      const requestId = `t11-chunk-${imp.uploadId}-${index}-${imp.attempt}`;
+      const ack = (await api.pluginImportChunk({ uploadId: imp.uploadId, index, data, requestId })).result;
+      imp.missing = imp.missing.filter((item) => item !== index);
+      imp.received = Array.from(new Set([...imp.received, index])).sort((left, right) => left - right);
+      imp.progress = Math.round((imp.received.length / imp.chunkCount) * 100);
+      imp.allUploaded = ack.complete || !imp.missing.length;
+      pluginImportPersist();
+      render();
+    }
+    if (imp.cancelRequested) {
+      imp.busy = false; imp.cancelRequested = false;
+      await pluginImportAbort({ silent: true });
+      return;
+    }
+    imp.complete = true; imp.progress = 100; imp.phase = "previewing"; imp.busy = false;
+    render();
+    await pluginImportPreviewNow();
+  } catch (error) {
+    if (state.expired) return;
+    imp.error = error; imp.phase = "error"; imp.attempt += 1;
+    if (imp.uploadId) imp.resumeInfo = true;
+    if (imp.missing.length) pluginImportPersist();
+    imp.busy = false;
+    if (state.route.view === "plugin-import") render();
+  }
+}
+
+async function pluginImportCancel() {
+  const imp = state.pluginImport;
+  if (imp.busy && imp.phase === "uploading") {
+    imp.cancelRequested = true; imp.notice = "正在取消上传并清理暂存；当前分块结束后停止。"; render();
+    return;
+  }
+  if (!imp.busy) await pluginImportAbort({ silent: false });
+}
+
+async function pluginImportAbort({ silent = false } = {}) {
+  const imp = state.pluginImport;
+  const uploadId = imp.uploadId;
+  if (uploadId) {
+    try {
+      await api.pluginImportAbort(uploadId, `t11-abort-${uploadId}-${randomHex(4)}`);
+    } catch (error) {
+      if (!silent && !["upload_not_found", "upload_expired"].includes(error.code)) { imp.error = error; render(); return; }
+    }
+  }
+  pluginImportClearPersisted();
+  const keepNotice = imp.notice;
+  state.pluginImport = pluginImportInitial();
+  state.pluginImport.restoredOnce = true;
+  state.pluginImport.notice = silent ? null : (keepNotice ? "已取消本次导入并清理暂存；未登记任何版本。" : "已取消本次导入并清理暂存；未登记任何版本。");
+  if (!silent) setToast("已取消导入并清理暂存；未登记任何版本", "ok");
+  if (state.route.view === "plugin-import") render();
+}
+
+async function pluginImportConfirm() {
+  const imp = state.pluginImport;
+  const preview = imp.preview;
+  if (!preview || !preview.canCommit || imp.busy) return;
+  const confirmed = await confirmDialog({
+    title: "确认登记该插件版本？",
+    description: `将原子登记 ${preview.id}@${preview.version}（产物摘要 ${String(preview.digest).slice(0, 16)}…）。${pluginImportPreviewConflictText(preview)} 只写目录与制品对象：不执行插件代码、不启动进程/WASM、不联网；Worker 需重载目录后才会注册该版本（运行时加载由 T12 负责）。旧版本、历史制品与已发布任务固定摘要保持不变。`,
+    confirmLabel: "确认并登记", cancelLabel: "取消", tone: "primary", testId: "plugin-import-confirm-dialog",
+  });
+  if (!confirmed) return;
+  imp.busy = true; imp.error = null; imp.phase = "committing"; render();
+  try {
+    const result = (await api.pluginImportCommit({
+      uploadId: imp.uploadId, expectedDigest: preview.digest, expectedArchiveSha256: preview.archiveSha256,
+      requestId: `t11-commit-${imp.uploadId}-${randomHex(4)}`,
+    })).result;
+    imp.result = result; imp.phase = "done"; imp.preview = null; imp.allUploaded = false; imp.resumeInfo = null;
+    pluginImportClearPersisted();
+    state.pluginCatalog = null; state.pluginCatalogError = null; state.pluginDetail = null; state.pluginDetailKey = null;
+    setToast(result.created ? `已登记 ${result.plugin.id}@${result.plugin.version}` : result.restored ? `已恢复 ${result.plugin.id}@${result.plugin.version}` : `已确认（幂等）${result.plugin.id}@${result.plugin.version}`, "ok");
+    await Promise.allSettled([loadPluginCatalogData(routeGeneration, { force: true })]);
+  } catch (error) {
+    if (state.expired) return;
+    imp.error = error; imp.phase = "preview";
+    if (["upload_not_found", "upload_expired"].includes(error.code)) { pluginImportClearPersisted(); imp.uploadId = null; imp.resumeInfo = null; }
+  } finally {
+    imp.busy = false;
+    if (state.route.view === "plugin-import") render();
+  }
+}
+
+function pluginImportPreviewNode(preview, imp) {
+  const conflictState = preview.conflict?.state || "new";
+  const conflictBadge = { new: ["accent", "新版本"], idempotent: ["muted", "同版同摘要 · 幂等"], restore: ["warn", "同版同摘要 · 可恢复"], version_conflict: ["danger", "同版异摘要冲突"] }[conflictState] || ["muted", conflictState];
+  const trust = preview.trust || {};
+  const panel = h("section", { class: "card card-pad stack pc-panel pi-preview", "data-testid": "plugin-import-preview", "data-conflict-state": conflictState, "data-can-commit": String(Boolean(preview.canCommit)) },
+    h("div", { class: "section-title" },
+      h("h2", {}, icon("file-text", 18), "2. 预览清单与冲突检查（尚未登记）"),
+      h("div", { class: "row" },
+        h("span", { class: "badge accent", text: `${preview.id}@${preview.version}` }),
+        h("span", { class: `badge ${conflictBadge[0]}`, "data-testid": "plugin-import-conflict-badge", text: conflictBadge[1] }),
+        preview.canCommit ? h("span", { class: "badge ok", "data-testid": "plugin-import-can-commit", text: "可确认" }) : h("span", { class: "badge danger", "data-testid": "plugin-import-blocked", text: "存在阻塞，不可确认" }))),
+    notice(preview.canCommit ? "info" : "warn", preview.canCommit ? "静态预览完成：确认前不会登记" : "静态预览发现阻塞项",
+      "预览只做静态解析、目录比对与离线依赖解析：未写目录、未写制品对象、未执行插件代码、未联网、未提交作业。确认时会按同一摘要重新校验并原子登记。",
+      { testId: "plugin-import-preview-note" }),
+    h("div", { class: "pi-preview-grid" },
+      h("div", { class: "pi-preview-block", "data-testid": "plugin-import-manifest" },
+        h("h4", { text: "清单、表单与固定摘要" }),
+        pcKv([
+          ["名称 / 类型", `${preview.name || preview.id} · ${pluginTypeLabel(preview.type)}`],
+          ["分类", preview.category || "—"],
+          ["说明", preview.description || "—"],
+          ["SDK / 执行方式", `v${preview.sdkVersion ?? "—"} · ${preview.execution === "native" ? "Rust 原生可执行（plugin.bin）" : "WASM 沙箱（plugin.wasm）"}`],
+          ["权限", (preview.permissions || []).length ? h("div", { class: "row" }, ...preview.permissions.map((permission) => h("span", { class: "badge warn mono", text: permission }))) : h("span", { class: "muted", text: "无额外权限" })],
+          ["产物摘要（SHA-256）", h("code", { class: "mono pi-break", "data-testid": "plugin-import-digest", text: preview.digest })],
+          ["归档摘要（SHA-256）", h("code", { class: "mono pi-break", "data-testid": "plugin-import-archive-sha", text: preview.archiveSha256 })],
+          ["归档大小", `${preview.archiveBytes} 字节`],
+          ["字段数", `${preview.form?.fields?.length || 0} 个声明字段`],
+          ["安装渠道", preview.source?.label || "浏览器离线导入"],
+        ])),
+      h("div", { class: "pi-preview-block", "data-testid": "plugin-import-trust" },
+        h("h4", { text: "信任、签名与来源" }),
+        pcKv([
+          ["信任状态", h("span", { "data-testid": "plugin-import-trust-state", text: `${trust.state || "—"} · ${trust.packageVerified ? "包已静态校验" : "未校验"}` })],
+          ["原生策略", trust.requiresWorkerPolicy ? "需要 Worker 签名 flowra.native.v1 策略按固定摘要授权" : "不需要 Worker 原生策略"],
+          ["信任说明", trust.note || "—"],
+          ["签名", h("span", { "data-testid": "plugin-import-signature-state", text: preview.signature?.signed ? "已签名" : "未签名（目录不伪造签名）" })],
+          ["签名说明", preview.signature?.note || preview.signatureNote || "—"],
+          ["来源路径", preview.source?.note || "不持久化本机来源路径"],
+        ]),
+        h("h4", { class: "pi-subhead", text: "冲突检查" }),
+        h("div", { class: `notice ${conflictState === "version_conflict" ? "warn" : "info"} pi-conflict-notice`, "data-testid": "plugin-import-conflict", role: "status" },
+          icon(conflictState === "version_conflict" ? "warning" : "info", 16),
+          h("div", { class: "grow" },
+            h("strong", { text: pluginImportPreviewConflictText(preview) }),
+            preview.conflict?.existingDigest ? h("div", { class: "small mono", text: `已登记摘要 ${preview.conflict.existingDigest}` }) : null))),
+      h("div", { class: "pi-preview-block", "data-testid": "plugin-import-dependencies" },
+        h("h4", { text: `离线依赖解析（${preview.dependencies?.length || 0} 项，只在已安装目录解析）` }),
+        (preview.dependencies || []).length
+          ? h("div", { class: "pi-dep-list" }, ...preview.dependencies.map((dependency, index) => h("div", { class: "pi-dep-row", "data-testid": `plugin-import-dependency-${index}` },
+            icon("link", 14), h("span", { class: "mono", text: `${dependency.id}@${dependency.constraint}` }),
+            h("span", { class: `badge ${dependency.satisfied ? "ok" : "danger"}`, text: dependency.satisfied ? `已满足 → ${dependency.resolvedVersion}` : dependency.state === "disabled" ? "依赖已停用" : dependency.state === "uninstalled" ? "依赖已卸载" : "缺少依赖" }),
+            h("span", { class: "small muted", text: dependency.message || "" }))))
+          : h("p", { class: "small muted", text: "该包没有声明依赖；不会自动联网下载任何内容。" })),
+      h("div", { class: "pi-preview-block", "data-testid": "plugin-import-blocking" },
+        h("h4", { text: "阻塞项与提醒" }),
+        (preview.blocking || []).length
+          ? h("ul", { class: "pi-plain-list danger-list" }, ...preview.blocking.map((item) => h("li", { "data-testid": `plugin-import-blocker-${item.code}` }, h("strong", { class: "mono", text: item.code }), ` ${item.message || ""}`)))
+          : h("p", { class: "small muted", text: "没有阻塞项。" }),
+        (preview.warnings || []).length
+          ? h("ul", { class: "pi-plain-list warn-list" }, ...preview.warnings.map((item) => h("li", { "data-testid": `plugin-import-warning-${item.code}` }, h("strong", { class: "mono", text: item.code }), ` ${item.message || ""}`)))
+          : null)),
+    h("div", { class: "row pi-preview-actions" },
+      h("button", { type: "button", class: "btn primary", "data-testid": "plugin-import-confirm", disabled: !preview.canCommit || imp.busy,
+        title: preview.canCommit ? "确认后原子登记；需再次确认" : "存在阻塞项，先按提示处理后再预览", onClick: () => pluginImportConfirm() },
+        icon(imp.busy && imp.phase === "committing" ? "refresh" : "check", 15), imp.busy && imp.phase === "committing" ? "正在登记…" : preview.canCommit ? "确认并登记" : "存在阻塞，不可确认"),
+      h("button", { type: "button", class: "btn", "data-testid": "plugin-import-repreview", disabled: imp.busy, onClick: () => pluginImportPreviewNow() }, icon("refresh", 14), "重新预览"),
+      h("button", { type: "button", class: "btn ghost", "data-testid": "plugin-import-abort", disabled: imp.busy, onClick: () => pluginImportCancel() }, icon("close", 14), "取消并清理暂存"),
+      h("span", { class: "small muted", text: `确认会重新核对归档摘要、产物摘要、依赖与版本冲突；目录修订 ${preview.catalogRevision ?? "—"}。` })));
+  return panel;
+}
+
+function renderPluginImport() {
+  const imp = state.pluginImport;
+  const backHref = (() => {
+    const back = state.route.back || "";
+    return back && back.startsWith("#/") && !back.startsWith("#/plugin-import") ? back : "#/plugins";
+  })();
+  const page = h("div", { class: "stack pi-page", "data-testid": "plugin-import-page" });
+  page.appendChild(h("div", { class: "row pc-detail-back" }, backLink(backHref, "plugin-import-back", backHref === "#/plugins" ? "返回插件目录" : "返回上一页")));
+  if (state.boot?.caller?.role !== "admin") {
+    page.appendChild(pageHead("离线导入插件包", "该页面仅管理员可用。"));
+    page.appendChild(h("div", { class: "card empty-state", "data-testid": "plugin-import-admin-only" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("shield", 22)),
+      h("h2", { text: "仅管理员可导入插件包" }),
+      h("p", { text: "当前身份只读，不能上传、预览确认或登记插件版本；页面不显示文件选择与上传入口，服务端也会按同一身份拒绝调用（permission_denied）。你仍可在插件中心查看职责、版本详情与真实引用。" }),
+      h("div", { class: "actions" }, h("a", { class: "btn primary", href: "#/plugins", "data-testid": "plugin-import-admin-only-back", text: "返回插件中心" }))));
+    viewEl.appendChild(page);
+    return;
+  }
+  page.appendChild(pageHead("离线导入插件包", "管理员离线导入：选择未压缩 .tar → 分阶段上传（可断传续传）→ 静态预览清单/冲突/依赖 → 确认后原子登记。全程不执行插件代码、不启动进程或 WASM 实例、不联网；Worker 需重载目录后注册，运行时加载由 T12 负责。", [
+    h("a", { class: "btn", href: "#/plugins", "data-testid": "plugin-import-catalog-link" }, icon("plug", 15), "插件中心"),
+  ]));
+  page.appendChild(notice("info", "包结构与安全边界", "仅接受未压缩 .tar：归档根目录只允许 plugin.toml、schema.json 与 plugin.wasm（SDK v1 WASM）或 plugin.bin（原生，仍需 Worker 签名策略授权）三个文件。上限：归档 36 MiB、64 条目、64 MiB 解压声明、512 块；拒绝 zip/gzip、绝对路径、../ 越界、符号链接/硬链接、重复或未知条目与安装脚本（不会执行任何包内脚本）。历史 Python 进程包请使用既有受控 plugins.install 渠道（浏览器导入返回 untrusted_package）。", { testId: "plugin-import-boundary" }));
+  if (imp.restoring) {
+    page.appendChild(h("div", { class: "card card-pad stack", "data-testid": "plugin-import-restoring", "aria-busy": "true" },
+      h("span", { class: "sr-only", text: "正在恢复上次未完成的上传会话" }),
+      ...[0, 1, 2].map(() => h("div", { class: "skeleton-block sk-w-55 skeleton-line", "aria-hidden": "true" }))));
+  }
+  if (imp.error) {
+    page.appendChild(pluginImportErrorNode(imp.error));
+    if (imp.uploadId && imp.selectedFile && !imp.busy) {
+      page.appendChild(h("div", { class: "row" }, h("button", { type: "button", class: "btn primary", "data-testid": "plugin-import-retry", onClick: () => { state.pluginImport.error = null; state.pluginImport.phase = "idle"; pluginImportStart(); } }, icon("refresh", 14), "重试上传/续传剩余分块")));
+    } else if (imp.uploadId && !imp.busy) {
+      page.appendChild(h("div", { class: "row" }, h("button", { type: "button", class: "btn primary", "data-testid": "plugin-import-retry", onClick: () => { state.pluginImport.error = null; state.pluginImport.phase = "idle"; pluginImportPreviewNow(); } }, icon("refresh", 14), "重新读取预览")));
+    }
+  }
+  if (imp.notice && !imp.error) page.appendChild(notice("info", "上传会话提示", imp.notice, { testId: "plugin-import-notice" }));
+
+  if (imp.phase === "done" && imp.result) {
+    const result = imp.result;
+    const kind = result.created ? "已登记新的不可变版本" : result.restored ? "已恢复此前卸载的同版同摘要" : "同版同摘要已存在（幂等确认）";
+    page.appendChild(h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-import-result" },
+      h("div", { class: "section-title" }, h("h2", {}, icon("check", 18), "3. 导入结果"), h("span", { class: "badge ok", "data-testid": "plugin-import-result-kind", text: result.created ? "created" : result.restored ? "restored" : "idempotent" })),
+      notice("ok", kind, result.note || "已原子登记并清理暂存；不会执行插件代码。", { testId: "plugin-import-result-notice" }),
+      pcKv([
+        ["插件版本", h("span", { class: "mono", "data-testid": "plugin-import-result-version", text: `${result.plugin?.id || result.manifest?.id}@${result.plugin?.version || result.manifest?.version}` })],
+        ["产物摘要（SHA-256）", h("code", { class: "mono pi-break", "data-testid": "plugin-import-result-digest", text: result.digest || "—" })],
+        ["归档摘要（SHA-256）", h("code", { class: "mono pi-break", text: result.archiveSha256 || "—" })],
+        ["目录修订", `${result.revision ?? "—"}`],
+        ["可调度状态", "已登记到目录；Worker 需重载目录并重新注册后才会出现在可调度快照中（注册 ≠ 运行时已加载，T12）"],
+        ["确认结果", result.created ? "新建" : result.restored ? "恢复已卸载版本（未新建第二份制品）" : "幂等：未改写目录记录，仅清理暂存"],
+      ]),
+      h("div", { class: "row" },
+        h("a", { class: "btn primary", href: pluginDetailHref({ id: result.plugin?.id || result.manifest?.id, version: result.plugin?.version || result.manifest?.version }, "#/plugins"), "data-testid": "plugin-import-result-open" }, icon("article", 14), "查看版本详情"),
+        h("a", { class: "btn", href: "#/plugins", "data-testid": "plugin-import-result-catalog" }, icon("plug", 14), "返回插件中心"),
+        h("button", { type: "button", class: "btn ghost", "data-testid": "plugin-import-another", onClick: () => { state.pluginImport = pluginImportInitial(); render(); } }, icon("upload", 14), "继续导入另一个包"))));
+    viewEl.appendChild(page);
+    return;
+  }
+
+  const busy = imp.busy;
+  const step1 = h("section", { class: "card card-pad stack pc-panel pi-step", "data-testid": "plugin-import-step-select" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("upload", 18), "1. 选择本地包并分阶段上传"), h("span", { class: "badge muted", text: "未压缩 .tar · ≤36 MiB" })),
+    h("div", {
+      class: `pi-drop${imp.selectedFile ? " has-file" : ""}`, "data-testid": "plugin-import-drop", role: "group", "aria-label": "拖放或选择本地插件包",
+      onDragover: (event) => { event.preventDefault(); event.currentTarget.classList.add("over"); },
+      onDragleave: (event) => { event.currentTarget.classList.remove("over"); },
+      onDrop: (event) => { event.preventDefault(); event.currentTarget.classList.remove("over"); const file = event.dataTransfer?.files?.[0]; if (file) pluginImportSelectFile(file); },
+    },
+      h("span", { class: "pi-drop-icon", "aria-hidden": "true" }, icon("upload", 22)),
+      h("div", { class: "pi-drop-copy" },
+        h("strong", { text: imp.selectedFile ? "已选择包，可开始/继续上传" : "把插件包 .tar 拖到这里，或从本机选择文件" }),
+        h("span", { class: "small muted", text: "浏览器只读取你选择的文件；上传经同源 Studio/Coordinator 管理接口写入暂存，不联网抓取任何内容，也不执行包内代码或脚本。" })),
+      h("label", { class: "btn primary pi-file-button", for: "plugin-import-file-input" }, icon("file-text", 15), imp.selectedFile ? "重新选择文件" : "选择本地包"),
+      h("input", { id: "plugin-import-file-input", type: "file", accept: ".tar,application/x-tar", class: "sr-only", "aria-label": "选择本地插件包 .tar 文件", "data-testid": "plugin-import-file", disabled: busy,
+        onChange: (event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) pluginImportSelectFile(file); } })),
+    imp.selectedFile ? h("div", { class: "pi-file-info", "data-testid": "plugin-import-file-info" },
+      icon("file-text", 15), h("span", { class: "mono", "data-testid": "plugin-import-file-name", text: pluginImportFileLabel(imp) }),
+      imp.uploadId ? h("span", { class: "badge muted", text: `上传会话 ${String(imp.uploadId).slice(0, 8)}…` }) : null,
+      imp.uploadId ? h("span", { class: `badge ${imp.missing.length ? "warn" : "ok"}`, "data-testid": "plugin-import-file-received", text: `已收到 ${imp.received.length}/${imp.chunkCount} 块${imp.missing.length ? ` · 缺 ${imp.missing.length} 块` : ""}` }) : null) : null,
+    (busy || imp.uploadId) ? h("div", { class: "pi-progress-row" },
+      h("progress", { class: "pi-progress", max: "100", value: String(Math.max(0, Math.min(100, imp.progress || 0))), "aria-label": "上传进度", "data-testid": "plugin-import-progress" }),
+      h("span", { class: "small muted", "data-testid": "plugin-import-progress-text", text: `${imp.phase === "previewing" ? "正在读取静态预览…" : imp.phase === "committing" ? "正在原子登记…" : `已上传 ${imp.received.length}/${imp.chunkCount} 块 · ${imp.progress || 0}%${imp.missing.length ? ` · 剩余 ${imp.missing.length} 块` : ""}`}` })) : null,
+    h("div", { class: "row pi-upload-actions" },
+      h("button", { type: "button", class: "btn primary", "data-testid": "plugin-import-start", disabled: !imp.selectedFile || busy,
+        onClick: () => { if (imp.allUploaded && imp.resumeInfo && !imp.preview) pluginImportPreviewNow(); else pluginImportStart(); } },
+        icon(busy && imp.phase === "uploading" ? "refresh" : "upload", 15), busy && imp.phase === "uploading" ? "正在上传…" : imp.allUploaded && imp.resumeInfo ? "载入预览" : imp.resumeInfo ? "继续上传剩余分块" : "开始上传"),
+      imp.phase === "uploading" && busy ? h("button", { type: "button", class: "btn ghost", "data-testid": "plugin-import-cancel", onClick: () => pluginImportCancel() }, icon("close", 14), "取消上传") : null,
+      imp.uploadId && !imp.busy ? h("button", { type: "button", class: "btn ghost", "data-testid": "plugin-import-abort-inline", onClick: () => pluginImportAbort({ silent: false }) }, icon("close", 14), "取消并清理暂存") : null,
+      h("span", { class: "small muted", text: "上传中断后可刷新/重开本页，再选择同一个文件继续上传剩余分块；已收到的块不会重复发送。" })));
+  page.appendChild(step1);
+  if (imp.preview) page.appendChild(pluginImportPreviewNode(imp.preview, imp));
+  else if (!busy && imp.phase !== "error") page.appendChild(h("div", { class: "card card-pad muted", "data-testid": "plugin-import-preview-pending", text: "上传完成后将在这里显示静态预览清单、冲突检查、离线依赖与确认按钮；预览前不会登记任何版本。" }));
+  viewEl.appendChild(page);
 }
 
 async function togglePluginVersion(action) {

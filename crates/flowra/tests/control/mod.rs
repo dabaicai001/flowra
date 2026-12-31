@@ -29,6 +29,7 @@ mod t06;
 mod t07;
 mod t08;
 mod t10;
+mod t11;
 mod t20;
 
 fn cluster(dir: &Path) -> Process {

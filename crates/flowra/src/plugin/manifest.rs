@@ -6,9 +6,11 @@ use std::collections::BTreeSet;
 
 pub(crate) const MAX_FORM_FIELDS: usize = 64;
 pub(crate) const MAX_ID_BYTES: usize = 128;
+pub(crate) const MAX_DEPENDENCIES: usize = 16;
 const MAX_NAME_CHARS: usize = 120;
 const MAX_CATEGORY_CHARS: usize = 80;
 const MAX_DESCRIPTION_CHARS: usize = 2000;
+const MAX_DEPENDENCY_CONSTRAINT_BYTES: usize = 64;
 
 /// Stable artifact identity. A published job stores all three fields.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -123,6 +125,26 @@ pub(crate) struct PluginForm {
     pub fields: Vec<FormField>,
 }
 
+/// One declared plugin dependency. `constraint` is a `semver::VersionReq`
+/// expression (`=1.2.3`, `^1.2.3`, `~1.2.3`, `>=1.0.0`, `*`, …). Resolution
+/// is offline: it only looks at the installed catalog, never at a registry or
+/// the network.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PluginDependency {
+    pub id: String,
+    pub constraint: String,
+}
+
+impl PluginDependency {
+    pub fn matches(&self, version: &str) -> bool {
+        let Ok(requirement) = semver::VersionReq::parse(&self.constraint) else {
+            return false;
+        };
+        semver::Version::parse(version).is_ok_and(|version| requirement.matches(&version))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Manifest {
@@ -138,6 +160,9 @@ pub(crate) struct Manifest {
     /// Only sink artifacts declare an output delivery level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_level: Option<OutputLevel>,
+    /// Declared offline dependencies (`id@constraint` in the manifest).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<PluginDependency>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +186,8 @@ struct RawPlugin {
     permissions: Vec<String>,
     #[serde(default)]
     output_level: Option<String>,
+    #[serde(default)]
+    dependencies: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -353,6 +380,39 @@ impl Manifest {
             }
             (None, _) => None,
         };
+        if plugin.dependencies.len() > MAX_DEPENDENCIES {
+            return Err(PluginError::at(
+                "invalid_dependencies",
+                "/plugin/dependencies",
+            ));
+        }
+        let mut dependencies = Vec::with_capacity(plugin.dependencies.len());
+        let mut dependency_ids = BTreeSet::new();
+        for (index, entry) in plugin.dependencies.iter().enumerate() {
+            let Some((id, constraint)) = entry.split_once('@') else {
+                return Err(PluginError::at(
+                    "invalid_dependencies",
+                    format!("/plugin/dependencies/{index}"),
+                ));
+            };
+            let constraint = constraint.trim();
+            if !valid_plugin_id(id)
+                || id == plugin.id
+                || constraint.is_empty()
+                || constraint.len() > MAX_DEPENDENCY_CONSTRAINT_BYTES
+                || semver::VersionReq::parse(constraint).is_err()
+                || !dependency_ids.insert(id.to_owned())
+            {
+                return Err(PluginError::at(
+                    "invalid_dependencies",
+                    format!("/plugin/dependencies/{index}"),
+                ));
+            }
+            dependencies.push(PluginDependency {
+                id: id.to_owned(),
+                constraint: constraint.to_owned(),
+            });
+        }
         Ok(Self {
             id: plugin.id,
             name: plugin.name,
@@ -363,6 +423,7 @@ impl Manifest {
             sdk_version: plugin.sdk_version,
             permissions: plugin.permissions,
             output_level,
+            dependencies,
         })
     }
 

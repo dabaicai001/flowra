@@ -84,6 +84,7 @@
 | AI 同权限与审计 | 已实现·有证据 | [ai-cli](ai-cli.md)；[p12c](p12c.md) §R16 | 同一身份在页面/CLI/自动化共享授权与审计；写操作需管理员；浏览器绑定身份与自动化身份分离；审计读在 TLS 管理入口需 admin（监控仅 `process.observe` 等只读）；`request_conflict` 先核对原状态与外部副作用，禁止换 ID 重发 |
 | 同步/检查点/生命周期操作 | 已实现·有证据 | [ai-cli](ai-cli.md) §F13、§P10；[p10](p10.md) | `syncs.save/test/start/pause/resume/stop/delete/takeover/calibrate/diagnose`、`checkpoints.*`、`resources get snapshot` 等；`syncs.stop/delete/takeover` 需最新 `scopeDigest`、先 dry-run 再确认；组父项与成员原子处理；普通插件作业无逐作业暂停/恢复 |
 | v02 插件职责目录与版本详情（T10） | 已实现·本地自评 | [T10](v02/records/T10.md)；[ai-cli](ai-cli.md)；[plugins](plugins.md) | 新增只读 `plugins.catalog`（16 类资源/48 个操作；当前工作树含 T10，v02 统一验收）与只读详情/引用投影；`runtime.available=false`（T12 未交付）、离线导入归 T11；本地隔离范围，不代表生产就绪或 0.2 冻结候选 `5a1e1eb` 已支持 |
+| v02 插件离线导入与版本管理（T11） | 已实现·本地自评 | [T11](v02/records/T11.md)；[ai-cli](ai-cli.md)；[plugins](plugins.md)；[studio](studio.md) | 新增管理员 `plugins.import.begin/chunk/status/preview/commit/abort`、`plugins.uninstall`、`plugins.switch`（16 类资源/56 个操作；99 可读项/74 动作映射随 T11 更新）；分块暂存/断传续传/静态预览/原子登记/离线依赖/升级回退/引用检查/历史保留；导入不执行插件代码、不联网；T12 运行时加载与 T13 容量不在本卡；本地隔离夹具，不代表生产就绪或 0.2 冻结候选已支持 |
 
 ## 3. 数据、同步与共享状态
 

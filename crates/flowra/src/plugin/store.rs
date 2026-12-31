@@ -30,6 +30,13 @@ pub(crate) struct PluginRecord {
     /// Observed local install channel (`directory` or `archive`); the source
     /// path itself is intentionally never persisted.
     pub install_kind: Option<String>,
+    /// An uninstalled version is removed from the schedulable directory but
+    /// stays resolvable for history and fixed digests. Its artifact object is
+    /// never deleted.
+    #[serde(default)]
+    pub uninstalled: bool,
+    #[serde(default)]
+    pub uninstalled_at_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -41,6 +48,10 @@ struct StoredPlugin {
     installed_at_ms: u64,
     #[serde(default)]
     install_kind: Option<String>,
+    #[serde(default)]
+    uninstalled: bool,
+    #[serde(default)]
+    uninstalled_at_ms: Option<u64>,
 }
 
 impl PluginRecord {
@@ -59,8 +70,8 @@ impl PluginRecord {
 
 pub(crate) struct PluginStore {
     db: Option<Connection>,
-    root: PathBuf,
-    shared: Option<Arc<SharedBackend>>,
+    pub(super) root: PathBuf,
+    pub(super) shared: Option<Arc<SharedBackend>>,
     production: bool,
     native_policy: Option<PathBuf>,
     selection: Option<BTreeSet<(String, String)>>,
@@ -239,6 +250,8 @@ impl PluginStore {
             enabled: value["enabled"].as_bool().unwrap_or(false),
             installed_at_ms: value["installedAtMs"].as_u64().unwrap_or(0),
             install_kind: value["installKind"].as_str().map(str::to_owned),
+            uninstalled: value["uninstalled"].as_bool().unwrap_or(false),
+            uninstalled_at_ms: value["uninstalledAtMs"].as_u64(),
         })
     }
 
@@ -252,6 +265,8 @@ impl PluginStore {
             "enabled": record.enabled,
             "installedAtMs": record.installed_at_ms,
             "installKind": record.install_kind,
+            "uninstalled": record.uninstalled,
+            "uninstalledAtMs": record.uninstalled_at_ms,
         }))
     }
 
@@ -386,6 +401,8 @@ impl PluginStore {
             enabled,
             installed_at_ms,
             install_kind: stored.install_kind,
+            uninstalled: stored.uninstalled,
+            uninstalled_at_ms: stored.uninstalled_at_ms,
         })
     }
 
@@ -600,11 +617,26 @@ impl PluginStore {
             install_kind,
         } = package;
         let shared = self.shared_backend()?.clone();
+        if self.production && manifest.process_plugin() {
+            return Err(PluginError::new("legacy_python_disabled"));
+        }
         if let Some(existing) = self.get(&manifest.id, &manifest.version)? {
             if existing.artifact.digest == digest
                 && existing.manifest == manifest
                 && existing.form == form
             {
+                if existing.uninstalled {
+                    // Re-importing the exact same immutable package restores
+                    // an uninstalled version instead of creating a second copy.
+                    let mut restored = existing.clone();
+                    restored.enabled = true;
+                    restored.uninstalled = false;
+                    restored.uninstalled_at_ms = None;
+                    let value = Self::shared_plugin_value(&restored)?;
+                    return self
+                        .replace_shared_plugin(&restored, value)
+                        .map(|record| (record, false));
+                }
                 return Ok((existing, false));
             }
             return Err(PluginError::new("version_conflict"));
@@ -627,6 +659,8 @@ impl PluginStore {
             enabled: true,
             installed_at_ms,
             install_kind: install_kind.map(str::to_owned),
+            uninstalled: false,
+            uninstalled_at_ms: None,
         };
         let value = Self::shared_plugin_value(&record)?;
         for _ in 0..32 {
@@ -687,6 +721,61 @@ impl PluginStore {
         Err(PluginError::new("catalog_busy"))
     }
 
+    /// Compare-and-swap one existing shared plugin record plus the catalog
+    /// revision. Used for the uninstalled flag and for restoring exact
+    /// re-imports; the immutable manifest/form/digest never change.
+    fn replace_shared_plugin(
+        &self,
+        record: &PluginRecord,
+        value: Value,
+    ) -> Result<PluginRecord, PluginError> {
+        let shared = self.shared_backend()?.clone();
+        for _ in 0..32 {
+            let stored = shared
+                .get_record(
+                    "plugin.catalog",
+                    &Self::shared_key(&record.artifact.id, &record.artifact.version),
+                )
+                .map_err(|_| PluginError::new("catalog_busy"))?
+                .ok_or_else(|| PluginError::new("catalog_busy"))?;
+            let meta = shared
+                .get_record("plugin.meta", "revision")
+                .map_err(|_| PluginError::new("catalog_busy"))?;
+            let next_revision = meta
+                .as_ref()
+                .and_then(|record| record.value.as_u64())
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| PluginError::new("catalog_busy"))?;
+            let writes = [
+                RecordMutation::Write(RecordWrite {
+                    scope: "plugin.catalog".into(),
+                    key: Self::shared_key(&record.artifact.id, &record.artifact.version),
+                    expected: ExpectedRevision::Revision(stored.revision),
+                    sort_key: stored.sort_key,
+                    value: value.clone(),
+                }),
+                RecordMutation::Write(RecordWrite {
+                    scope: "plugin.meta".into(),
+                    key: "revision".into(),
+                    expected: meta
+                        .as_ref()
+                        .map(|record| ExpectedRevision::Revision(record.revision))
+                        .unwrap_or(ExpectedRevision::Missing),
+                    sort_key: 0,
+                    value: Value::from(next_revision),
+                }),
+            ];
+            match shared.mutate_records(&writes) {
+                Ok(_) => return Ok(record.clone()),
+                Err(flowra_store::StoreError::Conflict(_))
+                | Err(flowra_store::StoreError::Fenced(_)) => continue,
+                Err(_) => return Err(PluginError::new("catalog_busy")),
+            }
+        }
+        Err(PluginError::new("catalog_busy"))
+    }
+
     fn set_enabled_shared(
         &mut self,
         id: &str,
@@ -698,6 +787,13 @@ impl PluginStore {
             let Some(current) = self.get(id, version)? else {
                 return Err(PluginError::new("plugin_not_found"));
             };
+            if current.uninstalled && enabled {
+                return Err(PluginError::new("plugin_uninstalled"));
+            }
+            if enabled && !current.enabled {
+                let records = self.list()?;
+                super::import::require_dependencies(&records, &current.manifest, id, version)?;
+            }
             if current.enabled == enabled {
                 return Ok(current);
             }
@@ -768,6 +864,35 @@ impl PluginStore {
                 && existing.manifest == manifest
                 && existing.form == form
             {
+                if existing.uninstalled {
+                    let mut restored = existing.clone();
+                    restored.enabled = true;
+                    restored.uninstalled = false;
+                    restored.uninstalled_at_ms = None;
+                    let db = self.local_db()?;
+                    let stored = serde_json::to_string(&StoredPlugin {
+                        manifest: restored.manifest.clone(),
+                        form: restored.form.clone(),
+                        digest: restored.artifact.digest.clone(),
+                        installed_at_ms: restored.installed_at_ms,
+                        install_kind: restored.install_kind.clone(),
+                        uninstalled: false,
+                        uninstalled_at_ms: None,
+                    })
+                    .map_err(|_| PluginError::new("catalog_corrupt"))?;
+                    let tx = db
+                        .unchecked_transaction()
+                        .map_err(|_| PluginError::new("catalog_busy"))?;
+                    tx.execute(
+                        "UPDATE plugins SET record=?1, enabled=1 WHERE id=?2 AND version=?3",
+                        params![stored, restored.artifact.id, restored.artifact.version],
+                    )
+                    .map_err(|_| PluginError::new("catalog_busy"))?;
+                    tx.execute("UPDATE meta SET value=value+1 WHERE key='revision'", [])
+                        .map_err(|_| PluginError::new("catalog_busy"))?;
+                    tx.commit().map_err(|_| PluginError::new("catalog_busy"))?;
+                    return Ok((restored, false));
+                }
                 return Ok((existing, false));
             }
             return Err(PluginError::new("version_conflict"));
@@ -787,6 +912,8 @@ impl PluginStore {
             digest: digest.clone(),
             installed_at_ms,
             install_kind: install_kind.map(str::to_owned),
+            uninstalled: false,
+            uninstalled_at_ms: None,
         };
         let record =
             serde_json::to_string(&stored).map_err(|_| PluginError::new("catalog_corrupt"))?;
@@ -815,6 +942,8 @@ impl PluginStore {
             enabled: true,
             installed_at_ms,
             install_kind: install_kind.map(str::to_owned),
+            uninstalled: false,
+            uninstalled_at_ms: None,
         };
         Ok((installed, true))
     }
@@ -831,6 +960,13 @@ impl PluginStore {
         let mut record = self
             .get(id, version)?
             .ok_or_else(|| PluginError::new("plugin_not_found"))?;
+        if record.uninstalled && enabled {
+            return Err(PluginError::new("plugin_uninstalled"));
+        }
+        if enabled && !record.enabled {
+            let records = self.list()?;
+            super::import::require_dependencies(&records, &record.manifest, id, version)?;
+        }
         if record.enabled == enabled {
             return Ok(record);
         }
@@ -848,6 +984,276 @@ impl PluginStore {
         tx.commit().map_err(|_| PluginError::new("catalog_busy"))?;
         record.enabled = enabled;
         Ok(record)
+    }
+
+    /// Remove one version from the schedulable directory without deleting its
+    /// record, fixed digest or artifact object. Repeating the call is
+    /// idempotent. Callers must have verified there are no references.
+    pub fn uninstall(
+        &mut self,
+        id: &str,
+        version: &str,
+    ) -> Result<(PluginRecord, u64), PluginError> {
+        if self.shared.is_some() {
+            return self.uninstall_shared(id, version);
+        }
+        let revision = self.current_revision()?;
+        let mut record = self
+            .get(id, version)?
+            .ok_or_else(|| PluginError::new("plugin_not_found"))?;
+        if record.uninstalled {
+            return Ok((record, revision));
+        }
+        let uninstalled_at_ms = now_ms();
+        record.enabled = false;
+        record.uninstalled = true;
+        record.uninstalled_at_ms = Some(uninstalled_at_ms);
+        let stored = serde_json::to_string(&StoredPlugin {
+            manifest: record.manifest.clone(),
+            form: record.form.clone(),
+            digest: record.artifact.digest.clone(),
+            installed_at_ms: record.installed_at_ms,
+            install_kind: record.install_kind.clone(),
+            uninstalled: true,
+            uninstalled_at_ms: Some(uninstalled_at_ms),
+        })
+        .map_err(|_| PluginError::new("catalog_corrupt"))?;
+        let db = self.local_db()?;
+        let tx = db
+            .unchecked_transaction()
+            .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.execute(
+            "UPDATE plugins SET record=?1, enabled=0 WHERE id=?2 AND version=?3",
+            params![stored, id, version],
+        )
+        .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.execute("UPDATE meta SET value=value+1 WHERE key='revision'", [])
+            .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.commit().map_err(|_| PluginError::new("catalog_busy"))?;
+        Ok((record, revision.saturating_add(1)))
+    }
+
+    fn uninstall_shared(
+        &mut self,
+        id: &str,
+        version: &str,
+    ) -> Result<(PluginRecord, u64), PluginError> {
+        let shared = self.shared_backend()?.clone();
+        for _ in 0..32 {
+            let Some(current) = self.get(id, version)? else {
+                return Err(PluginError::new("plugin_not_found"));
+            };
+            if current.uninstalled {
+                return Ok((current, self.current_revision()?));
+            }
+            let mut updated = current.clone();
+            updated.enabled = false;
+            updated.uninstalled = true;
+            updated.uninstalled_at_ms = Some(now_ms());
+            let value = Self::shared_plugin_value(&updated)?;
+            let stored = shared
+                .get_record("plugin.catalog", &Self::shared_key(id, version))
+                .map_err(|_| PluginError::new("catalog_busy"))?
+                .ok_or_else(|| PluginError::new("catalog_busy"))?;
+            let meta = shared
+                .get_record("plugin.meta", "revision")
+                .map_err(|_| PluginError::new("catalog_busy"))?;
+            let next_revision = meta
+                .as_ref()
+                .and_then(|record| record.value.as_u64())
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| PluginError::new("catalog_busy"))?;
+            let writes = [
+                RecordMutation::Write(RecordWrite {
+                    scope: "plugin.catalog".into(),
+                    key: Self::shared_key(id, version),
+                    expected: ExpectedRevision::Revision(stored.revision),
+                    sort_key: stored.sort_key,
+                    value,
+                }),
+                RecordMutation::Write(RecordWrite {
+                    scope: "plugin.meta".into(),
+                    key: "revision".into(),
+                    expected: meta
+                        .as_ref()
+                        .map(|record| ExpectedRevision::Revision(record.revision))
+                        .unwrap_or(ExpectedRevision::Missing),
+                    sort_key: 0,
+                    value: Value::from(next_revision),
+                }),
+            ];
+            match shared.mutate_records(&writes) {
+                Ok(_) => return Ok((updated, next_revision)),
+                Err(flowra_store::StoreError::Conflict(_))
+                | Err(flowra_store::StoreError::Fenced(_)) => continue,
+                Err(_) => return Err(PluginError::new("catalog_busy")),
+            }
+        }
+        Err(PluginError::new("catalog_busy"))
+    }
+
+    /// Switch the schedulable version of one plugin after verifying the
+    /// direction. `upgrade` requires `to_version > from_version`; rollback
+    /// requires `to_version < from_version`. The target is enabled and every
+    /// other enabled version of the same id (including `from_version`) is
+    /// disabled in one catalog revision. All old records/artifacts stay.
+    pub fn switch_version(
+        &mut self,
+        id: &str,
+        from_version: &str,
+        to_version: &str,
+        upgrade: bool,
+    ) -> Result<(Vec<PluginRecord>, u64), PluginError> {
+        if from_version == to_version {
+            return Err(PluginError::new("invalid_version_direction"));
+        }
+        let parse = |value: &str| {
+            semver::Version::parse(value).map_err(|_| PluginError::new("invalid_version"))
+        };
+        let from = parse(from_version)?;
+        let to = parse(to_version)?;
+        let ordered = if upgrade { to > from } else { to < from };
+        if !ordered
+            || !super::manifest::valid_version(from_version)
+            || !super::manifest::valid_version(to_version)
+        {
+            return Err(PluginError::new("invalid_version_direction"));
+        }
+        if self.shared.is_some() {
+            return self.switch_version_shared(id, from_version, to_version);
+        }
+        let records = self.list()?;
+        Self::check_switch(&records, id, from_version, to_version)?;
+        let db = self.local_db()?;
+        let tx = db
+            .unchecked_transaction()
+            .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.execute(
+            "UPDATE plugins SET enabled = CASE WHEN version=?2 THEN 1 ELSE 0 END
+             WHERE id=?1 AND (version=?2 OR enabled=1)",
+            params![id, to_version],
+        )
+        .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.execute("UPDATE meta SET value=value+1 WHERE key='revision'", [])
+            .map_err(|_| PluginError::new("catalog_busy"))?;
+        tx.commit().map_err(|_| PluginError::new("catalog_busy"))?;
+        let revision = self.current_revision()?;
+        Ok((self.versions_of(id)?, revision))
+    }
+
+    fn check_switch(
+        records: &[PluginRecord],
+        id: &str,
+        from_version: &str,
+        to_version: &str,
+    ) -> Result<(), PluginError> {
+        let find = |version: &str| {
+            records
+                .iter()
+                .find(|record| record.artifact.id == id && record.artifact.version == version)
+        };
+        let from = find(from_version).ok_or_else(|| PluginError::new("plugin_not_found"))?;
+        let to = find(to_version).ok_or_else(|| PluginError::new("plugin_not_found"))?;
+        if from.uninstalled || to.uninstalled {
+            return Err(PluginError::new("plugin_uninstalled"));
+        }
+        if !from.enabled {
+            return Err(PluginError::new("version_not_active"));
+        }
+        super::import::require_dependencies(records, &to.manifest, id, to_version)?;
+        Ok(())
+    }
+
+    fn switch_version_shared(
+        &mut self,
+        id: &str,
+        from_version: &str,
+        to_version: &str,
+    ) -> Result<(Vec<PluginRecord>, u64), PluginError> {
+        let shared = self.shared_backend()?.clone();
+        for _ in 0..32 {
+            let records = self.list()?;
+            Self::check_switch(&records, id, from_version, to_version)?;
+            let mut writes = Vec::new();
+            for record in records.iter().filter(|record| record.artifact.id == id) {
+                let enable = record.artifact.version == to_version;
+                let disable = !enable && record.enabled;
+                if !enable && !disable {
+                    continue;
+                }
+                let raw = shared
+                    .get_record(
+                        "plugin.catalog",
+                        &Self::shared_key(id, &record.artifact.version),
+                    )
+                    .map_err(|_| PluginError::new("catalog_busy"))?
+                    .ok_or_else(|| PluginError::new("catalog_busy"))?;
+                let mut updated = record.clone();
+                updated.enabled = enable;
+                if updated.enabled == record.enabled && !disable {
+                    continue;
+                }
+                let value = Self::shared_plugin_value(&updated)?;
+                writes.push(RecordMutation::Write(RecordWrite {
+                    scope: "plugin.catalog".into(),
+                    key: Self::shared_key(id, &record.artifact.version),
+                    expected: ExpectedRevision::Revision(raw.revision),
+                    sort_key: raw.sort_key,
+                    value,
+                }));
+            }
+            if writes.is_empty() {
+                let revision = self.current_revision()?;
+                let versions = records
+                    .into_iter()
+                    .filter(|record| record.artifact.id == id)
+                    .collect();
+                return Ok((versions, revision));
+            }
+            let meta = shared
+                .get_record("plugin.meta", "revision")
+                .map_err(|_| PluginError::new("catalog_busy"))?;
+            let next_revision = meta
+                .as_ref()
+                .and_then(|record| record.value.as_u64())
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| PluginError::new("catalog_busy"))?;
+            writes.push(RecordMutation::Write(RecordWrite {
+                scope: "plugin.meta".into(),
+                key: "revision".into(),
+                expected: meta
+                    .as_ref()
+                    .map(|record| ExpectedRevision::Revision(record.revision))
+                    .unwrap_or(ExpectedRevision::Missing),
+                sort_key: 0,
+                value: Value::from(next_revision),
+            }));
+            match shared.mutate_records(&writes) {
+                Ok(_) => {
+                    let versions = self
+                        .list()?
+                        .into_iter()
+                        .filter(|record| record.artifact.id == id)
+                        .collect();
+                    return Ok((versions, next_revision));
+                }
+                Err(flowra_store::StoreError::Conflict(_))
+                | Err(flowra_store::StoreError::Fenced(_)) => continue,
+                Err(_) => return Err(PluginError::new("catalog_busy")),
+            }
+        }
+        Err(PluginError::new("catalog_busy"))
+    }
+
+    /// Every installed record (including uninstalled history) for one id.
+    pub fn versions_of(&self, id: &str) -> Result<Vec<PluginRecord>, PluginError> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|record| record.artifact.id == id)
+            .collect())
     }
 
     /// An explicit selection is closed: a missing pin never expands to all versions.
@@ -889,7 +1295,7 @@ impl PluginStore {
         };
         let mut artifacts = Vec::new();
         for record in records {
-            if !record.enabled {
+            if record.uninstalled || !record.enabled {
                 continue;
             }
             if self.production && record.manifest.process_plugin() {

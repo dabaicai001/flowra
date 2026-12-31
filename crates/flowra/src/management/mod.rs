@@ -12,6 +12,7 @@ mod controller;
 mod maintenance;
 mod observe;
 mod plugin_catalog;
+mod plugin_import;
 mod server;
 mod settings;
 mod store;
@@ -101,7 +102,7 @@ mod tests {
             "F01", "F02", "F03", "F03a", "F03b", "F04", "F05", "F05a", "F06", "F06a", "F08", "F09",
             "F10", "F11", "F12", "F13", "P01a", "P03", "P06a", "P06b", "P06c", "P06d", "P10",
             "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01",
-            "K02", "T04", "T05", "T06", "T07", "T08", "T10",
+            "K02", "T04", "T05", "T06", "T07", "T08", "T10", "T11",
         ]
         .into_iter()
         .collect();
@@ -116,7 +117,7 @@ mod tests {
             != expected
         {
             return Err(
-                "coverage scope must name exactly F01..F06a, F08 through F13, P01a, P03, P06a..P06d, P10, P11, F17, F19, F21, UI-02a..e, K01..K02, T04..T08 and T10"
+                "coverage scope must name exactly F01..F06a, F08 through F13, P01a, P03, P06a..P06d, P10, P11, F17, F19, F21, UI-02a..e, K01..K02, T04..T08, T10 and T11"
                     .into(),
             );
         }
@@ -289,7 +290,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../../docs/ai-coverage.json")).unwrap();
         validate_coverage(&coverage).unwrap();
         assert_eq!(RESOURCES.len(), 16);
-        assert_eq!(OPERATIONS.len(), 48);
+        assert_eq!(OPERATIONS.len(), 56);
         assert!(coverage.readables.len() >= 84);
         assert!(coverage.actions.len() >= 59);
 

@@ -790,6 +790,22 @@ fn serve_api(
             }
             input_response(&client, "plugins.catalog", None, Value::Object(input), &rid)
         }
+        ("GET", ["api", "v1", "plugins", "import", "status"]) => {
+            let Some(upload_id) = query_string("uploadId") else {
+                return json_response(
+                    stream,
+                    400,
+                    &json!({"ok":false,"error":{"code":"invalid_input","kind":"invalid","retryable":false,"path":"/uploadId"}}),
+                );
+            };
+            input_response(
+                &client,
+                "plugins.import.status",
+                None,
+                json!({"uploadId": upload_id}),
+                &rid,
+            )
+        }
         ("GET", ["api", "v1", "plugins", value]) => call_with(
             &client,
             "resources.get",
@@ -828,6 +844,54 @@ fn serve_api(
             input_response(
                 &client,
                 operation,
+                request_id.as_deref(),
+                json!({"id": id, "version": version}),
+                &rid,
+            )
+        }
+        (
+            "POST",
+            [
+                "api",
+                "v1",
+                "plugins",
+                "import",
+                action @ ("begin" | "chunk" | "preview" | "commit" | "abort"),
+            ],
+        ) => {
+            let body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let operation = format!("plugins.import.{action}");
+            proxy_mutation(&client, &operation, body, &rid)
+        }
+        ("POST", ["api", "v1", "plugins", "version", "switch"]) => {
+            let body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            proxy_mutation(&client, "plugins.switch", body, &rid)
+        }
+        ("POST", ["api", "v1", "plugins", value, "uninstall"]) => {
+            let body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let Some((id, version)) = value.split_once('@') else {
+                return json_response(
+                    stream,
+                    400,
+                    &json!({"ok":false,"error":{"code":"invalid_resource_id","kind":"invalid","retryable":false,"path":"/id"}}),
+                );
+            };
+            let mut body = body;
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            input_response(
+                &client,
+                "plugins.uninstall",
                 request_id.as_deref(),
                 json!({"id": id, "version": version}),
                 &rid,
@@ -1463,6 +1527,27 @@ fn input_response(
         client,
         "invoke",
         invoke_params(operation, Some(&request_id), input),
+        correlation,
+    )
+}
+
+/// Forward a browser mutation body (already parsed as one JSON object) as the
+/// management operation. `requestId` is lifted to the invoke idempotency key;
+/// every other field is passed through and validated by the operation itself.
+fn proxy_mutation(
+    client: &Client,
+    operation: &str,
+    mut body: serde_json::Map<String, Value>,
+    correlation: &str,
+) -> Value {
+    let request_id = body
+        .remove("requestId")
+        .and_then(|value| value.as_str().map(str::to_owned));
+    input_response(
+        client,
+        operation,
+        request_id.as_deref(),
+        Value::Object(body),
         correlation,
     )
 }

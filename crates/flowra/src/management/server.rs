@@ -6,6 +6,7 @@ use super::connections;
 use super::controller;
 use super::maintenance;
 use super::plugin_catalog;
+use super::plugin_import;
 use super::settings::{CallerRole, Settings, TokenMaterial};
 use super::store::{
     Confirmation, EventPage, EventQuery, EventRecord, NewConfirmation, OperationRecord,
@@ -1105,6 +1106,9 @@ pub(super) struct ApiError {
     pub(super) message: Option<String>,
     pub(super) path: Option<String>,
     pub(super) retryable: Option<bool>,
+    /// Boxed so adding structured reference details does not enlarge every
+    /// `Result<_, ApiError>` in the management layer past clippy's threshold.
+    pub(super) details: Option<Box<Value>>,
 }
 
 impl ApiError {
@@ -1115,6 +1119,7 @@ impl ApiError {
             message: None,
             path: None,
             retryable: None,
+            details: None,
         }
     }
 
@@ -1153,6 +1158,11 @@ impl ApiError {
         self
     }
 
+    pub(super) fn details(mut self, details: Value) -> Self {
+        self.details = Some(Box::new(details));
+        self
+    }
+
     fn to_value(&self) -> Value {
         let retryable = self.retryable.unwrap_or(self.kind == "unavailable");
         let mut value = json!({
@@ -1166,15 +1176,29 @@ impl ApiError {
         if let Some(path) = &self.path {
             value["path"] = json!(path);
         }
+        if let Some(details) = &self.details {
+            value["details"] = (**details).clone();
+        }
         value
     }
 
     pub(super) fn from_plugin(error: PluginError) -> Self {
         let kind = match error.code.as_str() {
-            "plugins_unavailable" | "catalog_busy" => "unavailable",
-            "version_conflict" => "conflict",
+            "plugins_unavailable" | "catalog_busy" | "upload_store_failed" => "unavailable",
+            "version_conflict"
+            | "upload_chunk_conflict"
+            | "upload_already_committed"
+            | "upload_incomplete"
+            | "preview_mismatch" => "conflict",
             "plugin_not_found"
             | "plugin_disabled"
+            | "plugin_uninstalled"
+            | "version_not_active"
+            | "invalid_version_direction"
+            | "upload_not_found"
+            | "upload_expired"
+            | "upload_corrupt"
+            | "upload_state_corrupt"
             | "artifact_mismatch"
             | "missing_artifact"
             | "artifact_digest_mismatch" => "failed",
@@ -1221,6 +1245,23 @@ impl ApiError {
             | "import_denied"
             | "missing_export"
             | "invalid_export"
+            | "invalid_dependencies"
+            | "unsupported_package_format"
+            | "unexpected_package_entry"
+            | "untrusted_package"
+            | "invalid_upload_id"
+            | "invalid_chunk_index"
+            | "invalid_chunk_size"
+            | "invalid_chunk_encoding"
+            | "chunk_size_too_small"
+            | "too_many_uploads"
+            | "upload_quota_exceeded"
+            | "upload_chunk_digest_mismatch"
+            | "upload_digest_mismatch"
+            | "upload_size_mismatch"
+            | "invalid_sha256"
+            | "invalid_preview_digest"
+            | "invalid_direction"
             | "invalid_field" => "invalid",
             _ => "failed",
         };
@@ -1274,6 +1315,12 @@ fn unavailable_reason(
     caller: &Caller,
     spec: &OperationSpec,
 ) -> Option<&'static str> {
+    // T11: offline import sessions (including the read-only status/preview
+    // helpers) are an administrator-only capability. A viewer cannot probe
+    // staged upload ids, preview packages or manage imported versions.
+    if spec.id.starts_with("plugins.import.") && caller.role != CallerRole::Admin {
+        return Some("permission_denied");
+    }
     if (spec.mutating && !caller.role.permits_write(spec.id))
         || (!spec.mutating
             && match caller.role {
@@ -1331,7 +1378,17 @@ fn unavailable_reason(
                 None
             }
         }
-        "plugins.install" | "plugins.enable" | "plugins.disable" => {
+        "plugins.install"
+        | "plugins.enable"
+        | "plugins.disable"
+        | "plugins.uninstall"
+        | "plugins.switch"
+        | "plugins.import.begin"
+        | "plugins.import.chunk"
+        | "plugins.import.status"
+        | "plugins.import.preview"
+        | "plugins.import.commit"
+        | "plugins.import.abort" => {
             if runtime.role != Role::Coordinator {
                 Some("coordinator_only")
             } else if !runtime.has_plugins() {
@@ -3397,6 +3454,15 @@ fn injective_target(
             .map(|id| ("draft", id.to_owned()));
     }
     if spec_id.starts_with("plugins.") {
+        if let Some(upload_id) = input.get("uploadId").and_then(Value::as_str) {
+            return Some(("pluginUpload", upload_id.to_owned()));
+        }
+        if let (Some(id), Some(to_version)) = (
+            input.get("id").and_then(Value::as_str),
+            input.get("toVersion").and_then(Value::as_str),
+        ) {
+            return Some(("plugin", format!("{id}@{to_version}")));
+        }
         if let (Some(id), Some(version)) = (
             input.get("id").and_then(Value::as_str),
             input.get("version").and_then(Value::as_str),
@@ -4438,6 +4504,8 @@ fn execute_read(
         "syncs.diagnose" => sync_tasks::diagnose(runtime, store, input),
         "events.search" => events_search(store, input),
         "plugins.catalog" => plugin_catalog::catalog(runtime, store, caller, input),
+        "plugins.import.status" => plugin_import::status(runtime, input),
+        "plugins.import.preview" => plugin_import::preview(runtime, input),
         "workbench.overview" => workbench::overview(runtime, store, caller, input),
         "alerts.list" => workbench::alerts(runtime, store, caller, input),
         _ => Err(ApiError::failed("operation_not_implemented")),
@@ -4544,6 +4612,16 @@ fn execute_mutation(
             result["revision"] = json!(revision);
             Ok((result, None))
         }
+        "plugins.import.begin" => {
+            plugin_import::begin(runtime, caller, input).map(|value| (value, None))
+        }
+        "plugins.import.chunk" => plugin_import::chunk(runtime, input).map(|value| (value, None)),
+        "plugins.import.commit" => plugin_import::commit(runtime, input).map(|value| (value, None)),
+        "plugins.import.abort" => plugin_import::abort(runtime, input).map(|value| (value, None)),
+        "plugins.uninstall" => {
+            plugin_import::uninstall(runtime, store, caller, input).map(|value| (value, None))
+        }
+        "plugins.switch" => plugin_import::switch(runtime, input).map(|value| (value, None)),
         "process.reload" => {
             empty_input(input)?;
             if runtime.request_reload() {

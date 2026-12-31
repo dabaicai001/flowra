@@ -5,6 +5,7 @@
 //! plugin code. Execution happens only on a Worker, in a fresh wasmi store or
 //! an explicitly authorized source process.
 
+pub(crate) mod import;
 mod manifest;
 mod native;
 mod package;

@@ -19,6 +19,16 @@ pub(crate) const MAX_NATIVE_ARTIFACT_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_ARCHIVE_BYTES: u64 = 36 * 1024 * 1024;
 pub(crate) const MAX_ARCHIVE_ENTRIES: usize = 64;
 const MAX_UNPACKED_BYTES: u64 = 64 * 1024 * 1024;
+/// Browser/management offline import accepts only the three root files that
+/// make up a complete Rust package. Extra entries (including any install hook
+/// or script) are rejected instead of being silently ignored.
+const IMPORT_ENTRIES: [&str; 5] = [
+    MANIFEST_FILE,
+    SCHEMA_FILE,
+    ARTIFACT_FILE,
+    PROCESS_FILE,
+    NATIVE_FILE,
+];
 
 #[derive(Debug)]
 pub(crate) struct Package {
@@ -203,7 +213,7 @@ fn safe_entry_path(path: &Path) -> Result<Option<&str>, PluginError> {
 
 /// Read a plain `.tar` package. Every entry must stay at the archive root;
 /// links, special files and traversal paths are rejected before extraction.
-fn from_tar(bytes: Vec<u8>) -> Result<Package, PluginError> {
+fn from_tar(bytes: Vec<u8>, strict: bool) -> Result<Package, PluginError> {
     let mut archive = tar::Archive::new(Cursor::new(&bytes));
     let entries = archive
         .entries()
@@ -225,12 +235,27 @@ fn from_tar(bytes: Vec<u8>) -> Result<Package, PluginError> {
         let path = entry
             .path()
             .map_err(|_| PluginError::new("unsafe_package_entry"))?;
+        // A backslash is a separator on Windows and a plain character on Unix;
+        // reject it outright so the same archive can never mean two paths.
+        if path
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .any(|byte| *byte == b'\\' || *byte == 0)
+        {
+            return Err(PluginError::new("unsafe_package_entry"));
+        }
         let Some(name) = safe_entry_path(&path)? else {
             if kind.is_file() || kind.is_symlink() || kind.is_hard_link() {
                 // Nested files are not part of the executable payload. Still
                 // reject links so no unsafe entry can hide in the archive.
                 if kind.is_symlink() || kind.is_hard_link() {
                     return Err(PluginError::new("unsafe_package_entry"));
+                }
+                if strict {
+                    // Offline import keeps the package at the archive root:
+                    // no hooks, scripts or nested resources are accepted.
+                    return Err(PluginError::new("unexpected_package_entry"));
                 }
             }
             continue;
@@ -243,6 +268,9 @@ fn from_tar(bytes: Vec<u8>) -> Result<Package, PluginError> {
         }
         if !kind.is_file() {
             return Err(PluginError::new("unsafe_package_entry"));
+        }
+        if strict && !IMPORT_ENTRIES.contains(&name) {
+            return Err(PluginError::new("unexpected_package_entry"));
         }
         let size = entry
             .header()
@@ -283,10 +311,19 @@ fn from_tar(bytes: Vec<u8>) -> Result<Package, PluginError> {
     let schema = schema.ok_or_else(|| missing(SCHEMA_FILE))?;
     let manifest = parse_manifest(&manifest)?;
     let bytes = if manifest.native_plugin() {
+        if strict && (wasm.is_some() || process.is_some()) {
+            return Err(PluginError::new("unexpected_package_entry"));
+        }
         native_bin
     } else if manifest.process_plugin() {
+        if strict && (wasm.is_some() || native_bin.is_some()) {
+            return Err(PluginError::new("unexpected_package_entry"));
+        }
         process
     } else {
+        if strict && (native_bin.is_some() || process.is_some()) {
+            return Err(PluginError::new("unexpected_package_entry"));
+        }
         wasm
     }
     .ok_or_else(|| missing(ARTIFACT_FILE))?;
@@ -313,8 +350,35 @@ impl Package {
             return Err(PluginError::new("package_too_large"));
         }
         let bytes = read_limited(path, MAX_ARCHIVE_BYTES)?;
-        let mut package = from_tar(bytes)?;
+        let mut package = from_tar(bytes, false)?;
         package.install_kind = Some("archive");
+        Ok(package)
+    }
+
+    /// Parse a package uploaded through the management API. Only an
+    /// uncompressed tar of the three root files is accepted. Zip/gzip are
+    /// rejected explicitly (no extraction path for them exists), and the
+    /// strict entry check keeps install hooks/scripts out of the package.
+    /// Parsing is entirely static: nothing is executed, imported or fetched.
+    pub fn load_import(bytes: Vec<u8>) -> Result<Self, PluginError> {
+        if bytes.is_empty() {
+            return Err(PluginError::new("invalid_package"));
+        }
+        if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
+            return Err(PluginError::new("package_too_large"));
+        }
+        let is_zip = bytes.starts_with(b"PK\x03\x04")
+            || bytes.starts_with(b"PK\x05\x06")
+            || bytes.starts_with(b"PK\x07\x08");
+        if is_zip || bytes.starts_with(&[0x1f, 0x8b]) {
+            return Err(PluginError::detail(
+                "unsupported_package_format",
+                None,
+                "offline import accepts only an uncompressed .tar package (no zip/gzip); repack the three root files as a plain tar",
+            ));
+        }
+        let mut package = from_tar(bytes, true)?;
+        package.install_kind = Some("upload");
         Ok(package)
     }
 }
