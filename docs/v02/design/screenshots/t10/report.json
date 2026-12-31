@@ -1,0 +1,190 @@
+{
+  "ok": true,
+  "flow": "T10 plugin responsibilities/catalogue, version detail references and read-only discovery on a real isolated cluster",
+  "scope": "isolated local 1 Coordinator + 2 Workers + example WASM + T05 native fixture + checked-in Kafka mirror + legacy MySQL packages + Chromium; local evidence only, not production readiness",
+  "environment": {
+    "browser": "148.0.7778.96",
+    "node": "v24.22.0",
+    "viewports": [
+      "1280x800",
+      "1366x768",
+      "1440x960",
+      "1920x1080"
+    ],
+    "mode": "light/dark",
+    "base": "http://127.0.0.1:<临时回环端口>"
+  },
+  "assertions": {
+    "backend.normalize-job-completed-with-pin": "{\"plugin\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},\"name\":\"T10\"}",
+    "backend.new-native-job-completed-with-pin": "{\"state\":\"Completed\",\"plugin\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"}}",
+    "backend.old-kafka-mirror-job-has-fixed-pin": "{\"state\":\"Failed\",\"plugin\":{\"digest\":\"00148cd6e2785a3562e6695c6dac0fb0447f1724241c4100b82f5f87b9c1b78d\",\"id\":\"org.flowra.kafka.mirror\",\"version\":\"0.1.0\"},\"error\":\"invalid_profile\"}",
+    "backend.old-mysql-sync-record-has-fixed-versions": "{\"source\":{\"id\":\"org.flowra.mysql.snapshot\",\"version\":\"0.3.0\"},\"target\":{\"id\":\"org.flowra.mysql.sink\",\"version\":\"0.2.0\"},\"revision\":1}",
+    "backend.catalog-aggregates-kafka-read-write-mirror": "{\"kafka\":[\"read\",\"write_events\",\"mirror\"],\"total\":19}",
+    "backend.detail-exposes-real-references-and-signature": "{\"jobRefs\":[\"preview-825982914b5fb325ad9f3b3d3487651d\"],\"syncRefs\":[\"t10-legacy-mysql\"],\"installSource\":\"本地目录（plugins.install）\"}",
+    "ui.plugin-center-nav-entry-published": "[\"home\",\"alerts\",\"events\",\"builder\",\"drafts\",\"syncs\",\"queue\",\"connections\",\"nodes\",\"plugins\"]",
+    "ui.catalog-skeleton-aria-hidden-and-geometry": "{\"busy\":\"true\",\"sr\":\"正在加载插件目录与职责清单\",\"hiddenBlocks\":9,\"stats\":4,\"families\":2}",
+    "ui.catalog-heading-and-boundary": "{\"heading\":\"插件中心\",\"boundary\":\"目录发现只读，且注册目录 ≠ 运行时已加载\\n浏览目录与版本详情只解析静态清单/表单、目录记录与真实管理数据，不启动插件进程、不实例化 WASM、不提交作业。Worker 注册只表示固定版本可调度资格；运行时加载/实例化清单：暂无数据（T12 未交付）。\"}",
+    "ui.catalog-aggregates-kafka-three-capabilities": "[\"plugin-group-kafka-read\",\"plugin-group-kafka-write_events\",\"plugin-group-kafka-mirror\"]",
+    "ui.catalog-mysql-migration-and-legacy-status": "MySQL 一致快照\n已启用 · 待 Worker 注册\n历史 / 已弃用\norg.flowra.mysql.snapshot@0.3.0\n读取 MySQL（历史 Python 源）\n\nF10–F13 本地开发原型的快照与增量批；使用本地 SQLite/文件暂存与 Python 进程，不属于生产路径。\n\n方向 / 类型\n数据源 · 读取来源\n能力\n读取 MySQL（历史 Python 源）\n交付保证\n仅历史本地开发原型；不声明生产交付，生产模式拒绝\n格式 / 事件语义\n历史受信 Python 进程 JSON 信封（本地 SQLite/文件暂存）\n输入\nMySQL 8.0 源表（FULL 行元数据、CRC32）\n输出\n本地快照/日志文件与同步句柄（历史原型）\n包入口\nconnectors/mysql-source · python · discover / read / snapshot\n替",
+    "ui.catalog-status-registration-vs-runtime": "{\"cards\":8,\"pager\":\"第 1 / 3 页 · 共 19 项\",\"stat\":\"19\",\"registeredCard\":\"Kafka → MySQL / PostgreSQL 按键镜像\\n可调度\\nWorker 已注册\\norg.flowra.kafka.mirror@0.1.0\\n消费 Kafka 后写数据库（专用镜像表）\\n\\n独立批次作业：消费 Kafka source 的共享批次，批内按主键合并为每键最新状态后写入专用镜像表；只保留最新值，不是完整审计日志，不走托管同步栅栏。\\n\\n方向 / 类型\\n写入目标 · 写出目标\\n能力\\n消费 Kafka 后写数据库（专用镜像表）\\n交付保证\\n至少一次；按 Flowra 事件 ID 与批次游标幂等，镜像只保留最新键值 · 声明输出等级：至少一次\\n格式 / 事件语义\\n仅 Flowra \"}",
+    "ui.search-filters-and-writes-url": "http://127.0.0.1:61282/#/plugins?q=%E4%BB%85+Flowra+JSON+v1",
+    "ui.search-deep-link-refresh": "http://127.0.0.1:61282/#/plugins?q=%E4%BB%85+Flowra+JSON+v1",
+    "ui.capability-filter-mirror-hidden-distinct": "http://127.0.0.1:61282/#/plugins?capability=mirror",
+    "ui.family-filter-kafka-three-roles": "http://127.0.0.1:61282/#/plugins?family=kafka",
+    "ui.pagination-deep-link-refresh": "http://127.0.0.1:61282/#/plugins?status=all&page=2",
+    "ui.empty-result-explains-and-recovers": true,
+    "ui.detail-fields-permissions-compatibility-signature-source": "{\"title\":\"规范字段\",\"subtitle\":\"org.flowra.example.normalize@0.1.0 · 处理插件 · 示例转换算子 · 目录修订 6\",\"formRows\":[\"plugin-field-column\",\"plugin-field-output\"],\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"status\":\"可调度（2 台 Worker 已注册）\",\"runtime\":\"暂无数据（T12 未交付）\",\"signature\":\"未签名/无独立签名元数据（不伪造）\",\"source\":\"本地目录（plugins.install） · 安装于 2026/12/31 10:06:34\",\"compat\":\"权限、依赖与兼容性\\n非生产 / 示例 / 历史\\n权限\\n无额外权限\\nSDK\\nv1\\n执行方式\\nWASM 沙箱（wasmi）\\n控制协议\\nv10 · Worker 注册目录快照\\nWorker 原生策略\\n不需要\\n依赖/兼容说明\\nSDK v1 WASM 沙箱按需执行；无需 Worker 原生策略，不访问文件、网络或凭证。\",\"refs\":\"关联任务、连接与 Worker（真实引用）\\n来自调度作业、同步、连接、发布计划与 Worker 注册快照；只读，不改写固定摘要。\\nWorker 注册引用（在线 2 · 最近离线 0）\\nworker-a\\n在线注册\\n最后心跳 2026/12/31 10:06:51\\nworker-b\\n在线注册\\n最后心跳 2026/12/31 10:06:51\\n关联调度作业（显示 1 / 扫描 3）\\npreview-825982914b5fb325ad9f3b3d3487651d\\nCompleted\\n作业固定摘要 9713331f49462fb1…\\n关联同步任务\\n\\n当前没有同步任务固定引用该版本。\\n\\n关联数据连接\\n\\n当前没有数据连接绑定该版本。\\n\\n已发布任务版本引用\\n\\n当前没有已发布计划在节点中固定引用该版本。\",\"workers\":[\"worker-a在线注册最后心跳 2026/12/31 10:06:51\",\"worker-b在线注册最后心跳 2026/12/31 10:06:51\"],\"jobs\":[\"plugin-job-ref-preview-825982914b5fb325ad9f3b3d3487651d\"],\"disableDisabled\":false,\"enableDisabled\":true,\"copyButtons\":true,\"images\":0,\"letterAvatars\":0}",
+    "ui.detail-real-job-worker-references": "{\"jobs\":[\"plugin-job-ref-preview-825982914b5fb325ad9f3b3d3487651d\"],\"workers\":[\"worker-a在线注册最后心跳 2026/12/31 10:06:51\",\"worker-b在线注册最后心跳 2026/12/31 10:06:51\"]}",
+    "ui.copy-machine-id-feedback": "已复制插件 ID：org.flowra.example.normalize@0.1.0",
+    "ui.old-kafka-mirror-detail-shows-real-job-reference": "{\"refs\":\"关联任务、连接与 Worker（真实引用）\\n来自调度作业、同步、连接、发布计划与 Worker 注册快照；只读，不改写固定摘要。\\nWorker 注册引用（在线 2 · 最近离线 0）\\nworker-a\\n在线注册\\n最后心跳 2026/12/31 10:06:51\\nworker-b\\n在线注册\\n最后心跳 2026/12/31 10:06:52\\n关联调度作业（显示 1 / 扫描 3）\\nt10-legacy-kafka-mirror\\nFailed\\n作业固定摘要 00148cd6e2785a35…\\n关联同步任务\\n\\n当前没有同步任务固定引用该版本。\\n\\n关联数据连接\\n\\n当前没有数据连接绑定该版本。\\n\\n已发布任务版本引用\\n\\n当前没有已发布计划在节点中固定引用该版本。\",\"jobs\":[\"plugin-job-ref-t10-legacy-kafka-mirror\"],\"backLabel\":\"返回插件目录\",\"title\":\"Kafka → MySQL / PostgreSQL 按键镜像\"}",
+    "ui.detail-back-restores-catalog-context": "http://127.0.0.1:61282/#/plugins?q=Kafka&family=kafka&page=1",
+    "ui.legacy-mysql-detail-migration-and-sync-reference": "{\"notice\":\"历史 / 已弃用版本\\n该版本标记为弃用，替代为 org.flowra.mysql.source@1.3.1。旧任务保持固定版本与摘要；不得静默升级。不静默升级旧同步：保留旧 ID/版本/摘要供审计和本地历史解析；生产环境不得再启动旧包，迁移须新建任务并显式固定 Rust 源与目标。\",\"refs\":\"关联任务、连接与 Worker（真实引用）\\n来自调度作业、同步、连接、发布计划与 Worker 注册快照；只读，不改写固定摘要。\\nWorker 注册引用（在线 0 · 最近离线 0）\\n\\n当前没有 Worker 注册该固定版本；启用后需 Worker 重载目录并重新注册。\\n\\n关联调度作业\\n\\n最近有界扫描中暂无固定引用该版本的作业；历史任务不受目录启停影响。\\n\\n关联同步任务（1 / 共 1）\\nt10-legacy-mysql\\n来源\\ndraft\\n关联数据连接\\n\\n当前没有数据连接绑定该版本。\\n\\n已发布任务版本引用\\n\\n当前没有已发布计划在节点中固定引用该版本。\",\"syncRefs\":[\"plugin-sync-ref-t10-legacy-mysql-source\"],\"replacement\":\"org.flowra.mysql.source@1.3.1\",\"signature\":\"本地目录（plugins.install） · 安装于 2026/12/31 10:06:36\",\"pre\":\"版本切换与离线导入边界\\n本页不提供静默版本切换：新任务显式选新版本，已发布任务固定原版本与摘要。浏览器离线导入/版本管理由 T11 交付；按任务运行时加载/卸载由 T12 交付。\"}",
+    "ui.known-uninstalled-version-explains-boundary": "返回插件中心\nDoris 变更日志写入\n未安装到当前目录\n\norg.flowra.doris.sink@0.1.0 · 写入目标 · 写入 Doris 日志表\n\n返回插件目录\n该版本未安装到当前目录\n这里只显示内置职责清单中的职责与边界说明；摘要、安装来源、权限、字段与真实关联引用必须等版本安装后才能读取。本页不执行安装、不调用 plugins.install、不启动插件代码。离线导入由 T11 交付；当前可由管理员通过既有 plugins.install CLI/API 安装本地目录或 tar。\n职责与边界\n写入 Doris 日志表\n输入\n共享批次句柄\n输出\nDoris 独立日志表\n格式\nFlowra 共享批次（日志表）\n交付保证\n至少一次；结果未知时停止确认，不自动确认或回收 · 声明输出等级：至少一次\n事件语义\n按共享句柄向独立 Doris 日志表批量写入；仅独立作业，未接入托管同步。\n能力边界\n不是通用数据库目标表写入，也不包含自动确认与回收；输出确认由独立维护流程按严格规则执行。\n包入口\nconnectors/doris-sink-rust\n兼容性\n需要 Worker 原生策",
+    "ui.plugin-missing-id-recoverable": "missing id",
+    "ui.plugin-nonexistent-version-recoverable": "missing version",
+    "ui.disable-confirm-explains-impact-and-escape-cancels": "{\"dialogText\":\"停用插件版本？\\n\\n停用 org.flowra.example.normalize@0.1.0 后，新任务准备和执行前复核会被阻止；不删除历史、旧产物、账本或已发布任务。已发布任务仍固定原版本与摘要，不会静默改用其它版本。运行时驻留代码的卸载由 T12 管理，本操作不声称已卸载。\\n\\n取消\\n确认停用\",\"focus\":\"plugin-disable\"}",
+    "ui.disable-applies-and-preserves-published-pins": "{\"enabled\":false,\"schedulable\":false,\"mirrorDigest\":\"00148cd6e2785a3562e6695c6dac0fb0447f1724241c4100b82f5f87b9c1b78d\"}",
+    "ui.enable-restores-schedulable-state": true,
+    "ui.job-detail-to-plugin-detail-and-back": "http://127.0.0.1:61282/#/job?job=preview-825982914b5fb325ad9f3b3d3487651d",
+    "ui.worker-plugins-to-plugin-detail-and-back": "http://127.0.0.1:61282/#/node?id=worker-a&tab=plugins&back=%23%2Fnodes",
+    "ui.connection-to-plugin-detail-and-back": "http://127.0.0.1:61282/#/connection?id=conn-42e464e5",
+    "ui.sync-wizard-to-plugin-detail-and-back": "http://127.0.0.1:61282/#/sync?syncId=t10-legacy-mysql&step=1",
+    "backend.discovery-does-not-execute-or-rewrite": "{\"jobs\":[3,3],\"jobsOps\":[3,3],\"pins\":{\"normalize\":{\"digest\":\"9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908\",\"id\":\"org.flowra.example.normalize\",\"version\":\"0.1.0\"},\"native\":{\"digest\":\"b5ce24eb376f7d2343e7a56fb7da76b0328da9c772111e78372b29d42d9901db\",\"id\":\"org.flowra.test.t05-source\",\"version\":\"0.1.0\"},\"mirror\":{\"digest\":\"00148cd6e2785a3562e6695c6dac0fb0447f1724241c4100b82f5f87b9c1b78d\",\"id\":\"org.flowra.kafka.mirror\",\"version\":\"0.1.0\"}},\"syncRevision\":[1,1]}",
+    "ui.catalog-error-explicit": "error state",
+    "ui.catalog-error-retry-recovers": true,
+    "ui.plugin-center-permission-denied-state": "无权访问该页面\n\n当前身份（admin · 管理员）没有读取“插件中心”的权限。可联系管理员调整角色或权限范围。\n\n页面校验只是提示，服务端仍按同一身份拒绝未授权的读取与操作。\n\n前往可访问页面",
+    "role.viewer.catalog-readable": true,
+    "role.viewer.detail-readonly-actions-disabled": "{\"notice\":\"当前身份只读\\n启停插件版本仅管理员可执行；你仍可查看字段、权限、摘要、关联引用与迁移边界。页面按钮禁用只是提示，服务端仍按同一身份拒绝越权调用。\",\"enableDisabled\":true,\"disableDisabled\":true}",
+    "role.viewer.write-denied-server-side": "{\"code\":\"permission_denied\",\"kind\":\"access_denied\",\"retryable\":false}",
+    "role.designer.catalog-readable": true,
+    "role.designer.detail-readonly-actions-disabled": "{\"notice\":\"当前身份只读\\n启停插件版本仅管理员可执行；你仍可查看字段、权限、摘要、关联引用与迁移边界。页面按钮禁用只是提示，服务端仍按同一身份拒绝越权调用。\",\"enableDisabled\":true,\"disableDisabled\":true}",
+    "role.designer.write-denied-server-side": "{\"code\":\"permission_denied\",\"kind\":\"access_denied\",\"retryable\":false}",
+    "role.operator.catalog-readable": true,
+    "role.operator.detail-readonly-actions-disabled": "{\"notice\":\"当前身份只读\\n启停插件版本仅管理员可执行；你仍可查看字段、权限、摘要、关联引用与迁移边界。页面按钮禁用只是提示，服务端仍按同一身份拒绝越权调用。\",\"enableDisabled\":true,\"disableDisabled\":true}",
+    "role.operator.write-denied-server-side": "{\"code\":\"permission_denied\",\"kind\":\"access_denied\",\"retryable\":false}",
+    "ui.desktop-matrix-1280-1366-1440-1920-light-dark": "[]",
+    "ui.collapsed-sidebar-no-overflow": "false",
+    "ui.reduced-motion-disables-plugin-card-transitions": "{\"transition\":\"0s\",\"animation\":\"none\"}",
+    "ui.catalog-and-detail-icons-and-accessible-names": "{\"audit\":{\"controls\":11,\"unnamed\":[],\"images\":0,\"avatars\":0,\"icons\":[\"#i-arrow-left\",\"#i-plug\",\"#i-clipboard\",\"#i-clipboard\",\"#i-refresh\",\"#i-check\"]},\"detail\":{\"controls\":11,\"unnamed\":[],\"images\":0,\"avatars\":0}}",
+    "ui.plugin-center-uses-local-assets-and-semantic-tokens": "assets",
+    "ui.no-page-errors": "[]",
+    "ui.no-serious-console-errors": "[]"
+  },
+  "screenshots": [
+    "docs/v02/design/screenshots/t10/01-admin-plugin-catalog-light-1440.png",
+    "docs/v02/design/screenshots/t10/02-admin-plugin-kafka-family-light-1440.png",
+    "docs/v02/design/screenshots/t10/03-admin-plugin-detail-normalize-light-1440.png",
+    "docs/v02/design/screenshots/t10/04-admin-plugin-detail-legacy-kafka-light-1440.png",
+    "docs/v02/design/screenshots/t10/05-admin-plugin-disable-confirm-light-1440.png",
+    "docs/v02/design/screenshots/t10/06-admin-plugin-catalog-dark-1440.png",
+    "docs/v02/design/screenshots/t10/07-admin-plugin-detail-dark-1440.png"
+  ],
+  "extraScreenshots": [
+    "target/t10-evidence/screens/t10-skeleton-catalog-1440.png",
+    "target/t10-evidence/screens/t10-collapsed-catalog-1440.png"
+  ],
+  "pageErrors": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ],
+  "notes": [
+    "Workers registered the real fixed versions; registration is a scheduling snapshot, not a runtime-loaded inventory."
+  ],
+  "failures": [],
+  "matrix": [
+    {
+      "view": "catalog",
+      "width": 1280,
+      "mode": "light",
+      "overflow": false,
+      "cards": 8
+    },
+    {
+      "view": "catalog",
+      "width": 1280,
+      "mode": "dark",
+      "overflow": false,
+      "cards": 8
+    },
+    {
+      "view": "catalog",
+      "width": 1366,
+      "mode": "light",
+      "overflow": false,
+      "cards": 8
+    },
+    {
+      "view": "catalog",
+      "width": 1366,
+      "mode": "dark",
+      "overflow": false,
+      "cards": 8
+    },
+    {
+      "view": "catalog",
+      "width": 1440,
+      "mode": "light",
+      "overflow": false,
+      "cards": 8
+    },
+    {
+      "view": "catalog",
+      "width": 1440,
+      "mode": "dark",
+      "overflow": false,
+      "cards": 8
+    },
+    {
+      "view": "catalog",
+      "width": 1920,
+      "mode": "light",
+      "overflow": false,
+      "cards": 8
+    },
+    {
+      "view": "catalog",
+      "width": 1920,
+      "mode": "dark",
+      "overflow": false,
+      "cards": 8
+    },
+    {
+      "view": "detail",
+      "width": 1280,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "detail",
+      "width": 1366,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "detail",
+      "width": 1440,
+      "mode": "light",
+      "overflow": false
+    },
+    {
+      "view": "detail",
+      "width": 1920,
+      "mode": "light",
+      "overflow": false
+    }
+  ],
+  "fixtures": {
+    "plugins": {
+      "normalize": "9713331f49462fb1381d4fa42cb894209b0f9e1d8f5a6cb1be475c627b1ff908",
+      "mirror": "00148cd6e2785a3562e6695c6dac0fb0447f1724241c4100b82f5f87b9c1b78d",
+      "legacySource": "644fd8f8f036d581d6b73ccf836751c8c1b34a0eae68940a4257884ed24cff0a",
+      "legacySink": "a77895ecb57bda5655e5c3cdbf77b8ba8722091fc8f75f4de7164dec8ff2fbd2"
+    }
+  },
+  "finishedAt": "2026-12-31T02:07:10.651Z"
+}

@@ -27,6 +27,9 @@ pub(crate) struct PluginRecord {
     pub form: PluginForm,
     pub enabled: bool,
     pub installed_at_ms: u64,
+    /// Observed local install channel (`directory` or `archive`); the source
+    /// path itself is intentionally never persisted.
+    pub install_kind: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,6 +39,8 @@ struct StoredPlugin {
     form: PluginForm,
     digest: String,
     installed_at_ms: u64,
+    #[serde(default)]
+    install_kind: Option<String>,
 }
 
 impl PluginRecord {
@@ -233,6 +238,7 @@ impl PluginStore {
             form,
             enabled: value["enabled"].as_bool().unwrap_or(false),
             installed_at_ms: value["installedAtMs"].as_u64().unwrap_or(0),
+            install_kind: value["installKind"].as_str().map(str::to_owned),
         })
     }
 
@@ -245,6 +251,7 @@ impl PluginStore {
             "form": record.form,
             "enabled": record.enabled,
             "installedAtMs": record.installed_at_ms,
+            "installKind": record.install_kind,
         }))
     }
 
@@ -378,6 +385,7 @@ impl PluginStore {
             form: stored.form,
             enabled,
             installed_at_ms,
+            install_kind: stored.install_kind,
         })
     }
 
@@ -589,6 +597,7 @@ impl PluginStore {
             form,
             bytes,
             digest,
+            install_kind,
         } = package;
         let shared = self.shared_backend()?.clone();
         if let Some(existing) = self.get(&manifest.id, &manifest.version)? {
@@ -617,6 +626,7 @@ impl PluginStore {
             form,
             enabled: true,
             installed_at_ms,
+            install_kind: install_kind.map(str::to_owned),
         };
         let value = Self::shared_plugin_value(&record)?;
         for _ in 0..32 {
@@ -748,6 +758,7 @@ impl PluginStore {
             form,
             bytes,
             digest,
+            install_kind,
         } = package;
         if self.production && manifest.process_plugin() {
             return Err(PluginError::new("legacy_python_disabled"));
@@ -775,6 +786,7 @@ impl PluginStore {
             form: form.clone(),
             digest: digest.clone(),
             installed_at_ms,
+            install_kind: install_kind.map(str::to_owned),
         };
         let record =
             serde_json::to_string(&stored).map_err(|_| PluginError::new("catalog_corrupt"))?;
@@ -802,6 +814,7 @@ impl PluginStore {
             form,
             enabled: true,
             installed_at_ms,
+            install_kind: install_kind.map(str::to_owned),
         };
         Ok((installed, true))
     }

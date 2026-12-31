@@ -7,7 +7,7 @@ const bannerEl = document.getElementById("banner");
 const toastEl = document.getElementById("toast");
 // The frontend SQL plan entry is deferred for this candidate; keep the implementation for later.
 const SQL_ENTRY_ENABLED = false;
-const KNOWN_VIEWS = ["home", "alerts", "events", "builder", "drafts", "queue", "nodes", "node", "syncs", "sync", "job", "connections", "connection"];
+const KNOWN_VIEWS = ["home", "alerts", "events", "builder", "drafts", "queue", "nodes", "node", "syncs", "sync", "job", "connections", "connection", "plugins", "plugin"];
 
 const state = {
   boot: null,
@@ -17,6 +17,21 @@ const state = {
   plugins: [],
   catalogRevision: null,
   pluginDetails: new Map(),
+  pluginCatalog: null,
+  pluginCatalogLoading: false,
+  pluginCatalogError: null,
+  pluginCatalogSkeletonVisible: false,
+  pluginCatalogTimer: null,
+  pluginCatalogToken: 0,
+  pluginDetail: null,
+  pluginDetailKey: null,
+  pluginDetailLoading: false,
+  pluginDetailError: null,
+  pluginDetailSkeletonVisible: false,
+  pluginDetailTimer: null,
+  pluginDetailToken: 0,
+  pluginActionBusy: null,
+  pluginActionError: null,
   drafts: [],
   draft: null,
   selectedNodeId: null,
@@ -362,6 +377,8 @@ const api = {
   studio: () => apiRequest("GET", "/api/v1/studio"),
   plugins: (cursor = null) => apiRequest("GET", `/api/v1/plugins?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   plugin: (id, version) => apiRequest("GET", `/api/v1/plugins/${encodeURIComponent(`${id}@${version}`)}`),
+  pluginCatalog: (params = {}) => apiRequest("GET", "/api/v1/plugins/catalog" + querySuffix(params)),
+  pluginAction: (ref, action, requestId) => apiRequest("POST", `/api/v1/plugins/${encodeURIComponent(ref)}/${action}`, { requestId }),
   nodes: (cursor, includeOffline = false) => {
     const params = new URLSearchParams();
     if (cursor) params.set("cursor", cursor);
@@ -443,6 +460,8 @@ function parseRoute() {
   const alertId = view === "alerts" ? params.get("id") : null;
   const eventText = params.get("event");
   const eventSeq = view === "events" && eventText && /^[0-9]{1,18}$/.test(eventText) ? eventText : null;
+  const pluginId = view === "plugin" ? params.get("id") : null;
+  const pluginVersion = view === "plugin" ? params.get("version") : null;
   return { view, rawPath: path, draftId: params.get("draft"), nodeId: params.get("node"),
     selectedIds: (params.get("sel") || "").split(",").map((id) => id.trim()).filter(Boolean).slice(0, 64),
     syncId: params.get("syncId") || params.get("id"), newGroup: params.get("newGroup") === "1", step: stepNumber,
@@ -462,7 +481,10 @@ function parseRoute() {
     objectType: params.get("objectType") || null, objectId: params.get("objectId") || null,
     identity: params.get("identity") || "", operation: params.get("operation") || "", outcome: params.get("outcome") || "",
     resourceType: params.get("resourceType") || "", resourceId: params.get("resourceId") || "", requestId: params.get("requestId") || "",
-    includeOffline: params.get("includeOffline") === "1" };
+    includeOffline: params.get("includeOffline") === "1",
+    pluginId, pluginVersion,
+    capability: params.get("capability") || null, family: params.get("family") || null,
+    pluginType: params.get("type") || null };
 }
 
 function routeHash(view, { draftId = null, nodeId = null, sel = null, syncId = null, step = null, newGroup = false,
@@ -471,7 +493,8 @@ function routeHash(view, { draftId = null, nodeId = null, sel = null, syncId = n
   syncFilter = null, groupFilter = null, workerFilter = null, from = null, to = null,
   newSync = false, sourceConn = null, targetConn = null, newConnection = false,
   alertId = null, eventSeq = null, severity = null, kind = null, objectType = null, objectId = null,
-  identity = null, operation = null, outcome = null, resourceType = null, resourceId = null, requestId = null } = {}) {
+  identity = null, operation = null, outcome = null, resourceType = null, resourceId = null, requestId = null,
+  pluginId = null, pluginVersion = null, capability = null, family = null, pluginType = null } = {}) {
   const params = new URLSearchParams();
   if (draftId) params.set("draft", draftId);
   if (nodeId) params.set("node", nodeId);
@@ -511,6 +534,11 @@ function routeHash(view, { draftId = null, nodeId = null, sel = null, syncId = n
   if (resourceType) params.set("resourceType", resourceType);
   if (resourceId) params.set("resourceId", resourceId);
   if (requestId) params.set("requestId", requestId);
+  if (pluginId) params.set("id", pluginId);
+  if (pluginVersion) params.set("version", pluginVersion);
+  if (capability) params.set("capability", capability);
+  if (family) params.set("family", family);
+  if (pluginType) params.set("type", pluginType);
   const query = params.toString();
   return `#/${view}${query ? `?${query}` : ""}`;
 }
@@ -1944,14 +1972,15 @@ function updateSession() {
 }
 
 function updateNav() {
-  const navSections = { home: "运维", alerts: "运维", events: "运维", builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", job: "运行任务", nodes: "集群", node: "集群",
+  const navSections = { home: "运维", alerts: "运维", events: "运维", builder: "工作流", drafts: "工作流", queue: "运行任务", syncs: "运行任务", sync: "运行任务", job: "运行任务", nodes: "集群", node: "集群", plugins: "插件", plugin: "插件",
     connections: "数据", connection: "数据" };
   let found = false;
   document.querySelectorAll("[data-nav]").forEach((link) => {
     const active = link.dataset.nav === state.route.view
       || (link.dataset.nav === "syncs" && ["sync", "job"].includes(state.route.view))
       || (link.dataset.nav === "nodes" && state.route.view === "node")
-      || (link.dataset.nav === "connections" && state.route.view === "connection");
+      || (link.dataset.nav === "connections" && state.route.view === "connection")
+      || (link.dataset.nav === "plugins" && state.route.view === "plugin");
     if (link.dataset.nav === "builder") link.href = routeHash("builder", { draftId: state.draft?.id, nodeId: state.selectedNodeId });
     link.classList.toggle("active", active);
     if (active) {
@@ -1966,6 +1995,10 @@ function updateNav() {
             ? "事件检索"
           : state.route.view === "node"
         ? "Worker 详情"
+        : state.route.view === "plugins"
+          ? "插件中心"
+          : state.route.view === "plugin"
+            ? (state.route.pluginId ? "插件版本详情" : "插件版本详情")
         : state.route.view === "job"
           ? (state.route.jobId || state.route.runId ? "作业详情" : "运行记录")
           : state.route.view === "connection"
@@ -2009,7 +2042,8 @@ let bootPromise = null;
 function viewAllowed(view) {
   if (!KNOWN_VIEWS.includes(view)) return true;
   const resource = {builder:"draft",drafts:"draft",sync:"sync",syncs:"sync",job:"job",queue:"job",nodes:"node",node:"node",
-    connections:"connection",connection:"connection",home:"node",alerts:"node",events:"node"}[view];
+    connections:"connection",connection:"connection",home:"node",alerts:"node",events:"node",
+    plugins:"plugin",plugin:"plugin"}[view];
   return !state.boot?.readable || state.boot.readable.includes(resource);
 }
 
@@ -2249,6 +2283,18 @@ async function onRoute() {
       if (generation !== routeGeneration || state.expired) return;
       render();
       scheduleNodePoll();
+    } else if (state.route.view === "plugins") {
+      const pending = loadPluginsRoute(generation);
+      render();
+      await pending;
+      if (generation !== routeGeneration || state.expired) return;
+      render();
+    } else if (state.route.view === "plugin") {
+      const pending = loadPluginRoute(generation);
+      render();
+      await pending;
+      if (generation !== routeGeneration || state.expired) return;
+      render();
     } else if (state.route.view === "job") {
       if (state.route.jobId || state.route.runId) {
         if (!state.job || state.jobId !== (state.route.jobId || state.route.runId)) render();
@@ -2384,6 +2430,8 @@ function render() {
   else if (state.route.view === "connection") renderConnection();
   else if (state.route.view === "nodes") renderNodes();
   else if (state.route.view === "node") renderNodeDetail();
+  else if (state.route.view === "plugins") renderPlugins();
+  else if (state.route.view === "plugin") renderPluginDetail();
   else if (state.route.view === "job") renderJob();
   else if (state.route.view === "syncs") renderSyncs();
   else renderSyncDetail();
@@ -2411,7 +2459,7 @@ function renderNotFound() {
 
 function renderDenied() {
   const labels = { builder: "工作流", drafts: "草稿", sync: "同步任务详情", syncs: "同步任务", job: "作业与运行详情", queue: "调度队列", nodes: "集群节点", node: "Worker 详情",
-    connections: "数据连接", connection: "数据连接详情" };
+    connections: "数据连接", connection: "数据连接详情", plugins: "插件中心", plugin: "插件版本详情" };
   const landing = viewAllowed("builder") ? "builder" : viewAllowed("syncs") ? "syncs" : viewAllowed("drafts") ? "drafts" : "nodes";
   viewEl.appendChild(h("section", { class: "card card-pad stack notfound-card", "data-testid": "permission-denied", role: "alert" },
     h("div", { class: "row" }, icon("warning", 22), h("h1", { text: "无权访问该页面" })),
@@ -6908,7 +6956,7 @@ function formatRelative(ms) {
 function nodeIsOnlineDetail(detail) { return Boolean(detail) && detail.online !== false && detail.status !== "offline"; }
 function nodeBackHref() {
   const back = state.route.back || "";
-  return back && ["#/nodes", "#/job", "#/connection", "#/sync", "#/alerts", "#/events", "#/home"].some((prefix) => back.startsWith(prefix)) ? back : routeHash("nodes");
+  return back && ["#/nodes", "#/job", "#/connection", "#/sync", "#/alerts", "#/events", "#/home", "#/plugin"].some((prefix) => back.startsWith(prefix)) ? back : routeHash("nodes");
 }
 function nodeBackLabel() {
   const back = state.route.back || "";
@@ -6918,6 +6966,7 @@ function nodeBackLabel() {
   if (back.startsWith("#/job")) return "返回作业详情";
   if (back.startsWith("#/connection")) return "返回数据连接";
   if (back.startsWith("#/sync")) return "返回同步任务";
+  if (back.startsWith("#/plugin")) return "返回插件版本详情";
   return "返回集群节点";
 }
 function nodeTabHref(tab, extras = {}) {
@@ -7545,9 +7594,11 @@ function renderNodePlugins(detail) {
     notice("info", "注册目录 ≠ 运行时已加载", "注册目录是 Worker 上报的目录固定版本（可调度资格，含摘要）。运行时实际加载的模块或受控进程清单由 T12 交付；当前不采集运行时加载清单，也不会把注册清单当作已加载清单。", { testId: "plugin-registry-vs-runtime" }),
   ];
   if (focus && found) {
-    parts.push(notice("ok", "已定位插件版本", `注册目录中已定位 ${focus}（摘要 ${found.digest}）。该定位深链在 T12 交付插件中心后可继续跳转；当前高亮本页条目。`, {
+    parts.push(notice("ok", "已定位插件版本", `注册目录中已定位 ${focus}（摘要 ${found.digest}）。插件中心版本详情已由 T10 提供，可继续下钻；运行时加载清单仍由 T12 交付，当前高亮本页条目。`, {
       testId: "node-plugin-focus",
-      action: h("a", { class: "btn small", href: nodeTabHref("plugins", { plugin: null }), text: "清除定位" }),
+      action: h("div", { class: "row" },
+        h("a", { class: "btn small primary", href: pluginDetailHref(found, nodeTabHref("plugins")), "data-testid": "node-plugin-focus-center", text: "在插件中心打开" }),
+        h("a", { class: "btn small", href: nodeTabHref("plugins", { plugin: null }), text: "清除定位" })),
     }));
   } else if (focus) {
     parts.push(notice("warn", "未在注册目录找到该插件版本", `插件 ${focus} 可能已卸载、未启用，或该 Worker 尚未注册此版本。已保留插件分区，可清除定位后查看当前注册目录。`, {
@@ -7580,6 +7631,7 @@ function renderNodePlugins(detail) {
             : h("div", { class: "small muted", text: usage.available ? "当前没有活动作业引用" : "活动作业引用不可用（无权限或未启用调度）" }))),
       h("div", { class: "row node-plugin-actions" },
         h("a", { class: "btn small", href: nodeTabHref("plugins", { plugin: key }), "data-testid": `node-plugin-focus-${key}`, "aria-current": focused ? "true" : null }, focused ? "已定位" : "定位"),
+        h("a", { class: "btn small primary", href: pluginDetailHref(plugin, nodeTabHref("plugins")), "data-testid": `node-plugin-center-open-${key}` }, "在插件中心打开"),
         h("button", { class: "btn small", type: "button", onClick: () => showPendingLink("plugin", key), "data-testid": `node-plugin-center-${key}` }, "插件中心详情（T12 预留）")));
   });
   parts.push(nodePanel(`注册目录（可调度，${registered.length} / ${plugins.limit ?? "—"}）`, "plug", [
@@ -8258,6 +8310,805 @@ function renderNodeDetail() {
   viewEl.appendChild(buildNodeTabBody());
   state.nodeRenderedSignature = nodeBodySignature();
   updateNodePollError();
+}
+
+/* --------------------- T10 plugin center --------------------- */
+
+const PLUGIN_PAGE_SIZE = 8;
+const PLUGIN_TYPE_FILTERS = [["all", "全部方向/类型"], ["source", "来源（读取）"], ["sink", "目标（写入）"], ["transform", "处理（转换）"]];
+const PLUGIN_STATUS_FILTERS = [
+  ["all", "全部状态"], ["installed", "已安装"], ["enabled", "已启用"], ["registered", "Worker 已注册"],
+  ["not_installed", "未安装"], ["disabled", "已停用"],
+];
+const PLUGIN_CAPABILITY_FILTERS = [
+  ["all", "全部能力"], ["read", "读取 Kafka（暂存）"], ["write_events", "事件写 Kafka"], ["mirror", "消费后写数据库镜像"],
+  ["source", "数据源（读取）"], ["sink", "写入目标"], ["cdc", "变更捕获 CDC"], ["stream", "常驻流作业"], ["transform", "转换/算子"],
+];
+
+function pluginCapabilityText(entry) {
+  if (entry?.capabilityLabel) return entry.capabilityLabel;
+  return {
+    read: "读取 Kafka（暂存）", write_events: "事件写 Kafka", mirror: "消费后写数据库镜像",
+    source: "数据源（读取）", sink: "写入目标", cdc: "变更捕获 CDC", stream: "常驻流作业", transform: "转换/算子",
+  }[entry?.capability] || "未登记能力";
+}
+
+function pluginDeliveryText(entry) {
+  const level = entry?.outputLevel;
+  const label = { at_least_once: "声明输出等级：至少一次", per_key_eventual: "声明输出等级：按键最终一致", end_to_end_exactly_once: "声明输出等级：端到端精确一次" }[level];
+  return [entry?.delivery || "未声明交付保证", label].filter(Boolean).join(" · ");
+}
+
+function pluginDetailHref(entry, back = null) {
+  if (!entry?.id) return routeHash("plugins");
+  return routeHash("plugin", { pluginId: entry.id, pluginVersion: entry.version, back: back || null });
+}
+
+function pluginListTarget(overrides = {}) {
+  const r = state.route;
+  return routeHash("plugins", {
+    q: r.q || "", page: r.page || 1, status: r.status || "all",
+    pluginType: r.pluginType || null, capability: r.capability || null, family: r.family || null,
+    ...overrides,
+  });
+}
+
+function pluginListNavigate(overrides = {}) {
+  const target = pluginListTarget(overrides);
+  if ((location.hash || "#/plugins") === target) {
+    state.route = parseRoute();
+    updateNav();
+    render();
+  } else {
+    location.hash = target;
+  }
+}
+
+function pluginCatalogErrorNode() {
+  const error = state.pluginCatalogError || { code: "plugins_unavailable", message: "无法读取插件目录。" };
+  return h("div", { class: "stack", "data-testid": "plugins-error" },
+    pageHead("插件中心", "插件目录读取失败；不会修改插件、任务或 Worker 状态。", [
+      h("button", { class: "btn", type: "button", "data-testid": "plugins-error-back", onClick: () => { location.hash = "#/home"; } }, icon("arrow-left", 14), "返回首页"),
+    ]),
+    errorNotice(error, {
+      title: "读取插件目录失败", testId: "plugins-error-notice",
+      object: "插件目录与职责清单",
+      impact: "未显示插件目录；已安装插件、调度任务与 Worker 注册保持不变。",
+      next: error.code === "permission_denied" ? "当前身份无权读取插件目录；请联系管理员调整角色或权限。" : "确认 Coordinator 与 Studio 可用后重试；如仍失败请查看错误码与详情。",
+      retry: error.code === "permission_denied" ? null : async () => {
+        state.pluginCatalogError = null;
+        await loadPluginCatalogData(routeGeneration, { force: true });
+        render();
+      },
+    }));
+}
+
+function renderPluginsSkeleton() {
+  const stat = () => h("div", { class: "pc-stat pc-skeleton-stat", "aria-hidden": "true" }, h("div", { class: "skeleton-block sk-w-35 skeleton-line-sm" }), h("div", { class: "skeleton-block sk-w-55 skeleton-line" }));
+  const card = () => h("div", { class: "card card-pad pc-family pc-skeleton-family", "aria-hidden": "true" },
+    h("div", { class: "skeleton-block sk-w-25 skeleton-line" }),
+    h("div", { class: "skeleton-block sk-w-70 skeleton-line-sm" }),
+    h("div", { class: "pc-grid" }, h("div", { class: "pc-card pc-skeleton-card" }, h("div", { class: "skeleton-block sk-w-45 skeleton-line" }), h("div", { class: "skeleton-block sk-w-80 skeleton-line-sm" }), h("div", { class: "skeleton-block sk-w-65 skeleton-line-sm" })), h("div", { class: "pc-card pc-skeleton-card" }, h("div", { class: "skeleton-block sk-w-45 skeleton-line" }), h("div", { class: "skeleton-block sk-w-80 skeleton-line-sm" }), h("div", { class: "skeleton-block sk-w-65 skeleton-line-sm" }))));
+  return h("div", { class: "stack pc-page", "data-testid": "plugins-skeleton", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载插件目录与职责清单" }),
+    h("div", { class: "pc-skeleton-head", "aria-hidden": "true" }, h("div", { class: "skeleton-block sk-w-20 skeleton-line" }), h("div", { class: "skeleton-block sk-w-45 skeleton-line-sm" })),
+    h("div", { class: "pc-stats", "aria-hidden": "true" }, stat(), stat(), stat(), stat()),
+    h("div", { class: "card card-pad pc-skeleton-filter", "aria-hidden": "true" }, h("div", { class: "skeleton-block sk-w-30 skeleton-line" })),
+    card(), card());
+}
+
+function pluginEntrySearchText(entry) {
+  const parts = [entry.id, entry.name, entry.type, entry.category, entry.description, entry.capability, entry.capabilityLabel,
+    entry.eventSemantics, entry.boundary, entry.family?.id, entry.family?.name, entry.entry?.package,
+    ...(entry.formats || []), ...(entry.inputs || []), ...(entry.outputs || [])];
+  return parts.filter(Boolean).join(" ").toLowerCase();
+}
+
+function pluginEntryMatches(entry, filters) {
+  if (filters.type && filters.type !== "all" && entry.type !== filters.type) return false;
+  if (filters.capability && filters.capability !== "all" && entry.capability !== filters.capability) return false;
+  if (filters.family && filters.family !== "all" && entry.family?.id !== filters.family) return false;
+  if (filters.status && filters.status !== "all") {
+    const installed = Boolean(entry.installed), enabled = Boolean(entry.enabled), registered = Boolean(entry.registered);
+    const matched = {
+      installed, enabled, registered,
+      not_installed: !installed,
+      disabled: installed && !enabled,
+    }[filters.status];
+    if (!matched) return false;
+  }
+  const query = (filters.q || "").trim().toLowerCase();
+  if (query && !pluginEntrySearchText(entry).includes(query)) return false;
+  return true;
+}
+
+function pluginActiveFilters() {
+  return {
+    q: state.route.q || "", type: state.route.pluginType || "all",
+    capability: state.route.capability || "all", status: state.route.status || "all",
+    family: state.route.family || "all",
+  };
+}
+
+function pluginStatusBadges(entry) {
+  const badges = [];
+  const current = entry.status || {};
+  const installed = current.installed ?? entry.installed ?? false;
+  const enabled = current.enabled ?? entry.enabled ?? false;
+  const registered = current.registered ?? entry.registered ?? false;
+  if (!installed) badges.push(h("span", { class: "badge warn", text: "未安装" }));
+  else if (!enabled) badges.push(h("span", { class: "badge warn", text: "已停用" }));
+  else if (registered) badges.push(h("span", { class: "badge ok", text: "可调度" }));
+  else badges.push(h("span", { class: "badge muted", text: "已启用 · 待 Worker 注册" }));
+  if (installed && enabled && registered) badges.push(h("span", { class: "badge accent", text: "Worker 已注册" }));
+  if (entry.deprecation?.deprecated) badges.push(h("span", { class: "badge danger", text: "历史 / 已弃用" }));
+  if (!installed) badges.push(h("span", { class: "badge muted", text: "仅职责清单" }));
+  return badges;
+}
+
+function pluginEntryCard(entry, family, back) {
+  const id = entry.id, version = entry.version;
+  const packagePath = entry.entry?.package || "未登记内置包路径";
+  const replaces = entry.deprecation?.replacement;
+  const facts = [
+    ["方向 / 类型", `${pluginTypeLabel(entry.type)} · ${entry.type === "source" ? "读取来源" : entry.type === "sink" ? "写出目标" : "处理转换"}`],
+    ["能力", pluginCapabilityText(entry)],
+    ["交付保证", pluginDeliveryText(entry)],
+    ["格式 / 事件语义", (entry.formats || []).join("；") || "未登记格式"],
+    ["输入", (entry.inputs || []).join("；") || "未登记输入"],
+    ["输出", (entry.outputs || []).join("；") || "未登记输出"],
+    ["包入口", `${packagePath} · ${entry.entry?.execution || "unknown"} · ${(entry.entry?.operations || []).join(" / ") || "操作未登记"}`],
+  ];
+  return h("article", { class: `pc-card${entry.installed ? "" : " pc-card-uninstalled"}`, "data-testid": `plugin-entry-${id}@${version}` },
+    h("div", { class: "pc-card-head" },
+      h("span", { class: "pc-avatar", "aria-hidden": "true" }, icon(entry.type === "sink" ? "database" : entry.type === "source" ? "dns" : "transform", 18)),
+      h("div", { class: "pc-card-title" },
+        h("div", { class: "row pc-title-row" }, h("h3", { text: entry.name || id }), ...pluginStatusBadges(entry)),
+        h("div", { class: "small mono muted", text: `${id}@${version}` })),
+      h("span", { class: `badge ${entry.deprecation?.deprecated ? "warn" : "accent"}`, text: pluginCapabilityText(entry) })),
+    h("p", { class: "pc-semantics", "data-testid": `plugin-semantics-${id}@${version}`, text: entry.eventSemantics || entry.description || "未登记事件语义" }),
+    h("dl", { class: "pc-facts" }, ...facts.flatMap(([label, value]) => [h("dt", { text: label }), h("dd", { text: value })])),
+    replaces ? h("div", { class: "pc-replacement small", "data-testid": `plugin-replacement-${id}@${version}` },
+      icon("git-compare", 14), h("span", { text: `替代/迁移：${entry.deprecation?.deprecated ? `由 ${replaces} 替代` : `取代 ${replaces}`}` }),
+      h("span", { class: "muted", text: entry.deprecation?.note || "" })) : null,
+    h("div", { class: "pc-boundary", "data-testid": `plugin-boundary-${id}@${version}` }, icon("info", 15), h("span", { text: entry.boundary || "未登记能力边界" })),
+    h("div", { class: "pc-card-actions" },
+      h("a", { class: "btn small primary", href: pluginDetailHref(entry, back), "data-testid": `plugin-open-${id}@${version}` }, icon("article", 14), entry.installed ? "查看版本详情" : "查看职责与安装边界"),
+      h("span", { class: "small muted", text: entry.installed ? `安装于 ${formatTime(entry.installedAtMs)}` : "尚未安装到当前目录" })));
+}
+
+function renderPlugins() {
+  if (state.pluginCatalogError && !state.pluginCatalog) { viewEl.appendChild(pluginCatalogErrorNode()); return; }
+  if (!state.pluginCatalog) {
+    viewEl.appendChild(state.pluginCatalogSkeletonVisible ? renderPluginsSkeleton() : h("div", { class: "card card-pad muted", "data-testid": "plugins-loading", text: "正在读取插件目录与职责清单…" }));
+    return;
+  }
+  const catalog = state.pluginCatalog;
+  const filters = pluginActiveFilters();
+  const allEntries = catalog.items || [];
+  const matched = allEntries.filter((entry) => pluginEntryMatches(entry, filters));
+  const totalPages = Math.max(1, Math.ceil(matched.length / PLUGIN_PAGE_SIZE));
+  const page = Math.min(Math.max(1, Number(state.route.page) || 1), totalPages);
+  const pageItems = matched.slice((page - 1) * PLUGIN_PAGE_SIZE, page * PLUGIN_PAGE_SIZE);
+  const currentHash = location.hash || "#/plugins";
+  const back = currentHash;
+  const summary = catalog.summary || {};
+  const pageContent = h("div", { class: "stack pc-page", "data-testid": "plugins-page", "data-catalog-revision": String(catalog.catalogRevision ?? "") });
+
+  pageContent.appendChild(pageHead("插件中心", "按连接器家族与读写能力查看插件职责、边界、固定版本与真实引用；从目录进入版本详情核对字段、权限、摘要和关联对象。", [
+    h("button", { class: "btn", type: "button", "data-testid": "plugins-refresh", disabled: state.pluginCatalogLoading,
+      onClick: async () => {
+        state.pluginCatalogError = null;
+        state.pluginCatalogLoading = true;
+        render();
+        await loadPluginCatalogData(routeGeneration, { force: true });
+        if (state.route.view === "plugins") render();
+      } }, icon(state.pluginCatalogLoading ? "refresh" : "refresh", 15), state.pluginCatalogLoading ? "刷新中…" : "刷新目录"),
+  ]));
+
+  pageContent.appendChild(notice("info", "目录发现只读，且注册目录 ≠ 运行时已加载",
+    "浏览目录与版本详情只解析静态清单/表单、目录记录与真实管理数据，不启动插件进程、不实例化 WASM、不提交作业。Worker 注册只表示固定版本可调度资格；运行时加载/实例化清单：暂无数据（T12 未交付）。",
+    { testId: "plugins-registry-vs-runtime" }));
+
+  pageContent.appendChild(h("div", { class: "pc-stats", "data-testid": "plugins-stats" },
+    h("div", { class: "pc-stat" }, h("span", { class: "pc-stat-label", text: "职责条目" }), h("strong", { "data-testid": "plugin-stat-inventory", text: `${summary.inventory ?? allEntries.length}` }), h("span", { class: "small muted", text: `内置 ${summary.known ?? "—"} · 已安装 ${summary.installed ?? "—"}` })),
+    h("div", { class: "pc-stat" }, h("span", { class: "pc-stat-label", text: "已启用" }), h("strong", { "data-testid": "plugin-stat-enabled", text: `${summary.enabled ?? "—"}` }), h("span", { class: "small muted", text: "停用只阻止新准备/执行前复核" })),
+    h("div", { class: "pc-stat" }, h("span", { class: "pc-stat-label", text: "Worker 已注册" }), h("strong", { "data-testid": "plugin-stat-registered", text: `${summary.registered ?? "—"}` }), h("span", { class: "small muted", text: "注册快照，不代表已加载" })),
+    h("div", { class: "pc-stat" }, h("span", { class: "pc-stat-label", text: "运行时加载清单" }), h("strong", { "data-testid": "plugin-stat-runtime", class: "pc-muted-strong", text: "暂无数据" }), h("span", { class: "small muted", text: "T12 未交付，不提前声称" }))));
+
+  const familyOptions = [["all", "全部连接器家族"], ...(catalog.families || []).map((family) => [family.id, `${family.name}（${family.itemCount}）`])];
+  const filterForm = h("form", { class: "card card-pad pc-filters", "data-testid": "plugins-filters", role: "search", "aria-label": "筛选插件目录",
+    onSubmit: (event) => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      const value = (key) => String(values.get(key) || "").trim();
+      pluginListNavigate({
+        q: value("q"), pluginType: value("type") === "all" ? null : value("type"),
+        capability: value("capability") === "all" ? null : value("capability"),
+        status: value("status") === "all" ? null : value("status"),
+        family: value("family") === "all" ? null : value("family"), page: 1,
+      });
+    } },
+    h("label", { class: "pc-field pc-field-search" }, h("span", { text: "搜索" }),
+      h("input", { type: "search", name: "q", class: "input", value: filters.q, placeholder: "ID、名称、能力、格式、事件语义", "data-testid": "plugins-search", maxlength: "80" })),
+    h("label", { class: "pc-field" }, h("span", { text: "方向 / 类型" }),
+      h("select", { name: "type", class: "input", "data-testid": "plugins-filter-type" }, ...PLUGIN_TYPE_FILTERS.map(([value, label]) => h("option", { value, selected: filters.type === value, text: label })))),
+    h("label", { class: "pc-field" }, h("span", { text: "能力" }),
+      h("select", { name: "capability", class: "input", "data-testid": "plugins-filter-capability" }, ...PLUGIN_CAPABILITY_FILTERS.map(([value, label]) => h("option", { value, selected: filters.capability === value, text: label })))),
+    h("label", { class: "pc-field" }, h("span", { text: "状态" }),
+      h("select", { name: "status", class: "input", "data-testid": "plugins-filter-status" }, ...PLUGIN_STATUS_FILTERS.map(([value, label]) => h("option", { value, selected: filters.status === value, text: label })))),
+    h("label", { class: "pc-field" }, h("span", { text: "分类 / 家族" }),
+      h("select", { name: "family", class: "input", "data-testid": "plugins-filter-family" }, ...familyOptions.map(([value, label]) => h("option", { value, selected: filters.family === value, text: label })))),
+    h("div", { class: "pc-filter-actions" },
+      h("button", { type: "submit", class: "btn primary", "data-testid": "plugins-apply-filters" }, icon("search", 15), "应用筛选"),
+      h("button", { type: "button", class: "btn", "data-testid": "plugins-reset-filters",
+        onClick: () => pluginListNavigate({ q: "", pluginType: null, capability: null, status: null, family: null, page: 1 }) }, "清除筛选")));
+  pageContent.appendChild(filterForm);
+
+  pageContent.appendChild(h("div", { class: "row between pc-result-head" },
+    h("div", { class: "row" }, h("span", { class: "badge accent", text: `共 ${matched.length} 项` }),
+      h("span", { class: "small muted", "data-testid": "plugins-result-count", text: matched.length ? `第 ${page} / ${totalPages} 页 · 按连接器家族与能力聚合` : "没有符合条件的插件" })),
+    (filters.q || filters.type !== "all" || filters.capability !== "all" || filters.status !== "all" || filters.family !== "all")
+      ? h("span", { class: "small muted", "data-testid": "plugins-active-filters", text: "已应用筛选；筛选条件已写入地址，刷新/返回保留。" }) : null));
+
+  if (!matched.length) {
+    pageContent.appendChild(h("div", { class: "card empty-state pc-empty", "data-testid": "plugins-empty" },
+      h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("search", 22)),
+      h("h2", { text: "没有符合条件的插件" }),
+      h("p", { text: "当前筛选条件下没有职责条目。可清除关键词或切换方向、能力、状态、家族；不会修改任何插件或任务。" }),
+      h("div", { class: "actions" }, h("button", { type: "button", class: "btn primary", "data-testid": "plugins-empty-reset",
+        onClick: () => pluginListNavigate({ q: "", pluginType: null, capability: null, status: null, family: null, page: 1 }) }, "清除筛选并查看全部"))));
+    viewEl.appendChild(pageContent);
+    return;
+  }
+
+  const familiesById = new Map((catalog.families || []).map((family) => [family.id, family]));
+  const orderedFamilies = [];
+  for (const family of catalog.families || []) if (pageItems.some((entry) => entry.family?.id === family.id)) orderedFamilies.push(family);
+  for (const entry of pageItems) {
+    const family = entry.family || { id: "ext:other", name: "已安装的扩展插件" };
+    if (!orderedFamilies.some((item) => item.id === family.id)) orderedFamilies.push(familiesById.get(family.id) || family);
+  }
+  for (const family of orderedFamilies) {
+    const familyEntries = pageItems.filter((entry) => (entry.family?.id || "ext:other") === (family.id || "ext:other"));
+    if (!familyEntries.length) continue;
+    const groups = (family.capabilityGroups || []).filter((group) => familyEntries.some((entry) => entry.capability === group.capability));
+    for (const entry of familyEntries) {
+      if (!groups.some((group) => group.capability === entry.capability)) groups.push({
+        capability: entry.capability, label: pluginCapabilityText(entry), description: "未登记内置职责含义；按清单与任务事实展示。",
+      });
+    }
+    const section = h("section", { class: "card card-pad pc-family", "data-testid": `plugin-family-${family.id}` },
+      h("div", { class: "pc-family-head" },
+        h("div", {}, h("h2", {}, icon("plug", 18), family.name || family.id),
+          h("p", { class: "small muted pc-family-summary", text: family.summary || "" })),
+        h("div", { class: "row pc-family-counts" },
+          h("span", { class: "badge muted", text: `本页 ${familyEntries.length} / 共 ${family.itemCount ?? familyEntries.length} 项` }),
+          h("span", { class: "badge ok", text: `已启用 ${family.enabledCount ?? 0}` }),
+          h("span", { class: "badge accent", text: `可调度 ${family.registeredCount ?? 0}` }))),
+      family.boundary ? h("div", { class: "pc-family-boundary small" }, icon("info", 15), h("span", { text: family.boundary })) : null,
+      family.policy ? h("div", { class: "pc-family-policy small" }, icon("git-compare", 15), h("span", { text: `迁移/弃用策略：${family.policy}` })) : null,
+      ...groups.map((group) => h("div", { class: "pc-capability-group", "data-testid": `plugin-group-${family.id}-${group.capability}` },
+        h("div", { class: "pc-capability-head" },
+          h("h3", { text: group.label || pluginCapabilityText({ capability: group.capability }) }),
+          h("span", { class: "small muted", text: group.description || "" })),
+        h("div", { class: "pc-grid" }, ...familyEntries.filter((entry) => entry.capability === group.capability).map((entry) => pluginEntryCard(entry, family, back))))));
+    pageContent.appendChild(section);
+  }
+
+  const pagerNode = pager({
+    page, total: matched.length, pageSize: PLUGIN_PAGE_SIZE,
+    onPage: (next) => pluginListNavigate({ page: next }), label: "插件目录分页",
+  });
+  if (pagerNode) pageContent.appendChild(pagerNode);
+  pageContent.appendChild(h("p", { class: "small muted pc-footnote", "data-testid": "plugins-boundaries",
+    text: `发现/详情不执行插件代码；离线导入（T11）与按任务运行时加载/卸载（T12）仍未交付。当前目录修订 ${catalog.catalogRevision ?? "—"}，目录与引用数据生成于 ${formatTime(catalog.generatedAtMs)}。` }));
+  viewEl.appendChild(pageContent);
+}
+
+async function loadPluginCatalogData(generation, { force = false } = {}) {
+  if (!force && state.pluginCatalog && !state.pluginCatalogError) return;
+  const token = ++state.pluginCatalogToken;
+  state.pluginCatalogLoading = true;
+  state.pluginCatalogError = null;
+  state.pluginCatalogSkeletonVisible = false;
+  if (state.pluginCatalogTimer) clearTimeout(state.pluginCatalogTimer);
+  state.pluginCatalogTimer = setTimeout(() => {
+    state.pluginCatalogTimer = null;
+    if (token === state.pluginCatalogToken && state.pluginCatalogLoading && generation === routeGeneration) {
+      state.pluginCatalogSkeletonVisible = true;
+      if (state.route.view === "plugins") render();
+    }
+  }, SKELETON_DELAY_MS);
+  try {
+    const response = await api.pluginCatalog({ pageSize: 200 });
+    if (token !== state.pluginCatalogToken) return;
+    state.pluginCatalog = response.result;
+    state.catalogRevision = response.result.catalogRevision;
+    state.pluginCatalogError = null;
+  } catch (error) {
+    if (state.expired || token !== state.pluginCatalogToken) return;
+    state.pluginCatalogError = error;
+  } finally {
+    if (state.pluginCatalogTimer) { clearTimeout(state.pluginCatalogTimer); state.pluginCatalogTimer = null; }
+    if (token === state.pluginCatalogToken) {
+      state.pluginCatalogLoading = false;
+      state.pluginCatalogSkeletonVisible = false;
+    }
+  }
+}
+
+async function loadPluginsRoute(generation, options = {}) {
+  await loadPluginCatalogData(generation, options);
+}
+
+function pluginBackHref() {
+  const back = state.route.back || "";
+  const allowed = ["#/plugins", "#/node", "#/job", "#/connection", "#/sync", "#/builder", "#/drafts", "#/queue", "#/nodes"];
+  return back && allowed.some((prefix) => back.startsWith(prefix)) ? back : "#/plugins";
+}
+
+function pluginBackLabel() {
+  const back = state.route.back || "";
+  return back.startsWith("#/node") ? "返回 Worker 插件分区"
+    : back.startsWith("#/job") ? "返回作业详情"
+      : back.startsWith("#/connection") ? "返回数据连接"
+        : back.startsWith("#/sync") ? "返回同步任务"
+          : back.startsWith("#/plugins") ? "返回插件目录" : "返回插件中心";
+}
+
+function pluginCopyButton(text, label, testId, okLabel = "已复制") {
+  const btn = h("button", { type: "button", class: "btn small", "data-testid": testId, "aria-label": `${label}：${text}`, title: `${label}：${text}` },
+    icon("clipboard", 14), h("span", { text: label }));
+  btn.addEventListener("click", async () => {
+    const copied = await copyText(text);
+    const span = btn.querySelector("span");
+    if (copied) {
+      setToast(`${okLabel}：${text.length > 96 ? `${text.slice(0, 96)}…` : text}`, "ok");
+      if (span) span.textContent = "已复制";
+      setTimeout(() => { if (span) span.textContent = label; }, 1200);
+    } else {
+      setToast(`复制失败，请手动选择：${text}`, "error");
+    }
+  });
+  return btn;
+}
+
+function pluginCatalogEntryFor(key) {
+  return (state.pluginCatalog?.items || []).find((entry) => `${entry.id}@${entry.version}` === key) || null;
+}
+
+function pluginReferenceUnavailable(title, note) {
+  return h("div", { class: "pc-ref-block" }, h("h4", { text: title }), notice("warn", "当前身份无权读取该关联对象", note, { testId: "plugin-reference-restricted" }));
+}
+
+function pluginReferenceEmpty(title, text) {
+  return h("div", { class: "pc-ref-block" }, h("h4", { text: title }), h("p", { class: "small muted", text }));
+}
+
+function renderPluginReferences(detail, currentHash) {
+  const refs = detail.references || {};
+  const parts = [];
+  const refList = (testId, items, renderItem) => h("div", { class: "pc-ref-list", "data-testid": testId }, ...items.map(renderItem));
+  const workerRefs = refs.workers || {};
+  if (workerRefs.available) {
+    const online = workerRefs.online || [];
+    const offline = workerRefs.offline || [];
+    const allWorkers = [...online.map((worker) => ({ worker, online: true })), ...offline.map((worker) => ({ worker, online: false }))];
+    const rows = allWorkers.map(({ worker, online: isOnline }) =>
+      h("div", { class: "pc-ref-row", "data-testid": `plugin-worker-ref-${worker.id}` },
+        icon("dns", 15),
+        h("a", { class: "mono", href: routeHash("node", { workerId: worker.id, tab: "plugins", plugin: `${detail.id}@${detail.version}`, back: currentHash }), text: worker.id }),
+        h("span", { class: `badge ${isOnline ? "ok" : "muted"}`, text: isOnline ? "在线注册" : "最近离线" }),
+        h("span", { class: "small muted", text: `最后心跳 ${formatTime(worker.lastHeartbeatAtMs)}` })));
+    parts.push(h("div", { class: "pc-ref-block", "data-testid": "plugin-ref-workers" },
+      h("h4", { text: `Worker 注册引用（在线 ${online.length} · 最近离线 ${offline.length}）` }),
+      allWorkers.length ? refList("plugin-worker-refs", allWorkers, ({ worker, online: isOnline }) =>
+        h("div", { class: "pc-ref-row", "data-testid": `plugin-worker-ref-${worker.id}` },
+          icon("dns", 15),
+          h("a", { class: "mono", href: routeHash("node", { workerId: worker.id, tab: "plugins", plugin: `${detail.id}@${detail.version}`, back: currentHash }), text: worker.id }),
+          h("span", { class: `badge ${isOnline ? "ok" : "muted"}`, text: isOnline ? "在线注册" : "最近离线" }),
+          h("span", { class: "small muted", text: `最后心跳 ${formatTime(worker.lastHeartbeatAtMs)}` })))
+        : h("p", { class: "small muted", "data-testid": "plugin-worker-refs-empty", text: "当前没有 Worker 注册该固定版本；启用后需 Worker 重载目录并重新注册。" })));
+  } else {
+    parts.push(pluginReferenceUnavailable("Worker 注册引用", workerRefs.note || "当前进程未汇总 Worker 注册目录。"));
+  }
+  const jobs = refs.jobs || {};
+  const jobItems = jobs.items || [];
+  if (jobs.available) {
+    if (jobItems.length) {
+      parts.push(h("div", { class: "pc-ref-block", "data-testid": "plugin-ref-jobs" },
+        h("h4", { text: `关联调度作业（显示 ${jobItems.length} / 扫描 ${jobs.scanned ?? "—"}${jobs.truncated ? "，已截断" : ""}）` }),
+        refList("plugin-job-refs", jobItems, (job) =>
+          h("div", { class: "pc-ref-row", "data-testid": `plugin-job-ref-${job.jobId}` },
+            icon("activity", 15),
+            h("a", { class: "mono", href: routeHash("job", { jobId: job.jobId, back: currentHash }), text: job.jobId }),
+            h("span", { class: "badge muted", text: job.state || "—" }),
+            job.syncId ? h("a", { class: "small mono", href: routeHash("sync", { syncId: job.syncId, back: currentHash }), text: job.syncId }) : null,
+            h("span", { class: "small mono muted", title: job.digest || "", text: `作业固定摘要 ${job.digest ? `${job.digest.slice(0, 16)}…` : "未记录"}` })))));
+    } else {
+      parts.push(h("div", { class: "pc-ref-block", "data-testid": "plugin-ref-jobs-empty" },
+        h("h4", { text: "关联调度作业" }),
+        h("p", { class: "small muted", text: "最近有界扫描中暂无固定引用该版本的作业；历史任务不受目录启停影响。" })));
+    }
+  } else {
+    parts.push(pluginReferenceUnavailable("关联调度作业", jobs.note || "当前身份无权读取作业记录。"));
+  }
+  const syncs = refs.syncs || {};
+  const syncItems = syncs.items || [];
+  if (syncs.available) {
+    if (syncItems.length) {
+      parts.push(h("div", { class: "pc-ref-block", "data-testid": "plugin-ref-syncs" },
+        h("h4", { text: `关联同步任务（${syncItems.length} / 共 ${syncs.total ?? syncItems.length}${syncs.truncated ? "，已截断" : ""}）` }),
+        refList("plugin-sync-refs", syncItems, (sync) =>
+          h("div", { class: "pc-ref-row", "data-testid": `plugin-sync-ref-${sync.id}-${sync.side}` },
+            icon("sync", 15),
+            h("a", { class: "mono", href: routeHash("sync", { syncId: sync.id, back: currentHash }), text: sync.id }),
+            h("span", { class: "badge accent", text: sync.side === "source" ? "来源" : "写入目标" }),
+            h("span", { class: "badge muted", text: sync.status || "—" }),
+            sync.table ? h("span", { class: "small muted", text: `表 ${sync.table}` }) : null))));
+    } else {
+      parts.push(h("div", { class: "pc-ref-block", "data-testid": "plugin-ref-syncs-empty" },
+        h("h4", { text: "关联同步任务" }),
+        h("p", { class: "small muted", text: "当前没有同步任务固定引用该版本。" })));
+    }
+  } else {
+    parts.push(pluginReferenceUnavailable("关联同步任务", syncs.note || "当前身份无权读取同步任务。"));
+  }
+  const connections = refs.connections || {};
+  const connectionItems = connections.items || [];
+  if (connections.available) {
+    if (connectionItems.length) {
+      parts.push(h("div", { class: "pc-ref-block", "data-testid": "plugin-ref-connections" },
+        h("h4", { text: `关联数据连接（${connectionItems.length} / 共 ${connections.total ?? connectionItems.length}${connections.truncated ? "，已截断" : ""}）` }),
+        refList("plugin-connection-refs", connectionItems, (connection) =>
+          h("div", { class: "pc-ref-row", "data-testid": `plugin-connection-ref-${connection.id}` },
+            icon("link", 15),
+            h("a", { class: "mono", href: routeHash("connection", { connectionId: connection.id, back: currentHash }), text: connection.id }),
+            h("span", { class: "small muted", text: `${connection.name || ""} · ${connection.side === "source" ? "来源" : "目标"} · 修订 ${connection.revision ?? "—"}` })))));
+    } else {
+      parts.push(h("div", { class: "pc-ref-block", "data-testid": "plugin-ref-connections-empty" },
+        h("h4", { text: "关联数据连接" }),
+        h("p", { class: "small muted", text: "当前没有数据连接绑定该版本。" })));
+    }
+  } else {
+    parts.push(pluginReferenceUnavailable("关联数据连接", connections.note || "当前身份无权读取数据连接。"));
+  }
+  const plans = refs.plans || {};
+  const planItems = plans.items || [];
+  if (plans.available) {
+    if (planItems.length) {
+      parts.push(h("div", { class: "pc-ref-block", "data-testid": "plugin-ref-plans" },
+        h("h4", { text: `已发布任务版本引用（${planItems.length} / 共 ${plans.total ?? planItems.length}${plans.truncated ? "，已截断" : ""}）` }),
+        refList("plugin-plan-refs", planItems, (plan) =>
+          h("div", { class: "pc-ref-row", "data-testid": `plugin-plan-ref-${plan.planId}` },
+            icon("builder", 15),
+            h("span", { class: "mono", text: plan.planId || `${plan.taskId}@${plan.version}` }),
+            h("span", { class: "badge muted", text: "固定计划" }),
+            h("span", { class: "small muted", text: `节点 ${(plan.nodes || []).map((node) => `${node.nodeId}: ${node.digest ? `${node.digest.slice(0, 12)}…` : "无摘要"}`).join("、")}` })))));
+    } else {
+      parts.push(h("div", { class: "pc-ref-block", "data-testid": "plugin-ref-plans-empty" },
+        h("h4", { text: "已发布任务版本引用" }),
+        h("p", { class: "small muted", text: "当前没有已发布计划在节点中固定引用该版本。" })));
+    }
+  } else {
+    parts.push(pluginReferenceUnavailable("已发布任务版本引用", plans.note || "当前身份无权读取已发布计划。"));
+  }
+  return h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-references-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("link", 18), "关联任务、连接与 Worker（真实引用）"),
+      h("span", { class: "small muted", text: "来自调度作业、同步、连接、发布计划与 Worker 注册快照；只读，不改写固定摘要。" })),
+    h("div", { class: "pc-ref-grid" }, ...parts));
+}
+
+function pluginFieldRows(fields = []) {
+  if (!fields.length) return h("p", { class: "small muted", "data-testid": "plugin-form-empty", text: "该插件没有额外配置字段。" });
+  return h("div", { class: "table-wrap" },
+    h("table", { class: "data-table pc-form-table", "data-testid": "plugin-form-table" },
+      h("thead", {}, h("tr", {}, ...["字段", "键", "组件", "必填", "默认值", "选项"].map((label) => h("th", { text: label })))),
+      h("tbody", {}, ...fields.map((field) => h("tr", { "data-testid": `plugin-field-${field.key}` },
+        h("td", { text: field.label || "—" }),
+        h("td", { class: "mono", text: field.key || "—" }),
+        h("td", { class: "mono", text: field.component || "—" }),
+        h("td", { text: field.required ? "是" : "否" }),
+        h("td", { class: "mono", text: field.default === undefined || field.default === null ? "—" : (typeof field.default === "string" ? field.default : JSON.stringify(field.default)) }),
+        h("td", { class: "small", text: (field.options || []).join(" / ") || "—" }))))));
+}
+
+function pcKv(pairs) {
+  return h("dl", { class: "pc-kv" }, ...pairs.flatMap(([label, value]) => [h("dt", { text: label }), h("dd", {}, value)]));
+}
+
+function renderPluginDetail() {
+  const id = state.route.pluginId;
+  const version = state.route.pluginVersion;
+  const backHref = pluginBackHref();
+  if (!id || !version) {
+    viewEl.appendChild(h("div", { class: "stack" },
+      h("div", { class: "row" }, backLink("#/plugins", "plugin-back", "返回插件目录")),
+      h("div", { class: "card empty-state", "data-testid": "plugin-missing-id" },
+        h("div", { class: "empty-icon", "aria-hidden": "true" }, icon("plug", 22)),
+        h("h2", { text: "未指定插件版本" }),
+        h("p", { text: "版本详情链接需要同时包含插件 id 与 version，例如 #/plugin?id=org.flowra.example.normalize&version=0.1.0。请从插件目录进入。" }),
+        h("div", { class: "actions" }, h("a", { class: "btn primary", href: "#/plugins", "data-testid": "plugin-missing-id-back", text: "打开插件中心" })))));
+    return;
+  }
+  const key = `${id}@${version}`;
+  if (state.pluginDetailError) {
+    const error = state.pluginDetailError;
+    const entry = pluginCatalogEntryFor(key);
+    if ((error.code === "resource_not_found" || error.status === 404) && entry) {
+      viewEl.appendChild(renderPluginNotInstalled(entry));
+      return;
+    }
+    viewEl.appendChild(h("div", { class: "stack" },
+      h("div", { class: "row" }, backLink(backHref, "plugin-back", pluginBackLabel())),
+      errorNotice(error, {
+        title: error.code === "resource_not_found" ? "插件版本不存在" : "读取插件版本详情失败",
+        testId: "plugin-detail-error",
+        object: `插件 ${key}`,
+        impact: "未显示版本详情；插件目录、已发布任务和工作区保持不变。",
+        next: error.code === "resource_not_found" ? "返回插件目录核对 ID 与版本；未安装的已知包只展示职责与安装边界。" : "确认 Coordinator 可用后重试；如仍失败请核对错误码与对象。",
+        retry: async () => {
+          state.pluginDetailError = null;
+          await loadPluginDetailData(routeGeneration, { force: true });
+          if (state.route.view === "plugin") render();
+        },
+      }),
+      h("div", { class: "row" }, h("a", { class: "btn", href: "#/plugins", "data-testid": "plugin-error-back", text: "返回插件目录" }))));
+    return;
+  }
+  if (!state.pluginDetail || state.pluginDetailKey !== key) {
+    viewEl.appendChild(h("div", { class: "stack" },
+      h("div", { class: "row" }, backLink(backHref, "plugin-back", pluginBackLabel())),
+      state.pluginDetailSkeletonVisible ? renderPluginDetailSkeleton() : h("div", { class: "card card-pad muted", "data-testid": "plugin-detail-loading", text: "正在读取插件版本详情、引用与摘要…" })));
+    return;
+  }
+  const detail = state.pluginDetail;
+  const currentHash = location.hash || pluginDetailHref(detail);
+  const service = state.pluginActionBusy;
+  const page = h("div", { class: "stack pc-detail", "data-testid": "plugin-detail", "data-plugin-key": key });
+  page.appendChild(h("div", { class: "row pc-detail-back" }, backLink(backHref, "plugin-back", pluginBackLabel())));
+  page.appendChild(h("div", { class: "pc-detail-head" },
+    h("div", { class: "pc-detail-heading" },
+      h("div", { class: "row pc-title-row" },
+        h("span", { class: "pc-avatar pc-avatar-lg", "aria-hidden": "true" }, icon("plug", 22)),
+        h("h1", { "data-testid": "plugin-title", text: detail.name || detail.id }),
+        ...pluginStatusBadges(detail)),
+      h("p", { class: "pc-subtitle small muted", "data-testid": "plugin-subtitle", text: `${key} · ${pluginTypeLabel(detail.type)} · ${pluginCapabilityText(detail)} · 目录修订 ${detail.revision ?? "—"}` })),
+    h("div", { class: "pc-head-actions row" },
+      pluginCopyButton(key, "复制机器 ID", "plugin-copy-id", "已复制插件 ID"),
+      detail.digest ? pluginCopyButton(detail.digest, "复制摘要", "plugin-copy-digest", "已复制插件摘要") : null,
+      h("button", { class: "btn small", type: "button", "data-testid": "plugin-detail-refresh",
+        onClick: async () => { await loadPluginDetailData(routeGeneration, { force: true }); if (state.route.view === "plugin") render(); } }, icon("refresh", 14), "刷新"))));
+  if (detail.deprecation?.deprecated) {
+    page.appendChild(notice("warn", "历史 / 已弃用版本", `该版本标记为弃用${detail.deprecation.replacement ? `，替代为 ${detail.deprecation.replacement}` : ""}。旧任务保持固定版本与摘要；不得静默升级。${detail.deprecation.note || ""}`, { testId: "plugin-deprecated-notice" }));
+  }
+  const refs = detail.references || {};
+  const status = detail.status || {};
+  const statusPanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-status-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("check", 18), "状态与运行时边界"), h("span", { class: "badge muted", text: detail.deprecation?.deprecated ? "历史" : "当前" })),
+    h("div", { class: "pc-status-grid" },
+      h("div", { class: "pc-status-item" }, h("span", { text: "安装状态" }), h("strong", { "data-testid": "plugin-status-installed", text: status.installed ? "已安装到当前目录" : "未安装" })),
+      h("div", { class: "pc-status-item" }, h("span", { text: "启用状态" }), h("strong", { "data-testid": "plugin-status-enabled", text: status.enabled ? "已启用" : "已停用" })),
+      h("div", { class: "pc-status-item" }, h("span", { text: "可调度 / 已注册" }), h("strong", { "data-testid": "plugin-status-schedulable", text: status.schedulable ? `可调度（${status.onlineWorkerCount ?? 0} 台 Worker 已注册）` : status.registered ? "已注册但未启用，不可调度" : "无在线 Worker 注册" })),
+      h("div", { class: "pc-status-item" }, h("span", { text: "运行时加载 / 实例化" }), h("strong", { "data-testid": "plugin-status-runtime", text: "暂无数据（T12 未交付）" }))),
+    notice("info", "注册目录 ≠ 运行时已加载", detail.runtimeBoundary?.note || "运行时加载清单由 T12 交付；本页不把注册或启用写成已加载。", { testId: "plugin-runtime-boundary" }),
+    h("p", { class: "small muted", text: `兼容性：${detail.compatibility?.note || "未登记"} 已安装 Worker：${(refs.workers?.online || []).map((worker) => worker.id).join("、") || "无"}。` }));
+  const responsibilityPanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-responsibility-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("plug", 18), "职责、输入输出与事件语义"), h("span", { class: "badge accent", text: pluginCapabilityText(detail) })),
+    pcKv([
+      ["方向 / 类型", `${pluginTypeLabel(detail.type)} · ${detail.direction || detail.type}`],
+      ["输入", (detail.inputs || []).join("；") || "未登记"],
+      ["输出", (detail.outputs || []).join("；") || "未登记"],
+      ["格式", (detail.formats || []).join("；") || "未登记"],
+      ["交付保证", pluginDeliveryText(detail)],
+      ["事件语义", detail.eventSemantics || "未登记"],
+      ["能力边界", detail.boundary || "未登记"],
+      ["包入口", h("span", { class: "mono", text: `${detail.entry?.package || "未登记"} · ${detail.entry?.execution || "—"}` })],
+      ["支持操作", h("span", { class: "mono", text: (detail.entry?.operations || []).join(" / ") || "未登记" })],
+      ["安装渠道", detail.entry?.installChannel || "未登记"],
+    ]));
+  const formFields = detail.form?.fields || [];
+  const formPanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-form-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("file-text", 18), "字段 / 表单 schema"), h("span", { class: "badge muted", text: `${formFields.length} 个字段` })),
+    pluginFieldRows(formFields),
+    h("p", { class: "small muted", text: `节点库提示：${detail.io?.inputDescription || "—"} → ${detail.io?.outputDescription || "—"} · 预览：${detail.io?.previewable ? "可预览" : "不预览（写入目标仅在同步/原生作业执行）"} · 逻辑计划节点：${detail.io?.planNode ? "可发布" : "暂不支持（T24/T29）"}。` }));
+  const compatibilityPanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-compatibility-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("shield", 18), "权限、依赖与兼容性"), h("span", { class: "badge muted", text: detail.compatibility?.productionEligible ? "可进入生产路径（按授权）" : "非生产 / 示例 / 历史" })),
+    pcKv([
+      ["权限", (detail.permissions || []).length ? h("div", { class: "row" }, ...detail.permissions.map((permission) => h("span", { class: "badge warn mono", text: permission }))) : h("span", { class: "muted", text: "无额外权限" })],
+      ["SDK", `v${detail.sdkVersion ?? detail.compatibility?.sdkVersion ?? "—"}`],
+      ["执行方式", detail.entry?.execution === "native" ? "Rust 原生常驻进程（native-v1）" : detail.entry?.execution === "python" ? "历史受信 Python 进程（仅开发/历史）" : "WASM 沙箱（wasmi）"],
+      ["控制协议", `v${detail.compatibility?.controlProtocol ?? "—"} · Worker 注册目录快照`],
+      ["Worker 原生策略", detail.compatibility?.requiresNativePolicy ? "需要按固定摘要授权（rust-source-v1 / rust-sink-v1）" : "不需要"],
+      ["依赖/兼容说明", detail.compatibility?.note || "未登记"],
+    ]));
+  const signaturePanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-signature-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("key", 18), "产物摘要、签名与安装来源"), h("span", { class: "badge muted", text: "摘要固定版本" })),
+    h("div", { class: "pc-copy-row" }, h("span", { class: "small muted", text: "产物摘要（SHA-256）" }),
+      h("code", { class: "mono", "data-testid": "plugin-digest", text: detail.digest || "未安装无摘要" }),
+      detail.digest ? pluginCopyButton(detail.digest, "复制摘要", "plugin-copy-digest-inline", "已复制插件摘要") : null),
+    pcKv([
+      ["摘要范围", detail.signature?.digestScope || "可执行产物字节的 SHA-256"],
+      ["签名", h("span", { "data-testid": "plugin-signature-state", text: detail.signature?.signed ? "已签名" : "未签名/无独立签名元数据（不伪造）" })],
+      ["签名说明", detail.signature?.note || "目录仅记录摘要；签名校验/策略由宿主侧另行核验。"],
+      ["安装来源", h("span", { "data-testid": "plugin-install-source", text: `${detail.installSource?.label || "未记录"} · 安装于 ${formatTime(detail.installSource?.installedAtMs || detail.installedAtMs)}` })],
+      ["来源路径", detail.installSource?.note || "目录不持久化来源路径；离线导入由 T11 交付。"],
+    ]));
+  const deprecationPanel = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-deprecation-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("git-compare", 18), "替代、弃用与版本策略"), h("span", { class: "badge muted", text: detail.deprecation?.deprecated ? "已弃用" : "当前版本" })),
+    pcKv([
+      ["替代关系", detail.deprecation?.replacement ? h("span", {}, h("span", { class: "muted", text: detail.deprecation?.deprecated ? "由 " : "取代 " }), h("a", { class: "mono", href: pluginDetailHref(parsePluginRef(detail.deprecation.replacement)), "data-testid": "plugin-replacement-link", text: detail.deprecation.replacement })) : h("span", { class: "muted", text: "当前无替代/弃用指向" })],
+      ["迁移说明", detail.deprecation?.note || "无；已发布任务保持原版本与摘要。"],
+      ["家族策略", detail.family?.policy || "按固定版本与摘要管理。"],
+    ]),
+    notice("warn", "版本切换与离线导入边界", "本页不提供静默版本切换：新任务显式选新版本，已发布任务固定原版本与摘要。浏览器离线导入/版本管理由 T11 交付；按任务运行时加载/卸载由 T12 交付。", { testId: "plugin-version-boundary" }));
+  page.append(
+    h("div", { class: "pc-panels" }, statusPanel, responsibilityPanel),
+    h("div", { class: "pc-panels" }, formPanel, compatibilityPanel),
+    h("div", { class: "pc-panels" }, signaturePanel, deprecationPanel),
+    renderPluginReferences(detail, currentHash));
+
+  const actions = detail.actions || {};
+  const actionCard = h("section", { class: "card card-pad stack pc-panel", "data-testid": "plugin-actions-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("tune", 18), "启停与操作边界"), h("span", { class: "badge muted", text: state.boot?.caller?.role === "admin" ? "管理员" : "只读身份" })));
+  if (state.pluginActionError) actionCard.appendChild(errorNotice(state.pluginActionError, {
+    title: "插件操作未完成", testId: "plugin-action-error",
+    object: `插件 ${key}`, impact: "启停状态未按本次请求改变；已发布任务、连接与 Worker 状态不被改写。",
+    next: "确认管理员权限和服务可用后重试；如状态未知，刷新详情核对当前启用状态。",
+  }));
+  if (state.boot?.caller?.role !== "admin") {
+    actionCard.appendChild(notice("info", "当前身份只读", "启停插件版本仅管理员可执行；你仍可查看字段、权限、摘要、关联引用与迁移边界。页面按钮禁用只是提示，服务端仍按同一身份拒绝越权调用。", { testId: "plugin-readonly" }));
+  }
+  actionCard.appendChild(h("div", { class: "row pc-action-row" },
+    h("button", { class: "btn primary", type: "button", "data-testid": "plugin-enable", disabled: !actions.enable?.allowed || Boolean(service),
+      title: actions.enable?.allowed ? "启用固定版本；需确认" : (actions.enable?.reason || "不可用"),
+      onClick: () => togglePluginVersion("enable") }, icon(service === "enable" ? "refresh" : "play", 15), service === "enable" ? "正在启用…" : "启用版本"),
+    h("button", { class: "btn danger", type: "button", "data-testid": "plugin-disable", disabled: !actions.disable?.allowed || Boolean(service),
+      title: actions.disable?.allowed ? "停用固定版本；需确认" : (actions.disable?.reason || "不可用"),
+      onClick: () => togglePluginVersion("disable") }, icon(service === "disable" ? "refresh" : "pause", 15), service === "disable" ? "正在停用…" : "停用版本"),
+    h("a", { class: "btn ghost", href: "#/plugins", "data-testid": "plugin-actions-back", text: "返回插件目录" })));
+  actionCard.appendChild(notice("info", "启用/停用不会做这些事", "不会升级或替换已发布任务版本，不会静默加载/卸载运行时插件代码（T12），不会导入离线包（T11），也不会删除旧产物或账本。停用后新任务准备和执行前复核会被阻止；已发布任务保留原摘要。", { testId: "plugin-toggle-boundary" }));
+  page.appendChild(actionCard);
+  viewEl.appendChild(page);
+}
+
+function renderPluginDetailSkeleton() {
+  return h("div", { class: "stack pc-detail", "data-testid": "plugin-detail-skeleton", "aria-busy": "true" },
+    h("span", { class: "sr-only", text: "正在加载插件版本详情" }),
+    h("div", { class: "pc-detail-head", "aria-hidden": "true" },
+      h("div", { class: "pc-detail-heading" }, h("div", { class: "skeleton-block sk-w-30 skeleton-line" }), h("div", { class: "skeleton-block sk-w-55 skeleton-line-sm" })),
+      h("div", { class: "skeleton-block sk-w-25 skeleton-line-sm" })),
+    h("div", { class: "pc-panels", "aria-hidden": "true" },
+      [0, 1].map(() => h("div", { class: "card card-pad pc-panel pc-skeleton-panel" },
+        h("div", { class: "skeleton-block sk-w-30 skeleton-line" }),
+        h("div", { class: "skeleton-block sk-w-85 skeleton-line-sm" }),
+        h("div", { class: "skeleton-block sk-w-70 skeleton-line-sm" }),
+        h("div", { class: "skeleton-block sk-w-55 skeleton-line-sm" })))));
+}
+
+function renderPluginNotInstalled(entry) {
+  const key = `${entry.id}@${entry.version}`;
+  const backHref = pluginBackHref();
+  const page = h("div", { class: "stack pc-detail", "data-testid": "plugin-not-installed", "data-plugin-key": key });
+  page.appendChild(h("div", { class: "row" }, backLink(backHref, "plugin-back", pluginBackLabel())));
+  page.appendChild(h("div", { class: "pc-detail-head" },
+    h("div", { class: "pc-detail-heading" },
+      h("div", { class: "row pc-title-row" }, h("span", { class: "pc-avatar pc-avatar-lg", "aria-hidden": "true" }, icon("plug", 22)), h("h1", { "data-testid": "plugin-title", text: entry.name || entry.id }), h("span", { class: "badge warn", text: "未安装到当前目录" })),
+      h("p", { class: "pc-subtitle small muted", text: `${key} · ${pluginTypeLabel(entry.type)} · ${pluginCapabilityText(entry)}` })),
+    h("div", { class: "row" }, h("a", { class: "btn small primary", href: "#/plugins", "data-testid": "plugin-not-installed-back", text: "返回插件目录" }))));
+  page.appendChild(notice("warn", "该版本未安装到当前目录", "这里只显示内置职责清单中的职责与边界说明；摘要、安装来源、权限、字段与真实关联引用必须等版本安装后才能读取。本页不执行安装、不调用 plugins.install、不启动插件代码。离线导入由 T11 交付；当前可由管理员通过既有 plugins.install CLI/API 安装本地目录或 tar。", { testId: "plugin-not-installed-notice" }));
+  page.appendChild(h("section", { class: "card card-pad stack pc-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("plug", 18), "职责与边界"), h("span", { class: "badge accent", text: pluginCapabilityText(entry) })),
+    h("dl", { class: "pc-kv" },
+      h("dt", { text: "输入" }), h("dd", { text: (entry.inputs || []).join("；") || "未登记" }),
+      h("dt", { text: "输出" }), h("dd", { text: (entry.outputs || []).join("；") || "未登记" }),
+      h("dt", { text: "格式" }), h("dd", { text: (entry.formats || []).join("；") || "未登记" }),
+      h("dt", { text: "交付保证" }), h("dd", { text: pluginDeliveryText(entry) }),
+      h("dt", { text: "事件语义" }), h("dd", { text: entry.eventSemantics || "未登记" }),
+      h("dt", { text: "能力边界" }), h("dd", { text: entry.boundary || "未登记" }),
+      h("dt", { text: "包入口" }), h("dd", { class: "mono", text: entry.entry?.package || "未登记" }),
+      h("dt", { text: "兼容性" }), h("dd", { text: entry.compatibility?.note || "未登记" }),
+      h("dt", { text: "替代/弃用" }), h("dd", { text: entry.deprecation?.replacement ? `${entry.deprecation.replacement} · ${entry.deprecation.note || ""}` : (entry.deprecation?.note || "无") }))));
+  page.appendChild(h("section", { class: "card card-pad stack pc-panel" },
+    h("div", { class: "section-title" }, h("h2", {}, icon("info", 18), "安装后可见内容")),
+    h("ul", { class: "pc-plain-list" },
+      h("li", { text: "固定产物摘要（SHA-256）、签名元数据边界与本地安装渠道（目录/归档）。" }),
+      h("li", { text: "表单字段 schema、权限、SDK/控制协议与 Worker 原生策略依赖。" }),
+      h("li", { text: "真实关联的 Worker 注册、调度作业、同步任务、数据连接与已发布计划引用。" }),
+      h("li", { text: "管理员启用/停用入口；版本切换、离线导入与运行时加载仍按 T11/T12 边界处理。" }))));
+  return page;
+}
+
+async function loadPluginDetailData(generation, { force = false } = {}) {
+  const id = state.route.pluginId;
+  const version = state.route.pluginVersion;
+  const key = id && version ? `${id}@${version}` : null;
+  if (!key) {
+    state.pluginDetail = null; state.pluginDetailKey = null; state.pluginDetailError = null;
+    state.pluginDetailLoading = false; state.pluginDetailSkeletonVisible = false;
+    return;
+  }
+  if (!force && state.pluginDetailKey === key && state.pluginDetail) return;
+  const token = ++state.pluginDetailToken;
+  state.pluginDetailLoading = true;
+  state.pluginDetailError = null;
+  state.pluginDetailSkeletonVisible = false;
+  state.pluginActionError = null;
+  if (state.pluginDetailTimer) clearTimeout(state.pluginDetailTimer);
+  state.pluginDetailTimer = setTimeout(() => {
+    state.pluginDetailTimer = null;
+    if (token === state.pluginDetailToken && state.pluginDetailLoading && generation === routeGeneration) {
+      state.pluginDetailSkeletonVisible = true;
+      if (state.route.view === "plugin") render();
+    }
+  }, SKELETON_DELAY_MS);
+  try {
+    const detailPromise = api.plugin(id, version);
+    const catalogPromise = state.pluginCatalog ? Promise.resolve({ result: state.pluginCatalog }) : api.pluginCatalog({ pageSize: 200 });
+    const [detailResult, catalogResult] = await Promise.allSettled([detailPromise, catalogPromise]);
+    if (token !== state.pluginDetailToken || generation !== routeGeneration) return;
+    if (catalogResult.status === "fulfilled") {
+      state.pluginCatalog = catalogResult.value.result;
+      state.catalogRevision = catalogResult.value.result.catalogRevision;
+    }
+    if (detailResult.status === "fulfilled") {
+      state.pluginDetail = detailResult.value.result.resource;
+      state.pluginDetailKey = key;
+      state.pluginDetailError = null;
+      state.pluginDetails.set(key, state.pluginDetail);
+    } else {
+      state.pluginDetail = null;
+      state.pluginDetailKey = key;
+      state.pluginDetailError = detailResult.reason;
+    }
+  } finally {
+    if (state.pluginDetailTimer) { clearTimeout(state.pluginDetailTimer); state.pluginDetailTimer = null; }
+    if (token === state.pluginDetailToken) {
+      state.pluginDetailLoading = false;
+      state.pluginDetailSkeletonVisible = false;
+    }
+  }
+}
+
+async function loadPluginRoute(generation, options = {}) {
+  await loadPluginDetailData(generation, options);
+}
+
+async function togglePluginVersion(action) {
+  const detail = state.pluginDetail;
+  if (!detail || state.pluginActionBusy) return;
+  const enabling = action === "enable";
+  const key = `${detail.id}@${detail.version}`;
+  const confirmed = await confirmDialog({
+    title: enabling ? "启用插件版本？" : "停用插件版本？",
+    description: enabling
+      ? `启用 ${key} 后，新任务可选择该版本；已发布任务仍固定原版本与摘要。不会自动让 Worker 加载该插件，也不会替换运行中的版本；Worker 需重载目录以更新注册快照。`
+      : `停用 ${key} 后，新任务准备和执行前复核会被阻止；不删除历史、旧产物、账本或已发布任务。已发布任务仍固定原版本与摘要，不会静默改用其它版本。运行时驻留代码的卸载由 T12 管理，本操作不声称已卸载。`,
+    confirmLabel: enabling ? "确认启用" : "确认停用",
+    cancelLabel: "取消",
+    tone: enabling ? "primary" : "danger",
+    testId: "plugin-toggle-dialog",
+  });
+  if (!confirmed) return;
+  state.pluginActionBusy = action;
+  state.pluginActionError = null;
+  render();
+  try {
+    const requestId = `t10-${action}-${detail.id}-${detail.version}-${randomHex(4)}`;
+    await api.pluginAction(key, action, requestId);
+    setToast(enabling ? `已启用 ${key}` : `已停用 ${key}`, "ok");
+    await Promise.allSettled([
+      loadPluginDetailData(routeGeneration, { force: true }),
+      loadPluginCatalogData(routeGeneration, { force: true }),
+    ]);
+  } catch (error) {
+    if (state.expired) return;
+    state.pluginActionError = error;
+  } finally {
+    state.pluginActionBusy = null;
+    if (state.route.view === "plugin") render();
+  }
 }
 
 /* --------------------- T08 workbench, alerts, events --------------------- */
@@ -10164,8 +11015,11 @@ function jobPluginRef(plugin, workerId = null) {
   const content = h("span", { class: "stack job-plugin-ref" },
     h("span", { class: "mono small", text: key }),
     h("span", { class: "mono small muted", title: plugin.digest || "", text: plugin.digest ? `摘要 ${plugin.digest.slice(0, 16)}…` : "摘要未记录" }));
-  if (!workerId) return content;
-  return h("a", { class: "job-plugin-link", href: routeHash("node", { workerId, tab: "plugins", plugin: key }), title: "在 Worker 插件分区查看注册版本", "data-testid": "job-plugin-link" }, content);
+  const center = h("a", { class: "btn ghost small", href: pluginDetailHref({ id: plugin.id, version: plugin.version }, location.hash || null), title: "在插件中心查看版本详情与真实引用", "data-testid": "job-plugin-center-link" }, icon("plug", 13), "插件中心");
+  if (!workerId) return h("span", { class: "row" }, content, center);
+  return h("span", { class: "row" },
+    h("a", { class: "job-plugin-link", href: routeHash("node", { workerId, tab: "plugins", plugin: key }), title: "在 Worker 插件分区查看注册版本", "data-testid": "job-plugin-link" }, content),
+    center);
 }
 
 function jobWorkerHref(worker, jobId) {
@@ -11583,6 +12437,9 @@ function renderConnectionView(record) {
   const pluginField = h("div", { class: `field ${pluginIssue ? "invalid" : ""}` },
     h("label", { for: "connection-plugin" }, "插件（类型/连接器类别）", h("span", { class: "req", title: "必填", text: "*" })),
     pluginSelect,
+    form.pluginKey ? h("div", { class: "row" },
+      h("a", { class: "btn small ghost", href: pluginDetailHref(parsePluginKey(form.pluginKey), currentHash), "data-testid": "connection-plugin-center" }, icon("plug", 14), "查看插件版本、依赖与引用"),
+      h("span", { class: "small muted", text: "在插件中心核对固定版本、摘要、关联任务与 Worker 注册边界。" })) : null,
     h("div", { class: "small muted", text: "只列出已安装且启用的对应方向插件；连接绑定固定 id@version，不按插件名写死。" }),
     connectionFieldError(pluginIssue, "connection-plugin-error", "连接插件"));
   const formGrid = h("div", { class: "form-grid connection-form-grid" }, nameField, sideField, pluginField);
@@ -13359,13 +14216,15 @@ function renderSyncWizard(record) {
           h("h3", {}, icon("table", 20), "来源（读取数据）"),
           viewAllowed("connections") ? syncConnectionPicker("source", form) : null,
           h("div", { class: "field" }, h("label", {}, "来源插件版本（数据源）"), syncPluginSelect("source", form.sourcePlugin),
-            syncEndpointGuidance("source", form.sourcePlugin)),
+            syncEndpointGuidance("source", form.sourcePlugin),
+            form.sourcePlugin ? h("a", { class: "btn small ghost", href: pluginDetailHref(parsePluginKey(form.sourcePlugin), location.hash || "#/sync"), "data-testid": "sync-source-plugin-center" }, icon("plug", 14), "查看来源插件版本详情") : null),
           syncRenderPluginFields("source", sourceDetail)),
         h("section", { class: "sync-endpoint" },
           h("h3", {}, icon("play", 20), "写入目标（写出数据）"),
           viewAllowed("connections") ? syncConnectionPicker("target", form) : null,
           h("div", { class: "field" }, h("label", {}, "写入目标插件版本（写入目标）"), syncPluginSelect("target", form.targetPlugin),
             syncEndpointGuidance("target", form.targetPlugin),
+            form.targetPlugin ? h("a", { class: "btn small ghost", href: pluginDetailHref(parsePluginKey(form.targetPlugin), location.hash || "#/sync"), "data-testid": "sync-target-plugin-center" }, icon("plug", 14), "查看目标插件版本详情") : null,
             flowWarning ? h("div", { class: "notice warn sync-flow-warning", "data-testid": "sync-flow-warning" }, icon("info", 18),
               h("div", {}, h("strong", { text: "流向提示 · " }), flowWarning)) : null),
           syncRenderPluginFields("target", targetDetail))));

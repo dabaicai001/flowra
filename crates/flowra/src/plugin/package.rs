@@ -27,6 +27,9 @@ pub(crate) struct Package {
     pub bytes: Vec<u8>,
     /// Lowercase hex SHA-256 of the executable artifact.
     pub digest: String,
+    /// Local install channel observed by `Package::load`: `directory` or
+    /// `archive`. The source path itself is never persisted.
+    pub install_kind: Option<&'static str>,
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
@@ -108,6 +111,7 @@ fn finish(manifest: Manifest, schema: &[u8], bytes: Vec<u8>) -> Result<Package, 
         form,
         bytes,
         digest,
+        install_kind: None,
     })
 }
 
@@ -298,7 +302,9 @@ impl Package {
             return Err(PluginError::new("unsafe_package_entry"));
         }
         if metadata.is_dir() {
-            return from_directory(path);
+            let mut package = from_directory(path)?;
+            package.install_kind = Some("directory");
+            return Ok(package);
         }
         if !metadata.is_file() {
             return Err(PluginError::new("invalid_package"));
@@ -307,7 +313,9 @@ impl Package {
             return Err(PluginError::new("package_too_large"));
         }
         let bytes = read_limited(path, MAX_ARCHIVE_BYTES)?;
-        from_tar(bytes)
+        let mut package = from_tar(bytes)?;
+        package.install_kind = Some("archive");
+        Ok(package)
     }
 }
 

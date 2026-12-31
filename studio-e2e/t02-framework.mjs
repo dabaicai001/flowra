@@ -322,12 +322,13 @@ try {
       expanded: document.querySelector('[data-testid="session-account"]')?.getAttribute("aria-expanded"),
     },
     forbidden: [...document.querySelectorAll("a, button")].map((el) => el.textContent.trim())
-      .filter((text) => /插件中心|系统管理/.test(text)),
+      .filter((text) => /系统管理/.test(text)),
     navHtml: document.querySelector(".tabs")?.innerHTML || "",
   }));
-  // T08 added the operations group (workbench home, alerts, event search).
-  ok("nav.groups", JSON.stringify(navInfo.groups) === JSON.stringify(["运维", "工作流", "运行任务", "数据", "集群"]), JSON.stringify(navInfo.groups));
-  ok("nav.items", JSON.stringify(navInfo.items.map((item) => item.id)) === JSON.stringify(["home", "alerts", "events", "builder", "drafts", "syncs", "queue", "connections", "nodes"]), JSON.stringify(navInfo.items));
+  // T08 added the operations group (workbench home, alerts, event search);
+  // T10 delivered the plugin center, so its nav entry is now published.
+  ok("nav.groups", JSON.stringify(navInfo.groups) === JSON.stringify(["运维", "工作流", "运行任务", "数据", "集群", "插件"]), JSON.stringify(navInfo.groups));
+  ok("nav.items", JSON.stringify(navInfo.items.map((item) => item.id)) === JSON.stringify(["home", "alerts", "events", "builder", "drafts", "syncs", "queue", "connections", "nodes", "plugins"]), JSON.stringify(navInfo.items));
   ok("nav.old-hashes", navInfo.items.every((item) => item.href === `#/${item.id}`));
   ok("nav.personal-independent", navInfo.personalOutsideNav && navInfo.personalLabel === "个人"
     && navInfo.personalGroupHeadings.length === 0 && (await page.getByRole("region", { name: "个人" }).count()) === 1, JSON.stringify(navInfo));

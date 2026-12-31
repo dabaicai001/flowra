@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "check": "node --check ../studio/app.js && node --check workflow.mjs && node --check ../scripts/build-operators.mjs && node --check run.mjs && node --check transfer.mjs && node --check f07.mjs && node --check f10.mjs && node --check f13.mjs && node --check p06.mjs && node --check kafka-form.mjs && node --check kafka-wizard.mjs && node --check t02-framework.mjs && node --check t02-visual.mjs && node --check t03-guidance.mjs && node --check t04-worker.mjs && node --check t05-detail.mjs && node --check t06-connections.mjs && node --check t07-canvas.mjs && node --check t08-ops.mjs && node --check t09-experience.mjs",
+    "check": "node --check ../studio/app.js && node --check workflow.mjs && node --check ../scripts/build-operators.mjs && node --check run.mjs && node --check transfer.mjs && node --check f07.mjs && node --check f10.mjs && node --check f13.mjs && node --check p06.mjs && node --check kafka-form.mjs && node --check kafka-wizard.mjs && node --check t02-framework.mjs && node --check t02-visual.mjs && node --check t03-guidance.mjs && node --check t04-worker.mjs && node --check t05-detail.mjs && node --check t06-connections.mjs && node --check t07-canvas.mjs && node --check t08-ops.mjs && node --check t09-experience.mjs && node --check t10-plugins.mjs",
     "test": "node run.mjs",
     "f07": "node f07.mjs",
     "f13": "node f13.mjs",
@@ -18,7 +18,8 @@
     "t06": "node t06-connections.mjs",
     "t07": "node t07-canvas.mjs",
     "t08": "node t08-ops.mjs",
-    "t09": "node t09-experience.mjs"
+    "t09": "node t09-experience.mjs",
+    "t10": "node t10-plugins.mjs"
   },
   "devDependencies": {
     "playwright": "1.60.0"

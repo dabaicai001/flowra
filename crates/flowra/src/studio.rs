@@ -776,12 +776,63 @@ fn serve_api(
                 &rid,
             )
         }
+        ("GET", ["api", "v1", "plugins", "catalog"]) => {
+            let mut input = serde_json::Map::new();
+            for key in ["q", "type", "capability", "status", "family"] {
+                if let Some(value) = query_string(key) {
+                    input.insert(key.to_owned(), json!(value));
+                }
+            }
+            for key in ["page", "pageSize"] {
+                if let Some(value) = query_string(key).and_then(|v| v.parse::<u64>().ok()) {
+                    input.insert(key.to_owned(), json!(value));
+                }
+            }
+            input_response(&client, "plugins.catalog", None, Value::Object(input), &rid)
+        }
         ("GET", ["api", "v1", "plugins", value]) => call_with(
             &client,
             "resources.get",
             json!({"resourceType":"plugin","id": value}),
             &rid,
         ),
+        (
+            "POST",
+            [
+                "api",
+                "v1",
+                "plugins",
+                value,
+                action @ ("enable" | "disable"),
+            ],
+        ) => {
+            let mut body = match parse_object_body(request) {
+                Ok(body) => body,
+                Err(error) => return json_response(stream, 400, &error),
+            };
+            let request_id = body
+                .remove("requestId")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            let Some((id, version)) = value.split_once('@') else {
+                return json_response(
+                    stream,
+                    400,
+                    &json!({"error":{"code":"invalid_resource_id","kind":"invalid","retryable":false,"path":"/id"}}),
+                );
+            };
+            let operation = if *action == "enable" {
+                "plugins.enable"
+            } else {
+                "plugins.disable"
+            };
+            input_response(
+                &client,
+                operation,
+                request_id.as_deref(),
+                json!({"id": id, "version": version}),
+                &rid,
+            )
+        }
         ("GET", ["api", "v1", "nodes"]) => call_with(
             &client,
             "resources.list",

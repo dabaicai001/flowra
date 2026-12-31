@@ -5,6 +5,7 @@ use super::catalog::{
 use super::connections;
 use super::controller;
 use super::maintenance;
+use super::plugin_catalog;
 use super::settings::{CallerRole, Settings, TokenMaterial};
 use super::store::{
     Confirmation, EventPage, EventQuery, EventRecord, NewConfirmation, OperationRecord,
@@ -23,9 +24,7 @@ use crate::plan::checkpoint::{
     MAX_CHECKPOINT_PARTICIPANTS, Participant, ParticipantKind, SnapshotUpload, checkpoint_defaults,
 };
 use crate::plan::{self, CompiledPlan, EngineError, PlanError, PluginResolver, ResolvedPlugin};
-use crate::plugin::{
-    Package, PluginError, PluginRecord, RunPayload, valid_plugin_id, valid_version,
-};
+use crate::plugin::{Package, PluginError, RunPayload, valid_plugin_id, valid_version};
 use crate::runtime::{Runtime, SYNC_WAKE_QUEUE_CAPACITY, SyncWake, plugin_summary, unix_ms};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1287,6 +1286,7 @@ fn unavailable_reason(
                         | "plans.diagnose"
                         | "plans.shards"
                         | "jobs.queue"
+                        | "plugins.catalog"
                         | "workbench.overview"
                         | "alerts.list"
                 ),
@@ -1298,6 +1298,7 @@ fn unavailable_reason(
                         | "process.health"
                         | "process.observe"
                         | "syncs.diagnose"
+                        | "plugins.catalog"
                         | "workbench.overview"
                         | "alerts.list"
                 ),
@@ -2138,14 +2139,6 @@ fn node_detail(
     Ok(detail)
 }
 
-fn plugin_detail(record: &PluginRecord) -> Value {
-    let mut value = plugin_summary(record);
-    if let Ok(form) = serde_json::to_value(&record.form) {
-        value["form"] = form;
-    }
-    value
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListParams {
@@ -2902,11 +2895,11 @@ fn handle_resources_get(
                     .id
                     .rsplit_once('@')
                     .ok_or_else(|| ApiError::invalid("invalid_resource_id"))?;
-                let (_, record) = runtime
+                let (revision, record) = runtime
                     .plugin_record(id, version)
                     .map_err(ApiError::from_plugin)?;
                 let record = record.ok_or_else(|| ApiError::failed("resource_not_found"))?;
-                Ok(plugin_detail(&record))
+                plugin_catalog::detail(runtime, store, caller, &record, revision)
             }
             "algorithm" => {
                 let id = params
@@ -4444,6 +4437,7 @@ fn execute_read(
         }
         "syncs.diagnose" => sync_tasks::diagnose(runtime, store, input),
         "events.search" => events_search(store, input),
+        "plugins.catalog" => plugin_catalog::catalog(runtime, store, caller, input),
         "workbench.overview" => workbench::overview(runtime, store, caller, input),
         "alerts.list" => workbench::alerts(runtime, store, caller, input),
         _ => Err(ApiError::failed("operation_not_implemented")),

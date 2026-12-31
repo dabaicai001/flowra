@@ -282,6 +282,16 @@ pub(crate) const OPERATIONS: &[OperationSpec] = &[
         output: draft_schema,
     },
     OperationSpec {
+        id: "plugins.catalog",
+        title: "读取插件职责目录与版本状态",
+        description: "只读聚合插件职责清单、已安装版本、启用状态与 Worker 注册快照，可按关键词、方向/类型、能力、状态与连接器家族筛选并分页。发现只读取静态清单/表单与目录记录，不执行插件代码、不启停版本、不提交作业、不改变已发布任务摘要；运行时加载清单由 T12 交付。",
+        mutating: false,
+        confirmation_required: false,
+        dry_run: false,
+        input: plugin_catalog_input_schema,
+        output: plugin_catalog_output_schema,
+    },
+    OperationSpec {
         id: "plugins.install",
         title: "安装插件包",
         description: "校验目录或 tar 包、静态检查 WASM 与权限，再保存不可变版本和摘要。",
@@ -980,8 +990,69 @@ fn plugin_schema() -> Value {
             "enabled":{"type":"boolean"},
             "installedAtMs":{"type":"integer"},
             "io":{"type":"object","description":"T07 节点库元数据（仅来自静态清单与表单，不执行插件）：inputs/outputs 端口类型、中英文输入输出说明、previewable（是否可由受限 Worker 预览）、planNode（是否可作为逻辑计划节点；写入目标当前为 false，T24/T29 范围）、requiresUpstream、acceptsChanges/producesChanges、compatibility 兼容/连线提示与 fields 配置字段摘要。"},
+            "family":{"type":"object","description":"T10 连接器家族聚合：id/name/summary/boundary/policy，按读写能力组织同连接器版本；不执行插件。"},
+            "capability":{"type":"string","description":"T10 能力：read/write_events/mirror/source/cdc/sink/stream/transform 或已安装扩展的类型能力。"},
+            "capabilityLabel":{"type":"string","description":"T10 能力的人类可读名称。"},
+            "direction":{"type":"string","description":"T10 方向提示：in/out/in-out（或已安装扩展的 source/transform/sink）。"},
+            "inputs":{"type":"array","items":{"type":"string"},"description":"T10 静态输入说明。"},
+            "outputs":{"type":"array","items":{"type":"string"},"description":"T10 静态输出说明。"},
+            "formats":{"type":"array","items":{"type":"string"},"description":"T10 格式/事件语义摘要。"},
+            "eventSemantics":{"type":"string","description":"T10 事件语义、顺序与限制；不执行插件。"},
+            "delivery":{"type":"string","description":"T10 交付保证说明；不声明生产就绪。"},
+            "boundary":{"type":"string","description":"T10 能力边界与不能混淆的相近能力。"},
+            "entry":{"type":"object","description":"T10 安装/入口信息：package/execution/operations/permissions/installChannel/note。"},
+            "deprecation":{"type":"object","description":"T10 替代/弃用策略：deprecated/replacement/note。"},
+            "compatibility":{"type":"object","description":"T10 依赖与兼容性：sdkVersion/controlProtocol/execution/permissions/requiresNativePolicy/productionEligible/note。"},
             "revision":{"type":"integer","description":"仅 plugins.enable/disable 等目录变更结果返回的新修订号。"},
-            "form":{"type":"object","description":"仅 resources get plugin 返回；fields 保持声明顺序。"}
+            "form":{"type":"object","description":"仅 resources get plugin 返回；fields 保持声明顺序。"},
+            "known":{"type":"boolean","description":"仅 resources get plugin 返回：是否登记在内置职责目录。"},
+            "status":{"type":"object","description":"仅 resources get plugin 返回（或目录条目内）：installed/enabled/registered/schedulable/registeredWorkerIds/runtime。"},
+            "runtime":{"type":"object","description":"运行时加载边界：available=false、state=not_collected，T12 交付前不冒充已加载。"},
+            "runtimeBoundary":{"type":"object","description":"与 runtime 相同的 T12 未交付边界说明。"},
+            "references":{"type":"object","description":"仅 resources get plugin 返回的真实引用：workers/jobs/syncs/connections/plans，各自带 available/count/truncated/note 与条目；不包含凭证或伪造对象。"},
+            "signature":{"type":"object","description":"仅 resources get plugin 返回：摘要算法/摘要/范围与签名可用性；目录不伪造独立签名。"},
+            "installSource":{"type":"object","description":"仅 resources get plugin 返回：已记录的本地安装渠道（directory/archive）、安装时间与来源路径不落盘说明。"},
+            "actions":{"type":"object","description":"仅 resources get plugin 返回：enable/disable 的当前权限与确认要求、版本切换/离线导入的后续卡边界。"},
+            "links":{"type":"object","description":"仅 resources get plugin 返回：插件中心、本版本、T11/T12 后续边界标识。"}
+        }
+    })
+}
+
+fn plugin_catalog_input_schema() -> Value {
+    object(
+        json!({
+            "q":{"type":"string","maxLength":80,"description":"按 ID、名称、能力、格式、职责说明与包入口搜索。"},
+            "type":{"type":"string","enum":["source","transform","sink"],"description":"方向/类型筛选。"},
+            "capability":{"type":"string","enum":["read","write_events","mirror","source","cdc","sink","stream","transform"],"description":"读写/处理能力筛选；Kafka 的读取、事件写入与镜像分别对应 read/write_events/mirror。"},
+            "status":{"type":"string","enum":["all","installed","enabled","registered","not_installed","disabled"],"description":"安装/启用/Worker 注册状态筛选；registered 仅表示注册快照，不代表运行时已加载。"},
+            "family":{"type":"string","maxLength":96,"description":"连接器家族 ID（如 kafka、mysql、postgres）。"},
+            "page":{"type":"integer","minimum":1,"maximum":1000,"description":"从 1 开始的结果页。"},
+            "pageSize":{"type":"integer","minimum":1,"maximum":200,"description":"每页条目数，默认 50，最大 200。"}
+        }),
+        &[],
+    )
+}
+
+fn plugin_catalog_output_schema() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,
+        "required":["schema","generatedAtMs","catalogRevision","pluginsAvailable","summary","families","items","page","pageSize","total","hasMore","nextCursor","filters","registry","boundaries"],
+        "properties":{
+            "schema":{"type":"string","const":"flowra.plugin-catalog@1"},
+            "generatedAtMs":{"type":"integer"},
+            "catalogRevision":{"type":"integer"},
+            "pluginsAvailable":{"type":"boolean"},
+            "summary":{"type":"object","description":"known/inventory/installed/enabled/registered/families/matched/notInstalledKnown 计数。","additionalProperties":true},
+            "families":{"type":"array","items":{"type":"object","additionalProperties":true},"description":"按连接器家族聚合；每个家族含 id/name/summary/boundary/policy/capabilityGroups/entryIds/itemCount 与安装/启用/注册计数。"},
+            "items":{"type":"array","items":{"type":"object","additionalProperties":true},"description":"职责条目（已知内置包 + 已安装扩展），含 id/version/type/capability/family/formats/eventSemantics/delivery/boundary/entry/deprecation/compatibility 与 installed/enabled/registered/schedulable/statusLabel/runtime。"},
+            "page":{"type":"integer"},
+            "pageSize":{"type":"integer"},
+            "total":{"type":"integer"},
+            "hasMore":{"type":"boolean"},
+            "nextCursor":{"type":["string","null"]},
+            "filters":{"type":"object","additionalProperties":true,"description":"已规范化的筛选条件回显。"},
+            "registry":{"type":"object","additionalProperties":true,"description":"Worker 注册快照可用性与来源说明。"},
+            "boundaries":{"type":"object","additionalProperties":true,"description":"只读发现不执行代码、T11 离线导入、T12 运行时加载与固定版本说明。"}
         }
     })
 }

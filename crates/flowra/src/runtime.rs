@@ -575,6 +575,7 @@ pub(crate) fn plugin_summary(record: &PluginRecord) -> Value {
     if let Some(level) = record.manifest.output_level {
         summary["outputLevel"] = json!(level);
     }
+    crate::plugin::responsibility::decorate_summary(&mut summary, record);
     summary
 }
 

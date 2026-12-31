@@ -6,6 +6,42 @@
 
 [文档中心](README.md) · [算子样例](#stream-sum-plugin) · [Rust 连接器](p07.md) · [架构](architecture.md) · [Studio](studio.md) · [F05 实现与验收](f05.md)
 
+## T10 职责目录、版本详情与只读发现（2026-12-31）
+
+插件中心把“连接器/算子职责”与“当前目录状态”放在同一份只读清单里：`flowra invoke plugins.catalog --json`（Studio 代理 `GET /api/v1/plugins/catalog`，入口 `#/plugins`）返回内置职责目录、已安装扩展、连接器家族聚合、安装/启用/Worker 注册状态和运行时边界；`flowra resources get plugin ID@VERSION`（Studio `#/plugin?id=…&version=…`）返回字段 schema、权限/依赖、摘要、安装渠道、真实关联对象和启停动作。**发现与详情只读取静态清单/表单、共享目录记录、Worker 注册快照与既有管理记录，不启动插件进程、不实例化 WASM、不提交作业、不改写作业/同步/连接/计划。** 运行时加载/实例化清单仍由 T12 交付，本页明确显示“暂无数据”，注册目录不得写作已加载；离线导入/版本管理由 T11 交付。
+
+### 职责与能力矩阵
+
+| 家族 | 条目（固定版本） | 方向/能力 | 输入 → 输出 | 格式/事件语义与交付保证 | 入口/替代 |
+| --- | --- | --- | --- | --- | --- |
+| Kafka 变更流 | `org.flowra.kafka.source@0.1.0` | 读取 Kafka（`read`） | Kafka 分区消息（显式 offset）→ 共享批次句柄 | 按显式 offset 读单主题/分区并暂存；仅独立作业、未接入托管同步；不单独声明端到端交付 | `connectors/kafka-source-rust`；Rust 原生 |
+| Kafka 变更流 | `org.flowra.kafka.sink@0.1.0` | 事件写 Kafka（`write_events`） | 源共享变更批次 → Kafka 事件 | Flowra JSON/Canal JSON/Debezium JSON；至少一次，Kafka 已确认而账本未确认可重复，下游按事件 ID 去重；**不是数据库写入** | `connectors/kafka-sink-rust`；不得用按键镜像替代 |
+| Kafka 变更流 | `org.flowra.kafka.mirror@0.1.0` | 消费 Kafka 后写数据库（`mirror`） | Kafka source 的 Flowra JSON 批次 → MySQL/PostgreSQL 专用镜像表与游标 | 仅 Flowra JSON v1；按主键合并为每键最新值；至少一次，游标/事件 ID 幂等；**不是事件写 Kafka，也不是通用 Sink** | `connectors/kafka-mirror-rust`；旧镜像任务固定原摘要 |
+| MySQL 8 | `org.flowra.mysql.source@1.3.1` | 读取 MySQL（Rust 源） | MySQL 快照 + binlog → 共享对象/句柄 | 事务重组、GTID、断档/DDL 显式失败；读取不单独声明端到端等级；与 Rust 目标配对 | `connectors/mysql-source-rust`；替代旧 `org.flowra.mysql.snapshot@0.3.0`（新 ID） |
+| MySQL 8 | `org.flowra.mysql.sink@1.3.0` | 写入 MySQL（Rust 目标） | 共享批次句柄 → 目标表 + 同事务账本/栅栏 | 单表批次端到端精确一次；幂等 `alreadyApplied`、结构门禁、旧代次/尝试拒写；校准需确认 | `connectors/mysql-sink-rust`；同 ID 下替代 0.2.0 |
+| MySQL 8 | `org.flowra.mysql.snapshot@0.3.0`、`org.flowra.mysql.sink@0.2.0` | 历史 Python 源/目标 | 历史本地 SQLite/文件暂存 → 快照/批写 | **仅 F10–F13 本地开发原型，生产模式拒绝**；不得作为新任务或生产回退 | `connectors/mysql-source`、`connectors/mysql-sink`；迁移到 Rust 新 ID/版本，不静默升级 |
+| PostgreSQL | `org.flowra.postgres.source@0.1.0`、`org.flowra.postgres.cdc@0.1.0` | 显式序号读取（`source`）/ 触发器 CDC（`cdc`） | 有序 feed / 触发器 CDC 页 → 共享批次与序号 | 普通读取与触发器 CDC 是不同捕获机制；CDC 需预置 schema 并搭配事件输出目标 | `connectors/postgres-source-rust`、`connectors/postgres-cdc-rust`；不可互换 |
+| Doris | `org.flowra.doris.sink@0.1.0` | 写入 Doris 日志表 | 共享批次句柄 → Doris 独立日志表 | 至少一次，结果不明停止确认；仅独立作业，不自动确认/回收 | `connectors/doris-sink-rust`；非通用目标 |
+| 流计算 | `org.flowra.stream.worker@0.1.1`、`org.flowra.stream.sum@0.1.0` | 常驻流作业 / 有界预览算子 | 变更流 + 水位 → 共享状态/输出批次；预览计算 → 撤回对/分组和 | 流作业至少一次并由独立确认治理；预览算子无跨批状态/检查点，不能宣称常驻聚合 | `connectors/stream-worker-rust`、`connectors/stream-sum`；不可互相替代 |
+| 示例 | `org.flowra.example.normalize@0.1.0`、`@0.2.0`、`org.flowra.example.synthetic@0.1.0` | 示例转换/数据源 | 单批/合成 JSON → 单批记录/合成行 | 纯函数/示例数据源，不声明生产交付；同 ID 0.2.0 不自动替换 0.1.0 | `examples/plugins/*` |
+| 原生示例 | `org.flowra.example.native-source@0.1.0`、`org.flowra.example.native-sink@0.1.0` | P01 运行时示例 | 测试输入 → native-v1 示例结果（不写真实目标） | 仅运行时/资源隔离验收，不声明生产连接器保证 | `examples/plugins/native-*` |
+
+### 聚合、替代与迁移策略
+
+- **Kafka 三方向不得混淆**：`read`（读取并暂存）、`write_events`（数据库变更写 Kafka 事件）、`mirror`（消费 Kafka Flowra JSON 批次后按键写数据库专用镜像表）是三个不同能力。事件写 Kafka 的目录/详情明确写“至少一次、下游按事件 ID 去重”；镜像明确写“仅 Flowra JSON v1、每键最新值、不是事件写 Kafka、不是通用 Sink”。页面按连接器家族与能力分组展示，不把三者合并为一个“Kafka 目标”。
+- **MySQL 源/目标聚合与迁移**：Rust 1.3.x 源/目标是新任务入口；历史 Python `snapshot@0.3.0` / `sink@0.2.0` 仅保留解析与迁移说明，标记“历史 / 已弃用”，生产模式拒绝。旧同步已发布绑定保持原 ID、版本与摘要（若有）；升级必须新建任务并显式选 Rust 版本，禁止静默更换。旧目标 0.2.0 与 Rust 1.3.0 同 ID 的版本差异同样按固定版本处理。
+- **相同 ID 多版本**：`org.flowra.example.normalize@0.1.0/0.2.0`、`org.flowra.mysql.sink@0.2.0/1.3.0` 不自动升级；`resources.get plugin`、同步/作业详情和目录条目始终显示固定版本与摘要，目录启停不改写已发布任务记录。
+- **PostgreSQL**：`postgres.source` 与 `postgres.cdc` 按捕获机制区分，不因同属 PostgreSQL 家族而聚合为一个能力。
+- **兼容别名**：面向用户的名称可调整（如“Kafka → MySQL / PostgreSQL 按键镜像”），机器 ID、版本、摘要与历史包路径保持不变；`resources get plugin` 的 `name` 为清单/兼容检索名称，展示名与能力标签可读但不得改写 ID。
+- **不提前宣称**：`compatibility.productionEligible=false` 的历史/示例/预览条目只表示清单与文档事实，不等于生产就绪；全产品生产门禁、独立验收与发布授权仍按 P00/T41 执行。
+
+### 版本详情与只读边界
+
+- 详情字段：`form.fields`（key/label/component/required/default/options）、`permissions`、`compatibility`（SDK v1、控制协议 v10、执行方式、Worker 原生策略、生产路径资格）、`signature`（SHA-256 摘要、摘要范围、签名可用性；**目录不伪造独立签名**）、`installSource`（本地目录/归档渠道与安装时间；**不持久化本机来源路径**）、`status`（安装/启用/注册/可调度、在线/离线 Worker）、`actions`（启用/停用及确认、版本切换与 T11/T12 边界）、`references`。
+- **真实引用**：`references.workers` 来自 Worker 注册目录快照；`jobs` 来自调度作业记录中固定的 `plugin`（有界最近扫描，带扫描数/截断标记）；`syncs` 来自同步记录来源/目标固定插件；`connections` 来自连接绑定的插件；`plans` 来自已发布计划节点固定插件与摘要。各分区均在服务端按调用者权限裁剪；无权限返回 `available=false`，不返回对象 ID；不编造对象或摘要。
+- **启停**：详情页复用既有 `plugins.enable`/`plugins.disable`（管理员，确认弹窗、幂等请求号、审计/操作记录）。停用只阻止新任务准备与执行前复核，不删除历史/制品/账本；启用不自动让 Worker 加载或替换运行中版本，仍须 Worker `reload` 更新注册快照。T12 的按任务运行时加载/卸载不在本卡声称；T11 的浏览器离线导入/版本管理不在本卡声称。
+- **验证**：`cargo test --lib` 的 `plugin::responsibility::tests` 校验职责表覆盖仓库全部 `plugin.toml` 且 Kafka 三角色/MySQL 迁移策略正确；`management::plugin_catalog::tests` 校验家族聚合/筛选/状态；`control::t10` 真实进程验证目录/详情/真实引用/固定摘要不变/只读与角色门禁；浏览器脚本见 [T10 记录](v02/records/T10.md)。AI 覆盖见 [ai-cli](ai-cli.md) 与 [ai-coverage.json](ai-coverage.json)。
+
 <details>
 <summary>按版本查阅实现变化与兼容性说明</summary>
 

@@ -9,6 +9,7 @@ mod manifest;
 mod native;
 mod package;
 mod process;
+pub(crate) mod responsibility;
 mod runtime;
 pub(crate) use process::Execution;
 mod store;

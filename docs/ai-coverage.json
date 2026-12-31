@@ -23,7 +23,7 @@
     "P06b",
     "P06c",
     "P06d",
-    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06", "T07", "T08"
+    "P10", "P11", "F17", "F19", "F21", "UI-02a", "UI-02b", "UI-02c", "UI-02d", "UI-02e", "K01", "K02", "T04", "T05", "T06", "T07", "T08", "T10"
   ],
   "readables": [
     {
@@ -1601,6 +1601,31 @@
       "resourceType": "node",
       "fields": ["draining","maintenance","maintenance.state","maintenance.actions","maintenance.history","maintenance.actor","maintenance.requestId","maintenance.operationId","maintenance.activeAllocations"],
       "test": "studio-e2e/t08-ops.mjs, control::t08::maintenance_drain_resume_audit_and_workbench_alerts"
+    },
+    {
+      "id": "plugin.responsibility",
+      "tasks": ["T10"],
+      "surface": "flowra resources list/get plugin; flowra invoke plugins.catalog --json; Studio #/plugins 与 #/plugin?id=…&version=…（职责/方向/输入输出/格式/交付保证/替代/边界）",
+      "resourceType": "plugin",
+      "fields": ["family","capability","capabilityLabel","direction","inputs","outputs","formats","eventSemantics","delivery","outputLevel","boundary","entry","deprecation","compatibility"],
+      "test": "studio-e2e/t10-plugins.mjs, plugin::responsibility::tests, control::t10::plugin_catalog_references_digest_invariance_and_role_gates"
+    },
+    {
+      "id": "plugin.registry-overview",
+      "tasks": ["T10"],
+      "surface": "flowra invoke plugins.catalog --json; GET /api/v1/plugins/catalog?q=…&type=…&capability=…&status=…&family=…&page=…&pageSize=…; Studio #/plugins（聚合、搜索、筛选、分页、空/失败重试/权限态）",
+      "operation": "plugins.catalog",
+      "fields": ["schema","generatedAtMs","catalogRevision","pluginsAvailable","summary","families","items","page","pageSize","total","hasMore","nextCursor","filters","registry","boundaries"],
+      "evidence": "docs/v02/records/T10.md",
+      "test": "studio-e2e/t10-plugins.mjs, management::plugin_catalog::tests, control::t10::plugin_catalog_references_digest_invariance_and_role_gates"
+    },
+    {
+      "id": "plugin.version-detail",
+      "tasks": ["T10"],
+      "surface": "flowra resources get plugin ID@VERSION --json; GET /api/v1/plugins/ID@VERSION; Studio #/plugin?id=…&version=…（状态、真实引用、摘要、来源、权限、启停/版本边界）",
+      "resourceType": "plugin",
+      "fields": ["known","status","runtime","runtimeBoundary","references","signature","installSource","actions","links","revision"],
+      "test": "studio-e2e/t10-plugins.mjs, plugin::responsibility::tests, control::t10::plugin_catalog_references_digest_invariance_and_role_gates"
     }
   ],
   "actions": [
@@ -1749,6 +1774,16 @@
       "test": "control::api::validate_submit_cancel_keep_constraints_idempotency_and_restart, studio-e2e/t05-detail.mjs"
     },
     {
+      "id": "plugins.catalog",
+      "tasks": ["T10"],
+      "surface": "invoke plugins.catalog --json; GET /api/v1/plugins/catalog; Studio #/plugins 目录查询",
+      "operation": "plugins.catalog",
+      "resourceType": "plugin",
+      "mutating": false,
+      "confirmation": false,
+      "test": "studio-e2e/t10-plugins.mjs, management::plugin_catalog::tests, control::t10::plugin_catalog_references_digest_invariance_and_role_gates"
+    },
+    {
       "id": "plugins.install",
       "tasks": [
         "F05"
@@ -1763,26 +1798,28 @@
     {
       "id": "plugins.enable",
       "tasks": [
-        "F05"
+        "F05",
+        "T10"
       ],
       "surface": "invoke plugins.enable",
       "operation": "plugins.enable",
       "resourceType": "plugin",
       "mutating": true,
       "confirmation": false,
-      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli, studio-e2e/t10-plugins.mjs"
     },
     {
       "id": "plugins.disable",
       "tasks": [
-        "F05"
+        "F05",
+        "T10"
       ],
       "surface": "invoke plugins.disable",
       "operation": "plugins.disable",
       "resourceType": "plugin",
       "mutating": true,
       "confirmation": false,
-      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli"
+      "test": "control::api::plugin_catalog_dry_run_reload_and_plugin_jobs_work_through_cli, studio-e2e/t10-plugins.mjs"
     },
     {
       "id": "process.reload",

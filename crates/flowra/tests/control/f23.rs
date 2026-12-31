@@ -1531,7 +1531,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
     // Matrix source of truth: CallerRole::permits_write / Caller::readable /
     // unavailable_reason in management/{settings,server}.rs. Keep this list in
     // catalog order so a missing or new operation fails the count assertion.
-    let all_operations: [&str; 47] = [
+    let all_operations: [&str; 48] = [
         "process.observe",
         "process.health",
         "jobs.queue",
@@ -1542,6 +1542,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "jobs.preview",
         "drafts.delete",
         "drafts.save",
+        "plugins.catalog",
         "plugins.install",
         "plugins.enable",
         "plugins.disable",
@@ -1598,6 +1599,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "plans.diagnose",
         "plans.shards",
         "plans.validate",
+        "plugins.catalog",
         "workbench.overview",
     ];
     let designer_dispatch = ["jobs.preview", "jobs.queue", "runs.status"];
@@ -1611,6 +1613,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "plans.diagnose",
         "plans.shards",
         "plans.validate",
+        "plugins.catalog",
         "runs.status",
         "workbench.overview",
     ];
@@ -1628,6 +1631,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "jobs.validate",
         "process.health",
         "process.observe",
+        "plugins.catalog",
         "syncs.diagnose",
         "syncs.save",
         "connections.save",
@@ -1653,6 +1657,7 @@ fn f23_designer_and_operator_role_matrix_tls_and_studio_sessions() {
         "jobs.validate",
         "process.health",
         "process.observe",
+        "plugins.catalog",
         "runs.status",
         "syncs.diagnose",
         "syncs.pause",
